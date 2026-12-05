@@ -11,7 +11,7 @@
 //   node src/scripts/prune-rejected.js
 //   DATABASE_URL=... node src/scripts/prune-rejected.js --apply
 
-const { classifyRole, passesLevel, looksUS, countryOf, titleForRules, US_STATES } = require('../services/normalize');
+const { classifyRole, passesLevel, looksUS, looksGermany, countryOf, titleForRules, US_STATES } = require('../services/normalize');
 const { CONFIG } = require('../config');
 
 const APPLY = process.argv.includes('--apply');
@@ -53,6 +53,8 @@ function storedCountries({ source, location }) {
   const parts = String(location || '').split(',').map((s) => s.trim()).filter(Boolean);
   if (source === 'microsoft' || source === 'pcsx') {
     if (parts.includes('US')) return ['US'];
+    // "…, Berlin, BE, DE, Amsterdam, NH, NL…": one of the offices is in Germany.
+    if (parts.includes('DE')) return ['DE'];
     const code = (parts[parts.length - 1] || '').toLowerCase();
     if (!/^[A-Z]{2}$/.test(parts[parts.length - 1] || '')) return undefined;
     if (parts.length === 1 && ISO2.includes(code)) return ['abroad'];
@@ -64,7 +66,8 @@ function storedCountries({ source, location }) {
     // A state code before "USA" is a city entry ("Austin, TX, USA"): a real US place.
     if (usAt.some((i) => /^[A-Z]{2}$/.test(parts[i - 1] || ''))) return undefined;
     const rest = parts.filter((_, i) => !usAt.includes(i) && !usAt.includes(i + 1)).join(', ');
-    return rest && !looksUS(rest) ? ['abroad'] : undefined;
+    if (rest && !looksUS(rest)) return looksGermany(rest) ? ['DE'] : ['abroad'];
+    return undefined;
   }
   return undefined;
 }

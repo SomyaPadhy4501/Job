@@ -285,10 +285,24 @@ function looksGermany(location) {
 // 'US', 'DE', or null for anywhere else (and for no location at all: a
 // posting that names no place can't be shown as either). `countries` is the
 // per-office country list some collectors pass (ISO codes or names).
+// Every office in the text ends in a foreign country or province name, or
+// an ISO alpha-3 code for one ("Remote - Brazil, Brazil"; "Toronto, Ontario").
+function endsAbroad(location) {
+  const l = String(location).toLowerCase();
+  if (/\b(u\.?s\.?a?\.?|united states)\b/.test(l)) return false;
+  const offices = l.split(/;|\s+or\s+|\|/).map((x) => x.trim()).filter(Boolean);
+  return offices.length > 0 && offices.every((o) => FOREIGN_TRAILING.test(o.split(',').pop().trim()) || endsWithForeignIso3(o));
+}
+
 function countryOf(location, countries) {
   if (Array.isArray(countries) && countries.length) {
     const codes = countries.map((c) => String(c).trim().toUpperCase());
-    if (codes.includes('US') || codes.includes('USA') || codes.includes('UNITED STATES')) return 'US';
+    // A feed's country code can be wrong: Viasat's lists "Remote - Brazil,
+    // Brazil" as US. When the location text plainly ends in another country
+    // in every office, the text wins.
+    const saysUS = codes.includes('US') || codes.includes('USA') || codes.includes('UNITED STATES');
+    if (saysUS && location && endsAbroad(location)) return looksGermany(location) ? 'DE' : null;
+    if (saysUS) return 'US';
     if (codes.includes('DE') || codes.includes('DEU') || codes.includes('GERMANY') || codes.includes('DEUTSCHLAND')) return 'DE';
     return null;
   }
