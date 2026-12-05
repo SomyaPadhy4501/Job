@@ -158,6 +158,39 @@ loopback today; add a custom domain there if the portal moves).
 Employer-specific widgets, conditional legal names and location searches
 without an exact selection can still need manual entry.
 
+**Reworded questions (1.24.0).** Questions are recognized by meaning, not
+exact wording, with no AI and nothing sent anywhere. Each label is reduced to
+concepts (need/require → need, sponsor/sponsorship → sponsor, U.S./United
+States → us, moving/relocating → relocate), and a question counts as
+sponsorship, work authorization, relocation, age, "how did you hear" or an EEO
+question only when it names that subject and every other word is one the
+subject allows. A negation, a second country, "assistance", "explain" or a
+second question joined by "and" leaves it for you. Saved answers match the
+same way: synonyms (compensation/pay → salary, background → experience),
+whole phrases ("what draws you to" → why interested) and light stemming, while
+numbers, negations, C++/C# and names must still agree exactly.
+
+**Phone and country (1.24.0).** The profile's phone is read however it was
+typed ("+1 (617) 555-0100", "6175550100", "+91 98765 43210"), with its country
+code from **Country code**, else the number's own "+…", else your country (a
+US state counts as the US), else +1 for a 10-digit number. Country pickers are
+matched in every common spelling: "United States +1" (Greenhouse), "United
+States of America (+1)" (Workday's Country Phone Code, typed into its search),
+"USA", "US", a flag, a bare "+1", or an option whose value is "US" when two
+options both read "+1"; Canada, "United States Minor Outlying Islands" and
+other +1 countries never match. intl-tel-input flags are switched to your
+country, and SmartRecruiters' fields (inside web components) are filled too.
+Next to its own country picker a phone gets the national number; a plain
+phone field gets the number as you typed it (with "+code" outside the US, or
+when its label asks for the country code), and a field too short or with a
+pattern gets the digits it accepts. A country the page chose for you that
+isn't yours is listed under **Needs you**, never changed. Long country lists
+that show only a few options are narrowed by typing the country's name.
+
+When something on a page fails, that one field moves to **Needs you** and the
+rest still fill; the panel says what to do ("Reload this page…") instead of
+showing a script error.
+
 ### Other sites (iCIMS, Taleo, SuccessFactors, Tesla, Amazon, company-built forms)
 
 The tab shows up by itself once the page holds an application: a resume

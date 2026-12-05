@@ -495,7 +495,7 @@ test('field names inside other wordings fill from the profile', () => {
     ['Please enter your First Name *', 'Pat'],
     ['First Name (required)', 'Pat'],
     ['Last Name / Surname', 'Example'],
-    ['Mobile Phone Number (include country code)', '555-0100'],
+    ['Mobile Phone Number (include country code)', '+1 555-0100'],
     ['Your email address', 'pat@example.invalid'],
     ['Confirm Email Address', 'pat@example.invalid'],
     ['LinkedIn Profile URL', p.links.linkedin],

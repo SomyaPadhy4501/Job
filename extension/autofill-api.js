@@ -50,7 +50,8 @@
   async function handle(msg, sender) {
     if (sender.id !== chrome.runtime.id) throw new Error('Unsupported sender.');
     // The extension's own pages: the popup, and the resume preview tab.
-    const isPopup = sender.url === popup || sender.url.startsWith(previewPage);
+    const isPopup = sender.url === popup || String(sender.url || '').startsWith(previewPage);
+    if (!sender.url) throw new Error('Unsupported site.');
     const url = new URL(sender.url);
     // Autofill runs on every https page (1.22.0); its script shows itself
     // only on what looks like an application, and fills only on your click.
@@ -198,15 +199,25 @@
     // `say`: show the portal's own error message (short, plain text), for
     // answers the user can act on ("Connect Gmail in Alerts & Connectors").
     async function request(path, init, optional = false, say = false) {
-      const res = await fetch(auth.origin + '/api/autofill/' + path, {
-        ...init,
-        headers: { Authorization: 'Bearer ' + auth.token, ...(init?.headers || {}) },
-        credentials: 'omit',
-        redirect: 'error',
-        cache: 'no-store',
-        referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(20000),
-      });
+      let res;
+      try {
+        res = await fetch(auth.origin + '/api/autofill/' + path, {
+          ...init,
+          headers: { Authorization: 'Bearer ' + auth.token, ...(init?.headers || {}) },
+          credentials: 'omit',
+          redirect: 'error',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          signal: AbortSignal.timeout(20000),
+        });
+      } catch (err) {
+        // "Failed to fetch" / "signal timed out" say nothing to a person.
+        throw new Error(
+          err?.name === 'TimeoutError'
+            ? 'The job board took too long to answer. Try again in a moment.'
+            : 'Could not reach the job board. Check your connection, then try again.'
+        );
+      }
       if (optional && res.status === 404) return null;
       if (res.status === 401) {
         await chrome.storage.session.remove(CACHE);
@@ -405,11 +416,18 @@
   // board. Forget the old copy.
   chrome.runtime.onInstalled?.addListener(() => credentials({}, 'sitePassword').catch(() => {}));
 
+  // The messages above are written for people; a script or browser error
+  // (a TypeError, a storage failure) is not, so it becomes a plain sentence.
+  function plain(e) {
+    if (e instanceof Error && e.constructor === Error && e.message) return e.message;
+    console.debug('[autofill service]', e);
+    return 'Something went wrong in the extension. Reload the page and try again.';
+  }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (typeof msg?.type !== 'string' || !msg.type.startsWith('autofill:')) return;
     handle(msg, sender).then(
       (data) => reply({ ok: true, data }),
-      (e) => reply({ ok: false, error: e.message })
+      (e) => reply({ ok: false, error: plain(e) })
     );
     return true;
   });

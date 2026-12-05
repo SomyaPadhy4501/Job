@@ -42,7 +42,7 @@ async function showReach() {
   if (token) return;
   const connected = await autofill('getProfile').then(() => true, () => false);
   const missing = [!connected && 'connect your account', !shareListings && 'turn on “Share job listings I browse”'].filter(Boolean);
-  $('lastRun').style.color = missing.length ? '#cf222e' : '';
+  $('lastRun').style.color = missing.length ? 'var(--bad)' : '';
   if (missing.length) $('lastRun').textContent = 'Captured jobs can’t reach the board yet: ' + missing.join(' and ') + '.';
 }
 
@@ -63,10 +63,21 @@ $('save').addEventListener('click', async () => {
   setTimeout(() => ($('save').textContent = 'Save'), 1200);
 });
 
-$('open').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'openBoards' }));
+$('open').addEventListener('click', () => chrome.runtime.sendMessage({ type: 'openBoards' }).catch(() => {}));
 
 chrome.storage.onChanged.addListener((c) => c.log && renderLog(c.log.newValue || []));
 
+// What Chrome reports when a page can't be scripted, in plain words.
+function plainError(err) {
+  const m = String(err?.message || err || '');
+  if (/cannot access|cannot be scripted|chrome:\/\/|extensions gallery|error page|frame with id/i.test(m))
+    return 'Autofill can’t run on this page. Open the application form itself, then try again.';
+  if (/no tab with id|no current window|tab was closed/i.test(m)) return 'That tab is gone. Open the application form, then try again.';
+  if (/context invalidated|receiving end does not exist|message port closed/i.test(m))
+    return 'The extension was just updated. Reload the page, then try again.';
+  if (/duplicate script id/i.test(m)) return 'Autofill is already set up for this site. Reload the page, then try again.';
+  return m || 'Something went wrong. Reload the page and try again.';
+}
 async function autofill(type, params) {
   const response = await chrome.runtime.sendMessage({type:'autofill:' + type, ...params});
   if (!response?.ok) throw new Error(response?.error || 'Could not reach the service worker.');
@@ -250,7 +261,7 @@ $('fillPage').onclick = async () => {
     }
     showSites();
   } catch (err) {
-    $('fillStatus').textContent = err.message;
+    $('fillStatus').textContent = plainError(err);
   } finally {
     showSite();
   }
@@ -265,7 +276,7 @@ $('allowFrames').onclick = async () => {
     $('fillStatus').textContent = 'Opened Autofill on the embedded form too.';
     showSites();
   } catch (err) {
-    $('fillStatus').textContent = err.message;
+    $('fillStatus').textContent = plainError(err);
   }
 };
 
@@ -283,7 +294,7 @@ async function showSites() {
       remove.textContent = 'Remove';
       remove.onclick = async () => {
         await chrome.scripting.unregisterContentScripts({ ids: [scriptId(pattern)] }).catch(() => {});
-        await chrome.permissions.remove({ origins: [pattern] });
+        await chrome.permissions.remove({ origins: [pattern] }).catch(() => {});
         showSites();
       };
       row.append(name, remove);

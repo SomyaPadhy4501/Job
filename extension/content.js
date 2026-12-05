@@ -85,7 +85,7 @@
       if (!allowSensitive) return;
       const tpl = KNOWN_TEMPLATES[location.hostname];
       if (tpl) rows = rows.map((r) => (isPlaceholder(r) ? { ...r, apply_url: fillTemplate(tpl, r) } : r));
-      if (location.href === c.pageUrl && !privatePage(location.href)) chrome.runtime.sendMessage({ type: 'jobs', pageUrl: location.href, rows });
+      if (location.href === c.pageUrl && !privatePage(location.href)) post(rows);
       return;
     }
     try {
@@ -98,7 +98,15 @@
     } catch {
       /* rows still go out; they just lack experience / restriction text */
     }
-    if (location.href === c.pageUrl && !privatePage(location.href)) chrome.runtime.sendMessage({ type: 'jobs', pageUrl: location.href, rows });
+    if (location.href === c.pageUrl && !privatePage(location.href)) post(rows);
+  }
+
+  // After the extension is updated, this page's copy of the script is
+  // orphaned: sending then fails, and that is not the page's error to show.
+  function post(rows) {
+    try {
+      chrome.runtime.sendMessage({ type: 'jobs', pageUrl: location.href, rows }).catch(() => {});
+    } catch {}
   }
 
   // ─── Descriptions for list-only boards ──────────────────────────────────

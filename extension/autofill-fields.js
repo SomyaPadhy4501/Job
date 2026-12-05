@@ -111,7 +111,12 @@
     ['identity.lastName', /\b(?:last name|family name|surname|last legal name|legal last name)\b/],
     ['identity.middleName', /\bmiddle name\b/],
     ['identity.pronouns', /\bpronouns?\b/],
-    ['contact.phoneCountryCode', /\b(?:phone|mobile|dialing|calling) (?:country )?code\b|\bcountry (?:dialing |calling )?code\b/],
+    // "Phone country code", "Phone number country", "Country/Region code",
+    // "Dialing code", "Phone prefix".
+    [
+      'contact.phoneCountryCode',
+      /\b(?:phone|mobile|cell|telephone)(?: number)? (?:country(?:\/region)?(?: code)?|code|prefix)\b|\bcountry(?:\/region| \/ region)? (?:dialing |calling |phone )?code\b|\b(?:dial(?:ing)?|calling|isd|international) code\b|\bdial(?:ing)? prefix\b/,
+    ],
     ['contact.email', /\be-?mail\b/],
     ['contact.phone', /\b(?:phone|mobile|cell|cellphone|telephone|contact number)\b/],
     ['links.linkedin', /\blinked ?in\b/],
@@ -122,9 +127,10 @@
     ['address.line2', /\b(?:address line 2|address 2|apartment|apt|suite|unit)\b/],
     ['address.line1', /\b(?:street|address line 1|address 1|street address|home address|mailing address|residential address|address)\b/],
     ['cityState', /\bcity\b.*\bstate\b/],
+    // Before the state: "Country/Region" is a country.
+    ['address.country', /\bcountry\b/],
     ['address.city', /\b(?:city|town)\b/],
     ['address.state', /\b(?:state|province|region)\b/],
-    ['address.country', /\bcountry\b/],
     ['currentCompany', /\b(?:current|present|most recent|latest) (?:company|employer|organization|organisation)\b/],
     ['preferences.salaryExpectation', /\b(?:salary|compensation|pay)\b.*\b(?:expect|expectation|requirement|desired|range)|\b(?:expected|desired|target) (?:salary|compensation|pay|base)\b/],
     ['preferences.earliestStart', /\b(?:start date|available to start|availability to start|able to start|can you start|could you start|date available|available start)\b/],
@@ -172,6 +178,7 @@
     'address-level1': 'address.state',
     'postal-code': 'address.postalCode',
     'country-name': 'address.country',
+    country: 'address.country',
     organization: 'currentCompany',
   };
   function autocompletePath(value) {
@@ -270,6 +277,124 @@
       return { kind: 'visa' };
     if (/^(?:opt end date|opt expiration date)$/.test(q))
       return { kind: 'profile', path: 'workAuth.optEndDate' };
+    return null;
+  }
+
+
+  // ─── Reworded questions ──────────────────────────────────────────────────
+  // The same question in other words ("Will you need a visa sponsor now or
+  // later?", "Are you open to relocating if needed?", "How would you describe
+  // your gender identity?"), recognized without any model: the wording is
+  // reduced to concepts (need/require → need, sponsorship → sponsor, U.S. →
+  // us, …), and a question counts only when it names its subject and EVERY
+  // other word is one that subject allows. Any other word (a negation, a
+  // second country, "assistance", "explain", an "and" joining two questions)
+  // leaves it for you, exactly as before.
+  const CONCEPT = {};
+  const concept = (name, words) => words.split(' ').forEach((w) => (CONCEPT[w] = name));
+  concept('need', 'need needs needed require requires required requiring requirement');
+  concept('sponsor', 'sponsor sponsors sponsored sponsoring sponsorship');
+  concept('authorized', 'authorized authorised authorization authorisation eligible eligibility permitted allowed entitled');
+  concept('legal', 'legal legally lawful lawfully');
+  concept('work', 'work working employment employed');
+  concept('now', 'now currently current present presently immediately');
+  concept('future', 'future later eventually');
+  concept('us', 'us america');
+  concept('relocate', 'relocate relocating relocation relocated move moving');
+  concept('hear', 'hear heard learn learned learnt find found discover discovered see saw');
+  concept('18', '18 eighteen');
+  concept('gender', 'gender sex');
+  concept('race', 'race racial ethnicity ethnic');
+  concept('hispanic', 'hispanic latino latina latinx');
+  concept('veteran', 'veteran veterans');
+  concept('disability', 'disability disabilities disabled');
+  const words_ = (list) => new Set(list.split(' '));
+  const ASK = 'a an the to for in at of on do does did will would are is be you your yours i am have has with by as please this that any';
+  const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state';
+  const INTENTS = [
+    {
+      need: ['sponsor', 'need'],
+      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going'),
+      result: (w) => {
+        const now = w.includes('now'),
+          future = w.includes('future');
+        return { kind: 'sponsorship', when: now && future ? 'either' : now ? 'now' : future ? 'future' : 'unspecified' };
+      },
+    },
+    {
+      need: ['authorized', 'work'],
+      where: true,
+      allow: words_(ASK + ' authorized legal work us country where job role position located based now employer'),
+      result: () => ({ kind: 'authorizedUS' }),
+    },
+    {
+      need: ['relocate'],
+      allow: words_(ASK + ' relocate willing open able consider considering interested role position job opportunity need necessary if new location city office we'),
+      result: () => ({ kind: 'profile', path: 'preferences.relocate' }),
+    },
+    {
+      need: ['18'],
+      allow: words_(ASK + ' 18 at least years year age old older over above confirm can'),
+      result: () => ({ kind: 'profile', path: 'misc.over18' }),
+    },
+    {
+      need: ['hear'],
+      oneOf: ['how', 'where'],
+      allow: words_(ASK + ' how where hear first about us role position job opportunity opening posting listing ad advertisement company our'),
+      result: () => ({ kind: 'profile', path: 'misc.howDidYouHear' }),
+    },
+    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
+    {
+      need: ['hispanic'],
+      allow: words_(ASK + ' ' + PICK + ' hispanic origin descent heritage ethnicity race or and'),
+      result: () => ({ kind: 'eeo', field: 'hispanicLatino' }),
+    },
+    {
+      need: ['race'],
+      allow: words_(ASK + ' ' + PICK + ' race background origin group category and or'),
+      result: () => ({ kind: 'eeo', field: 'race' }),
+    },
+    {
+      need: ['veteran'],
+      allow: words_(ASK + ' ' + PICK + ' veteran protected status military us'),
+      result: () => ({ kind: 'eeo', field: 'veteran' }),
+    },
+    {
+      need: ['disability'],
+      allow: words_(ASK + ' ' + PICK + ' disability status person or history had past'),
+      result: () => ({ kind: 'eeo', field: 'disability' }),
+    },
+  ];
+  function intentWords(label) {
+    const t = key(label)
+      .replace(/\((?:e\.?g\.?|i\.?e\.?|for example|such as|optional|required)[^)]*\)/g, ' ')
+      .replace(/\bh[\s-]?1[\s-]?b\b/g, ' h1b ')
+      .replace(/\bunited states(?: of america)?\b/g, ' us ')
+      .replace(/\blegally able\b/g, ' authorized ')
+      .replace(/\b(?:legal )?right to work\b/g, ' authorized work ')
+      .replace(/\b(?:find out|come across)\b/g, ' hear ')
+      .replace(/\bat any (?:point|time)(?: in time)?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      // "now or in the future": one timeframe, not two questions.
+      .replace(/\bnow,? or (?:in the )?(?:near )?(?:future|later)\b/g, ' now future ')
+      .replace(/\bor (?:older|over|above)\b/g, ' older ')
+      .replace(/['’]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+    return t ? t.split(' ').map((w) => CONCEPT[w] || w) : [];
+  }
+  function reworded(label) {
+    const w = intentWords(label);
+    if (!w.length || w.length > 24) return null;
+    for (const intent of INTENTS) {
+      if (!intent.need.every((c) => w.includes(c))) continue;
+      if (intent.oneOf && !intent.oneOf.some((c) => w.includes(c))) continue;
+      if (!w.every((x) => intent.allow.has(x))) continue;
+      // Work authorization: only for the US, said outright or as "this
+      // country" / "the country where the job is located".
+      if (intent.where && !(w.includes('us') || (w.includes('country') && (w.includes('this') || w.includes('located'))))) continue;
+      return intent.result(w);
+    }
     return null;
   }
 
@@ -629,6 +754,8 @@
     }
     const auth = authQuestion(label);
     if (auth) return auth;
+    const meant = d.type !== 'textarea' && d.type !== 'file' && reworded(label);
+    if (meant) return meant;
     if (sensitive.test(label)) return { kind: 'manual' };
     for (const [field, pattern] of Object.entries(eeoKeys)) {
       if (pattern.test(label)) return { kind: 'eeo', field };
@@ -699,24 +826,92 @@
     yrs: 'year',
     years: 'year',
     experiences: 'experience',
+    // Same meaning, other words.
+    reason: 'why',
+    reasons: 'why',
+    wish: 'want',
+    like: 'want',
+    desire: 'want',
+    hope: 'want',
+    compensation: 'salary',
+    pay: 'salary',
+    wage: 'salary',
+    remuneration: 'salary',
+    expectation: 'expect',
+    expected: 'expect',
+    desired: 'expect',
+    requirement: 'expect',
+    target: 'expect',
+    begin: 'start',
+    commence: 'start',
+    earliest: 'start',
+    availability: 'available',
+    team: 'org',
+    firm: 'org',
+    expertise: 'skill',
+    proficiency: 'skill',
+    proficient: 'skill',
+    skilled: 'skill',
+    familiarity: 'experience',
+    familiar: 'experience',
+    background: 'experience',
+    biggest: 'greatest',
+    largest: 'greatest',
+    accomplishment: 'achievement',
+    project: 'project',
+    relocation: 'relocate',
+    relocating: 'relocate',
+    move: 'relocate',
+    moving: 'relocate',
+    passionate: 'interest',
+    passion: 'interest',
+    drawn: 'interest',
+    attract: 'interest',
+    attracts: 'interest',
+    attracted: 'interest',
+    appeal: 'interest',
+    appeals: 'interest',
+    join: 'work',
+    joining: 'work',
+    working: 'work',
   };
+  // Whole phrases that ask the same thing.
+  const PHRASES = [
+    [/\bwhat (?:makes|made|draws|drew|brings|brought|attracts|attracted|motivates|motivated|excites) you (?:to|about)\b/g, 'why interest'],
+    [/\bwhy (?:do|would) you (?:want|wish|like)(?: to)?\b/g, 'why interest'],
+    [/\bwhen (?:can|could|would|will) you (?:be (?:able|available) to )?start\b|\bhow (?:soon|quickly) (?:can|could) you start\b|\b(?:(?:earliest|available|possible|expected|desired|preferred|anticipated) )*start date\b/g, 'start date'],
+    [/\bwhat (?:are|is) your (?:salary|compensation|pay)\b/g, 'salary'],
+    [/\bnotice period\b/g, 'notice'],
+    [/\bhow many years(?: of)?\b/g, 'year'],
+  ];
+  // A light stem, so "managing", "managed" and "manages" meet at "manag".
+  function stem(w) {
+    if (w.length < 6 || /[\d+#]/.test(w)) return w;
+    return w.replace(/(?:ing|ed|ly|ment|ness|ion|ions)$/, '') || w;
+  }
+  const FILLER = new Set('really most main primary particular particularly specific specifically briefly short one two few sentence sentences word words have has had like give provide us what role'.split(' '));
   function words(text) {
-    return questionKey(text)
+    let t = questionKey(text);
+    for (const [re, to] of PHRASES) t = t.replace(re, to);
+    return t
       .replace(/[“”"]/g, '')
       .split(/[^\p{L}\p{N}+#']+/u)
       .map((w) => w.replace(/^'+|'+$/g, ''))
       .filter(Boolean)
       .map((w) => FOLD[w] || (w.length > 4 && /[^s]s$/.test(w) && !/(?:ss|us|is)$/.test(w) ? w.slice(0, -1) : w))
-      .map((w) => FOLD[w] || w);
+      .map((w) => FOLD[w] || w)
+      .map((w) => (NEGATION.test(w) ? w : stem(w)));
   }
   function similar(a, b) {
     const wa = words(a),
       wb = words(b);
     const strict = (list) => list.filter((w) => NEGATION.test(w) || /\d|[+#]/.test(w)).sort().join(' ');
     if (strict(wa) !== strict(wb)) return 0;
-    const ca = new Set(wa.filter((w) => !STOP.has(w))),
-      cb = new Set(wb.filter((w) => !STOP.has(w)));
-    if (ca.size < 3 || cb.size < 3) return 0;
+    const ca = new Set(wa.filter((w) => !STOP.has(w) && !FILLER.has(w))),
+      cb = new Set(wb.filter((w) => !STOP.has(w) && !FILLER.has(w)));
+    // Two-word questions ("Desired salary", "When can you start?") must
+    // mean exactly the same two things.
+    if (ca.size < 3 || cb.size < 3) return ca.size >= 2 && ca.size === cb.size && [...ca].every((w) => cb.has(w)) ? 1 : 0;
     let shared = 0;
     for (const w of ca) if (cb.has(w)) shared++;
     // Each side may add at most one word the other lacks (or two in a long
@@ -850,13 +1045,16 @@
     let value;
     switch (c.kind) {
       case 'profile':
+        // Phones and countries are worked out from the whole profile.
+        if (c.path === 'contact.phone') return phoneValues(profile, d);
+        if (c.path === 'contact.phoneCountryCode') return phoneCodeValues(profile, d);
+        if (c.path === 'address.country') return addressCountryValues(profile);
         value = profileValue(profile, c.path);
+        // Nothing in the profile: a saved answer to the same question, if any.
+        if ((value == null || value === '') && /^(?:preferences|misc)\./.test(c.path)) value = savedAnswer(d.label, answers, company);
         if (c.path === 'preferences.workMode') return workModeLabels[value] || [];
-        // Option lists spell states and the US their own way.
-        if (d.members && typeof value === 'string' && clean(value)) {
-          if (c.path === 'address.state') return stateValues(value);
-          if (c.path === 'address.country') return countryValues(value);
-        }
+        // Option lists spell states their own way.
+        if (d.members && typeof value === 'string' && clean(value) && c.path === 'address.state') return stateValues(value);
         break;
       case 'row':
         if (d.row.section === 'education' || d.row.section === 'experience')
@@ -899,6 +1097,8 @@
       : [];
   }
   function pick(options, values) {
+    // A country (or its calling code) in any of the ways forms list it.
+    if (values.country) return pickCountry(options, values.country);
     const norm = norms[values.match] || key;
     const tiers = values.tiers || [values];
     for (const tier of tiers) {
@@ -958,11 +1158,416 @@
     const abbr = Object.keys(usStates).find((a) => usStates[a] === k);
     return tiered([[v], full ? [titleCase(full)] : abbr ? [abbr.toUpperCase()] : []]);
   }
-  const US_NAMES = ['United States', 'United States of America', 'USA', 'US', 'U.S.', 'U.S.A.'];
-  function countryValues(value) {
-    const v = clean(value);
-    const us = US_NAMES.some((n) => key(n) === key(v) || n.toLowerCase() === v.toLowerCase());
-    return tiered([[v], us ? US_NAMES : []]);
+  // ─── Countries and phone numbers ─────────────────────────────────────────
+  // ISO 3166 code, name, ISO alpha-3, calling code, other names. Forms list
+  // countries as "United States +1", "USA (+1)", "🇺🇸 +1", "+1" or "US".
+  const COUNTRY_TABLE = `US|United States|USA|1|United States of America;America;U.S.;U.S.A.;US of America
+CA|Canada|CAN|1
+GB|United Kingdom|GBR|44|UK;U.K.;Great Britain;Britain;England;Scotland;Wales;Northern Ireland;United Kingdom of Great Britain and Northern Ireland
+AF|Afghanistan|AFG|93
+AL|Albania|ALB|355
+DZ|Algeria|DZA|213
+AS|American Samoa|ASM|1
+AD|Andorra|AND|376
+AO|Angola|AGO|244
+AI|Anguilla|AIA|1
+AG|Antigua and Barbuda|ATG|1
+AR|Argentina|ARG|54
+AM|Armenia|ARM|374
+AW|Aruba|ABW|297
+AU|Australia|AUS|61
+AT|Austria|AUT|43
+AZ|Azerbaijan|AZE|994
+BS|Bahamas|BHS|1
+BH|Bahrain|BHR|973
+BD|Bangladesh|BGD|880
+BB|Barbados|BRB|1
+BY|Belarus|BLR|375
+BE|Belgium|BEL|32
+BZ|Belize|BLZ|501
+BJ|Benin|BEN|229
+BM|Bermuda|BMU|1
+BT|Bhutan|BTN|975
+BO|Bolivia|BOL|591|Plurinational State of Bolivia
+BA|Bosnia and Herzegovina|BIH|387|Bosnia
+BW|Botswana|BWA|267
+BR|Brazil|BRA|55|Brasil
+IO|British Indian Ocean Territory|IOT|246
+VG|British Virgin Islands|VGB|1|Virgin Islands, British
+BN|Brunei|BRN|673|Brunei Darussalam
+BG|Bulgaria|BGR|359
+BF|Burkina Faso|BFA|226
+BI|Burundi|BDI|257
+KH|Cambodia|KHM|855
+CM|Cameroon|CMR|237
+CV|Cape Verde|CPV|238|Cabo Verde
+BQ|Caribbean Netherlands|BES|599|Bonaire, Sint Eustatius and Saba
+KY|Cayman Islands|CYM|1
+CF|Central African Republic|CAF|236
+TD|Chad|TCD|235
+CL|Chile|CHL|56
+CN|China|CHN|86|People's Republic of China;PRC;Mainland China;China (Mainland)
+CX|Christmas Island|CXR|61
+CC|Cocos (Keeling) Islands|CCK|61|Cocos Islands
+CO|Colombia|COL|57
+KM|Comoros|COM|269
+CG|Congo|COG|242|Republic of the Congo;Congo-Brazzaville;Congo (Republic)
+CD|Democratic Republic of the Congo|COD|243|DR Congo;DRC;Congo-Kinshasa;Congo (DRC);Congo, Democratic Republic of the
+CK|Cook Islands|COK|682
+CR|Costa Rica|CRI|506
+CI|Côte d'Ivoire|CIV|225|Ivory Coast;Cote d'Ivoire
+HR|Croatia|HRV|385
+CU|Cuba|CUB|53
+CW|Curaçao|CUW|599
+CY|Cyprus|CYP|357
+CZ|Czech Republic|CZE|420|Czechia
+DK|Denmark|DNK|45
+DJ|Djibouti|DJI|253
+DM|Dominica|DMA|1
+DO|Dominican Republic|DOM|1
+EC|Ecuador|ECU|593
+EG|Egypt|EGY|20
+SV|El Salvador|SLV|503
+GQ|Equatorial Guinea|GNQ|240
+ER|Eritrea|ERI|291
+EE|Estonia|EST|372
+SZ|Eswatini|SWZ|268|Swaziland
+ET|Ethiopia|ETH|251
+FK|Falkland Islands|FLK|500|Falkland Islands (Malvinas)
+FO|Faroe Islands|FRO|298
+FJ|Fiji|FJI|679
+FI|Finland|FIN|358
+AX|Åland Islands|ALA|358|Aland Islands
+FR|France|FRA|33
+GF|French Guiana|GUF|594
+PF|French Polynesia|PYF|689
+GA|Gabon|GAB|241
+GM|Gambia|GMB|220|The Gambia
+GE|Georgia|GEO|995
+DE|Germany|DEU|49|Deutschland
+GH|Ghana|GHA|233
+GI|Gibraltar|GIB|350
+GR|Greece|GRC|30
+GL|Greenland|GRL|299
+GD|Grenada|GRD|1
+GP|Guadeloupe|GLP|590
+GU|Guam|GUM|1
+GT|Guatemala|GTM|502
+GG|Guernsey|GGY|44
+GN|Guinea|GIN|224
+GW|Guinea-Bissau|GNB|245
+GY|Guyana|GUY|592
+HT|Haiti|HTI|509
+HN|Honduras|HND|504
+HK|Hong Kong|HKG|852|Hong Kong SAR;Hong Kong SAR China;Hong Kong, China
+HU|Hungary|HUN|36
+IS|Iceland|ISL|354
+IN|India|IND|91|Bharat
+ID|Indonesia|IDN|62
+IR|Iran|IRN|98|Islamic Republic of Iran;Iran, Islamic Republic of
+IQ|Iraq|IRQ|964
+IE|Ireland|IRL|353|Republic of Ireland
+IM|Isle of Man|IMN|44
+IL|Israel|ISR|972
+IT|Italy|ITA|39|Italia
+JM|Jamaica|JAM|1
+JP|Japan|JPN|81
+JE|Jersey|JEY|44
+JO|Jordan|JOR|962
+RU|Russia|RUS|7|Russian Federation
+KZ|Kazakhstan|KAZ|7
+KE|Kenya|KEN|254
+KI|Kiribati|KIR|686
+XK|Kosovo|XKX|383
+KW|Kuwait|KWT|965
+KG|Kyrgyzstan|KGZ|996
+LA|Laos|LAO|856|Lao People's Democratic Republic;Lao PDR
+LV|Latvia|LVA|371
+LB|Lebanon|LBN|961
+LS|Lesotho|LSO|266
+LR|Liberia|LBR|231
+LY|Libya|LBY|218
+LI|Liechtenstein|LIE|423
+LT|Lithuania|LTU|370
+LU|Luxembourg|LUX|352
+MO|Macao|MAC|853|Macau;Macao SAR;Macao SAR China;Macau SAR
+MG|Madagascar|MDG|261
+MW|Malawi|MWI|265
+MY|Malaysia|MYS|60
+MV|Maldives|MDV|960
+ML|Mali|MLI|223
+MT|Malta|MLT|356
+MH|Marshall Islands|MHL|692
+MQ|Martinique|MTQ|596
+MR|Mauritania|MRT|222
+MU|Mauritius|MUS|230
+YT|Mayotte|MYT|262
+MX|Mexico|MEX|52|México
+FM|Micronesia|FSM|691|Federated States of Micronesia
+MD|Moldova|MDA|373|Republic of Moldova
+MC|Monaco|MCO|377
+MN|Mongolia|MNG|976
+ME|Montenegro|MNE|382
+MS|Montserrat|MSR|1
+MA|Morocco|MAR|212
+EH|Western Sahara|ESH|212
+MZ|Mozambique|MOZ|258
+MM|Myanmar|MMR|95|Burma;Myanmar (Burma)
+NA|Namibia|NAM|264
+NR|Nauru|NRU|674
+NP|Nepal|NPL|977
+NL|Netherlands|NLD|31|Holland;The Netherlands;Nederland
+NC|New Caledonia|NCL|687
+NZ|New Zealand|NZL|64
+NI|Nicaragua|NIC|505
+NE|Niger|NER|227
+NG|Nigeria|NGA|234
+NU|Niue|NIU|683
+NF|Norfolk Island|NFK|672
+KP|North Korea|PRK|850|Democratic People's Republic of Korea;Korea, Democratic People's Republic of;Korea (North);DPRK
+MK|North Macedonia|MKD|389|Macedonia;Republic of North Macedonia
+MP|Northern Mariana Islands|MNP|1
+NO|Norway|NOR|47
+SJ|Svalbard and Jan Mayen|SJM|47
+OM|Oman|OMN|968
+PK|Pakistan|PAK|92
+PW|Palau|PLW|680
+PS|Palestine|PSE|970|Palestinian Territories;State of Palestine;Palestinian Territory
+PA|Panama|PAN|507
+PG|Papua New Guinea|PNG|675
+PY|Paraguay|PRY|595
+PE|Peru|PER|51
+PH|Philippines|PHL|63
+PL|Poland|POL|48
+PT|Portugal|PRT|351
+PR|Puerto Rico|PRI|1
+QA|Qatar|QAT|974
+RE|Réunion|REU|262|Reunion
+RO|Romania|ROU|40
+RW|Rwanda|RWA|250
+BL|Saint Barthélemy|BLM|590|St. Barthélemy;Saint Barthelemy
+SH|Saint Helena|SHN|290|St. Helena
+KN|Saint Kitts and Nevis|KNA|1|St. Kitts and Nevis;St Kitts and Nevis
+LC|Saint Lucia|LCA|1|St. Lucia;St Lucia
+MF|Saint Martin|MAF|590|St. Martin
+PM|Saint Pierre and Miquelon|SPM|508|St. Pierre and Miquelon
+VC|Saint Vincent and the Grenadines|VCT|1|St. Vincent and the Grenadines;St Vincent and the Grenadines;St. Vincent & Grenadines
+WS|Samoa|WSM|685
+SM|San Marino|SMR|378
+ST|São Tomé and Príncipe|STP|239|Sao Tome and Principe
+SA|Saudi Arabia|SAU|966|Kingdom of Saudi Arabia;KSA
+SN|Senegal|SEN|221
+RS|Serbia|SRB|381
+SC|Seychelles|SYC|248
+SL|Sierra Leone|SLE|232
+SG|Singapore|SGP|65
+SX|Sint Maarten|SXM|1
+SK|Slovakia|SVK|421|Slovak Republic
+SI|Slovenia|SVN|386
+SB|Solomon Islands|SLB|677
+SO|Somalia|SOM|252
+ZA|South Africa|ZAF|27
+KR|South Korea|KOR|82|Korea;Republic of Korea;Korea, Republic of;Korea (South);Korea South
+SS|South Sudan|SSD|211
+ES|Spain|ESP|34|España
+LK|Sri Lanka|LKA|94
+SD|Sudan|SDN|249
+SR|Suriname|SUR|597
+SE|Sweden|SWE|46
+CH|Switzerland|CHE|41
+SY|Syria|SYR|963|Syrian Arab Republic
+TW|Taiwan|TWN|886|Taiwan, Province of China;Republic of China
+TJ|Tajikistan|TJK|992
+TZ|Tanzania|TZA|255|United Republic of Tanzania;Tanzania, United Republic of
+TH|Thailand|THA|66
+TL|Timor-Leste|TLS|670|East Timor
+TG|Togo|TGO|228
+TK|Tokelau|TKL|690
+TO|Tonga|TON|676
+TT|Trinidad and Tobago|TTO|1|Trinidad & Tobago
+TN|Tunisia|TUN|216
+TR|Turkey|TUR|90|Türkiye;Turkiye
+TM|Turkmenistan|TKM|993
+TC|Turks and Caicos Islands|TCA|1|Turks & Caicos Islands
+TV|Tuvalu|TUV|688
+VI|U.S. Virgin Islands|VIR|1|US Virgin Islands;Virgin Islands, U.S.;United States Virgin Islands
+UG|Uganda|UGA|256
+UA|Ukraine|UKR|380
+AE|United Arab Emirates|ARE|971|UAE;U.A.E.
+UY|Uruguay|URY|598
+UZ|Uzbekistan|UZB|998
+VU|Vanuatu|VUT|678
+VA|Vatican City|VAT|39|Holy See;Holy See (Vatican City State)
+VE|Venezuela|VEN|58|Bolivarian Republic of Venezuela
+VN|Vietnam|VNM|84|Viet Nam
+WF|Wallis and Futuna|WLF|681
+YE|Yemen|YEM|967
+ZM|Zambia|ZMB|260
+ZW|Zimbabwe|ZWE|263`;
+  const countryKey = (s) =>
+    clean(s)
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '')
+      .toLowerCase()
+      .replace(/&/g, ' and ')
+      .replace(/[.’'`]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .replace(/^the /, '');
+  const COUNTRIES = [];
+  const countryByName = new Map();
+  const countryByIso = new Map();
+  const dialCodes = new Set();
+  for (const line of COUNTRY_TABLE.split('\n')) {
+    const [iso, name, iso3, dial, other = ''] = line.split('|');
+    const c = { iso, name, iso3, dial };
+    COUNTRIES.push(c);
+    countryByIso.set(iso, c);
+    dialCodes.add(dial);
+    for (const n of [name, iso, iso3, ...other.split(';')].filter(Boolean)) {
+      const k = countryKey(n);
+      if (k && !countryByName.has(k)) countryByName.set(k, c);
+    }
+  }
+  // A calling code shared by several countries means its main one (+1 the US).
+  const MAIN_DIAL = { 1: 'US', 7: 'RU', 39: 'IT', 44: 'GB', 47: 'NO', 61: 'AU', 212: 'MA', 262: 'RE', 358: 'FI', 590: 'GP', 599: 'CW' };
+  const byDial = (dial) => countryByIso.get(MAIN_DIAL[dial]) || COUNTRIES.find((c) => c.dial === dial) || null;
+  // "United States", "USA", "US", "🇺🇸", "United States (US)".
+  function countryNamed(text) {
+    const parts = countryParts(text);
+    return parts.dials.length ? null : parts.country;
+  }
+  // What an option (or a value) says: the country it names, if exactly one,
+  // whether it names something else, and the calling codes in it.
+  function countryParts(text) {
+    let s = clean(text);
+    const flags = [...s.matchAll(/([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])/gu)].map((m) =>
+      String.fromCharCode(m[1].codePointAt(0) - 0x1f1e6 + 65, m[2].codePointAt(0) - 0x1f1e6 + 65)
+    );
+    s = s.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, ' ');
+    const dials = [];
+    // "+1", "(+44)", "+1 684", "(1)", "001", or an option that is only "1".
+    s = s.replace(/\(\s*\+?\s*(\d{1,4})(?:[\s-](\d{3}))?\s*\)|(?:\+|\b00)\s*(\d{1,4})(?:[\s-](\d{3})\b)?/g, (_, a, b, c, e) => {
+      dials.push((a || c) + (b || e || ''));
+      return ' | ';
+    });
+    if (/^\s*\d{1,4}\s*$/.test(s) && !dials.length) {
+      dials.push(s.trim());
+      s = '';
+    }
+    const whole = countryKey(s.replace(/^[\s|:–—-]+|[\s|:–—-]+$/g, ''));
+    let names = [];
+    if (whole) {
+      const one = countryByName.get(whole);
+      names = one ? [one] : s.split(/\s+[|–—-]\s+|[()|\/]|\s+-|-\s+/).map(countryKey).filter(Boolean).map((k) => countryByName.get(k) || false);
+    }
+    const isos = new Set([...flags, ...names.filter(Boolean).map((c) => c.iso)]);
+    const other = names.includes(false) || isos.size > 1;
+    const country = !other && isos.size === 1 ? countryByIso.get([...isos][0]) || null : null;
+    return { country, other: other || (isos.size === 1 && !country), dials };
+  }
+  // 2: names the country (with no other calling code); 1: only its calling
+  // code; 0: anything else.
+  function countryScore(option, target) {
+    const p = countryParts(option);
+    if (p.other || p.dials.some((d) => d !== target.dial)) return 0;
+    if (p.country) return p.country.iso === target.iso ? 2 : 0;
+    return p.dials.length ? 1 : 0;
+  }
+  // The option for a country: one that names it; else the one option that is
+  // its calling code alone (two "+1" options could be the US or Canada).
+  function pickCountry(options, target) {
+    const scores = options.map((o) => countryScore(o, target));
+    const named = scores.indexOf(2);
+    if (named >= 0) return named;
+    const bare = scores.map((s, i) => (s === 1 ? i : -1)).filter((i) => i >= 0);
+    return bare.length === 1 ? bare[0] : -1;
+  }
+  // Values for a country control: the text to type first, and the country
+  // itself for option lists (pick() matches every spelling of it).
+  function countryChoice(target, first) {
+    // Kept off the list itself, so the values still compare as plain text.
+    return Object.defineProperties([first || target.name], {
+      country: { value: target },
+      query: { value: target.name },
+    });
+  }
+  // The profile's country: what it says, else the US when the state is one.
+  function homeCountry(profile) {
+    const said = clean(profile.address?.country);
+    if (said) return countryNamed(said);
+    const state = key(profile.address?.state);
+    return state && (Object.hasOwn(usStates, state) || Object.values(usStates).includes(state)) ? countryByIso.get('US') : null;
+  }
+  // The profile's phone as a calling code, the country it belongs to and the
+  // national number, however it was typed: "+1 (617) 555-0100", "6175550100",
+  // "+91 98765 43210" with or without a separate country code.
+  function phoneParts(profile) {
+    const raw = clean(profile.contact?.phone);
+    const given = clean(profile.contact?.phoneCountryCode);
+    const home = homeCountry(profile);
+    const g = given ? countryParts(given) : { country: null, dials: [] };
+    let dial = g.dials[0] || g.country?.dial || '';
+    let national = raw;
+    const intl = /^(?:\+|00)/.test(raw.replace(/^[\s(]+/, ''));
+    if (intl) {
+      const digits = raw.replace(/\D/g, '').replace(/^00/, '');
+      const code = dial && digits.startsWith(dial) ? dial : ['4', '3', '2', '1'].map((n) => digits.slice(0, +n)).find((p) => dialCodes.has(p));
+      if (code) {
+        dial ||= code;
+        const prefix = new RegExp('^[\\s(]*(?:\\+|00)\\s*' + code.split('').join('[\\s.-]?') + '\\)?');
+        national = raw.replace(prefix, '');
+      } else national = raw.replace(/^[\s(]*(?:\+|00)/, '');
+    }
+    national = national.replace(/^[\s.)-]+/, '').replace(/^\(0\)\s*/, '').trim();
+    let nationalDigits = national.replace(/\D/g, '');
+    if (!intl && nationalDigits.length === 11 && nationalDigits[0] === '1' && (dial === '1' || (!dial && (!home || home.dial === '1')))) {
+      dial = '1';
+      national = national.replace(/^1[\s.-]?/, '').trim();
+      nationalDigits = nationalDigits.slice(1);
+    }
+    if (!dial && raw) dial = home?.dial || (nationalDigits.length === 10 ? '1' : '');
+    const country = g.country && g.country.dial === dial ? g.country : home && home.dial === dial ? home : dial ? byDial(dial) : null;
+    return { raw, dial, country, national, nationalDigits };
+  }
+  const digitsOf = (s) => String(s || '').replace(/\D/g, '');
+  // The phone the way this field wants it: the national number next to a
+  // separate country code (d.phoneSplit, set by the adapter), else US numbers
+  // as typed and others with their "+code". A field too short for that, or
+  // whose pattern refuses it, gets the digits alone.
+  function phoneValues(profile, d) {
+    const p = phoneParts(profile);
+    if (!p.raw) return [];
+    const full = p.dial ? `+${p.dial} ${p.national}` : p.raw;
+    const wantsCode = /\b(?:country|area) code\b|\binternational\b|\+/.test(key(d.label) + ' ' + key(d.placeholder));
+    const first = d.phoneSplit || d.autocomplete === 'tel-national' ? p.national : wantsCode || (p.dial && p.dial !== '1') ? full : p.national;
+    const n = p.nationalDigits;
+    const us = p.dial === '1' && n.length === 10 ? [`${n.slice(0, 3)}-${n.slice(3, 6)}-${n.slice(6)}`, `(${n.slice(0, 3)}) ${n.slice(3, 6)}-${n.slice(6)}`] : [];
+    const candidates = [first, digitsOf(first), p.national, n, ...us, full, p.dial ? '+' + p.dial + n : ''].filter(Boolean);
+    const max = Number(d.maxLength) > 0 ? Number(d.maxLength) : Infinity;
+    let pattern = null;
+    try {
+      pattern = d.pattern ? new RegExp('^(?:' + d.pattern + ')$', 'u') : null;
+    } catch {}
+    const value = candidates.find((v) => v.length <= max && (!pattern || pattern.test(v))) || (max === Infinity ? first : '');
+    if (!value) return [];
+    return Object.defineProperty([value], 'phone', { value: p });
+  }
+  // The profile's country, typed as it is there; option lists take any
+  // spelling of it.
+  function addressCountryValues(profile) {
+    const said = clean(profile.address?.country);
+    const home = homeCountry(profile);
+    return home ? countryChoice(home, said || home.name) : said ? [said] : [];
+  }
+  // The phone's calling code, for a code field, select or country picker.
+  function phoneCodeValues(profile, d) {
+    const p = phoneParts(profile);
+    if (!p.dial) return [];
+    const target = p.country || { iso: '', name: '', dial: p.dial };
+    const max = Number(d.maxLength) > 0 ? Number(d.maxLength) : Infinity;
+    const text = !d.members && d.type !== 'combo' && (/^\d{1,4}$/.test(clean(d.placeholder)) || p.dial.length + 1 > max) ? p.dial : `+${p.dial}`;
+    return target.iso ? countryChoice(target, text) : [text];
   }
   const placePart = (part) => {
     const k = key(part)
@@ -1030,6 +1635,9 @@
     pick,
     pickPlace,
     placeQuery,
+    phoneParts,
+    countryParts,
+    digitsOf,
     usDate,
     savedAnswer,
     similar,

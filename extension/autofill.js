@@ -19,6 +19,29 @@
   const formTop = () =>
     document.querySelector('#application-form,#application_form,form:has(input,textarea,select)');
   let adapter = AutofillAdapters.create(document, ats);
+  // Messages to the extension. After the extension is updated or reloaded,
+  // this copy of the script is orphaned and sendMessage throws at once: that
+  // becomes a rejected promise (with a message saying what to do), never an
+  // uncaught error on the page.
+  function send(msg) {
+    try {
+      return chrome.runtime.sendMessage(msg);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+  // What a person reads when something fails: the service's own message, or
+  // a plain sentence instead of a browser or script error.
+  function explain(err) {
+    const m = String(err?.message || err || '');
+    if (/context invalidated|receiving end does not exist|message port closed|extension (?:was )?reloaded/i.test(m))
+      return 'The extension was updated or reloaded. Reload this page, then try again.';
+    if (!m || err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError || /^(?:Cannot read|Failed to execute|undefined is not)/.test(m)) {
+      console.debug('[Job autofill]', err);
+      return 'Something on this page got in the way. Fill the rest yourself, or reload and try again.';
+    }
+    return m;
+  }
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'closed' });
   const element = (tag, value) => {
@@ -26,69 +49,85 @@
     if (value) node.textContent = value;
     return node;
   };
-  // Light theme. Every element sets its own display, spacing and line height,
-  // so nothing about the page around it can stack or squash the text.
+  // The job board's "Paper" look (web/src/styles.css): warm ground, white
+  // card, beige hairlines, forest-green accent, serif title, sans body and
+  // mono counts; dark when the system is. Every element sets its own display,
+  // spacing and line height, so nothing about the page around it can stack
+  // or squash the text. Fonts are never fetched here (that would tell a font
+  // host every form you open): the board's typefaces show if installed,
+  // Georgia and the system sans otherwise.
   const style = element(
     'style',
     (framed
       ? ':host{all:initial;display:block;position:relative;width:max-content;max-width:100%;margin:0 0 12px auto;'
       : ':host{all:initial;position:fixed;top:0;right:0;') +
-      'z-index:2147483647}' +
+      'z-index:2147483647;' +
+      "--serif:'Newsreader',Georgia,'Times New Roman',serif;--sans:'Public Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;" +
+      "--mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;" +
+      '--bg:#fcfbf7;--panel:#fff;--soft:#f6f4ee;--line:#e2ddd0;--line-strong:#c9c3b4;--fg:#1b1a16;--muted:#6d6862;' +
+      '--accent:#3f6b52;--accent-ink:#fff;--accent-soft:#eaf1eb;--accent-fg:#2f6b4a;--pill-bg:#f1efe8;--pill-fg:#57534a;' +
+      '--ok:#2f6b4a;--ok-bg:#e6efe7;--warn:#9a5b28;--warn-bg:#f6eee4;--shadow:0 12px 32px rgba(27,26,22,.16)}' +
+      '@media (prefers-color-scheme:dark){:host{--bg:#1e1c17;--panel:#28251b;--soft:#322f24;--line:#3e3b32;--line-strong:#57534a;' +
+      '--fg:#e4e1d9;--muted:#a8a49d;--accent:#8dbb9f;--accent-ink:#15140f;--accent-soft:#243029;--accent-fg:#a6cdb5;' +
+      '--pill-bg:#322f24;--pill-fg:#cbc7bf;--ok:#a6cdb5;--ok-bg:#243029;--warn:#d9a873;--warn-bg:#2a2118;--shadow:0 12px 32px rgba(0,0,0,.5)}}' +
       '*{box-sizing:border-box;margin:0;padding:0;position:static;float:none;height:auto;min-height:0;max-width:100%;' +
-      'font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:13px;line-height:1.45;' +
-      'letter-spacing:normal;text-transform:none;text-align:left;color:#1a1d26;background:none;border:0}' +
+      'font-family:var(--sans);font-size:13px;line-height:1.5;' +
+      'letter-spacing:normal;text-transform:none;text-align:left;color:var(--fg);background:none;border:0;-webkit-font-smoothing:antialiased}' +
       '[hidden]{display:none!important}' +
-      'section,.card{display:flex;flex-direction:column;gap:12px;background:#fff;border:1px solid #e6e8ee;border-radius:16px;' +
-      'padding:16px;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-shadow:0 16px 40px rgba(15,23,42,.18)}' +
+      'section,.card{display:flex;flex-direction:column;gap:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;' +
+      'padding:16px;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;box-shadow:var(--shadow)}' +
       (framed ? '' : 'section{position:fixed;top:16px;right:16px}.card{position:fixed;right:20px;bottom:20px}') +
       '.head{display:flex;align-items:center;gap:10px}.head h2{flex:1}' +
-      'h2{display:block;font-size:16px;font-weight:700;letter-spacing:-.01em}' +
-      '.mark{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:7px;' +
-      'background:linear-gradient(135deg,#0a65cc,#3b9be6)}.mark svg{display:block;width:14px;height:14px}' +
+      'h2{display:block;font-family:var(--serif);font-size:19px;font-weight:500;letter-spacing:-.01em;line-height:1.2}' +
+      '.mark{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:7px;background:var(--accent)}' +
+      '.mark svg{display:block;width:14px;height:14px;stroke:var(--accent-ink)}' +
       // The edge tab: a small handle on the right edge; framed forms get an inline pill instead.
       (framed
-        ? '.tab{display:inline-flex;align-items:center;gap:8px;padding:9px 16px 9px 10px;border-radius:999px;color:#fff;' +
-          'background:linear-gradient(90deg,#0a65cc,#3b9be6);font-weight:700;box-shadow:0 6px 18px rgba(10,101,204,.3);cursor:pointer}' +
-          '.tab span{color:#fff}.tab .mark{background:rgba(255,255,255,.18)}'
+        ? '.tab{display:inline-flex;align-items:center;gap:8px;padding:8px 16px 8px 8px;border-radius:999px;border:1px solid var(--accent);' +
+          'background:var(--accent);font-weight:600;box-shadow:0 4px 14px rgba(27,26,22,.12);cursor:pointer}' +
+          '.tab span{color:var(--accent-ink)}.tab .mark{background:rgba(255,255,255,.16)}'
         : '.tab{position:fixed;right:0;top:42%;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 8px 10px 10px;' +
-          'background:#fff;border:1px solid #e6e8ee;border-right:0;border-radius:12px 0 0 12px;box-shadow:0 6px 20px rgba(15,23,42,.18);' +
+          'background:var(--panel);border:1px solid var(--line);border-right:0;border-radius:10px 0 0 10px;box-shadow:0 4px 14px rgba(27,26,22,.14);' +
           'cursor:pointer;transition:padding .15s}.tab:hover{padding-right:14px}.tab .mark{width:28px;height:28px;border-radius:8px}.tab .mark svg{width:16px;height:16px}' +
-          '.tab .chev{display:block;color:#6b7280;font-size:18px;font-weight:600;line-height:14px}') +
-      '.collapse{padding:4px 9px;border-color:transparent;color:#6b7280;font-size:18px;line-height:18px}.collapse:hover{background:#f6f8fb}' +
-      'p.banner{padding:10px 12px;border-radius:12px;background:#f6f8fb;color:#1a1d26;font-size:13px}' +
-      'button.pill{display:flex;width:100%;padding:12px 18px;border:0;border-radius:999px;font-size:15px;font-weight:700;color:#fff;' +
-      'background:linear-gradient(90deg,#0a65cc,#3b9be6);box-shadow:0 8px 20px rgba(10,101,204,.28)}button.pill:hover{filter:brightness(1.05)}' +
-      'button.pill:disabled{box-shadow:none}' +
-      'p{display:block;color:#6b7280;font-size:12.5px}' +
-      'label{display:block;font-size:12px;font-weight:600;color:#6b7280}' +
-      'select{display:block;width:100%;padding:8px 10px;border:1px solid #d4d7e0;border-radius:8px;background:#fff;cursor:pointer}' +
-      'button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:8px 14px;border:1px solid #d4d7e0;' +
-      'border-radius:8px;background:#fff;font-weight:600;cursor:pointer}' +
-      'button:hover{border-color:#a5a9b8}button:disabled{opacity:.55;cursor:default}' +
-      'button.main{background:#0a65cc;border-color:#0a65cc;color:#fff}button.main:hover{background:#0851a3}' +
-      'button.ghost{background:#fff;color:#0851a3;border-color:#cfe0f5}' +
-      '.close{padding:4px 10px;font-weight:500;color:#6b7280}' +
-      'strong{display:block;margin-top:4px;font-size:11.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#0851a3}' +
+          '.tab .chev{display:block;color:var(--muted);font-size:18px;font-weight:600;line-height:14px}') +
+      '.collapse{padding:2px 9px;border-color:transparent;color:var(--muted);font-size:18px;line-height:18px}.collapse:hover{background:var(--soft)}' +
+      'p.banner{padding:10px 12px;border-radius:9px;background:var(--panel);border:1px solid var(--line);color:var(--fg);font-size:13px}' +
+      'button.pill{display:flex;justify-content:center;width:100%;padding:11px 18px;border:1px solid var(--accent);border-radius:999px;font-size:14.5px;font-weight:600;' +
+      'color:var(--accent-ink);background:var(--accent)}button.pill:hover{filter:brightness(1.06);border-color:var(--accent)}' +
+      'p{display:block;color:var(--muted);font-size:12.5px}' +
+      'label{display:block;font-size:10.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}' +
+      'select{display:block;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);cursor:pointer}' +
+      'button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 14px;border:1px solid var(--line-strong);' +
+      'border-radius:999px;background:var(--panel);font-weight:600;cursor:pointer}' +
+      'button:hover{border-color:var(--muted)}button:disabled{opacity:.55;cursor:default}' +
+      'button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}button.main:hover{filter:brightness(1.06)}' +
+      'button.ghost{background:var(--panel);color:var(--accent-fg);border-color:var(--line)}' +
+      '.close{padding:4px 12px;font-weight:500;color:var(--muted)}' +
+      'strong{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:10.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}' +
+      'strong .count{display:inline-flex;padding:0 7px;border-radius:999px;background:var(--pill-bg);color:var(--pill-fg);font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:0}' +
+      'strong.filled .count{background:var(--ok-bg);color:var(--ok)}strong.needs .count{background:var(--warn-bg);color:var(--warn)}' +
       'ul{display:flex;flex-direction:column;gap:6px;list-style:none}' +
-      'li{display:block;padding:8px 10px;border:1px solid #eef0f4;border-radius:8px;background:#fafbfd;overflow-wrap:anywhere}' +
+      'li{display:block;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);overflow-wrap:anywhere}' +
+      'li.needs{border-left:3px solid var(--warn)}li.filled{border-left:3px solid var(--ok)}' +
+      'li .why{display:block;margin-top:2px;color:var(--muted);font-size:12px}' +
       'li br{display:none}' +
-      'li label,.check{display:flex;align-items:center;gap:6px;margin-top:6px;font-weight:500;color:#1a1d26}' +
-      'input[type=checkbox]{display:inline-block;width:14px;height:14px;flex:none;accent-color:#0a65cc;border:1px solid #a5a9b8}' +
-      '.row{display:flex;gap:8px;flex-wrap:wrap}.ok{color:#047857}' +
+      'li label,.check{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;font-weight:500;letter-spacing:normal;text-transform:none;color:var(--fg)}' +
+      'input[type=checkbox]{display:inline-block;width:14px;height:14px;flex:none;accent-color:var(--accent);border:1px solid var(--line-strong)}' +
+      '.row{display:flex;gap:8px;flex-wrap:wrap}.ok{color:var(--ok)}' +
       '.resumes{display:flex;flex-direction:column;gap:4px}' +
-      '.resume-row{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid #e6e8ee;border-radius:10px;' +
-      'font-size:13px;font-weight:500;color:#1a1d26;cursor:pointer;margin:0}' +
-      '.resume-row.on{border-color:#0a65cc;background:#f3f8fd}' +
+      '.resume-row{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);' +
+      'font-size:13px;font-weight:500;letter-spacing:normal;text-transform:none;color:var(--fg);cursor:pointer;margin:0}' +
+      '.resume-row.on{border-color:var(--accent);background:var(--accent-soft)}' +
       '.resume-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-      'input[type=radio]{display:inline-block;width:14px;height:14px;flex:none;accent-color:#0a65cc;margin:0}' +
-      'button.small{padding:3px 9px;font-size:12px;font-weight:600;color:#0851a3;border-color:#cfe0f5}'
+      'input[type=radio]{display:inline-block;width:14px;height:14px;flex:none;accent-color:var(--accent);margin:0}' +
+      'button.small{padding:3px 10px;font-size:12px;font-weight:600;color:var(--accent-fg);border-color:var(--line)}'
   );
   // Static markup only (a pencil): nothing from the page goes in here.
   const mark = () => {
     const box = element('span');
     box.className = 'mark';
     box.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     return box;
   };
@@ -169,9 +208,7 @@
             e.preventDefault();
             if (!e.isTrusted) return;
             const app = tailoredFor(id);
-            chrome.runtime
-              .sendMessage(app ? { type: 'tailor:openFile', folder: app.folder, which: 'resume' } : { type: 'autofill:previewResume', id })
-              .catch(() => {});
+            send(app ? { type: 'tailor:openFile', folder: app.folder, which: 'resume' } : { type: 'autofill:previewResume', id }).catch(() => {});
           };
           row.append(preview);
         }
@@ -209,13 +246,13 @@
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const tailoredFor = (value) => (String(value).startsWith(TAILORED) ? tailored[Number(value.slice(TAILORED.length))] : null);
   async function tailorApi(type, params = {}) {
-    const r = await chrome.runtime.sendMessage({ type: 'tailor:' + type, ...params });
+    const r = await send({ type: 'tailor:' + type, ...params });
     if (!r?.ok) throw new Error(r?.error || 'Could not reach the tailoring bridge.');
     return r;
   }
   const marked = new Map();
   async function api(type, params = {}) {
-    const r = await chrome.runtime.sendMessage({ type: 'autofill:' + type, ...params });
+    const r = await send({ type: 'autofill:' + type, ...params });
     if (!r?.ok) throw new Error(r?.error || 'Could not reach the autofill service.');
     return r.data;
   }
@@ -313,7 +350,7 @@
       previousStep = step();
       fill.disabled = false;
     } catch (err) {
-      if (version === generation) status.textContent = err.message;
+      if (version === generation) status.textContent = explain(err);
     }
   }
   // ─── Where the tab appears ──────────────────────────────────────────────
@@ -396,7 +433,11 @@
   }
   // "Autofill this page" in the side panel: open here if this frame has a form.
   function openFromPanel() {
-    if (!adapter.collect().length) return false;
+    try {
+      if (!adapter.collect().length) return false;
+    } catch {
+      return false;
+    }
     activate();
     show();
     return true;
@@ -557,13 +598,23 @@
       const rows = records.filter((r) => r.group === group);
       if (!rows.length) continue;
       const list = element('ul');
-      results.append(element('strong', group + ' (' + rows.length + ')'), list);
+      const kind = { Filled: 'filled', 'Needs you': 'needs', Skipped: 'skipped' }[group];
+      const title = element('strong', group);
+      title.className = kind;
+      const count = element('span', String(rows.length));
+      count.className = 'count';
+      title.append(count);
+      results.append(title, list);
       for (const { d, reason, action } of rows) {
         const item = element('li');
+        item.className = kind;
         const description = d.label || d.name || d.automationId || 'Unlabelled field';
-        item.textContent =
-          (description.length > 180 ? description.slice(0, 177) + '…' : description) +
-          (reason ? ' · ' + reason : '');
+        item.textContent = description.length > 180 ? description.slice(0, 177) + '…' : description;
+        if (reason) {
+          const why = element('span', reason);
+          why.className = 'why';
+          item.append(why);
+        }
         if (action && group !== 'Filled') {
           const b = element('button', action.label);
           b.className = 'small';
@@ -574,7 +625,7 @@
               if ((await action.run({ item, button: b })) !== 'keep') b.textContent = 'Done';
               else b.disabled = false;
             } catch (err) {
-              b.textContent = err.message;
+              b.textContent = explain(err);
             }
           };
           const row = element('div');
@@ -583,7 +634,7 @@
           item.append(row);
         }
         list.append(item);
-        if (d.required && group !== 'Filled' && d.anchor.isConnected && !adapter.read(d)) {
+        if (d.required && group !== 'Filled' && d.anchor?.isConnected && d.anchor.style && adapter.blank(d)) {
           const old = d.anchor.style.outline;
           d.anchor.style.outline = '2px solid rgb(180, 96, 0)';
           marked.set(d.anchor, { old, applied: d.anchor.style.outline });
@@ -671,7 +722,7 @@
               await settle(active);
             } else reason = attached || !d.el?.accept ? 'Check the attachment' : 'This upload doesn’t take PDFs: attach a file yourself';
           } catch (err) {
-            reason = err.message;
+            reason = explain(err);
           }
         }
         records.push({ d, group, reason, values: attached ? [attached.name] : [] });
@@ -693,8 +744,7 @@
           .filter((d) => d.row && adapter.read(d) && F.pick([adapter.read(d)], F.resolve(d, profile)) !== 0)
           .map((d) => d.rowElement)
       );
-      for (const d of fields) {
-        if (!active()) return;
+      async function fillOne(d) {
         const kind = F.classify(d).kind;
         let values = F.resolve(d, profile, data.answers, companyName());
         // A question your tailored form answers cover, when your answer bank
@@ -710,12 +760,22 @@
         let group = 'Needs you',
           reason = '',
           action = null;
+        // "United States (+1)" for a phone's country, "United States" for yours.
+        const country = values.country
+          ? values.country.name + (F.classify(d).path === 'contact.phoneCountryCode' ? ' (+' + values.country.dial + ')' : '')
+          : '';
         if (!d.el.isConnected) {
           group = 'Skipped';
           reason = 'Form changed';
-        } else if (adapter.read(d)) {
-          group = 'Skipped';
-          reason = 'Already answered';
+        } else if (!adapter.blank(d)) {
+          // A country the page chose for you (from where you browse) that
+          // isn't your profile's is pointed out, never overwritten.
+          const shown = F.clean(adapter.read(d));
+          if (country && F.pick([shown], values) !== 0) reason = 'The page chose “' + shown.slice(0, 60) + '”; your profile says ' + country;
+          else {
+            group = 'Skipped';
+            reason = 'Already answered';
+          }
         } else if (app?.coverText && app.servable?.cover && d.type === 'textarea' && /cover letter/i.test(d.label || '')) {
           reason = 'Your tailored cover letter can go here';
           action = {
@@ -735,10 +795,11 @@
               group = 'Filled';
               reason = fromTailored ? 'From your tailored form answers, check it' : SENSITIVE[kind] || '';
             } else {
-              reason = 'Check the value or choose an option';
+              reason = country ? 'Choose ' + country : 'Check the value or choose an option';
             }
-          } catch {
-            reason = 'Could not fill this control';
+          } catch (err) {
+            console.debug('[Job autofill]', err);
+            reason = country ? 'Choose ' + country : 'Could not fill this control';
           }
         } else {
           // New custom questions: you answer them, and after you submit the
@@ -750,14 +811,30 @@
                 ? 'Complete personally'
                 : 'Not in your profile (add it there to fill this)';
         }
-        records.push({ d, group, reason, values, action });
+        return { d, group, reason, values, action };
+      }
+      for (const d of fields) {
+        if (!active()) return;
+        try {
+          records.push(await fillOne(d));
+        } catch (err) {
+          console.debug('[Job autofill]', err);
+          records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
+        }
       }
       if (app) offerDrafts(records, app);
       // Final-value check, after the form has had a chance to re-render.
       await pause(400);
       if (!active()) return;
+      const kept = (r) => {
+        try {
+          return adapter.holds(r.d, r.values);
+        } catch {
+          return false;
+        }
+      };
       for (const r of records) {
-        if (r.group === 'Filled' && !adapter.holds(r.d, r.values)) {
+        if (r.group === 'Filled' && !kept(r)) {
           r.group = 'Needs you';
           r.reason = 'The form did not keep the filled value, check it';
         }
@@ -770,7 +847,7 @@
           : 'No application fields found on this page.';
       }
     } catch (err) {
-      if (version === generation) status.textContent = err.message;
+      if (version === generation) status.textContent = explain(err);
     } finally {
       if (version === generation) {
         if (!active()) {
@@ -811,9 +888,7 @@
   function hold(submitted) {
     const answers = typedAnswers();
     if (!answers.length && !submitted) return;
-    chrome.runtime
-      .sendMessage({ type: 'autofill:holdAnswers', answers, company: companyName(), submitted })
-      .catch(() => {});
+    send({ type: 'autofill:holdAnswers', answers, company: companyName(), submitted }).catch(() => {});
   }
   // Final submission, on any ATS's wording: "Submit application", "Send",
   // "Apply", "Finish", "Complete application". A step button ("Next", "Save
@@ -841,6 +916,11 @@
     setTimeout(check, 1500);
   }
   function onSubmitLike(e) {
+    try {
+      submitLike(e);
+    } catch {}
+  }
+  function submitLike(e) {
     if (!e.isTrusted || busy) return;
     const b =
       e.type === 'click' ? e.target?.closest?.('button,input[type=submit],[role=button]') : e.submitter;
@@ -853,7 +933,7 @@
       if (!finalWords.test(words)) return;
     }
     hold(true);
-    chrome.runtime.sendMessage({ type: 'tailor:submitted' }).catch(() => {});
+    send({ type: 'tailor:submitted' }).catch(() => {});
     watchForConfirmation();
   }
 
@@ -956,7 +1036,7 @@
         card.querySelector('h2').className = 'ok';
         setTimeout(() => card.remove(), 2500);
       } catch (err) {
-        msg.textContent = err.message;
+        msg.textContent = explain(err);
         keep.disabled = skip.disabled = false;
       }
     };

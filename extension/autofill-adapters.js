@@ -46,7 +46,9 @@
     let best = null,
       bestScore = 0;
     for (const el of candidates) {
-      const inputs = all(el, controls).filter((c) => fillable(c) && visible(c) && !c.closest(pageChrome));
+      const inputs = [...all(el, controls), ...openRoots(el).flatMap((r) => all(r, controls))].filter(
+        (c) => fillable(c) && visible(c) && !outerHost(c).closest(pageChrome)
+      );
       if (inputs.length < 2) continue;
       const score = inputs.length + (el.querySelector('input[type="file"]') ? 6 : 0) +
         (/(?:first name|last name|resume|cv|apply|application)/i.test(text(el).slice(0, 4000)) ? 3 : 0);
@@ -208,13 +210,13 @@
       accept.some((a) => ['.pdf', 'pdf', 'application/pdf', 'application/*', '*/*', '*'].includes(a))
     );
   }
+  const listTrigger = (el) =>
+    el.localName === 'button' && !el.form && (attr(el, 'aria-haspopup') === 'listbox' || attr(el, 'role') === 'combobox');
   function safeButton(el) {
-    if (
-      !el ||
-      el.closest(captcha) ||
-      el.closest('a[href],[formaction],[disabled],[aria-disabled="true"],[type="submit"],input[type="image"]')
-    )
+    if (!el || el.closest(captcha) || el.closest('a[href],[formaction],[disabled],[aria-disabled="true"],input[type="image"]'))
       return false;
+    const submit = el.closest('[type="submit"]');
+    if (submit && !(submit === el && listTrigger(el))) return false;
     const button = el.closest('button');
     if (button && (button.form || button.closest('form')) && attr(button, 'type').toLowerCase() !== 'button')
       return false;
@@ -253,7 +255,39 @@
     el.matches('.ashby-application-form-input-date,.react-datepicker__input-container input');
   function changed(el) {
     for (const event of ['input', 'change', 'blur'])
-      el.dispatchEvent(new el.ownerDocument.defaultView.Event(event, { bubbles: true }));
+      el.dispatchEvent(new el.ownerDocument.defaultView.Event(event, { bubbles: true, composed: true }));
+  }
+  // What a control shows, including text slotted into it from outside its
+  // shadow root (SmartRecruiters' picker shows "+1" that way).
+  function shown(el) {
+    const own = text(el);
+    if (own || !el.querySelectorAll) return own;
+    return F.clean(
+      all(el, 'slot')
+        .flatMap((slot) => slot.assignedNodes?.({ flatten: true }) || [])
+        .map((n) => n.textContent)
+        .join(' ')
+    );
+  }
+  // Internals of a phone widget's own country menu (intl-tel-input), and the
+  // search box inside a web-component dropdown: never fields of their own.
+  const itiParts = '.iti__country-container,.iti__flag-container,.iti__dropdown-content,.iti__country-list';
+  function widgetPart(el) {
+    if (el.closest(itiParts)) return true;
+    return el.getRootNode?.() !== el.ownerDocument && /^search\b/i.test(attr(el, 'aria-label') || attr(el, 'placeholder'));
+  }
+  // The phone field a control belongs to: a fieldset, group or "phone" box
+  // (or web component) holding a phone input and at most a few controls.
+  const phoneInput = 'input[type="tel" i],input[autocomplete~="tel" i],input[autocomplete~="tel-national" i],input[name*="phone" i],input[id*="phone" i]';
+  function phoneGroup(el) {
+    for (const node of hostChain(el).reverse()) {
+      if (node !== el && /phone/i.test(node.localName)) return node;
+      const box = node.closest?.('fieldset,[role="group"],[class*="phone" i]');
+      if (!box) continue;
+      const inside = all(box, controls).filter(fillable);
+      if (inside.length <= 4 && all(box, phoneInput).some((p) => p !== el)) return box;
+    }
+    return null;
   }
   function create(doc, ats, schema = new Map()) {
     const scope = roots[ats];
@@ -330,8 +364,11 @@
         rows(section).forEach((el, index) => rowMap.set(el, { section, index }));
       const shadows = openRoots(doc);
       const shadowFiles = shadows.flatMap((r) => all(r, 'input[type="file" i]'));
-      for (const el of [...all(doc, controls), ...shadowFiles]) {
+      // Web-component forms (SmartRecruiters) keep every field in a shadow root.
+      const shadowControls = shadows.flatMap((r) => all(r, controls));
+      for (const el of [...all(doc, controls), ...shadowControls]) {
         if (
+          widgetPart(el) ||
           !inScope(el) ||
           el.closest(captcha) ||
           el.closest('form')?.querySelector('input[type=password]') ||
@@ -403,6 +440,8 @@
           labelledBy ||
           text(boxLabel) ||
           text(el.closest('label')) ||
+          // A web component's own label attribute (<spl-input label="Email">).
+          (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
           (ats === 'generic' ? nearbyLabel(el) || attr(el, 'placeholder') : '');
         const meta = schema.get(name || id) || {};
         const d = {
@@ -426,6 +465,8 @@
           ),
           autocomplete: attr(el, 'autocomplete'),
           placeholder: attr(el, 'placeholder'),
+          maxLength: el.maxLength > 0 ? el.maxLength : 0,
+          pattern: attr(el, 'pattern'),
           boxId: attr(box, 'data-automation-id'),
           datePicker: datePicker(el),
           safetyText: [text(legend), text(boxLabel), labelledBy].join(' '),
@@ -445,7 +486,16 @@
           d.label = id === 'resume' ? 'Resume' : 'Cover letter';
         }
         if (type === 'file') attachment(d, upload);
+        // The country picker of a phone field ("Country" next to "Phone")
+        // chooses the calling code, not where you live.
         if (el.closest('.phone-input__country')) d.label = 'Phone country code';
+        else if (
+          type !== 'tel' &&
+          !el.matches(phoneInput) &&
+          /^(?:country|country code|code|country\/region|country or region|region)$/.test(F.labelKey(d.label)) &&
+          phoneGroup(el)
+        )
+          d.label = 'Phone country code';
         for (let p = el; p; p = p.parentElement) {
           if (rowMap.has(p)) {
             d.row = rowMap.get(p);
@@ -530,6 +580,14 @@
           d.area = null;
         d.label = F.attachmentLabel(d);
       }
+      // A phone next to its own country-code control takes the national
+      // number; so does one inside an intl-tel-input box (its flag is the code).
+      const codeField = fields.some((d) => F.classify(d).path === 'contact.phoneCountryCode');
+      for (const d of fields) {
+        if (F.classify(d).path !== 'contact.phone') continue;
+        d.iti = d.el.closest('.iti') || null;
+        d.phoneSplit = !!(d.iti || codeField);
+      }
       for (const d of fields) {
         if (d.type === 'select') d.members = all(d.el, 'option');
         if (d.members)
@@ -558,16 +616,29 @@
       if (d.type === 'yesno') return text(d.members.find((m) => attr(m, 'aria-pressed') === 'true'));
       if (d.type === 'checkbox') return (d.members || [el]).some((m) => m.checked) ? 'Checked' : '';
       if (d.type === 'select') return el.value ? text(d.members.find((o) => o.selected)) || el.value : '';
-      if (d.type === 'combo') {
+      if (d.type === 'combo' || el.matches('[data-automation-id="searchBox"]')) {
         const selected =
           el
             .closest('.select__control')
             ?.querySelector('.select__single-value,.select__multi-value,[class*="-singleValue"]') ||
           d.box?.querySelector('[data-automation-id="selectedItem"],[data-automation-id="selectedItemList"]');
-        const value = text(selected) || el.value || (el.matches('button,[role="button"]') ? text(el) : '');
+        const value = text(selected) || el.value || (el.matches('button,[role="button"]') ? shown(el) : '');
         return placeholder(value) ? '' : value;
       }
       return el.value || '';
+    }
+    const isPhone = (d) => d.type === 'tel' || F.classify(d).path === 'contact.phone';
+    function blank(d) {
+      const value = read(d);
+      if (!value) return true;
+      if (isPhone(d)) return /^\+\s?\d{1,4}$/.test(F.clean(value));
+      // A country list still on its first option and naming no country
+      // ("International", "Choose a country") has no answer yet.
+      if (d.type === 'select' && d.el.selectedIndex <= 0 && ['address.country', 'contact.phoneCountryCode'].includes(F.classify(d).path)) {
+        const p = F.countryParts(value);
+        return !p.country && !p.dials.length;
+      }
+      return false;
     }
     function widgets(d) {
       return [d.box, d.upload, d.type === 'drop' ? d.el : null].filter(
@@ -610,7 +681,12 @@
       if (d.type === 'checkbox') return read(d) === values[0];
       if (datePicker(d.el)) return !!values[0] && read(d) === F.usDate(values[0]);
       const value = read(d);
-      if (d.members || d.type === 'combo') return F.pick([value], values) === 0;
+      if (values.phone) {
+        const got = F.digitsOf(value),
+          want = F.digitsOf(values[0]);
+        return !!want && (got === want || got.endsWith(want));
+      }
+      if (d.members || d.type === 'combo' || values.country) return F.pick([value], values) === 0;
       return value === values[0];
     }
     function available(d) {
@@ -621,22 +697,43 @@
         !d.el.disabled &&
         !d.el.closest(captcha) &&
         (!d.el.readOnly || d.type === 'combo') &&
-        !['password', 'hidden', 'submit'].includes(typeOf(d.el)) &&
+        !['password', 'hidden'].includes(typeOf(d.el)) &&
+        (typeOf(d.el) !== 'submit' || listTrigger(d.el)) &&
         !honeypot(d.el) &&
-        !read(d)
+        blank(d)
       );
     }
     function menuFor(el) {
-      const owned = doc.getElementById(attr(el, 'aria-controls') || attr(el, 'aria-owns'));
+      const id = attr(el, 'aria-controls') || attr(el, 'aria-owns');
+      const owned = id && (el.getRootNode?.().getElementById?.(id) || doc.getElementById(id));
       if (owned) return owned;
       const nearby = el
         .closest('.select-shell,[data-automation-id^="formField"]')
         ?.querySelector('[role="listbox"]');
       return nearby || null;
     }
+    // A menu's options: its [role=option] elements, or the elements slotted
+    // into it from outside its shadow root (SmartRecruiters' <spl-select-option>).
+    function menuOptions(menu) {
+      const own = all(menu, '[role="option"]');
+      if (own.length) return own.map((o) => ({ el: o, label: text(o) }));
+      return all(menu, 'slot')
+        .flatMap((slot) => slot.assignedElements?.({ flatten: true }) || [])
+        .filter((o) => attr(o, 'role') === 'option' || o.shadowRoot?.querySelector('[role="option"]'))
+        .map((o) => ({ el: o, label: text(o) || attr(o, 'label') }));
+    }
     async function combo(d, values, active) {
-      const el = d.el;
+      const el = d.el,
+        win = doc.defaultView;
       if (!safeButton(el) || !available(d)) return false;
+      // A long country list may show only part of itself: after a moment,
+      // type the country's name to narrow it (text comboboxes only).
+      let typed = false,
+        picked = false;
+      const type = (v) => {
+        nativeSet(el, 'value', v);
+        el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
+      };
       const before = new Set(all(doc, '[role="listbox"]').filter(visible));
       if (el.localName === 'button' || ats === 'workday') el.click();
       else if (el.matches('.select__input')) {
@@ -665,24 +762,57 @@
             if (added.length === 1) menu = added[0];
           }
           if (!active()) return false;
-          if (menu && available(d)) {
-            const options = all(menu, '[role="option"]').filter((o) => visible(o) && safeButton(o));
-            const index = F.pick(options.map(text), values);
+          // Once the filter text is typed the box holds it: that is not an answer.
+          if (menu && (typed || available(d))) {
+            const options = menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el));
+            const index = F.pick(options.map((o) => o.label), values);
             if (index >= 0) {
-              options[index].click();
+              options[index].el.click();
               await pause(35);
-              return F.pick([read(d)], values) === 0;
+              picked = F.pick([read(d)], values) === 0;
+              return picked;
+            }
+            if (!typed && n >= 3 && values.query && el.localName === 'input' && !el.readOnly) {
+              typed = true;
+              type(values.query);
+              n = Math.min(n, 4);
             }
           }
-          await pause(35);
+          await pause(typed ? 60 : 35);
         }
         return false;
       } finally {
+        if (typed && !picked && el.isConnected && el.value === values.query) type('');
         if (el.isConnected && attr(el, 'aria-expanded') === 'true') {
-          el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
           el.blur();
         }
       }
+    }
+    // An intl-tel-input box: choose the phone's country from its flag menu
+    // when the flag shows another (or none).
+    async function itiCountry(d, iso) {
+      const box = d.iti;
+      if (!box?.isConnected || !iso) return false;
+      const code = iso.toLowerCase();
+      const flag = () => box.querySelector('.iti__selected-flag .iti__flag,.iti__selected-country .iti__flag');
+      if (flag()?.classList.contains('iti__' + code)) return true;
+      const button = box.querySelector('.iti__selected-country,.iti__selected-flag');
+      if (!button || button.disabled || attr(button, 'aria-disabled') === 'true' || !safeButton(button)) return false;
+      button.click();
+      let item = null;
+      for (let n = 0; n < 10 && !item; n++) {
+        await pause(30);
+        // The menu sits in the box, or in <body> when the site moves it there.
+        item =
+          box.querySelector(`.iti__country[data-country-code="${code}"]`) ||
+          all(doc, `.iti__country-list .iti__country[data-country-code="${code}"]`).find(visible) ||
+          null;
+      }
+      if (item) item.click();
+      await pause(30);
+      if (attr(button, 'aria-expanded') === 'true') button.click();
+      return !!flag()?.classList.contains('iti__' + code);
     }
     // Type into a search box, then pick the one suggestion the matcher
     // accepts. Places by default; school and major lists pass their own.
@@ -695,8 +825,9 @@
       if (!query || !available(d)) return false;
       const type = (v) => {
         nativeSet(el, 'value', v);
-        el.dispatchEvent(new win.Event('input', { bubbles: true }));
+        el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
       };
+      const before = new Set(all(doc, '[role="listbox"]').filter(visible));
       // react-select (Greenhouse) only opens its menu from a mouse press.
       if (el.matches('.select__input')) {
         for (const kind of ['mousedown', 'mouseup', 'click'])
@@ -713,11 +844,15 @@
         for (let n = 0; n < 60; n++) {
           await pause(50);
           if (!active() || !el.isConnected) return false;
-          const menu = menuFor(el);
-          const options = menu ? all(menu, '[role="option"]').filter((o) => visible(o) && safeButton(o)) : [];
-          const index = match(options.map(text));
+          let menu = menuFor(el);
+          if (!menu) {
+            const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
+            if (added.length === 1) menu = added[0];
+          }
+          const options = menu ? menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el)) : [];
+          const index = match(options.map((o) => o.label));
           if (index < 0) continue;
-          options[index].click();
+          options[index].el.click();
           await pause(50);
           picked = match([read(d)]) === 0;
           return picked;
@@ -767,10 +902,16 @@
           query: F.clean(values[0]).split(/,| - | – /)[0],
           match: (labels) => F.pick(labels, values),
         });
+      // A country (or calling code) in a type-to-search box (Workday's
+      // "Country Phone Code"): type the country's name, pick its one option.
+      if (values.country && d.type !== 'combo' && d.el.localName === 'input' && d.el.matches('[aria-autocomplete="list"],[role="combobox"],[data-automation-id="searchBox"]'))
+        return search(d, values, active, { query: values.query, match: (labels) => F.pick(labels, values) });
       if (d.type === 'combo') return combo(d, values, active);
       if (d.members) {
-        const i = F.pick(d.options, values),
-          m = d.members[i];
+        let i = F.pick(d.options, values);
+        // Two "+1" options (Canada and the US): their values ("US") tell them apart.
+        if (i < 0 && values.country && d.type === 'select') i = F.pick(d.members.map((o) => attr(o, 'value')), values);
+        const m = d.members[i];
         if (!m?.isConnected || m.disabled || attr(m, 'aria-disabled') === 'true') return false;
         if (d.type === 'select') {
           if (d.el.multiple || !d.el.contains(m) || !m.value || F.pick([text(m)], values) !== 0) return false;
@@ -795,6 +936,18 @@
         d.el.blur();
         return d.el.value === shown;
       }
+      if (values.phone) {
+        const p = values.phone;
+        if (d.iti) await itiCountry(d, p.country?.iso);
+        if (!active() || !available(d)) return false;
+        // A field that already holds its calling code ("+1 ") keeps it.
+        const prefix = F.clean(d.el.value);
+        const value = prefix && !d.phoneSplit && F.digitsOf(prefix) === p.dial ? prefix + ' ' + p.national : values[0];
+        d.el.focus?.();
+        nativeSet(d.el, 'value', value);
+        changed(d.el);
+        return F.digitsOf(d.el.value).endsWith(F.digitsOf(values[0]));
+      }
       nativeSet(d.el, 'value', values[0]);
       changed(d.el);
       return d.el.value === values[0];
@@ -818,7 +971,7 @@
         }
       }
     }
-    return { collect, read, write, expand, available, answer, holds };
+    return { collect, read, blank, write, expand, available, answer, holds };
   }
 
   const api = { create };

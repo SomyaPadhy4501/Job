@@ -242,12 +242,14 @@ async function scheduleAlarms() {
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name === 'closeBoards') return closeBoardsWindow();
   if (a.name !== 'check') return; // updates.js handles its own alarms
-  return checkSchedule();
+  return checkSchedule().catch((err) =>
+    addLog({ host: 'scheduled run', found: 0, error: String(err?.message || err) }).catch(() => {})
+  );
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   await scheduleAlarms();
-  await checkSchedule();
+  await checkSchedule().catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -273,9 +275,14 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === 'jobs' && sender.url && !JobApplicationPages.privatePage(sender.url) && !JobApplicationPages.privatePage(msg.pageUrl)) {
-    handleJobs(msg, sender.tab?.id).finally(() => closeTabIfBoard(sender.tab?.id));
+    handleJobs(msg, sender.tab?.id)
+      .catch((err) => addLog({ host: 'capture', found: 0, error: String(err?.message || err) }).catch(() => {}))
+      .finally(() => closeTabIfBoard(sender.tab?.id).catch(() => {}));
   }
-  if (msg?.type === 'openBoards') openBoards({ scheduled: false });
+  if (msg?.type === 'openBoards')
+    openBoards({ scheduled: false }).catch((err) =>
+      addLog({ host: 'manual run', found: 0, error: String(err?.message || err) }).catch(() => {})
+    );
 });
 
 // A site removed in Chrome's extension settings (or from the popup) also
