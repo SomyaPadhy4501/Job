@@ -1,0 +1,3 @@
+node_modules/
+# Written by install.sh with this machine's node path
+bin/

@@ -1,0 +1,22 @@
+{
+  "name": "jobboard-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local bridge between the Job Board extension and Claude Code: native-messaging host, detached tailor runner and the jobboard MCP server.",
+  "type": "module",
+  "bin": {
+    "jobboard-host": "host.js",
+    "jobboard-mcp": "mcp.js"
+  },
+  "scripts": {
+    "install-bridge": "zsh install.sh",
+    "uninstall-bridge": "zsh install.sh --uninstall"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^4.6.7"
+  }
+}
