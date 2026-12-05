@@ -7,6 +7,11 @@
 //                                        run skips (see SCHEDULED_COMPANIES)
 //   npm run collect -- --cadence wide    only the entries with that cadence
 //                                        (the discovered Workday employers)
+//   npm run collect -- --cadence workday --rotate
+//                                        start each 3-hour slot's run at the
+//                                        other half of the list, so a run
+//                                        that runs out of time skips
+//                                        different employers each time
 //   FETCH_MINUTES=40 npm run collect     give up on rate-limited platforms
 //                                        after 40 minutes (see http.js)
 // GitHub Actions sets REQUIRE_DATABASE_URL=1: without DATABASE_URL the run
@@ -40,9 +45,17 @@ function failureOf(result) {
     const argv = process.argv.slice(2);
     const source = argValue(argv, '--source');
     const cadence = argValue(argv, '--cadence');
-    const companies = source
+    let companies = source
       ? COMPANIES.filter((c) => c.source === source)
       : cadence ? COMPANIES.filter((c) => c.cadence === cadence) : null;
+    // Workday paces GitHub's runners, so a run reaches about half its
+    // employers before FETCH_MINUTES; alternating the starting half by 3-hour
+    // slot means each is fetched at least every other run.
+    if (companies && argv.includes('--rotate')) {
+      const slot = Math.floor(Date.now() / (180 * 60_000));
+      const at = (slot % 2) * Math.ceil(companies.length / 2);
+      companies = [...companies.slice(at), ...companies.slice(0, at)];
+    }
     if (companies && !companies.length) throw new Error(`no COMPANIES entries with ${source ? `source '${source}'` : `cadence '${cadence}'`}`);
     // FETCH_MINUTES: stop waiting on rate-limited platforms after this long,
     // so the run stores what it fetched before the workflow's timeout kills it.

@@ -1143,8 +1143,11 @@ Owner's calls, 2026-12-05:
   `collect-source.yml` collects one source on demand; `alerts.yml` sends due
   alerts on demand.
 - **Workday's listed employers run apart:** the 256 Workday entries in
-  config.js get `cadence: 'workday'` and run in collect.yml's `workday` job,
-  beside the main collect on their own runner (the `due` job gates both).
+  config.js get `cadence: 'workday'` and run in their own workflow,
+  workday.yml (85-minute budget, every 3 hours, `--rotate` alternates the
+  starting half so each employer is fetched at least every other run).
+  First run apart: 135 of 256 succeeded in 50 minutes (12 before), the rest
+  out of time.
   Inside the main collect 244 of 256 failed (Cloudflare 303s, then the
   25-in-a-row breaker); workday-wide, paced and alone, loses none. A 303 from
   Workday is now treated as "too fast" (paced and retried, location logged).

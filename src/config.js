@@ -1601,8 +1601,8 @@ function discoveredBoards(rows, companies) {
 
 COMPANIES.push(...discoveredBoards(require('./data/freehire-discovered.json').companies, COMPANIES));
 
-// Workday's own employers get a run of their own ('workday': collect.yml's
-// workday job). Its Cloudflare paces GitHub's runners: in the regular collect,
+// Workday's own employers get a run of their own ('workday':
+// .github/workflows/workday.yml). Its Cloudflare paces GitHub's runners: in the regular collect,
 // six tenants at once next to everything else, 244 of 256 failed (303s, then
 // 25 rate limits in a row tripped the breaker; 2026-12-05), while workday-wide,
 // paced and alone, lost none of its 1,244.
