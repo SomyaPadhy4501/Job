@@ -1583,6 +1583,20 @@ function discoveredWorkday(rows, companies) {
 
 COMPANIES.push(...discoveredWorkday(require('./data/workday-discovered.json').companies, COMPANIES));
 
+// Boards on Greenhouse, Lever, Ashby and other slug-only ATSes that
+// scripts/discover-freehire.js found through freehire.me's job search and
+// checked on the ATS itself (src/data/freehire-discovered.json, refreshed
+// monthly by discover-freehire.yml). They run in the regular collect: these
+// APIs answer one request per company. A board configured above wins.
+function discoveredBoards(rows, companies) {
+  const known = new Set(companies.map((c) => `${c.source}:${String(c.slug || '').toLowerCase()}`));
+  return rows
+    .filter((r) => r.usSoftware > 0 && !known.has(`${r.source}:${r.slug.toLowerCase()}`))
+    .map((r) => ({ source: r.source, slug: r.slug, displayName: r.displayName, discovered: 'freehire' }));
+}
+
+COMPANIES.push(...discoveredBoards(require('./data/freehire-discovered.json').companies, COMPANIES));
+
 // What the regular collect (collect.yml, /admin/collect) runs: everything
 // without a `cadence`. 'daily' entries sit on metered free plans; 'wide' ones
 // are the discovered Workday employers. Each runs from its own workflow, via
@@ -1636,4 +1650,4 @@ const CONFIG = {
   cacheTtlMs: 30_000,
 };
 
-module.exports = { COMPANIES, SCHEDULED_COMPANIES, CONFIG, discoveredWorkday };
+module.exports = { COMPANIES, SCHEDULED_COMPANIES, CONFIG, discoveredWorkday, discoveredBoards };

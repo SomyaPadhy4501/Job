@@ -947,9 +947,32 @@ failed 55+ minutes ago). A run without it (the Actions button) always works.
   Secureframe to Ashby; Cursor, Graphite and Zuma have no public board and
   were removed. Walmart and NXP Workday sites answer 422 (site renamed);
   their new names need a browser to find.
+- Checked 2026-12-05 after the deploy: the alert step still gets 401, and
+  with whitespace now ignored that means the two values differ. Set one new
+  value in both the repository secret and Vercel's `CRON_SECRET`, then
+  redeploy.
 - Still open: GitHub's own cron fires collect only 1-3 times a day, and the
   cron-job.org triggers (above) last reached GitHub on 2026-11-24. Check the
   cron-job.org job history: a 401 there means the GitHub token expired.
+
+### Boards discovered through freehire.me (2026-12-05)
+
+`scripts/discover-freehire.js` (monthly, `discover-freehire.yml`) asks
+freehire.me's public job search (open source, `strelov1/freehire`; robots.txt
+allows `/api/v1/jobs`) which companies post US tech roles on Greenhouse, Lever,
+Ashby, SmartRecruiters, Workable, Recruitee, Pinpoint, Gem, BambooHR and
+Rippling, and checks each board on the ATS's own API: it must have a US
+software posting and list one of the titles freehire saw (so a slug that names
+another company's board is left out). Staffing firms, job boards and the
+`mine-lists.js` skip lists are left out. Results go to
+`src/data/freehire-discovered.json`, which `src/config.js` adds to the regular
+collect (`discovered: 'freehire'`); a board configured by hand wins.
+freehire's own posting links are never used: anonymous clients get only its
+`/api/v1/go/` redirect, which robots.txt disallows, and the employer's link is
+what the board shows. First run: 641 boards, 284 kept postings from 119
+companies, 17 seconds to collect. Reviewed `ai-job-search` (the agent that
+uses freehire): its scraping is an AI agent driving per-site CLIs, nothing to
+port without tokens.
 
 ### Hosting red lines (don't)
 

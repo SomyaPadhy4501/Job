@@ -1,0 +1,51 @@
+name: discover-freehire
+
+# Monthly: ask freehire.me's public job search which companies post US tech
+# roles on Greenhouse, Lever, Ashby and the other slug-only ATSes we collect,
+# check each board on the ATS itself, and commit
+# src/data/freehire-discovered.json, which the regular collect reads (see
+# scripts/discover-freehire.js). Boards already in the file are checked again,
+# so closed ones drop out. The old file stays if the list shrinks by a fifth
+# (an ATS or freehire was down during the run).
+on:
+  schedule:
+    - cron: '41 7 10 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: discover-freehire
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # ~10 minutes for ~3,000 boards.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Discover and check boards
+        run: node scripts/discover-freehire.js --write src/data/freehire-discovered.json
+
+      - name: Commit the refreshed list
+        run: |
+          if git diff --quiet -- src/data/freehire-discovered.json; then
+            echo "No change."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src/data/freehire-discovered.json
+          git commit -m "chore(boards): refresh freehire-discovered boards"
+          git pull --rebase --quiet
+          git push
