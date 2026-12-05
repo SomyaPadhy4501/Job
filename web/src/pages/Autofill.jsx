@@ -4,6 +4,7 @@ import RequireAuth from '../components/RequireAuth.jsx';
 import WorkdayLogin from '../components/WorkdayLogin.jsx';
 import { Link } from '../router.jsx';
 import { Tokens } from './Settings.jsx';
+import { newerVersion, useInstalledExtension } from '../extension.js';
 
 // Getting the autofill extension: download, load it in developer mode,
 // connect it with a token. The zip is built from extension/ on every deploy
@@ -46,6 +47,27 @@ function useBuildInfo() {
       .catch(() => setInfo(null));
   }, []);
   return info;
+}
+
+// Which version this browser runs, next to the one this site ships.
+function UpdateStatus({ latest }) {
+  const have = useInstalledExtension();
+  useEffect(() => {
+    if (window.location.hash === '#updating') document.getElementById('updating')?.scrollIntoView({ block: 'start' });
+  }, []);
+  if (!latest) return null;
+  if (!have)
+    return <p className="muted small">The current version is {latest}. (Versions before 1.24.1 don't tell this page which one you have.)</p>;
+  if (newerVersion(latest, have))
+    return (
+      <p>
+        <strong>
+          You have {have}; {latest} is out.
+        </strong>{' '}
+        Run the command below.
+      </p>
+    );
+  return <p className="muted small">You're on {have}, the current version.</p>;
 }
 
 function browserName() {
@@ -173,10 +195,12 @@ function AutofillPage() {
         </ol>
       </section>
 
-      <section className="card section">
+      <section className="card section" id="updating">
         <h3>Updating</h3>
+        <UpdateStatus latest={info?.version} />
         <p>
-          When the icon shows <strong>NEW</strong>, run one command. Your settings stay.
+          When a new version is out, the extension says so (a notification, <strong>NEW</strong> on its icon, and a
+          banner on this site). Run one command; your settings stay.
         </p>
         <p className="muted small">Windows (PowerShell):</p>
         <div className="copy-row">
@@ -188,6 +212,10 @@ function AutofillPage() {
           <code>{`curl -fsSL ${origin}/update-extension.sh | bash`}</code>
           <Copy value={`curl -fsSL ${origin}/update-extension.sh | bash`} />
         </div>
+        <p className="muted small">
+          A copy loaded straight from a git checkout of this project is left alone: run <code>git pull</code> there and
+          it reloads itself.
+        </p>
       </section>
 
       <section className="card section">

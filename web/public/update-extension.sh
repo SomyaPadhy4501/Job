@@ -57,6 +57,32 @@ if [ ${#found[@]} -eq 0 ]; then
   exit 0
 fi
 
+# A copy loaded from a git checkout (the repo's extension/ folder) is never
+# overwritten: the download can be older than what's in the checkout, and it
+# would clobber uncommitted work. `git pull` there updates it, and the
+# extension reloads into the new files by itself.
+in_checkout() {
+  local d=$1
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    [ -e "$d/.git" ] && return 0
+    d=$(dirname "$d")
+  done
+  return 1
+}
+kept=()
+for entry in "${found[@]}"; do
+  IFS=$'\t' read -r path _ <<<"$entry"
+  if in_checkout "$path"; then
+    echo "Skipped $path: it's in a git checkout. Run git pull there instead; the extension reloads itself."
+  else
+    kept+=("$entry")
+  fi
+done
+if [ ${#kept[@]} -eq 0 ]; then
+  exit 0
+fi
+found=("${kept[@]}")
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "$SITE/downloads/job-board-extension.zip" -o "$tmp/extension.zip"

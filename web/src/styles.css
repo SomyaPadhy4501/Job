@@ -226,6 +226,11 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
   background: var(--accent-soft); color: var(--accent-fg);
   padding: 8px 12px 8px 32px; font-size: 13px; border-bottom: 1px solid var(--border);
 }
+.ext-update-text { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ext-update code {
+  background: var(--panel); color: var(--text); padding: 2px 8px; border-radius: var(--radius-sm);
+  font-size: 12px; overflow-wrap: anywhere; user-select: all;
+}
 
 /* ─── Buttons ────────────────────────────────────────────────────────────── */
 .icon-btn {

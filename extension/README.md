@@ -30,6 +30,22 @@ boards" opens your saved list as ordinary tabs, like a bookmark folder.
      `https://www.tesla.com/careers/search/?country=US`
 4. **Save**.
 
+## Updates (1.24.1)
+
+When the board ships a newer version, the extension says so three ways: a
+Chrome notification (once per version; click it for the command), **NEW** on
+its icon with the command in the popup, and a banner on the board's own pages
+(`board-version.js` puts the installed version on `<html>` there, and only
+there). The command is one line, `curl -fsSL <board>/update-extension.sh | bash`
+on a Mac or `irm <board>/update-extension.ps1 | iex` in PowerShell; it copies
+the new files over the folder Chrome loads, and the extension reloads itself.
+
+A copy loaded from a git checkout (this `extension/` folder) is never
+overwritten by the command: `git pull` updates it, and the next check (every
+6 hours, or when the popup opens) reloads into the new files. Load only one
+copy at a time: two copies both fill the page, and only the one with ID
+`deleknoaeibijjmfngfobapnpbekhcel` can reach the Tailor bridge.
+
 ## Daily use
 
 Click **Open my boards**, wait for the pages to load, close the tabs. The
@@ -396,6 +412,9 @@ click. It sends only a short summary of the page to this extension's
 worker. `nativeMessaging` (1.23.0) lets the worker talk to the tailoring
 bridge on this Mac (`com.jobboard.bridge`, installed by `bridge/install.sh`).
 Without the bridge, the Tailor card shows the install command.
+`notifications` (1.24.1) shows the one-time "new version" notice.
+`board-version.js` runs at document start on the board's own address (and
+localhost) only, to tell the board which version is installed.
 
 Autofill's isolated scripts (`application-pages.js`, `autofill-fields.js`,
 `autofill-adapters.js`, `autofill.js`) and the code filler

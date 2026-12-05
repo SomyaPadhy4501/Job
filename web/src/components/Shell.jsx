@@ -6,6 +6,7 @@ import { fetchStats } from '../api.js';
 import { useAppearance, MODE_ICON, MODE_LABEL } from '../theme.js';
 import { useTracking } from '../hooks/useTracking.js';
 import Icon from './Icon.jsx';
+import ExtensionUpdate from './ExtensionUpdate.jsx';
 
 // The app frame: a dark left rail grouped Find / Apply / You, and the page
 // beside it. The rail collapses to an icon strip on a desktop; on a phone it
@@ -231,6 +232,7 @@ export default function Shell({ children, flush = false, wide = false }) {
           <Link to="/" className="phone-brand">US SWE Jobs</Link>
           <span className="phone-where">{current?.label !== 'Jobs' ? current?.label : ''}</span>
         </header>
+        {account?.user && <ExtensionUpdate />}
         {account?.user && notice && path !== '/welcome' && (
           <div className="prompt-banner" role="note">
             <span>

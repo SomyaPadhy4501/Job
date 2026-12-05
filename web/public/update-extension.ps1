@@ -130,6 +130,31 @@ function Restart-Browsers($roots) {
   }
 }
 
+# A copy loaded from a git checkout (the repo's extension folder) is never
+# overwritten: the download can be older than what's in the checkout, and it
+# would clobber uncommitted work. `git pull` there updates it, and the
+# extension reloads into the new files by itself.
+function In-Checkout($path) {
+  $d = $path
+  while ($d) {
+    if (Test-Path (Join-Path $d '.git')) { return $true }
+    $parent = Split-Path $d -Parent
+    if ($parent -eq $d) { break }
+    $d = $parent
+  }
+  return $false
+}
+$kept = @()
+foreach ($target in $found) {
+  if (In-Checkout $target.Path) {
+    Write-Host ("Skipped {0}: it's in a git checkout. Run git pull there instead; the extension reloads itself." -f $target.Path) -ForegroundColor Yellow
+  } else {
+    $kept += $target
+  }
+}
+if ($kept.Count -eq 0) { return }
+$found = $kept
+
 $tmp = Join-Path $env:TEMP ('job-board-extension-' + [guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
 try {

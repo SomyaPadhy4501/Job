@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Board Capture",
-  "version": "1.24.0",
+  "version": "1.24.1",
   "description": "Sends the job listings a careers page loads to your own job board, and fills job applications, sign-ups and emailed codes from your profile. Personal use; load unpacked.",
   "permissions": [
     "storage",
@@ -9,7 +9,8 @@
     "activeTab",
     "scripting",
     "sidePanel",
-    "nativeMessaging"
+    "nativeMessaging",
+    "notifications"
   ],
   "optional_host_permissions": [
     "https://*/*"
@@ -34,6 +35,18 @@
     }
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://*.vercel.app/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "board-version.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    },
     {
       "matches": [
         "<all_urls>"
