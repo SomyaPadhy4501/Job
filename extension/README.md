@@ -1,7 +1,7 @@
 # Job Board Capture (personal Chrome extension)
 
 Sends the job listings a careers page loads to this job board, for employers
-whose sites block automated collection (Tesla, Wayfair) or that we haven't
+whose sites block automated collection (Tesla) or that we haven't
 wired a collector for yet. Generic: no per-company code. It recognizes job
 lists by shape in the JSON the page fetches, plus schema.org `JobPosting`
 data embedded in the page.
@@ -336,10 +336,12 @@ Express, Nokia, AutoZone, Navy Federal), Phenom (Chewy, Cigna, Truist, Fiserv
 and 11 more) and Jibe (Rivian). Most of those boards now run server-side, in
 GitHub Actions with the computer off (2026-11-23): the Phenom sites through
 their Workday boards, AmEx, Nokia and Navy Federal through `oracle_hcm`, Rivian
-through the Jibe collector. The starter list in `background.js` keeps only
-what a server can't read: Tesla, Wayfair, Yelp, Corning and AutoZone. An
-existing install keeps its saved boards; remove the moved ones in the popup.
-**Tesla and Wayfair are untested**, because both block every
+through the Jibe collector. On 2026-12-04 Wayfair, Yelp and Corning moved to
+the `jsonld` collector and AutoZone to `oracle_hcm` with keyword searches. The
+starter list in `background.js` keeps only what a server can't read: Tesla.
+Updating to 1.23.1 removes the moved starter boards from an install's saved
+list (`RETIRED_BOARDS`); boards added by hand stay.
+**Tesla is untested**, because it blocks every
 automated client, including the one used for these tests. If the badge shows
 nothing on Tesla, the response shape needs a small adapter in `extract.js`.
 

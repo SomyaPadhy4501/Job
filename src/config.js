@@ -3,7 +3,7 @@
 // Sample companies. Shape depends on source:
 //   greenhouse / lever / ashby:  { source, slug, displayName }
 //   workday:                     { source, slug, tenant, wd, site, displayName }
-//   oracle_hcm:                  { source, slug, apiHost, siteNumber, uiBaseUrl, displayName }
+//   oracle_hcm:                  { source, slug, apiHost, siteNumber, uiBaseUrl, displayName, keywords? }
 //   amazon / microsoft:          { source, displayName }  (single-tenant scrapers)
 //
 // Unknown/invalid entries just log a warning and are skipped — safe to over-include.
@@ -672,6 +672,14 @@ const COMPANIES = [
   // 2026-11-24). Two pages at a time; lastmod skips old postings unfetched.
   { source: 'jsonld', slug: 'wayfair', displayName: 'Wayfair',
     sitemapUrl: 'https://www.wayfair.com/careers/sitemapfile1.xml', jobPath: '/careers/job/', concurrency: 2 },
+  // Yelp and Corning moved here from the browser extension on 2026-12-04.
+  // Both are Phenom career sites whose sitemap and job pages (JSON-LD) answer
+  // plain requests; robots.txt disallows only Phenom's apply/tracking paths.
+  // Corning's sitemap is an index over three child sitemaps.
+  { source: 'jsonld', slug: 'yelp', displayName: 'Yelp',
+    sitemapUrl: 'https://www.yelp.careers/us/en/sitemap.xml', jobPath: '/job/', concurrency: 2 },
+  { source: 'jsonld', slug: 'corning', displayName: 'Corning',
+    sitemapUrl: 'https://careers.corning.com/us/en/sitemap_index.xml', jobPath: '/us/en/job/', concurrency: 2 },
 
   // ── Adzuna aggregator (see src/collectors/adzuna.js) ───────────────────────
   // Discovery-only fallback for employers with no reachable public board.
@@ -688,7 +696,6 @@ const COMPANIES = [
   // (src/collectors/ibm.js).
   { source: 'ibm', slug: 'ibm', displayName: 'IBM' },
   // LinkedIn has no other route: it posts only on linkedin.com (see HANDOFF).
-  // Wayfair moved to the jsonld source above on 2026-11-24.
   { source: 'adzuna', slug: 'linkedin', displayName: 'LinkedIn', company: 'LinkedIn' },
 
   // ── JSearch / Google for Jobs (see src/collectors/jsearch.js) ─────────────
@@ -1529,10 +1536,13 @@ const COMPANIES = [
   // Workday apply link, which gives tenant / shard / site. Not probed (Workday
   // was rate-limiting the machine). AmEx and Nokia serve Oracle Candidate
   // Experience on their own domains with the API on an oraclecloud.com host.
-  // Still extension-only: Tesla and Wayfair (they block automated clients),
-  // Yelp (iCIMS) and Corning (no apply link in its search API).
+  // Tesla stays extension-only: it refuses automated clients. Wayfair, Yelp
+  // and Corning are jsonld sources above; AutoZone (2026-12-04) is Oracle with
+  // keyword searches, since its site lists every store and warehouse role
+  // ("developer" is left out: the site's search matches it to 500 store roles).
   { source: 'oracle_hcm', slug: 'american-express', apiHost: 'egug.fa.us2.oraclecloud.com', siteNumber: 'CX_1', uiBaseUrl: 'https://careers.americanexpress.com/en/sites/CX_1', displayName: 'American Express' },  // 5 kept (5 YES), 41 US software of 420, 1321 approvals
   { source: 'oracle_hcm', slug: 'navy-federal', apiHost: 'jobs.navyfederal.org', siteNumber: 'nfcu', uiBaseUrl: 'https://jobs.navyfederal.org/hcmUI/CandidateExperience/en/sites/nfcu', displayName: 'Navy Federal Credit Union' },  // 1 kept, 15 US software of 152, 292 approvals
+  { source: 'oracle_hcm', slug: 'autozone', apiHost: 'careers.autozone.com', siteNumber: 'CX_1', uiBaseUrl: 'https://careers.autozone.com/hcmUI/CandidateExperience/en/sites/CX_1', displayName: 'AutoZone', keywords: ['software', 'engineer', 'data'] },
   { source: 'oracle_hcm', slug: 'nokia', apiHost: 'fa-evmr-saasfaprod1.fa.ocs.oraclecloud.com', siteNumber: 'CX_1', uiBaseUrl: 'https://jobs.nokia.com/en/sites/CX_1', displayName: 'Nokia of America' },  // 1 kept, 9 US software of 500, 549 approvals
   { source: 'workday', slug: 'fiserv-ext', tenant: 'fiserv', wd: '5', site: 'EXT', displayName: 'Fiserv' },  // 781 approvals (alias fiserv-solutions)
   { source: 'workday', slug: 'truist-careers', tenant: 'truist', wd: '1', site: 'Careers', displayName: 'Truist' },  // 545 approvals

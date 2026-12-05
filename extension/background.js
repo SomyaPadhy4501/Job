@@ -9,8 +9,8 @@ chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() =>
 
 const BATCH = 500;          // rows per request, at most…
 const BATCH_BYTES = 2_500_000; // …and bytes: Vercel rejects bodies over ~4.5 MB
-                               // (HTTP 413 — Wayfair's 432 rows with full
-                               // descriptions did that in one batch)
+                               // (HTTP 413 — 432 rows with full descriptions
+                               // did that in one batch)
 const SOURCE = 'extension'; // shows up as its own source in the board's filter
 const LOG_MAX = 30;
 
@@ -28,16 +28,18 @@ const FALLBACK_CLOSE_MIN = 3; // closes whatever is left (pages that found nothi
 // 2026-11-23 the Phenom sites (Fiserv, Truist, Southwest, Asurion, Blue
 // Yonder, WBD, Blizzard, Bose) moved to their Workday boards, AmEx, Nokia and
 // Navy Federal to oracle_hcm, Rivian to the Jibe collector, and Apple, Chewy,
-// Cigna, Thermo Fisher and CarGurus already had collectors. Left here:
-//   Tesla, Wayfair  block every automated client; captured from a real browser
-//   Yelp            iCIMS, no collector
-//   Corning         its search API hides the apply link
-//   AutoZone        Oracle, but its tech roles sit behind ~500 store postings,
-//                   past what oracle_hcm reads; the page's keyword search finds them
-// An existing install keeps the boards it already saved; remove the moved ones
-// in the popup to stop opening them.
+// Cigna, Thermo Fisher and CarGurus already had collectors. On 2026-12-04
+// Wayfair, Yelp and Corning moved to the jsonld collector (sitemap + the
+// job pages' JSON-LD) and AutoZone to oracle_hcm with keyword searches. Left
+// here: Tesla, which refuses every automated client.
 const STARTER_BOARDS = [
     'https://www.tesla.com/careers/search/?country=US',
+];
+
+// Boards once offered here that the server now collects. The update takes
+// them out of each install's saved boards (only these exact URLs, so a board
+// the person added by hand for the same site stays).
+const RETIRED_BOARDS = [
     'https://www.wayfair.com/careers/jobs',
     'https://www.yelp.careers/us/en/search-results?keywords=software%20engineer',
     'https://careers.corning.com/us/en/search-results?keywords=software%20engineer',
@@ -256,7 +258,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   // only boards never offered before are added.
   const s = await getSettings();
   const offered = new Set(s.offeredBoards || []);
-  const current = Array.isArray(s.boards) ? s.boards : [];
+  const current = Array.isArray(s.boards) ? s.boards.filter((u) => !RETIRED_BOARDS.includes(u)) : [];
   const added = STARTER_BOARDS.filter((u) => !offered.has(u) && !current.includes(u));
   await chrome.storage.local.set({
     ...s,

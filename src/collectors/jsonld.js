@@ -9,7 +9,8 @@ const { CONFIG } = require('../config');
 // web pages rather than a documented API:
 //
 //   1. Job URLs come from the site's own sitemap.xml — a file published
-//      specifically for automated consumers.
+//      specifically for automated consumers (a sitemap index is followed to
+//      its child sitemaps).
 //   2. Job data comes from the <script type="application/ld+json"> JobPosting
 //      block, which sites embed precisely so machines can read the posting.
 //
@@ -73,6 +74,19 @@ function extractSitemapEntries(xml, jobPath) {
   return entries
     .map((e) => ({ ...e, url: e.url.replace(/&amp;/g, '&') }))
     .filter((e) => e.url.includes(jobPath));
+}
+
+// A sitemap index (<sitemapindex>) names child sitemaps instead of pages:
+// read each child in turn. Corning's careers site splits its jobs over three.
+async function sitemapEntries(sitemapUrl, jobPath) {
+  const xml = await fetchText(sitemapUrl);
+  if (!/<sitemapindex[\s>]/i.test(xml)) return extractSitemapEntries(xml, jobPath);
+  const children = (xml.match(/<loc>\s*([^<]+?)\s*<\/loc>/g) || []).map((l) =>
+    l.replace(/<\/?loc>/g, '').trim().replace(/&amp;/g, '&'),
+  );
+  const out = [];
+  for (const child of children) out.push(...extractSitemapEntries(await fetchText(child), jobPath));
+  return out;
 }
 
 function extractSitemapUrls(xml, jobPath) {
@@ -146,8 +160,7 @@ async function fetchCompany(company) {
 
   if (!sitemapUrl) throw new Error(`jsonld company "${slug}" missing sitemapUrl`);
 
-  const xml = await fetchText(sitemapUrl);
-  const all = extractSitemapEntries(xml, jobPath);
+  const all = await sitemapEntries(sitemapUrl, jobPath);
   const candidates = all
     .filter((e) => SOFTWARE_URL_HINT.test(e.url) && isFresh(e.lastmod, CONFIG.retentionDays))
     .map((e) => e.url)

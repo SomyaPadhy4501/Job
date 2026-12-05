@@ -20,12 +20,16 @@ const EXPAND =
 const PAGE_SIZE = 25;
 const MAX_RESULTS = 500;
 
-function listUrl(company, offset) {
+// `keyword` narrows the search the way the site's own search box does. A site
+// whose software roles sit behind hundreds of newer store or warehouse
+// postings (AutoZone) lists `keywords` in its config, one search per word.
+function listUrl(company, offset, keyword = '') {
   const params = new URLSearchParams({
     onlyData: 'true',
     expand: EXPAND,
     finder:
       `findReqs;siteNumber=${company.siteNumber},` +
+      (keyword ? `keyword=${keyword},` : '') +
       `facetsList=${FACETS_LIST},limit=${PAGE_SIZE},offset=${offset},sortBy=POSTING_DATES_DESC`,
   });
   return `https://${company.apiHost}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?${params.toString()}`;
@@ -77,12 +81,12 @@ function buildDescription(req) {
     .join('\n\n');
 }
 
-async function fetchList(company) {
+async function fetchList(company, keyword = '') {
   const rows = [];
   let total = Infinity;
 
   for (let offset = 0; offset < MAX_RESULTS; offset += PAGE_SIZE) {
-    const data = await fetchJson(listUrl(company, offset), { retries: 1 });
+    const data = await fetchJson(listUrl(company, offset, keyword), { retries: 1 });
     const item =
       Array.isArray(data?.items) && data.items.length ? data.items[0] : null;
     const pageRows = Array.isArray(item?.requisitionList) ? item.requisitionList : [];
@@ -104,7 +108,15 @@ async function fetchCompany(company) {
     throw new Error(`Oracle HCM company "${slug}" missing apiHost/siteNumber/uiBaseUrl`);
   }
 
-  const list = await fetchList(company);
+  const keywords = Array.isArray(company.keywords) && company.keywords.length ? company.keywords : [''];
+  const byId = new Map();
+  for (const keyword of keywords) {
+    for (const req of await fetchList(company, keyword)) {
+      const key = req.Id != null ? String(req.Id) : `${req.Title}|${req.PrimaryLocation}`;
+      if (!byId.has(key)) byId.set(key, req);
+    }
+  }
+  const list = [...byId.values()];
 
   return list.map((req) => ({
     source: 'oracle_hcm',
