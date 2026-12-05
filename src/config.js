@@ -41,7 +41,7 @@ const COMPANIES = [
   // ─── Greenhouse — YC US-hiring (discovered by scripts/probe-yc-ats.js, verified 2026-04-24) ───
   { source: 'greenhouse', slug: 'algolia', displayName: 'Algolia' }, // YC Winter 2014
   { source: 'greenhouse', slug: 'alpaca', displayName: 'Alpaca' }, // YC Winter 2019
-  { source: 'greenhouse', slug: 'apolloio', displayName: 'Apollo.io' }, // YC W16
+  { source: 'ashby', slug: 'apollo', displayName: 'Apollo.io' }, // YC W16; left Greenhouse (404 since 2026-11)
   { source: 'greenhouse', slug: 'assemblyai', displayName: 'AssemblyAI' }, // YC Summer 2017
   { source: 'greenhouse', slug: 'astranis', displayName: 'Astranis' }, // YC W16
   { source: 'greenhouse', slug: 'attain', displayName: 'Attain' }, // YC Winter 2022
@@ -152,7 +152,7 @@ const COMPANIES = [
   { source: 'greenhouse', slug: 'launchdarkly', displayName: 'LaunchDarkly' },
   { source: 'greenhouse', slug: 'leaflink', displayName: 'LeafLink' },
   { source: 'greenhouse', slug: 'legalist', displayName: 'Legalist' },
-  { source: 'greenhouse', slug: 'marqvision', displayName: 'MarqVision' },
+  { source: 'lever', slug: 'marqvision', displayName: 'MarqVision' }, // left Greenhouse (404)
   { source: 'greenhouse', slug: 'matik', displayName: 'Matik' },
   { source: 'greenhouse', slug: 'mavenclinic', displayName: 'Maven Clinic' },
   { source: 'greenhouse', slug: 'medium', displayName: 'Medium' },
@@ -249,7 +249,6 @@ const COMPANIES = [
   { source: 'lever', slug: 'tovala', displayName: 'Tovala' }, // YC W16
   { source: 'lever', slug: 'unusual', displayName: 'Unusual' }, // YC Fall 2024
   { source: 'lever', slug: 'voltalabs', displayName: 'Volta Labs' }, // YC Winter 2019
-  { source: 'lever', slug: 'getzuma', displayName: 'Zuma' }, // YC Summer 2021
 
   // ─── Lever — topstartups.io (verified 2026-04-24) ───
   { source: 'lever', slug: 'alluxio', displayName: 'Alluxio' },
@@ -275,7 +274,7 @@ const COMPANIES = [
   { source: 'lever', slug: 'pyka', displayName: 'Pyka' },
   { source: 'lever', slug: 'restaurant365', displayName: 'Restaurant365' },
   { source: 'lever', slug: 'rigetti', displayName: 'Rigetti Computing' },
-  { source: 'lever', slug: 'secureframe', displayName: 'Secureframe' },
+  { source: 'ashby', slug: 'secureframe', displayName: 'Secureframe' }, // left Lever (404)
   { source: 'lever', slug: 'shieldai', displayName: 'Shield AI' },
   { source: 'lever', slug: 'snaplogic', displayName: 'SnapLogic' },
   { source: 'lever', slug: 'getsquire', displayName: 'Squire' },
@@ -299,7 +298,6 @@ const COMPANIES = [
   { source: 'ashby', slug: 'elevenlabs',   displayName: 'ElevenLabs' },
   { source: 'ashby', slug: 'notion',       displayName: 'Notion' },
   { source: 'ashby', slug: 'openai',       displayName: 'OpenAI' },
-  { source: 'ashby', slug: 'cursor',       displayName: 'Cursor' },
 
   // ─── Ashby — YC US-hiring (verified 2026-04-24) ───
   { source: 'ashby', slug: 'abacum', displayName: 'Abacum' }, // YC Winter 2021
@@ -556,7 +554,6 @@ const COMPANIES = [
   { source: 'ashby', slug: 'ema', displayName: 'Ema' },
   { source: 'ashby', slug: 'envoy', displayName: 'Envoy' },
   { source: 'ashby', slug: 'fullstory', displayName: 'FullStory' },
-  { source: 'ashby', slug: 'graphite', displayName: 'Graphite' },
   { source: 'ashby', slug: 'handshake', displayName: 'Handshake' },
   { source: 'ashby', slug: 'harvey', displayName: 'Harvey' },
   { source: 'ashby', slug: 'hinge-health', displayName: 'Hinge Health' },

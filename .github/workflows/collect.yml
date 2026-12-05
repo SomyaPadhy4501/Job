@@ -41,7 +41,11 @@ jobs:
     # for a slow upstream rather than losing the whole run to a mid-flight kill.
     # 45: the sponsor-discovery pass (2026-10-31) added ~50 Workday tenants,
     # which run 6 at a time because Workday rate-limits by IP.
-    timeout-minutes: 45
+    # 60 (2026-12-05): Workday's Cloudflare has throttled the runners since
+    # 2026-12-02 and runs took 30-45 minutes; one was killed at 45 and lost
+    # everything. FETCH_MINUTES below stops waiting on a rate-limited platform
+    # first, so a slow run still stores what it fetched.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v7
@@ -70,6 +74,7 @@ jobs:
           DATABASE_URL:      ${{ secrets.DATABASE_URL }}
           # Fail instead of writing to a throwaway SQLite file if the secret is missing.
           REQUIRE_DATABASE_URL: '1'
+          FETCH_MINUTES:     '45'
           FILTER_US:         'true'
           FILTER_SOFTWARE:   'true'
           ENTRY_LEVEL_MODE:  'permissive'

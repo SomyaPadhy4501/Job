@@ -20,7 +20,8 @@
 //   node scripts/discover-workday.js --fresh          # ignore cached index pages
 //
 // --verify asks each new site for "software engineer" postings, one request a
-// second, and stops at the first 429/403 (Workday rate-limits by address).
+// second, and pauses on a 429/403 (Workday rate-limits by address); it stops
+// early only if the block outlasts the pauses.
 // Review the output before pasting entries into src/config.js.
 
 const fs = require('fs');
@@ -240,17 +241,42 @@ function keepDiscovered(row, covered = buildCovered(CONFIGURED)) {
   return true;
 }
 
+// A 429 (or a WAF page) pauses every worker, then the same site is asked
+// again: Workday's Cloudflare throttles GitHub's runners now and then
+// (2026-12-02 on), and stopping at the first one threw away whole runs.
+// Only a block that outlasts every pause stops the check early.
+const BLOCK_PAUSES_MIN = [1, 2, 4, 8, 15, 15];
+
 async function verifyAll(list, concurrency) {
   let blocked = null;
   let done = 0;
+  let pauseUntil = 0;
+  let strikes = 0;
   await runWithConcurrency(list, concurrency, async (t) => {
-    if (blocked) return;
-    try {
-      t.check = await inspect({ tenant: t.tenant, wd: t.wd, site: t.sites[0].site });
-    } catch (err) {
-      t.check = { error: err.message.slice(0, 60) };
+    for (;;) {
+      if (blocked) return;
+      const wait = pauseUntil - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        t.check = await inspect({ tenant: t.tenant, wd: t.wd, site: t.sites[0].site });
+      } catch (err) {
+        t.check = { error: err.message.slice(0, 60) };
+      }
+      if (!t.check.blocked) {
+        strikes = 0;
+        break;
+      }
+      if (strikes >= BLOCK_PAUSES_MIN.length) {
+        if (!blocked) blocked = `${t.tenant}: ${t.check.blocked}`;
+        return;
+      }
+      if (Date.now() >= pauseUntil) {
+        const minutes = BLOCK_PAUSES_MIN[strikes++];
+        pauseUntil = Date.now() + minutes * 60_000;
+        process.stderr.write(`  ${t.tenant}: HTTP ${t.check.blocked}, pausing ${minutes} min\n`);
+      }
+      delete t.check;
     }
-    if (t.check.blocked && !blocked) blocked = `${t.tenant}: ${t.check.blocked}`;
     if (++done % 100 === 0) process.stderr.write(`  verified ${done}/${list.length}\n`);
     await sleep(1_000);
   });

@@ -924,6 +924,33 @@ backup, and the due check makes extra triggers harmless.
 run: it does the work only when the last real run is 170+ minutes old (or
 failed 55+ minutes ago). A run without it (the Actions button) always works.
 
+### Workflow failures fixed 2026-12-05
+
+- **collect failed every run since 2026-11-25** at "Send job alerts": Vercel
+  answered 401 to `CRON_SECRET`, so the GitHub secret and Vercel's never
+  matched. Both ends now trim spaces and line breaks around the secret
+  (`require_cron` in `crates/api/src/alerts.rs`, `send-alerts.sh`), which
+  fixes a pasted trailing newline. If the 401 persists after a deploy, the
+  values differ: set both to one new value. The script now says which case it
+  is, and retries timeouts and 5xx twice.
+- **collect and workday-wide hit their timeouts** after Workday's Cloudflare
+  began throttling the runners (2026-12-02): runs went from ~10 to 30-90
+  minutes. A 429 without Retry-After now spaces that platform's requests
+  (`pace` in `src/collectors/http.js`) instead of bursting into the limit
+  again (in a simulation: 918 s and 753 429s before, 173 s and 131 after).
+  `FETCH_MINUTES` gives up on a still-throttled platform before the job's
+  timeout, so a slow run stores what it fetched instead of losing it all.
+  Timeouts are now 60 (collect) and 120 (workday-wide) minutes.
+- **discover-workday** stopped at the first 429 and threw away the run; it
+  now pauses (1, 2, 4, 8, 15, 15 minutes) and asks again.
+- Dead boards: Apollo.io moved to Ashby (`apollo`), MarqVision to Lever,
+  Secureframe to Ashby; Cursor, Graphite and Zuma have no public board and
+  were removed. Walmart and NXP Workday sites answer 422 (site renamed);
+  their new names need a browser to find.
+- Still open: GitHub's own cron fires collect only 1-3 times a day, and the
+  cron-job.org triggers (above) last reached GitHub on 2026-11-24. Check the
+  cron-job.org job history: a 401 there means the GitHub token expired.
+
 ### Hosting red lines (don't)
 
 - Don't introduce Airflow, Prefect, Dagster, or any orchestrator. Cron is

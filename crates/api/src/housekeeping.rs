@@ -3,13 +3,11 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, header};
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 
-use accounts::token::ct_eq;
-
 use crate::AppState;
-use crate::error::{ApiError, ApiResult};
+use crate::error::ApiResult;
 use crate::roles::Owner;
 
 /// Deletes queued files. Each success clears its queue row; each failure is
@@ -38,17 +36,7 @@ pub async fn delete_objects(state: &AppState, keys: &[String]) -> (usize, usize)
 /// `Authorization: Bearer $CRON_SECRET`. Without a secret configured it
 /// doesn't exist.
 pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    let Some(secret) = state.config.cron_secret.as_deref() else {
-        return Err(ApiError::NotFound);
-    };
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    if !ct_eq(given.as_bytes(), secret.as_bytes()) {
-        return Err(ApiError::Unauthorized);
-    }
+    crate::alerts::require_cron(&state, &headers)?;
     let pool = state.pool()?;
     let sweep = db::sweep(pool).await?;
     let keys = db::pending_deletions(pool, None, 200).await?;

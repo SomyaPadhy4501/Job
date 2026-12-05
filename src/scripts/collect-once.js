@@ -7,11 +7,14 @@
 //                                        run skips (see SCHEDULED_COMPANIES)
 //   npm run collect -- --cadence wide    only the entries with that cadence
 //                                        (the discovered Workday employers)
+//   FETCH_MINUTES=40 npm run collect     give up on rate-limited platforms
+//                                        after 40 minutes (see http.js)
 // GitHub Actions sets REQUIRE_DATABASE_URL=1: without DATABASE_URL the run
 // would quietly write to a throwaway SQLite file on the runner and report
 // success while nothing reached the real database.
 const { COMPANIES } = require('../config');
 const { collectAll } = require('../services/collect');
+const { setDeadline } = require('../collectors/http');
 
 function argValue(argv, name) {
   const i = argv.indexOf(name);
@@ -41,6 +44,10 @@ function failureOf(result) {
       ? COMPANIES.filter((c) => c.source === source)
       : cadence ? COMPANIES.filter((c) => c.cadence === cadence) : null;
     if (companies && !companies.length) throw new Error(`no COMPANIES entries with ${source ? `source '${source}'` : `cadence '${cadence}'`}`);
+    // FETCH_MINUTES: stop waiting on rate-limited platforms after this long,
+    // so the run stores what it fetched before the workflow's timeout kills it.
+    const budget = Number(process.env.FETCH_MINUTES) || 0;
+    if (budget > 0) setDeadline(Date.now() + budget * 60_000);
     const result = await collectAll(companies ? { companies } : {});
     console.log(JSON.stringify({ ...result, errors: result.errors?.length ?? 0 }, null, 2));
     const failure = failureOf(result);

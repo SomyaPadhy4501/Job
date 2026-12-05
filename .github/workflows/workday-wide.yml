@@ -20,7 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 90
+    # Runs took ~12 minutes until Workday's Cloudflare began throttling the
+    # runners (2026-12-02), then 80+; one was killed at 90. FETCH_MINUTES
+    # gives up on the rate-limited remainder in time to store the rest.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
@@ -37,6 +40,7 @@ jobs:
         env:
           DATABASE_URL:      ${{ secrets.DATABASE_URL }}
           REQUIRE_DATABASE_URL: '1'
+          FETCH_MINUTES:     '100'
           FILTER_US:         'true'
           FILTER_SOFTWARE:   'true'
           ENTRY_LEVEL_MODE:  'permissive'

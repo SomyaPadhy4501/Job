@@ -419,7 +419,9 @@ pub fn render_chat(site: &str, name: &str, jobs: &[JobRow], more: bool) -> Strin
 }
 
 /// Checks `Authorization: Bearer $CRON_SECRET`. Without a secret the route
-/// doesn't exist.
+/// doesn't exist. Spaces and line breaks around either side don't count: a
+/// secret pasted with a trailing newline in one place refused every alert
+/// call (2026-11-25 on).
 pub fn require_cron(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
     let Some(secret) = state.config.cron_secret.as_deref() else {
         return Err(ApiError::NotFound);
@@ -427,7 +429,8 @@ pub fn require_cron(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
     let given = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|v| v.trim().strip_prefix("Bearer "))
+        .map(str::trim)
         .unwrap_or("");
     if !ct_eq(given.as_bytes(), secret.as_bytes()) {
         return Err(ApiError::Unauthorized);

@@ -120,6 +120,61 @@ const RATE_LIMIT_RETRIES = 4;
 const GIVE_UP_AFTER = 25;
 const strikes = new Map();
 
+// Pacing. A 429 that names no Retry-After (Workday's Cloudflare, since
+// 2026-12-02) says only "too fast", and the shared pause alone turned that
+// into bursts: every waiting request went at once, tripped the limit again
+// and paused the platform again (workday-wide went from 12 minutes to 80+).
+// So such a 429 also spaces that platform's requests: each starts at least
+// `gap` ms after the one before. The gap doubles on each such 429 and shrinks
+// a little on each success, settling just under the platform's limit.
+const gapMs = new Map();
+const nextSlot = new Map();
+const MIN_GAP_MS = 100;
+const MAX_GAP_MS = 2_000;
+const GAP_DECAY = 0.97;
+
+async function pace(platform) {
+  const gap = gapMs.get(platform) || 0;
+  if (!gap) return;
+  const now = Date.now();
+  const at = Math.max(now, nextSlot.get(platform) || 0);
+  nextSlot.set(platform, at + gap);
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
+}
+
+// Requests already in flight when the limit trips all come back 429: count
+// them as one, so the gap grows at most once a second.
+const lastSlowDown = new Map();
+function slowDown(platform) {
+  const now = Date.now();
+  if (now - (lastSlowDown.get(platform) || 0) < 1_000) return;
+  lastSlowDown.set(platform, now);
+  const gap = gapMs.get(platform) || 0;
+  gapMs.set(platform, Math.min(MAX_GAP_MS, Math.max(MIN_GAP_MS, gap * 2)));
+}
+
+function speedUp(platform) {
+  const gap = gapMs.get(platform);
+  if (!gap) return;
+  const next = gap * GAP_DECAY;
+  if (next < MIN_GAP_MS / 2) gapMs.delete(platform);
+  else gapMs.set(platform, next);
+}
+
+// Run budget. GitHub kills a job at its timeout and everything it fetched is
+// lost, so collect-once sets a deadline a little before it: past it, a
+// platform that is pausing for a rate limit fails its remaining requests at
+// once instead of waiting, and the run stores what it has. A failed company
+// never counts against its stored rows (src/services/closed.js).
+let deadline = 0;
+function setDeadline(at) {
+  deadline = at || 0;
+}
+function pastDeadline(platform) {
+  if (!deadline || Date.now() < deadline) return false;
+  return (cooldownUntil.get(platform) || 0) > Date.now() || !!gapMs.get(platform);
+}
+
 // The first 429 from each platform is logged with what came with it, which
 // tells a rate limit (Retry-After, a short wait) from a block on the runner's
 // address (a WAF page, no Retry-After). Workday answered 255 of 256 employers
@@ -172,7 +227,13 @@ async function fetchJson(
       err.status = 429;
       throw err;
     }
+    if (pastDeadline(platform)) {
+      const err = new Error(`HTTP 429 for ${url} (${platform} rate-limited; out of run time)`);
+      err.status = 429;
+      throw err;
+    }
     await waitForCooldown(platform);
+    await pace(platform);
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), CONFIG.requestTimeoutMs);
     try {
@@ -205,6 +266,7 @@ async function fetchJson(
       }
       const data = await res.json();
       strikes.set(platform, 0);
+      speedUp(platform);
       return data;
     } catch (err) {
       clearTimeout(t);
@@ -216,7 +278,16 @@ async function fetchJson(
         // a few more attempts than other errors get.
         if (rateLimited < rateLimitRetries) rateLimited++;
         strikes.set(platform, (strikes.get(platform) || 0) + 1);
-        startCooldown(platform, (err.retryAfter || 5 * 2 ** Math.min(attempt, 3)) * 1000);
+        // With a Retry-After, wait that long. Without one, pace the platform
+        // and pause briefly; the pause grows only as strikes pile up in a row,
+        // which is a block rather than a limit.
+        if (err.retryAfter) {
+          startCooldown(platform, err.retryAfter * 1000);
+        } else {
+          slowDown(platform);
+          const streak = strikes.get(platform) || 0;
+          startCooldown(platform, streak > 5 ? 5_000 * 2 ** Math.min(streak - 6, 3) : 3_000);
+        }
       } else if (attempt < retries + rateLimited) {
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
@@ -248,6 +319,10 @@ function resetRateLimits() {
   cooldownUntil.clear();
   strikes.clear();
   noted429.clear();
+  gapMs.clear();
+  nextSlot.clear();
+  lastSlowDown.clear();
+  deadline = 0;
 }
 
-module.exports = { fetchJson, runWithConcurrency, resetRateLimits, GIVE_UP_AFTER, send, nodeFetch, NODE_HTTP_PLATFORMS };
+module.exports = { fetchJson, runWithConcurrency, resetRateLimits, setDeadline, GIVE_UP_AFTER, send, nodeFetch, NODE_HTTP_PLATFORMS };

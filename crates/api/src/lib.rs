@@ -170,7 +170,10 @@ impl Config {
             max_users: (max_users > 0).then_some(max_users),
             secure_cookies: on_vercel || env_flag("COOKIE_SECURE"),
             dev_login: false,
-            cron_secret: std::env::var("CRON_SECRET").ok().filter(|s| s.len() >= 16),
+            cron_secret: std::env::var("CRON_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.len() >= 16),
             max_resumes: env_int("MAX_RESUMES", d.max_resumes),
             max_user_bytes: env_int("MAX_USER_BYTES", d.max_user_bytes),
             uploads_per_day: env_int("UPLOADS_PER_DAY", d.uploads_per_day),
