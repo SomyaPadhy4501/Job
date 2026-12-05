@@ -12,6 +12,7 @@
 const { Pool } = require('pg');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
+const { windows, historyCutoff } = require('./reposts');
 
 let pool = null;
 
@@ -50,6 +51,26 @@ function now() {
  * `client` is an optional pg.PoolClient for use inside a transaction.
  * Returns { inserted: 0|1, updated: 0|1 }.
  */
+// Upserts the role's job_history row (src/db/reposts.js) and returns its
+// repost count and first sighting, which the jobs row copies.
+async function trackHistory(db, job, isNew) {
+  const w = windows();
+  const { rows } = await db.query(
+    `INSERT INTO job_history AS h (role_key, first_seen_at, last_seen_at, last_posted, repost_count)
+     VALUES ($1, $2, $2, $3, 0)
+     ON CONFLICT (role_key) DO UPDATE SET
+       repost_count = h.repost_count + CASE
+         WHEN $4::boolean AND h.last_seen_at < $5 THEN 1
+         WHEN EXCLUDED.last_posted >= $6 AND h.last_posted < $7 AND h.first_seen_at < $7 THEN 1
+         ELSE 0 END,
+       last_seen_at = EXCLUDED.last_seen_at,
+       last_posted  = GREATEST(h.last_posted, EXCLUDED.last_posted)
+     RETURNING repost_count, first_seen_at`,
+    [job.dedupe_key, w.now, job.date_posted || null, isNew, w.dayAgo, w.recent, w.weekAgo],
+  );
+  return rows[0];
+}
+
 async function upsertJob(job, client) {
   const db = client || getPool();
 
@@ -76,6 +97,8 @@ async function upsertJob(job, client) {
     );
     existing = byKey[0];
   }
+
+  const history = await trackHistory(db, job, !existing);
 
   if (existing) {
     // A re-fetch that comes back without a description (a rate-limited detail
@@ -106,7 +129,9 @@ async function upsertJob(job, client) {
              is_entry_level = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN is_entry_level ELSE $9 END,
              is_mid_level   = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN is_mid_level ELSE $10 END,
              restriction    = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE $11 END,
-             yoe_min        = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE $12 END
+             yoe_min        = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE $12 END,
+             repost_count   = $14,
+             listed_since   = $15
        WHERE id = $13`,
       [
         now(),
@@ -125,6 +150,8 @@ async function upsertJob(job, client) {
         job.restriction ?? '',
         job.yoe_min ?? -1,
         existing.id,
+        history.repost_count,
+        history.first_seen_at,
       ],
     );
     return { inserted: 0, updated: 1 };
@@ -135,9 +162,10 @@ async function upsertJob(job, client) {
     `INSERT INTO jobs
        (dedupe_key, source, external_id, company_name, job_title, location,
         apply_url, description, date_posted, sponsorship, role_type, category,
-        is_entry_level, is_mid_level, first_seen_at, last_seen_at, restriction, yoe_min)
+        is_entry_level, is_mid_level, first_seen_at, last_seen_at, restriction, yoe_min,
+        repost_count, listed_since)
      VALUES
-       ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17)`,
+       ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,$18,$19)`,
     [
       job.dedupe_key,
       job.source,
@@ -159,6 +187,8 @@ async function upsertJob(job, client) {
       ts,
       job.restriction ?? '',
       job.yoe_min ?? -1,
+      history.repost_count,
+      history.first_seen_at,
     ],
   );
   return { inserted: 1, updated: 0 };
@@ -248,6 +278,7 @@ async function pruneStaleJobs(days) {
          OR (date_posted IS NULL     AND first_seen_at < $1)`,
     [cutoff],
   );
+  await getPool().query('DELETE FROM job_history WHERE last_seen_at < $1', [historyCutoff()]);
   return rowCount;
 }
 
@@ -409,7 +440,7 @@ async function queryJobs(filters) {
     `SELECT id, source, company_name, job_title, location, apply_url,
             date_posted, sponsorship, role_type, category, restriction, yoe_min,
             is_entry_level, is_mid_level,
-            first_seen_at, last_seen_at
+            first_seen_at, last_seen_at, repost_count, listed_since
        FROM jobs
        ${where}
       -- Undated rows (Tesla and most captures) sort by when the board first
@@ -464,6 +495,7 @@ async function queryNewestJobs(filters, companies) {
        SELECT id, source, company_name, job_title, location, apply_url,
               date_posted, sponsorship, role_type, category, restriction, yoe_min,
               is_entry_level, is_mid_level, first_seen_at, last_seen_at,
+              repost_count, listed_since,
               ROW_NUMBER() OVER (
                 PARTITION BY company_name
                 ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC

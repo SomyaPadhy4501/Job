@@ -10,6 +10,8 @@ import {
   LevelPill,
   levelText,
   postedAt,
+  repostText,
+  RepostTag,
   RESTRICTION_TITLE,
   RestrictionPill,
   ROLE_LABEL,
@@ -142,6 +144,47 @@ function ResumeMatch({ job }) {
   );
 }
 
+// The role's core words for a people search: "Software Engineer II, Payments
+// (Remote)" → "Software Engineer". Level and seniority words would narrow the
+// search to people with that exact title.
+const LEVEL_WORDS = /\b(senior|sr|junior|jr|staff|principal|lead|entry[- ]level|new grad(uate)?|early career|associate|intern(ship)?|[ivx]{1,4}|\d+)\b\.?/gi;
+export function roleWords(title) {
+  const core = String(title || '').split(/[,(|\[–—]| - /)[0];
+  return core.replace(LEVEL_WORDS, ' ').replace(/\s+/g, ' ').trim() || String(title || '').trim();
+}
+
+const peopleSearch = (q) =>
+  `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(q)}&origin=GLOBAL_SEARCH_HEADER`;
+
+// Two LinkedIn people searches to open by hand: the company's recruiters, for
+// a referral, and people in the role, for a warm intro. Only links: nothing is
+// fetched from LinkedIn.
+function FindPeople({ job }) {
+  const company = job.company_name;
+  if (!company) return null;
+  const role = roleWords(job.job_title);
+  return (
+    <section className="detail-section">
+      <h3>Find people</h3>
+      <ul className="people-links">
+        <li>
+          <a href={peopleSearch(`${company} recruiter`)} target="_blank" rel="noopener noreferrer">
+            Recruiters at {company} <Icon name="external" size={12} />
+          </a>
+          <span className="muted small">Ask for a referral or who owns this role.</span>
+        </li>
+        <li>
+          <a href={peopleSearch(`${company} ${role}`)} target="_blank" rel="noopener noreferrer">
+            {role} people at {company} <Icon name="external" size={12} />
+          </a>
+          <span className="muted small">For a warm intro from the team.</span>
+        </li>
+      </ul>
+      <p className="muted small">Opens LinkedIn search; nothing is looked up for you.</p>
+    </section>
+  );
+}
+
 function MoreAtCompany({ job, filters, onSelect, statusFor }) {
   const q = useQuery({
     queryKey: ['jobs', { ...filters, company: job.company_name, page: 1, limit: 30 }],
@@ -224,6 +267,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
             <SponsorTag job={job} />
             <LevelPill job={job} />
             <RestrictionPill job={job} />
+            <RepostTag job={job} />
             {status !== 'new' && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
           </div>
         </div>
@@ -267,6 +311,12 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           )}
           <Fact label={job.date_posted ? 'Posted' : 'First seen'}>{fmtDateTime(postedAt(job))}</Fact>
           {job.last_seen_at && <Fact label="Last seen open">{fmtDateTime(job.last_seen_at)}</Fact>}
+          {job.repost_count > 0 && (
+            <Fact label="Reposted">
+              <RepostTag job={job} />
+              <span className="fact-note">{repostText(job)}</span>
+            </Fact>
+          )}
           {job.source && <Fact label="Found on">{sourceLabel(job.source)}</Fact>}
           {item && (
             <Fact label="In your queue">
@@ -276,6 +326,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
         </dl>
         <div className="detail-side">
           <ResumeMatch job={job} />
+          <FindPeople job={job} />
           <MoreAtCompany job={job} filters={filters} onSelect={onSelect} statusFor={tracking.signedIn ? tracking.statusFor : () => 'new'} />
         </div>
       </div>

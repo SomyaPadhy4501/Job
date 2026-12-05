@@ -5,6 +5,7 @@ const fs = require('fs');
 const Database = require('better-sqlite3');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
+const { windows, historyCutoff } = require('./reposts');
 
 let db = null;
 
@@ -109,6 +110,23 @@ function migrate(database) {
     // Closed-job detection's miss count (src/services/closed.js, migration 006).
     database.exec('ALTER TABLE jobs ADD COLUMN missed_runs INTEGER NOT NULL DEFAULT 0');
   }
+  // Repost tracking (src/db/reposts.js, migration 012).
+  if (!cols.includes('repost_count')) {
+    database.exec('ALTER TABLE jobs ADD COLUMN repost_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!cols.includes('listed_since')) {
+    database.exec('ALTER TABLE jobs ADD COLUMN listed_since TEXT');
+  }
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS job_history (
+      role_key       TEXT    PRIMARY KEY,
+      first_seen_at  TEXT    NOT NULL,
+      last_seen_at   TEXT    NOT NULL,
+      last_posted    TEXT,
+      repost_count   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_history_last_seen ON job_history (last_seen_at);
+  `);
   // Always ensure the category index exists — outside the ADD-COLUMN branch
   // so fresh DBs (where the column was created by initSchema) also get it.
   database.exec('CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs (category)');
@@ -369,6 +387,27 @@ function migrate(database) {
   }
 }
 
+// Upserts the role's job_history row and returns its repost count and first
+// sighting (see src/db/reposts.js and trackHistory in pg.js).
+function trackHistory(database, job, isNew) {
+  const w = windows();
+  return database
+    .prepare(
+      `INSERT INTO job_history (role_key, first_seen_at, last_seen_at, last_posted, repost_count)
+       VALUES (@key, @now, @now, @posted, 0)
+       ON CONFLICT (role_key) DO UPDATE SET
+         repost_count = repost_count + CASE
+           WHEN @isNew = 1 AND last_seen_at < @dayAgo THEN 1
+           WHEN excluded.last_posted >= @recent AND last_posted < @weekAgo AND first_seen_at < @weekAgo THEN 1
+           ELSE 0 END,
+         last_seen_at = excluded.last_seen_at,
+         last_posted  = CASE WHEN last_posted IS NULL OR excluded.last_posted > last_posted
+                             THEN COALESCE(excluded.last_posted, last_posted) ELSE last_posted END
+       RETURNING repost_count, first_seen_at`
+    )
+    .get({ key: job.dedupe_key, posted: job.date_posted || null, isNew: isNew ? 1 : 0, ...w });
+}
+
 function upsertJob(job) {
   const database = getDb();
   // Primary lookup: the same link. A link names one posting, while one
@@ -388,6 +427,8 @@ function upsertJob(job) {
       .prepare('SELECT id FROM jobs WHERE dedupe_key = ?')
       .get(job.dedupe_key);
   }
+
+  const history = trackHistory(database, job, !existing);
 
   if (existing) {
     database
@@ -412,10 +453,12 @@ function upsertJob(job) {
              is_entry_level = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN is_entry_level ELSE @is_entry_level END,
              is_mid_level   = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN is_mid_level ELSE @is_mid_level END,
              restriction    = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE @restriction END,
-             yoe_min        = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE @yoe_min END
+             yoe_min        = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE @yoe_min END,
+             repost_count   = @repost_count,
+             listed_since   = @listed_since
          WHERE id = @id`
       )
-      .run({ ...job, id: existing.id });
+      .run({ ...job, id: existing.id, repost_count: history.repost_count, listed_since: history.first_seen_at });
     return { inserted: 0, updated: 1 };
   }
 
@@ -431,13 +474,13 @@ function upsertJob(job) {
       `INSERT INTO jobs
         (dedupe_key, source, external_id, company_name, job_title, location,
          apply_url, description, date_posted, sponsorship, role_type, category,
-         is_entry_level, is_mid_level, restriction, yoe_min)
+         is_entry_level, is_mid_level, restriction, yoe_min, repost_count, listed_since)
        VALUES
         (@dedupe_key, @source, @external_id, @company_name, @job_title, @location,
          @apply_url, @description, @date_posted, @sponsorship, @role_type, @category,
-         @is_entry_level, @is_mid_level, @restriction, @yoe_min)`
+         @is_entry_level, @is_mid_level, @restriction, @yoe_min, @repost_count, @listed_since)`
     )
-    .run(job);
+    .run({ ...job, repost_count: history.repost_count, listed_since: history.first_seen_at });
   return { inserted: 1, updated: 0 };
 }
 
@@ -459,6 +502,7 @@ function pruneStaleJobs(days) {
           OR (date_posted IS NULL AND first_seen_at < @cutoff)`
     )
     .run({ cutoff });
+  getDb().prepare('DELETE FROM job_history WHERE last_seen_at < ?').run(historyCutoff());
   return r.changes;
 }
 
@@ -597,7 +641,7 @@ function queryJobs(filters) {
       `SELECT id, source, company_name, job_title, location, apply_url,
               date_posted, sponsorship, role_type, category, restriction, yoe_min,
               is_entry_level, is_mid_level,
-              first_seen_at, last_seen_at
+              first_seen_at, last_seen_at, repost_count, listed_since
        FROM jobs
        ${where}
        ORDER BY
@@ -700,6 +744,7 @@ function queryNewestJobs(filters, companies) {
          SELECT id, source, company_name, job_title, location, apply_url,
                 date_posted, sponsorship, role_type, category, restriction, yoe_min,
                 is_entry_level, is_mid_level, first_seen_at, last_seen_at,
+                repost_count, listed_since,
                 ROW_NUMBER() OVER (
                   PARTITION BY company_name
                   ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC

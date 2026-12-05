@@ -1,6 +1,6 @@
 import { webHref } from '../safe-url.js';
 import Icon from './Icon.jsx';
-import { Age, LevelPill, RestrictionPill, ROLE_LABEL, SponsorTag } from './jobFormat.jsx';
+import { Age, LevelPill, RepostTag, RestrictionPill, ROLE_LABEL, SponsorTag } from './jobFormat.jsx';
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 
 // The board's left column: job cards, either one per job (newest first) or
@@ -31,6 +31,7 @@ export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany
           <SponsorTag job={job} />
           <LevelPill job={job} />
           <RestrictionPill job={job} />
+          <RepostTag job={job} />
         </span>
       </button>
       <div className="job-actions">

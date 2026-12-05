@@ -160,6 +160,26 @@ export function RestrictionPill({ job }) {
   );
 }
 
+// A role the employer took down and listed again, or re-dated as new while
+// the board had known it for over a week (src/db/reposts.js). Often a listing
+// that stays up whether or not anyone is hired from it.
+export function repostText(job) {
+  const n = job.repost_count || 0;
+  if (n < 1) return null;
+  const since = job.listed_since ? ` First seen ${fmtDateTime(job.listed_since)}.` : '';
+  return `Taken down and listed again, or re-dated as new, ${n === 1 ? 'once' : `${n} times`}.${since}`;
+}
+
+export function RepostTag({ job }) {
+  const n = job.repost_count || 0;
+  if (n < 1) return null;
+  return (
+    <span className="tag tag-repost" title={repostText(job)}>
+      {n > 1 ? `Reposted ${n}×` : 'Reposted'}
+    </span>
+  );
+}
+
 const SOURCE_LABEL = {
   ghlistings: 'GitHub listings',
   mdtable: 'GitHub listings',
