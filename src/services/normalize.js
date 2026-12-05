@@ -518,6 +518,8 @@ const CORE_ROLE_HEAD =
 // Interns are rejected outright — user wants full-time only.
 const INTERN_REJECT = [
   /\bintern(ship)?s?\b/, /\bco-?op\b/, /\bsummer\s+20\d\d\b/,
+  // A German Werkstudent role advertised in English.
+  /\bworking\s+students?\b/,
 ];
 
 const MANAGEMENT_REJECT = [
