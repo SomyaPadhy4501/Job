@@ -28,6 +28,8 @@ pub struct JobFacts<'a> {
     pub restriction: &'a str,
     /// The minimum years asked for; negative when the posting doesn't say.
     pub yoe_min: i32,
+    /// `US` or `DE`: which country's rules the restriction means.
+    pub country: &'a str,
 }
 
 /// What the checks read about the person.
@@ -46,33 +48,74 @@ pub fn checks(job: &JobFacts<'_>, me: &PersonFacts) -> Vec<Check> {
         text: text.to_owned(),
     };
     let needs = me.needs_sponsorship == Some(true);
-    let restriction = match job.restriction {
-        "CITIZENSHIP" => Some((Status::Block, "Open to US citizens only.")),
-        "CLEARANCE" => Some((Status::Block, "Needs a US security clearance.")),
-        "EXPORT_CONTROL" => Some((Status::Block, "Export-controlled: open to US persons only.")),
-        "GOVERNMENT" => Some((
-            Status::Warn,
-            "A government role: these usually need US citizenship.",
-        )),
-        "DEFENSE_EMPLOYER" => Some((
-            Status::Warn,
-            "A defense employer: most roles need US citizenship.",
-        )),
-        "EXCLUDED_EMPLOYER" => Some((
-            Status::Warn,
-            "This employer doesn't hire visa holders for these roles.",
-        )),
-        "CLEARANCE_PREFERRED" => Some((Status::Warn, "A security clearance is preferred.")),
-        "EXPORT_ADVISORY" => Some((
-            Status::Warn,
-            "Mentions export controls: may be limited to US persons.",
-        )),
-        _ => None,
+    let germany = job.country == "DE";
+    // On the Germany board the same codes mean German rules: a clearance is
+    // the national security check (Sicherheitsüberprüfung), which defence
+    // employers often limit to German or EU citizens, but not always.
+    let restriction = if germany {
+        match job.restriction {
+            "CITIZENSHIP" => Some((Status::Block, "Requires a particular citizenship.")),
+            "CLEARANCE" => Some((
+                Status::Warn,
+                "Needs a German security clearance: often limited to German or EU citizens.",
+            )),
+            "EXPORT_CONTROL" => Some((
+                Status::Warn,
+                "Export-controlled work: may be limited by nationality.",
+            )),
+            "GOVERNMENT" | "DEFENSE_EMPLOYER" => Some((
+                Status::Warn,
+                "A defence or government employer: roles often need German or EU citizenship.",
+            )),
+            "EXCLUDED_EMPLOYER" => Some((
+                Status::Warn,
+                "This employer doesn't hire visa holders for these roles.",
+            )),
+            "CLEARANCE_PREFERRED" => Some((Status::Warn, "A security clearance is preferred.")),
+            "EXPORT_ADVISORY" => Some((Status::Warn, "Mentions export controls.")),
+            _ => None,
+        }
+    } else {
+        match job.restriction {
+            "CITIZENSHIP" => Some((Status::Block, "Open to US citizens only.")),
+            "CLEARANCE" => Some((Status::Block, "Needs a US security clearance.")),
+            "EXPORT_CONTROL" => {
+                Some((Status::Block, "Export-controlled: open to US persons only."))
+            }
+            "GOVERNMENT" => Some((
+                Status::Warn,
+                "A government role: these usually need US citizenship.",
+            )),
+            "DEFENSE_EMPLOYER" => Some((
+                Status::Warn,
+                "A defense employer: most roles need US citizenship.",
+            )),
+            "EXCLUDED_EMPLOYER" => Some((
+                Status::Warn,
+                "This employer doesn't hire visa holders for these roles.",
+            )),
+            "CLEARANCE_PREFERRED" => Some((Status::Warn, "A security clearance is preferred.")),
+            "EXPORT_ADVISORY" => Some((
+                Status::Warn,
+                "Mentions export controls: may be limited to US persons.",
+            )),
+            _ => None,
+        }
     };
     if let Some((status, text)) = restriction {
         out.push(check("restriction", status, text));
     }
-    if needs {
+    // The board's sponsorship data (H-1B filings) is about the US; in Germany
+    // only a posting that says it won't sponsor is worth a line.
+    if needs && germany {
+        if job.restriction == "NO_SPONSORSHIP" {
+            out.push(check(
+                "sponsorship",
+                Status::Block,
+                "Says it won't sponsor a visa or work permit, and your profile says you need sponsorship.",
+            ));
+        }
+    } else if needs {
         let sponsorship = match (job.sponsorship, job.restriction) {
             (_, "NO_SPONSORSHIP") | ("NO", _) => Some((
                 Status::Block,
@@ -117,6 +160,7 @@ mod tests {
             sponsorship,
             restriction,
             yoe_min,
+            country: "US",
         }
     }
 

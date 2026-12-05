@@ -21,10 +21,12 @@ pub struct MatchJob {
     pub yoe_min: i32,
     pub is_entry_level: i16,
     pub is_mid_level: i16,
+    /// 'US' or 'DE' (migrations/013_levels_countries.sql).
+    pub country: String,
 }
 
 const MATCH_JOB_COLUMNS: &str = "id, company_name, job_title, apply_url, description, role_type,
-     sponsorship, restriction, yoe_min, is_entry_level, is_mid_level";
+     sponsorship, restriction, yoe_min, is_entry_level, is_mid_level, country";
 
 pub async fn job(db: impl PgExecutor<'_>, id: i32) -> Result<Option<MatchJob>> {
     Ok(sqlx::query_as(&format!(

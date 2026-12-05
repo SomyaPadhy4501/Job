@@ -290,6 +290,7 @@ async fn evaluate(
                 sponsorship: &job.sponsorship,
                 restriction: &job.restriction,
                 yoe_min: job.yoe_min,
+                country: &job.country,
             },
             &PersonFacts {
                 needs_sponsorship: needs,

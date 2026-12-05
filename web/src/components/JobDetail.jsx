@@ -13,7 +13,7 @@ import {
   postedAt,
   repostText,
   RepostTag,
-  RESTRICTION_TITLE,
+  restrictionTitle,
   RestrictionPill,
   ROLE_LABEL,
   sourceLabel,
@@ -356,7 +356,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           {job.restriction && (
             <Fact label="Work authorization">
               <RestrictionPill job={job} />
-              <span className="fact-note">{RESTRICTION_TITLE[job.restriction]}</span>
+              <span className="fact-note">{restrictionTitle(job)}</span>
             </Fact>
           )}
           <Fact label={job.date_posted ? 'Posted' : 'First seen'}>{fmtDateTime(postedAt(job))}</Fact>

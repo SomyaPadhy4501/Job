@@ -82,6 +82,37 @@ export const RESTRICTION_TITLE = {
   CLEARANCE_PREFERRED: 'Clearance listed as preferred, not required — still applicable.',
 };
 
+// The same restriction codes on the Germany board. The collect's detector
+// reads clearance, citizenship and export-control wording in any posting; in
+// Germany a clearance is the national security check (Sicherheitsüberprüfung)
+// and nothing about it is a US matter.
+const RESTRICTION_LABEL_DE = {
+  ...RESTRICTION_LABEL,
+  CLEARANCE: 'security check',
+  EXPORT_CONTROL: 'export control',
+  CITIZENSHIP: 'citizenship required',
+  GOVERNMENT: 'government',
+  DEFENSE_EMPLOYER: 'defence employer',
+};
+const RESTRICTION_TITLE_DE = {
+  CLEARANCE: 'Needs a German security clearance (Sicherheitsüberprüfung). Defence employers often limit this to German or EU citizens.',
+  EXPORT_CONTROL: 'Export-controlled work: may be limited by nationality.',
+  CITIZENSHIP: 'The posting requires a particular citizenship.',
+  GOVERNMENT: 'A government or defence programme role: these often need German or EU citizenship.',
+  DEFENSE_EMPLOYER: 'A defence employer: roles often need German or EU citizenship or a security clearance.',
+  NO_SPONSORSHIP: 'The posting says the employer won\'t sponsor a visa or work permit.',
+  EXPORT_ADVISORY: 'Mentions export-control law, without a nationality requirement.',
+  CLEARANCE_PREFERRED: 'A security clearance is preferred, not required.',
+};
+export function restrictionLabel(job) {
+  const r = job.restriction;
+  return (job.country === 'DE' ? RESTRICTION_LABEL_DE : RESTRICTION_LABEL)[r] || 'restricted';
+}
+export function restrictionTitle(job) {
+  const r = job.restriction;
+  return (job.country === 'DE' ? RESTRICTION_TITLE_DE : RESTRICTION_TITLE)[r] || 'Restricted role';
+}
+
 export function fmtDate(s) {
   if (!s) return '—';
   const d = new Date(s);
@@ -171,8 +202,8 @@ export function RestrictionPill({ job }) {
   const r = job.restriction;
   if (!r) return null;
   return (
-    <span className="tag tag-restriction" data-reason={r} title={RESTRICTION_TITLE[r] || 'Restricted role'}>
-      {RESTRICTION_LABEL[r] || 'restricted'}
+    <span className="tag tag-restriction" data-reason={r} title={restrictionTitle(job)}>
+      {restrictionLabel(job)}
     </span>
   );
 }
