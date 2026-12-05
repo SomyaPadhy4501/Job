@@ -310,8 +310,10 @@ function stripGenderTag(title) {
 
 // Prefixes on "-entwickler" that name something other than software.
 const NON_SOFTWARE_ENTWICKLER = /^(?:hardware|elektronik|produkt|gesch[äa]fts|business|personal|organisations|immobilien|konstruktions|maschinen|mechanik|schaltungs|leiterplatten|fpga|vertriebs|marken)$/i;
+// Internship words also inside compounds: Pflichtpraktikum, Traumpraktikum,
+// Schülerpraktikant.
 const GERMAN_WORDS = [
-  [/\b(werkstudent(?:in)?|praktikant(?:in)?|praktikum|pflichtpraktikum|abschlussarbeit|masterarbeit|bachelorarbeit|ausbildung|azubi|duales\s+studium|dualer?\s+student(?:in)?|trainee)\b/gi, 'intern'],
+  [/\b(werkstudent(?:in)?|[a-zäöüß]*praktikant(?:in)?|[a-zäöüß]*praktikum|abschlussarbeit|masterarbeit|bachelorarbeit|ausbildung|azubi|duales\s+studium|dualer?\s+student(?:in)?|trainee)\b/gi, 'intern'],
   [/\b(teamleiter(?:in)?|teamleitung|abteilungsleiter(?:in)?|bereichsleiter(?:in)?|leiter(?:in)?|leitung|gesch[äa]ftsf[üu]hrer(?:in)?)\b/gi, 'manager'],
   [/\b(berufseinsteiger(?:in)?|einsteiger(?:in)?|absolvent(?:in|en)?|hochschulabsolvent(?:in|en)?)\b/gi, 'entry-level'],
   [/\b(datenwissenschaftler(?:in)?)\b/gi, 'data scientist'],
