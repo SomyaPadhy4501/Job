@@ -10,10 +10,6 @@ on:
     types: [completed]
   workflow_dispatch:
 
-concurrency:
-  group: translate
-  cancel-in-progress: false
-
 jobs:
   # Translate only after a collect that stored postings. That's the "Run
   # one-shot collect" step, not the run's result: a run can fail later at
@@ -44,6 +40,14 @@ jobs:
   translate:
     needs: gate
     if: needs.gate.outputs.go == 'true'
+    # On this job, not the workflow: GitHub keeps one waiting run per group,
+    # and at workflow level a 30-minute trigger that collected nothing
+    # replaced (cancelled) the waiting translate of a real collect. Here only
+    # runs that passed the gate wait, and any of them translates all that's
+    # pending.
+    concurrency:
+      group: translate
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
