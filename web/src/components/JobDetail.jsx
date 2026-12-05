@@ -14,6 +14,7 @@ import {
   repostText,
   RepostTag,
   restrictionTitle,
+  VISA_TEXT_DE,
   RestrictionPill,
   ROLE_LABEL,
   sourceLabel,
@@ -347,7 +348,12 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           <Fact label="Role type">{ROLE_LABEL[job.role_type] || job.role_type || '—'}</Fact>
           <Fact label="Level">{levelText(job) || 'Not stated'}</Fact>
           <Fact label="Experience asked">{yrs == null ? 'The posting doesn’t say' : yrs === 0 ? 'None' : `${yrs}+ years`}</Fact>
-          {job.country !== 'DE' && (
+          {job.country === 'DE' ? (
+            <Fact label="Visa">
+              <SponsorTag job={job} />
+              <span className="fact-note">{VISA_TEXT_DE[job.sponsorship || 'UNKNOWN']}</span>
+            </Fact>
+          ) : (
             <Fact label="Sponsorship">
               <SponsorTag job={job} />
               <span className="fact-note">{SPONSOR_TEXT[job.sponsorship || 'UNKNOWN']}</span>

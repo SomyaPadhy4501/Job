@@ -105,16 +105,21 @@ pub fn checks(job: &JobFacts<'_>, me: &PersonFacts) -> Vec<Check> {
     if let Some((status, text)) = restriction {
         out.push(check("restriction", status, text));
     }
-    // The board's sponsorship data (H-1B filings) is about the US; in Germany
-    // only a posting that says it won't sponsor is worth a line.
+    // In Germany, sponsorship is what the posting itself says (the collect's
+    // sponsorship-de.js), not the US H-1B filings.
     if needs && germany {
-        if job.restriction == "NO_SPONSORSHIP" {
-            out.push(check(
-                "sponsorship",
+        let (status, text) = match (job.sponsorship, job.restriction) {
+            (_, "NO_SPONSORSHIP") | ("NO", _) => (
                 Status::Block,
-                "Says it won't sponsor a visa or work permit, and your profile says you need sponsorship.",
-            ));
-        }
+                "Won't sponsor a visa or asks for an existing work permit, and your profile says you need sponsorship.",
+            ),
+            ("YES", _) => (Status::Ok, "Offers visa sponsorship or relocation help."),
+            _ => (
+                Status::Warn,
+                "Doesn't say whether it helps with a visa or work permit.",
+            ),
+        };
+        out.push(check("sponsorship", status, text));
     } else if needs {
         let sponsorship = match (job.sponsorship, job.restriction) {
             (_, "NO_SPONSORSHIP") | ("NO", _) => Some((

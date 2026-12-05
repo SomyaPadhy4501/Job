@@ -1127,6 +1127,21 @@ Owner's calls, 2026-12-05:
   midnight UTC (00, 03, 06 …): the first 30-minute trigger in a slot with no
   run yet does the work. collect, scrape and workday-wide (was twice a day)
   use it. daily.yml stays daily: JSearch's free plan is 200 requests a month.
+- **Germany visa filter:** a Germany row's `sponsorship` is what the posting
+  says (`src/services/sponsorship-de.js`, English and German): YES = offers
+  visa sponsorship or relocation help, NO = won't sponsor or asks for an
+  existing EU/German permit (also sets NO_SPONSORSHIP), UNKNOWN = doesn't say
+  (~94% of postings). The US H-1B lookup isn't used for them. Re-read after
+  translation; `backfill-derived --country DE` (workflow step
+  `sponsorship-de`) redoes stored Germany rows. The board's Germany Visa
+  filter is its own `visa` URL key, default Any.
+- **Germany restrictions** read as German rules (clearance = Sicherheits-
+  überprüfung, a warning rather than a block), on the board and match card.
+- **Runs that finish:** collect saves on 4 connections (pg.js UPSERT_WORKERS,
+  timeout 75); translate follows the collect step, not the run's result, and
+  its concurrency is on the job so skipped triggers can't cancel it.
+  `collect-source.yml` collects one source on demand; `alerts.yml` sends due
+  alerts on demand.
 
 ## Known issues (not blockers, just context)
 

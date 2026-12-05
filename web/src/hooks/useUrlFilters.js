@@ -24,6 +24,11 @@ const DEFAULT_RESTRICTION = 'hide';
 // read back as the default on reload and silently re-apply the YES filter.
 const DEFAULT_SPONSORSHIP = 'YES';
 
+// The Germany board's visa filter (src/services/sponsorship-de.js reads it
+// from the posting). Its own key, 'visa' in the URL: most German postings
+// don't say, so it starts at 'ANY', and the US default must not carry over.
+const DEFAULT_VISA = 'ANY';
+
 // Grouped by company by default; 'list' is the flat one-row-per-job table.
 const DEFAULT_VIEW = 'grouped';
 
@@ -48,6 +53,7 @@ export const INITIAL = {
   search: '',
   title: '',
   sponsorship: DEFAULT_SPONSORSHIP,
+  visa: DEFAULT_VISA,
   role: '',
   level: '',
   source: '',
@@ -68,6 +74,7 @@ function readFromUrl() {
     search: p.get('q') || '',
     title: p.get('title') || '',
     sponsorship: p.get('sponsorship') || DEFAULT_SPONSORSHIP,
+    visa: ['YES', 'NO', 'UNKNOWN'].includes(p.get('visa')) ? p.get('visa') : DEFAULT_VISA,
     role: p.get('role') || '',
     level: p.get('level') || '',
     source: p.get('source') || '',
@@ -89,6 +96,7 @@ function writeToUrl(filters) {
   if (filters.sponsorship && filters.sponsorship !== DEFAULT_SPONSORSHIP) {
     p.set('sponsorship', filters.sponsorship);
   }
+  if (filters.visa !== DEFAULT_VISA) p.set('visa', filters.visa);
   if (filters.role) p.set('role', filters.role);
   if (filters.level) p.set('level', filters.level);
   if (filters.source) p.set('source', filters.source);
@@ -116,6 +124,7 @@ export const FILTER_DEFAULTS = {
   search: '',
   title: '',
   sponsorship: DEFAULT_SPONSORSHIP,
+  visa: DEFAULT_VISA,
   role: '',
   level: '',
   source: '',

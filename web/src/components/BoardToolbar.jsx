@@ -6,6 +6,7 @@ import {
   RESTRICTION_OPTIONS,
   ROLE_OPTIONS,
   SPONSORSHIP_OPTIONS,
+  VISA_OPTIONS_DE,
   sourceLabel,
 } from './jobFormat.jsx';
 import { FILTER_DEFAULTS } from '../hooks/useUrlFilters.js';
@@ -146,6 +147,9 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
       <div className="toolbar-pills">
         <Drop {...common} name="role" label="Role" value={filters.role} options={ROLE_OPTIONS} onChange={set('role')} defaultValue="" counts={stats ? byRole : null} open={open === 'role'} />
         <Drop {...common} name="level" label="Level" value={filters.level} options={LEVEL_OPTIONS} onChange={set('level')} defaultValue="" open={open === 'level'} />
+        {filters.country === 'DE' && (
+          <Drop {...common} name="visa" label="Visa" value={filters.visa} options={VISA_OPTIONS_DE} onChange={set('visa')} defaultValue="ANY" clearTo="ANY" open={open === 'visa'} />
+        )}
         {filters.country !== 'DE' && (
           <>
             <Drop {...common} name="sponsorship" label="Visa" value={filters.sponsorship} options={SPONSORSHIP_OPTIONS} onChange={set('sponsorship')} defaultValue="YES" clearTo="ANY" counts={stats ? bySponsor : null} open={open === 'sponsorship'} />

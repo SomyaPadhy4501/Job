@@ -12,7 +12,8 @@
 // German text hides what the collect reads from a posting: years asked
 // ("mindestens 3 Jahre Berufserfahrung") and new-grad wording. Once a posting
 // is in English, its level is read again from the English, as normalizeJob
-// would have (yoe_min, entry / mid / senior).
+// would have (yoe_min, entry / mid / senior), and so is visa sponsorship
+// (src/services/sponsorship-de.js), from the original and the English.
 //
 //   TRANSLATE_MODEL=/path/to/translate-de_en-1_3 node src/scripts/translate-jobs.js
 //
@@ -26,6 +27,7 @@ const path = require('path');
 const readline = require('readline');
 const { experienceProfile, levelFromYears } = require('../services/experience');
 const { levelVerdict, looksExplicitEntry, looksMidLevel, passesLevel, stripGenderTag } = require('../services/normalize');
+const { classifyGermanSponsorship } = require('../services/sponsorship-de');
 const { CONFIG } = require('../config');
 
 const MODEL = process.env.TRANSLATE_MODEL;
@@ -54,8 +56,19 @@ function levels(title, text) {
   };
 }
 
+// Sponsorship from the German and the English together. A "no" sets the
+// NO_SPONSORSHIP restriction, as deriveRestriction does at collect time; a
+// restriction with another cause (clearance…) stays.
+function visa(row, english) {
+  const sponsorship = classifyGermanSponsorship(`${row.description || ''}\n${english}`);
+  let restriction = row.restriction || '';
+  if (sponsorship === 'NO' && !restriction) restriction = 'NO_SPONSORSHIP';
+  if (sponsorship !== 'NO' && restriction === 'NO_SPONSORSHIP') restriction = '';
+  return { sponsorship, restriction };
+}
+
 function store() {
-  const SELECT_SQL = `SELECT id, job_title, description FROM jobs
+  const SELECT_SQL = `SELECT id, job_title, description, restriction FROM jobs
      WHERE lang IS NOT NULL AND description_en IS NULL
      ORDER BY first_seen_at DESC LIMIT `;
   if (USE_PG) {
@@ -71,8 +84,8 @@ function store() {
       save: (id, f) =>
         pool.query(
           `UPDATE jobs SET title_en = $2, description_en = $3, yoe_min = $4, is_entry_level = $5,
-                  is_mid_level = $6, is_senior = $7 WHERE id = $1`,
-          [id, f.title_en, f.description_en, f.yoe_min, f.is_entry_level, f.is_mid_level, f.is_senior],
+                  is_mid_level = $6, is_senior = $7, sponsorship = $8, restriction = $9 WHERE id = $1`,
+          [id, f.title_en, f.description_en, f.yoe_min, f.is_entry_level, f.is_mid_level, f.is_senior, f.sponsorship, f.restriction],
         ),
       drop: (id) => pool.query('DELETE FROM jobs WHERE id = $1', [id]),
       close: () => pool.end(),
@@ -82,7 +95,8 @@ function store() {
   const db = require('../db/sqlite').getDb();
   const update = db.prepare(
     `UPDATE jobs SET title_en = @title_en, description_en = @description_en, yoe_min = @yoe_min,
-            is_entry_level = @is_entry_level, is_mid_level = @is_mid_level, is_senior = @is_senior WHERE id = @id`,
+            is_entry_level = @is_entry_level, is_mid_level = @is_mid_level, is_senior = @is_senior,
+            sponsorship = @sponsorship, restriction = @restriction WHERE id = @id`,
   );
   return {
     pending: async () => db.prepare(`${SELECT_SQL}?`).all(LIMIT),
@@ -120,6 +134,7 @@ async function main() {
     py.stdin.end();
   })();
 
+  const byId = new Map(rows.map((r) => [r.id, r]));
   let done = 0;
   let dropped = 0;
   const mode = CONFIG.entryLevelMode || 'permissive';
@@ -134,7 +149,13 @@ async function main() {
       dropped++;
       continue;
     }
-    await db.save(t.id, { title_en: title || null, description_en: t.text_en || '', ...levels(title, t.text_en || '') });
+    const row = byId.get(t.id);
+    await db.save(t.id, {
+      title_en: title || null,
+      description_en: t.text_en || '',
+      ...levels(title, t.text_en || ''),
+      ...visa(row, t.text_en || ''),
+    });
     done++;
     if (done % 50 === 0) console.log(`  ${done} translated`);
   }

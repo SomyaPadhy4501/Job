@@ -10,6 +10,11 @@
 //   node src/scripts/backfill-derived.js --apply
 //   DATABASE_URL=... node src/scripts/backfill-derived.js # Neon
 //   DATABASE_URL=... node src/scripts/backfill-derived.js --apply
+//   ... backfill-derived.js --country DE [--apply]    # only Germany rows
+//
+// Germany rows (jobs.country = 'DE') are read in English where the translator
+// has added it, and their sponsorship comes from the posting's own words
+// (src/services/sponsorship-de.js), not the US H-1B filings.
 //
 // Backend routing mirrors src/db/index.js: DATABASE_URL present -> Postgres,
 // otherwise SQLite. Unlike reclassify-sponsorship.js this handles both, because
@@ -25,11 +30,16 @@
 
 const { deriveRestriction, DISQUALIFYING } = require('../services/clearance');
 const { classifySponsorship } = require('../services/classifier');
+const { classifyGermanSponsorship } = require('../services/sponsorship-de');
 const { employerFromApplyUrl } = require('../collectors/getro');
 const { extractExperience, levelFromYears } = require('../services/experience');
 const { stripHtml, cleanCompanyName } = require('../services/normalize');
 
 const APPLY = process.argv.includes('--apply');
+const COUNTRY = (() => {
+  const i = process.argv.indexOf('--country');
+  return i >= 0 ? String(process.argv[i + 1] || '').toUpperCase() : null;
+})();
 const USE_PG = !!process.env.DATABASE_URL;
 const BATCH = 500; // description is the heavy column — don't load it all at once
 
@@ -37,8 +47,11 @@ const BATCH = 500; // description is the heavy column — don't load it all at o
 // re-normalizes internally, but feeding it the identical input here means the
 // two code paths cannot silently diverge.
 function textFor(row) {
-  return `${row.job_title || ''}\n${stripHtml(row.description || '')}`;
+  return `${englishTitle(row)}\n${stripHtml(englishText(row))}`;
 }
+const german = (row) => row.country === 'DE';
+const englishTitle = (row) => (german(row) && row.title_en) || row.job_title || '';
+const englishText = (row) => (german(row) && row.description_en) || row.description || '';
 
 // Same list as the boot pass in src/db/sqlite.js: these sources pre-label
 // sponsorship and carry no description, so recomputing would discard the label.
@@ -58,20 +71,25 @@ function derive(row) {
   row = { ...row, company_name };
   // With AI tagging on, stored sponsorship may be the model's verdict
   // (src/services/ai-tagger.js): keep it, as for curated sources.
-  const curated = process.env.AI_TAGGING === 'true' || CURATED_SPONSORSHIP_SOURCES.includes(row.source);
+  // Germany rows were stored with the US verdict (H-1B filings) before
+  // sponsorship-de.js existed, and the tagger has been unreachable, so they're
+  // re-read from the posting whatever AI_TAGGING says.
+  const curated =
+    CURATED_SPONSORSHIP_SOURCES.includes(row.source) || (process.env.AI_TAGGING === 'true' && !german(row));
   // Getro rows need the apply-URL employer as a second USCIS key, exactly as
   // the collector supplies it (see employerFromApplyUrl) — without it the dry
   // run proposed downgrading 279 Getro rows from YES to UNKNOWN.
   const fallbacks = row.source === 'getro' ? [employerFromApplyUrl(row.apply_url)].filter(Boolean) : [];
-  const sponsorship = curated
-    ? row.sponsorship
-    : classifySponsorship(text, row.company_name, fallbacks);
+  let sponsorship;
+  if (curated) sponsorship = row.sponsorship;
+  else if (german(row)) sponsorship = classifyGermanSponsorship(`${row.description || ''}\n${row.description_en || ''}`);
+  else sponsorship = classifySponsorship(text, row.company_name, fallbacks);
   return {
     company_name,
     sponsorship,
     restriction: deriveRestriction({
-      job_title: row.job_title,
-      description: stripHtml(row.description || ''),
+      job_title: englishTitle(row),
+      description: stripHtml(englishText(row)),
       company_name: row.company_name,
       sponsorship,
       // The curated label isn't stored separately; the stored verdict stands in.
@@ -132,9 +150,9 @@ async function runPg() {
       // eslint-disable-next-line no-await-in-loop
       const { rows } = await pool.query(
         `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-                is_entry_level, is_mid_level
-           FROM jobs ORDER BY id LIMIT $1 OFFSET $2`,
-        [BATCH, offset],
+                is_entry_level, is_mid_level, country, title_en, description_en
+           FROM jobs WHERE ($3::text IS NULL OR country = $3) ORDER BY id LIMIT $1 OFFSET $2`,
+        [BATCH, offset, COUNTRY],
       );
       if (rows.length === 0) break;
       scanned += rows.length;
@@ -224,11 +242,11 @@ function runSqlite() {
 
   const select = db.prepare(
     `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-            is_entry_level, is_mid_level
-       FROM jobs ORDER BY id LIMIT ? OFFSET ?`,
+            is_entry_level, is_mid_level, country, title_en, description_en
+       FROM jobs WHERE (@country IS NULL OR country = @country) ORDER BY id LIMIT @limit OFFSET @offset`,
   );
   for (let offset = 0; ; offset += BATCH) {
-    const rows = select.all(BATCH, offset);
+    const rows = select.all({ country: COUNTRY, limit: BATCH, offset });
     if (rows.length === 0) break;
     scanned += rows.length;
     for (const r of rows) {

@@ -50,15 +50,15 @@ export default function Board() {
 
   // What the server filters on. Selection, status and view stay out of the
   // cache key, so picking a job never refetches the list.
-  // Visa sponsorship and clearance are US filters: on the Germany board they
-  // ask for nothing.
+  // Each board has its own visa filter: US sponsorship comes from H-1B
+  // filings, Germany's from what the posting says. Clearance is a US filter.
   const germany = filters.country === 'DE';
   const query = useMemo(
     () => ({
       country: filters.country,
       search: filters.search,
       title: filters.title,
-      sponsorship: germany ? 'ANY' : filters.sponsorship,
+      sponsorship: germany ? filters.visa : filters.sponsorship,
       role: filters.role,
       level: filters.level,
       source: filters.source,
@@ -66,7 +66,7 @@ export default function Board() {
       page: filters.page,
       limit: filters.limit,
     }),
-    [filters.country, filters.search, filters.title, filters.sponsorship, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
+    [filters.country, filters.search, filters.title, filters.sponsorship, filters.visa, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
   );
   const scope = { ...query, page: undefined, limit: undefined };
   // Rows held for this country (stats before migration 013 have no split).

@@ -31,6 +31,7 @@ on:
           - 'dedupe-urls'
           - 'fix-builtin-links'
           - 'backfill-derived'
+          - 'sponsorship-de'
 
 # The scripts keep AI-tagged sponsorship when AI tagging is on (see AI_TAGGING.md).
 env:
@@ -87,6 +88,19 @@ jobs:
             node src/scripts/fix-builtin-links.js --apply
           else
             node src/scripts/fix-builtin-links.js
+          fi
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+      # Germany rows only: sponsorship from the posting's words, levels from
+      # the English (src/scripts/backfill-derived.js --country DE).
+      - name: Re-read Germany rows
+        if: ${{ github.event.inputs.step == 'sponsorship-de' }}
+        run: |
+          if [ "${{ github.event.inputs.apply }}" = "true" ]; then
+            npm run backfill-derived -- --country DE --apply
+          else
+            npm run backfill-derived -- --country DE
           fi
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

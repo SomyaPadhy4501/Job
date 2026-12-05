@@ -60,6 +60,20 @@ export const RESTRICTION_OPTIONS = [
 
 export const SPONSORSHIP_LABEL = { YES: 'Sponsors', NO: 'No sponsorship', UNKNOWN: 'Sponsorship unknown' };
 
+// The Germany board's visa filter: what the posting itself says
+// (src/services/sponsorship-de.js), not H-1B filings.
+export const VISA_OPTIONS_DE = [
+  ['ANY', 'Any'],
+  ['YES', 'Visa or relocation help'],
+  ['NO', 'Needs an existing permit'],
+  ['UNKNOWN', "Doesn't say"],
+];
+export const VISA_TEXT_DE = {
+  YES: 'The posting offers visa sponsorship or relocation support.',
+  NO: "The posting won't sponsor a visa, or asks for an EU or German work permit you already hold.",
+  UNKNOWN: "The posting doesn't say whether it helps with a visa or work permit.",
+};
+
 export const RESTRICTION_LABEL = {
   CLEARANCE: 'clearance',
   EXPORT_CONTROL: 'ITAR / US person',
@@ -93,6 +107,7 @@ const RESTRICTION_LABEL_DE = {
   CITIZENSHIP: 'citizenship required',
   GOVERNMENT: 'government',
   DEFENSE_EMPLOYER: 'defence employer',
+  NO_SPONSORSHIP: 'no visa help',
 };
 const RESTRICTION_TITLE_DE = {
   CLEARANCE: 'Needs a German security clearance (Sicherheitsüberprüfung). Defence employers often limit this to German or EU citizens.',
@@ -100,7 +115,7 @@ const RESTRICTION_TITLE_DE = {
   CITIZENSHIP: 'The posting requires a particular citizenship.',
   GOVERNMENT: 'A government or defence programme role: these often need German or EU citizenship.',
   DEFENSE_EMPLOYER: 'A defence employer: roles often need German or EU citizenship or a security clearance.',
-  NO_SPONSORSHIP: 'The posting says the employer won\'t sponsor a visa or work permit.',
+  NO_SPONSORSHIP: "The posting won't sponsor a visa or work permit, or asks for one you already hold.",
   EXPORT_ADVISORY: 'Mentions export-control law, without a nationality requirement.',
   CLEARANCE_PREFERRED: 'A security clearance is preferred, not required.',
 };
@@ -190,8 +205,11 @@ export function LevelPill({ job }) {
 }
 
 export function SponsorTag({ job }) {
-  // US visa sponsorship (H-1B records): says nothing about a German job.
-  if (job.country === 'DE') return null;
+  // Germany: only a posting that offers help gets a tag; a "no" shows as the
+  // NO_SPONSORSHIP restriction (RestrictionPill), so it isn't said twice.
+  if (job.country === 'DE') {
+    return job.sponsorship === 'YES' ? <span className="tag tag-sponsor-YES">visa help</span> : null;
+  }
   const s = job.sponsorship || 'UNKNOWN';
   return <span className={`tag tag-sponsor-${s}`}>{SPONSORSHIP_LABEL[s] || s}</span>;
 }
