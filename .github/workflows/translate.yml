@@ -6,7 +6,7 @@ name: translate
 # per-use cost. The 150 MB package is cached between runs.
 on:
   workflow_run:
-    workflows: [collect]
+    workflows: [collect, collect-source]
     types: [completed]
   workflow_dispatch:
 

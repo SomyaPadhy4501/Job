@@ -1,0 +1,43 @@
+name: collect-source
+
+# Collects one source on demand (e.g. arbeitnow), without waiting for the
+# full 3-hourly collect. Only that source's companies are fetched, and only
+# their stored rows are checked for closed postings (src/services/collect.js),
+# so the rest of the board is untouched. Translate runs after it.
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Source to collect (a COMPANIES source, e.g. arbeitnow)
+        required: true
+        default: arbeitnow
+
+concurrency:
+  group: collect-source-${{ inputs.source }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Run one-shot collect
+        run: npm run collect -- --source "$SOURCE"
+        env:
+          SOURCE:               ${{ inputs.source }}
+          DATABASE_URL:         ${{ secrets.DATABASE_URL }}
+          REQUIRE_DATABASE_URL: '1'
+          FETCH_MINUTES:        '15'
+          FILTER_US:            'true'
+          FILTER_SOFTWARE:      'true'
+          ENTRY_LEVEL_MODE:     'permissive'
+          RETENTION_DAYS:       '45'
+          VISIBLE_DAYS:         '30'
