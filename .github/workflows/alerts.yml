@@ -1,0 +1,24 @@
+name: alerts
+
+# Sends the job alerts that are due, on demand: the same step the collect
+# runs after storing new postings (.github/scripts/send-alerts.sh). Use it to
+# check CRON_SECRET after changing it, or to send alerts without a collect.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: alerts
+  cancel-in-progress: false
+
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Send job alerts
+        run: bash .github/scripts/send-alerts.sh
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL:    https://job-two-xi.vercel.app
