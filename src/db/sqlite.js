@@ -117,6 +117,12 @@ function migrate(database) {
   if (!cols.includes('listed_since')) {
     database.exec('ALTER TABLE jobs ADD COLUMN listed_since TEXT');
   }
+  // Senior roles, countries and translations (migration 013).
+  if (!cols.includes('is_senior')) database.exec('ALTER TABLE jobs ADD COLUMN is_senior INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('country')) database.exec("ALTER TABLE jobs ADD COLUMN country TEXT NOT NULL DEFAULT 'US'");
+  if (!cols.includes('lang')) database.exec('ALTER TABLE jobs ADD COLUMN lang TEXT');
+  if (!cols.includes('title_en')) database.exec('ALTER TABLE jobs ADD COLUMN title_en TEXT');
+  if (!cols.includes('description_en')) database.exec('ALTER TABLE jobs ADD COLUMN description_en TEXT');
   database.exec(`
     CREATE TABLE IF NOT EXISTS job_history (
       role_key       TEXT    PRIMARY KEY,
@@ -365,17 +371,18 @@ function migrate(database) {
     console.log(`[db.migrate] un-stamped date_posted on ${unstamped} rows`);
   }
 
-  // Re-apply the current looksUS() to every row and purge ones that no longer
-  // qualify. The filter was tightened 2026-04-24 to reject "Remote, United
-  // Arab Emirates" / "Vancouver, BC, CA" and friends — without this, rows
-  // admitted by the old looser filter keep lingering until they'd naturally
-  // age out. Lazy-required here to avoid a circular import at module load.
+  // Re-apply the current location rule (US or Germany, countryOf) to every
+  // row and purge ones that no longer qualify. The filter was tightened
+  // 2026-04-24 to reject "Remote, United Arab Emirates" / "Vancouver, BC, CA"
+  // and friends — without this, rows admitted by the old looser filter keep
+  // lingering until they'd naturally age out. Lazy-required here to avoid a
+  // circular import at module load.
   // eslint-disable-next-line global-require
-  const { looksUS } = require('../services/normalize');
+  const { countryOf } = require('../services/normalize');
   const rowsWithLoc = database
     .prepare("SELECT id, location FROM jobs WHERE location IS NOT NULL AND location != ''")
     .all();
-  const nonUsIds = rowsWithLoc.filter((r) => !looksUS(r.location)).map((r) => r.id);
+  const nonUsIds = rowsWithLoc.filter((r) => !countryOf(r.location)).map((r) => r.id);
   if (nonUsIds.length > 0) {
     const del = database.prepare('DELETE FROM jobs WHERE id = ?');
     const tx = database.transaction((ids) => {
@@ -385,6 +392,12 @@ function migrate(database) {
     // eslint-disable-next-line no-console
     console.log(`[db.migrate] removed ${nonUsIds.length} non-US rows after looksUS tightening`);
   }
+}
+
+// Named parameters better-sqlite3 needs bound even when a caller's row
+// predates them.
+function extra(job) {
+  return { ...job, is_senior: job.is_senior ?? 0, country: job.country || 'US', lang: job.lang ?? null };
 }
 
 // Upserts the role's job_history row and returns its repost count and first
@@ -455,10 +468,14 @@ function upsertJob(job) {
              restriction    = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE @restriction END,
              yoe_min        = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE @yoe_min END,
              repost_count   = @repost_count,
-             listed_since   = @listed_since
+             listed_since   = @listed_since,
+             is_senior      = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN is_senior ELSE @is_senior END,
+             country        = @country,
+             lang           = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN lang ELSE @lang END,
+             description_en = CASE WHEN COALESCE(@description,'') = '' OR @description = description THEN description_en ELSE NULL END
          WHERE id = @id`
       )
-      .run({ ...job, id: existing.id, repost_count: history.repost_count, listed_since: history.first_seen_at });
+      .run({ ...extra(job), id: existing.id, repost_count: history.repost_count, listed_since: history.first_seen_at });
     return { inserted: 0, updated: 1 };
   }
 
@@ -474,13 +491,15 @@ function upsertJob(job) {
       `INSERT INTO jobs
         (dedupe_key, source, external_id, company_name, job_title, location,
          apply_url, description, date_posted, sponsorship, role_type, category,
-         is_entry_level, is_mid_level, restriction, yoe_min, repost_count, listed_since)
+         is_entry_level, is_mid_level, restriction, yoe_min, repost_count, listed_since,
+         is_senior, country, lang)
        VALUES
         (@dedupe_key, @source, @external_id, @company_name, @job_title, @location,
          @apply_url, @description, @date_posted, @sponsorship, @role_type, @category,
-         @is_entry_level, @is_mid_level, @restriction, @yoe_min, @repost_count, @listed_since)`
+         @is_entry_level, @is_mid_level, @restriction, @yoe_min, @repost_count, @listed_since,
+         @is_senior, @country, @lang)`
     )
-    .run({ ...job, repost_count: history.repost_count, listed_since: history.first_seen_at });
+    .run({ ...extra(job), repost_count: history.repost_count, listed_since: history.first_seen_at });
   return { inserted: 1, updated: 0 };
 }
 
@@ -560,7 +579,7 @@ function finishRun(id, stats) {
 }
 
 // WHERE clause shared by queryJobs and queryCompanies (see pg.js).
-function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction }) {
+function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction, country }) {
   const clauses = [];
   const params = {};
   if (Array.isArray(companies) && companies.length) {
@@ -584,9 +603,12 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
     params.q = `%${search.toLowerCase()}%`;
   }
   if (title) {
-    clauses.push('LOWER(job_title) LIKE @t');
+    clauses.push("(LOWER(job_title) LIKE @t OR LOWER(COALESCE(title_en, '')) LIKE @t)");
     params.t = `%${title.toLowerCase()}%`;
   }
+  // 'US' unless asked for Germany — see pg.js.
+  clauses.push('country = @country');
+  params.country = country === 'DE' ? 'DE' : 'US';
   if (sponsorship) {
     clauses.push('sponsorship = @sponsorship');
     params.sponsorship = sponsorship;
@@ -610,6 +632,8 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
   if (level === 'entry') clauses.push('is_entry_level = 1');
   else if (level === 'mid') clauses.push('is_mid_level = 1');
   else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1)');
+  else if (level === 'senior') clauses.push('is_senior = 1');
+  else if (level !== 'any') clauses.push('is_senior = 0');
   // restriction: 'hide' → drop roles a sponsorship candidate is legally barred
   //              from. EXPORT_ADVISORY / CLEARANCE_PREFERRED stay visible —
   //              they name a restriction but don't impose one on the candidate.
@@ -640,7 +664,7 @@ function queryJobs(filters) {
     .prepare(
       `SELECT id, source, company_name, job_title, location, apply_url,
               date_posted, sponsorship, role_type, category, restriction, yoe_min,
-              is_entry_level, is_mid_level,
+              is_entry_level, is_mid_level, is_senior, country, lang, title_en,
               first_seen_at, last_seen_at, repost_count, listed_since
        FROM jobs
        ${where}
@@ -688,7 +712,8 @@ function statsSummary() {
   const lastRun = database
     .prepare('SELECT * FROM collection_runs ORDER BY id DESC LIMIT 1')
     .get();
-  return { total, entryLevel, midLevel, bySponsor, byRole, bySource, lastRun };
+  const byCountry = database.prepare('SELECT country, COUNT(*) AS c FROM jobs GROUP BY country').all();
+  return { total, entryLevel, midLevel, bySponsor, byRole, bySource, byCountry, lastRun };
 }
 
 // Wraps the SQLite transaction so callers can always `await bulkUpsert()`,
@@ -744,7 +769,7 @@ function queryNewestJobs(filters, companies) {
          SELECT id, source, company_name, job_title, location, apply_url,
                 date_posted, sponsorship, role_type, category, restriction, yoe_min,
                 is_entry_level, is_mid_level, first_seen_at, last_seen_at,
-                repost_count, listed_since,
+                repost_count, listed_since, is_senior, country, lang, title_en,
                 ROW_NUMBER() OVER (
                   PARTITION BY company_name
                   ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC

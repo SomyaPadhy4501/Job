@@ -32,7 +32,19 @@ const DEFAULT_VIEW = 'grouped';
 export const STATUSES = ['open', 'all', 'saved', 'applied', 'skipped'];
 const DEFAULT_STATUS = 'open';
 
+// The board's two countries. Not a filter Reset clears: it picks which board
+// you're looking at, and the last one picked opens next time.
+export const COUNTRIES = ['US', 'DE'];
+function savedCountry() {
+  try {
+    return localStorage.getItem('jb-country') === 'DE' ? 'DE' : 'US';
+  } catch {
+    return 'US';
+  }
+}
+
 export const INITIAL = {
+  country: 'US',
   search: '',
   title: '',
   sponsorship: DEFAULT_SPONSORSHIP,
@@ -50,7 +62,9 @@ export const INITIAL = {
 function readFromUrl() {
   if (typeof window === 'undefined') return { ...INITIAL };
   const p = new URLSearchParams(window.location.search);
+  const country = (p.get('country') || '').toUpperCase();
   return {
+    country: COUNTRIES.includes(country) ? country : savedCountry(),
     search: p.get('q') || '',
     title: p.get('title') || '',
     sponsorship: p.get('sponsorship') || DEFAULT_SPONSORSHIP,
@@ -69,6 +83,7 @@ function readFromUrl() {
 function writeToUrl(filters) {
   if (typeof window === 'undefined') return;
   const p = new URLSearchParams();
+  if (filters.country === 'DE') p.set('country', 'DE');
   if (filters.search) p.set('q', filters.search);
   if (filters.title) p.set('title', filters.title);
   if (filters.sponsorship && filters.sponsorship !== DEFAULT_SPONSORSHIP) {
@@ -139,5 +154,12 @@ export default function useUrlFilters() {
   useEffect(() => {
     writeToUrl(filters);
   }, [filters]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('jb-country', filters.country);
+    } catch {
+      // Private mode: the URL still holds it.
+    }
+  }, [filters.country]);
   return [filters, dispatch];
 }

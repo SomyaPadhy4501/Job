@@ -50,21 +50,28 @@ export default function Board() {
 
   // What the server filters on. Selection, status and view stay out of the
   // cache key, so picking a job never refetches the list.
+  // Visa sponsorship and clearance are US filters: on the Germany board they
+  // ask for nothing.
+  const germany = filters.country === 'DE';
   const query = useMemo(
     () => ({
+      country: filters.country,
       search: filters.search,
       title: filters.title,
-      sponsorship: filters.sponsorship,
+      sponsorship: germany ? 'ANY' : filters.sponsorship,
       role: filters.role,
       level: filters.level,
       source: filters.source,
-      restriction: filters.restriction,
+      restriction: germany ? 'all' : filters.restriction,
       page: filters.page,
       limit: filters.limit,
     }),
-    [filters.search, filters.title, filters.sponsorship, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
+    [filters.country, filters.search, filters.title, filters.sponsorship, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
   );
   const scope = { ...query, page: undefined, limit: undefined };
+  // Rows held for this country (stats before migration 013 have no split).
+  const byCountry = stats.data?.byCountry;
+  const boardTotal = byCountry ? (byCountry.find((r) => r.country === filters.country)?.c ?? 0) : stats.data?.total;
   const scopeKey = JSON.stringify(scope);
 
   // In grouped mode the job query only supplies the role total, so it asks for
@@ -236,7 +243,7 @@ export default function Board() {
 
   const subtitle = [
     total != null ? `${total.toLocaleString()} matching roles` : null,
-    stats.data?.total != null ? `${stats.data.total.toLocaleString()} on the board` : null,
+    boardTotal != null ? `${boardTotal.toLocaleString()} on the ${germany ? 'Germany' : 'US'} board` : null,
     tracking.signedIn ? `${tracking.counts.saved} saved` : null,
     tracking.signedIn ? `${tracking.counts.applied} applied` : null,
   ].filter(Boolean);

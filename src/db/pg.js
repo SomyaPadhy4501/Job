@@ -131,7 +131,12 @@ async function upsertJob(job, client) {
              restriction    = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE $11 END,
              yoe_min        = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE $12 END,
              repost_count   = $14,
-             listed_since   = $15
+             listed_since   = $15,
+             is_senior      = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN is_senior ELSE $16 END,
+             country        = $17,
+             lang           = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN lang ELSE $18 END,
+             -- A changed posting is translated again (src/scripts/translate-jobs.js).
+             description_en = CASE WHEN COALESCE($3::text,'') = '' OR $3::text = description THEN description_en ELSE NULL END
        WHERE id = $13`,
       [
         now(),
@@ -152,6 +157,9 @@ async function upsertJob(job, client) {
         existing.id,
         history.repost_count,
         history.first_seen_at,
+        job.is_senior ?? 0,
+        job.country || 'US',
+        job.lang ?? null,
       ],
     );
     return { inserted: 0, updated: 1 };
@@ -163,9 +171,9 @@ async function upsertJob(job, client) {
        (dedupe_key, source, external_id, company_name, job_title, location,
         apply_url, description, date_posted, sponsorship, role_type, category,
         is_entry_level, is_mid_level, first_seen_at, last_seen_at, restriction, yoe_min,
-        repost_count, listed_since)
+        repost_count, listed_since, is_senior, country, lang)
      VALUES
-       ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,$18,$19)`,
+       ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15,$16,$17,$18,$19,$20,$21,$22)`,
     [
       job.dedupe_key,
       job.source,
@@ -189,6 +197,9 @@ async function upsertJob(job, client) {
       job.yoe_min ?? -1,
       history.repost_count,
       history.first_seen_at,
+      job.is_senior ?? 0,
+      job.country || 'US',
+      job.lang ?? null,
     ],
   );
   return { inserted: 1, updated: 0 };
@@ -365,7 +376,7 @@ async function finishRun(id, stats) {
 
 // WHERE clause shared by queryJobs and queryCompanies, so the grouped view
 // and the flat list can never disagree about which rows a filter admits.
-function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction }) {
+function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction, country }) {
   const clauses = [];
   const params = [];
   let idx = 1;
@@ -386,9 +397,15 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
     params.push(`%${search.toLowerCase()}%`);
   }
   if (title) {
-    clauses.push(`LOWER(job_title) LIKE $${idx++}`);
+    // German postings match on their English title too.
+    clauses.push(`(LOWER(job_title) LIKE $${idx} OR LOWER(COALESCE(title_en, '')) LIKE $${idx})`);
+    idx++;
     params.push(`%${title.toLowerCase()}%`);
   }
+  // 'US' unless asked for Germany ('DE'), so callers that predate countries
+  // see what they always saw.
+  clauses.push(`country = $${idx++}`);
+  params.push(country === 'DE' ? 'DE' : 'US');
   if (sponsorship) {
     clauses.push(`sponsorship = $${idx++}`);
     params.push(sponsorship);
@@ -405,9 +422,13 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
     clauses.push(`source = $${idx++}`);
     params.push(source);
   }
+  // No level: everything but senior roles (is_senior), the board's range
+  // until 2026-12-05. 'any' adds them back; 'senior' lists only them.
   if (level === 'entry')  clauses.push('is_entry_level = 1');
   else if (level === 'mid') clauses.push('is_mid_level = 1');
   else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1)');
+  else if (level === 'senior') clauses.push('is_senior = 1');
+  else if (level !== 'any') clauses.push('is_senior = 0');
   // restriction: 'hide' drops roles a sponsorship candidate is legally barred
   // from. EXPORT_ADVISORY / CLEARANCE_PREFERRED stay visible — they name a
   // restriction without imposing one. Literal enum, no bind param, so `idx`
@@ -439,7 +460,7 @@ async function queryJobs(filters) {
   const { rows } = await getPool().query(
     `SELECT id, source, company_name, job_title, location, apply_url,
             date_posted, sponsorship, role_type, category, restriction, yoe_min,
-            is_entry_level, is_mid_level,
+            is_entry_level, is_mid_level, is_senior, country, lang, title_en,
             first_seen_at, last_seen_at, repost_count, listed_since
        FROM jobs
        ${where}
@@ -495,7 +516,7 @@ async function queryNewestJobs(filters, companies) {
        SELECT id, source, company_name, job_title, location, apply_url,
               date_posted, sponsorship, role_type, category, restriction, yoe_min,
               is_entry_level, is_mid_level, first_seen_at, last_seen_at,
-              repost_count, listed_since,
+              repost_count, listed_since, is_senior, country, lang, title_en,
               ROW_NUMBER() OVER (
                 PARTITION BY company_name
                 ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC
@@ -538,6 +559,7 @@ async function statsSummary() {
     { rows: [{ c: entryLevel }] },
     { rows: [{ c: midLevel }] },
     { rows: lastRunRows },
+    { rows: byCountry },
   ] = await Promise.all([
     db.query('SELECT COUNT(*)::int AS c FROM jobs'),
     db.query('SELECT sponsorship, COUNT(*)::int AS c FROM jobs GROUP BY sponsorship'),
@@ -546,6 +568,7 @@ async function statsSummary() {
     db.query('SELECT COUNT(*)::int AS c FROM jobs WHERE is_entry_level = 1'),
     db.query('SELECT COUNT(*)::int AS c FROM jobs WHERE is_mid_level = 1'),
     db.query('SELECT * FROM collection_runs ORDER BY id DESC LIMIT 1'),
+    db.query('SELECT country, COUNT(*)::int AS c FROM jobs GROUP BY country'),
   ]);
 
   return {
@@ -555,6 +578,7 @@ async function statsSummary() {
     bySponsor,
     byRole,
     bySource,
+    byCountry,
     lastRun: lastRunRows[0] || null,
   };
 }

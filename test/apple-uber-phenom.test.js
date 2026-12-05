@@ -80,14 +80,14 @@ test('apple: paging stops on a short page, at the total, or once a page is all o
 });
 
 test('apple: fetchCompany pages past the first 100 rows and stops at the retention window', async () => {
-  // 3 pages: two of fresh postings, then one entirely older than 14+1 days.
+  // 3 pages: two of fresh postings, then one entirely older than the retention window.
   // Per page, half the titles are software and half are not.
   const pages = [1, 2, 3].map((p) =>
     Array.from({ length: 20 }, (_, i) => {
       const n = p * 100 + i;
       return appleResult(n, {
         title: i % 2 ? `Retail Specialist ${n}` : `Software Engineer ${n}`,
-        posted: p === 3 ? daysAgo(40) : daysAgo(p),
+        posted: p === 3 ? daysAgo(90) : daysAgo(p),
       });
     })
   );

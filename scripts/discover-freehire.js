@@ -12,11 +12,14 @@
 // this never touches: every board is then read from the ATS's own public API,
 // the same call the collector makes.
 //
+// Searched twice: companies posting tech roles in the US, then in Germany
+// (the board's two countries).
+//
 // A board is kept when
 //   - it isn't configured already (same source and slug, or the same company
 //     on another board), and isn't a staffing firm, a job board, or an
 //     employer the other discovery scripts leave out (mine-lists.js),
-//   - it answers with at least one US software posting, and
+//   - it answers with at least one software posting in the US or Germany, and
 //   - it lists at least one of the titles freehire saw for that company, so a
 //     slug that happens to name another company's board is left out.
 // Boards from the previous file are checked again, so one that closed drops
@@ -30,7 +33,7 @@ const fs = require('fs');
 const { COMPANIES } = require('../src/config');
 const { getCollector } = require('../src/collectors');
 const { runWithConcurrency } = require('../src/collectors/http');
-const { looksUS, looksSoftware, cleanCompanyName } = require('../src/services/normalize');
+const { countryOf, looksSoftware, cleanCompanyName, titleForRules } = require('../src/services/normalize');
 const { SCRAPER, SKIP, SKIP_NAME } = require('./mine-lists');
 
 const API = process.env.FREEHIRE_API_URL || 'https://freehire.me';
@@ -76,11 +79,12 @@ async function search(params) {
   }
 }
 
-// Companies freehire saw posting US tech roles on `source` in the last `days`.
-async function candidatesFor(source, days, pages) {
+// Companies freehire saw posting tech roles in `country` ('us' or 'de') on
+// `source` in the last `days`.
+async function candidatesFor(source, days, pages, country) {
   const bySlug = new Map();
   for (let page = 0; page < pages; page++) {
-    const q = new URLSearchParams({ source, countries: 'us', is_tech: 'tech', posted_within_days: String(days), limit: String(PAGE), offset: String(page * PAGE) });
+    const q = new URLSearchParams({ source, countries: country, is_tech: 'tech', posted_within_days: String(days), limit: String(PAGE), offset: String(page * PAGE) });
     const d = await search(q);
     for (const j of d.data || []) {
       if (!j.company_slug) continue;
@@ -109,8 +113,9 @@ async function verify(c) {
     return { ok: false, why: err.message.slice(0, 80) };
   }
   if (!Array.isArray(jobs) || !jobs.length) return { ok: false, why: 'no postings' };
-  const usSoftware = jobs.filter((j) => looksUS(j.location || '') && looksSoftware(j.job_title || '', c.source)).length;
-  if (!usSoftware) return { ok: false, why: 'no US software postings' };
+  // US or German software postings (the field keeps its old name).
+  const usSoftware = jobs.filter((j) => countryOf(j.location || '', j.countries) && looksSoftware(titleForRules(j.job_title || ''), c.source)).length;
+  if (!usSoftware) return { ok: false, why: 'no US or German software postings' };
   // Freshly found: one of freehire's titles must be on the board. Already in
   // the file: it passed that once, and freehire may not list it any more.
   if (c.titles?.size && !jobs.some((j) => c.titles.has(titleKey(j.job_title)))) return { ok: false, why: 'titles differ (another company?)' };
@@ -128,22 +133,29 @@ async function main() {
   const previous = writeTo && fs.existsSync(writeTo) ? JSON.parse(fs.readFileSync(writeTo, 'utf8')).companies : [];
 
   const candidates = new Map();
-  for (const source of SOURCES) {
-    let found;
-    try {
-      found = await candidatesFor(source, days, pages);
-    } catch (err) {
-      console.error(`${source}: ${err.message}`);
-      continue;
+  for (const country of ['us', 'de']) {
+    for (const source of SOURCES) {
+      let found;
+      try {
+        found = await candidatesFor(source, days, pages, country);
+      } catch (err) {
+        console.error(`${source} (${country}): ${err.message}`);
+        continue;
+      }
+      let fresh = 0;
+      for (const c of found) {
+        const key = `${source}:${c.slug.toLowerCase()}`;
+        if (haveBoard.has(key) || haveName.has(nameKey(c.company)) || leftOut(c)) continue;
+        const had = candidates.get(key);
+        if (had) {
+          for (const t of c.titles) had.titles.add(t);
+          continue;
+        }
+        candidates.set(key, { ...c, displayName: displayName(c.company, c.slug) });
+        fresh++;
+      }
+      console.error(`${source} (${country}): ${found.length} companies posting tech roles, ${fresh} new to the list`);
     }
-    let fresh = 0;
-    for (const c of found) {
-      const key = `${source}:${c.slug.toLowerCase()}`;
-      if (haveBoard.has(key) || haveName.has(nameKey(c.company)) || leftOut(c)) continue;
-      candidates.set(key, { ...c, displayName: displayName(c.company, c.slug) });
-      fresh++;
-    }
-    console.error(`${source}: ${found.length} companies posting US tech, ${fresh} not collected yet`);
   }
   for (const p of previous) {
     const key = `${p.source}:${p.slug.toLowerCase()}`;

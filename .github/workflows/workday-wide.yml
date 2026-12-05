@@ -4,11 +4,13 @@ name: workday-wide
 # checked live; src/data/workday-discovered.json): ~2,000 companies beyond the
 # hand-configured ones that collect.yml reads every few hours. Twice a day,
 # software searches only (src/config.js discoveredWorkday), so a run is a few
-# requests per employer. Workday's requests go through Node's https module
+# requests per employer. Every 3 hours, strictly, like collect (owner's call
+# 2026-12-05; twice a day before): one run in each 3-hour slot from midnight
+# UTC, triggered every 30 minutes; see .github/scripts/due.sh. Workday's requests go through Node's https module
 # (src/collectors/http.js), since Cloudflare refuses Node's fetch.
 on:
   schedule:
-    - cron: '23 5,17 * * *'
+    - cron: '23,53 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -20,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read   # due.sh lists this workflow's runs
     # Runs took ~12 minutes until Workday's Cloudflare began throttling the
     # runners (2026-12-02), then 80+; one was killed at 90. FETCH_MINUTES
     # gives up on the rate-limited remainder in time to store the rest.
@@ -27,15 +30,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Is a run due?
+        id: due
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/due.sh workday-wide.yml "Collect discovered Workday employers" 180 55
+
       - uses: actions/setup-node@v7
+        if: steps.due.outputs.due != 'false'
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
+        if: steps.due.outputs.due != 'false'
         run: npm ci
 
       - name: Collect discovered Workday employers
+        if: steps.due.outputs.due != 'false'
         run: npm run collect -- --cadence wide
         env:
           DATABASE_URL:      ${{ secrets.DATABASE_URL }}
@@ -44,5 +57,5 @@ jobs:
           FILTER_US:         'true'
           FILTER_SOFTWARE:   'true'
           ENTRY_LEVEL_MODE:  'permissive'
-          RETENTION_DAYS:    '14'
-          VISIBLE_DAYS:      '7'
+          RETENTION_DAYS:    '45'
+          VISIBLE_DAYS:      '30'

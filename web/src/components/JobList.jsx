@@ -1,6 +1,6 @@
 import { webHref } from '../safe-url.js';
 import Icon from './Icon.jsx';
-import { Age, LevelPill, RepostTag, RestrictionPill, ROLE_LABEL, SponsorTag } from './jobFormat.jsx';
+import { Age, LevelPill, RepostTag, RestrictionPill, ROLE_LABEL, shownTitle, SponsorTag } from './jobFormat.jsx';
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 
 // The board's left column: job cards, either one per job (newest first) or
@@ -16,7 +16,7 @@ export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany
     >
       <button type="button" className="job-card-main" onClick={() => onSelect(job)} aria-current={selected ? 'true' : undefined}>
         <span className="job-card-top">
-          <span className="job-title">{job.job_title}</span>
+          <span className="job-title" lang={job.lang && !job.title_en ? job.lang : undefined}>{shownTitle(job)}</span>
           {marked && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
         </span>
         {!hideCompany && <span className="job-company">{job.company_name}</span>}

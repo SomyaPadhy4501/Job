@@ -582,7 +582,7 @@ test('pcsx: a trailing country code is read as a country, not a US state', () =>
   });
   assert.strictEqual(normalizeJob(row(['IN']), US_ONLY), null);
   assert.strictEqual(normalizeJob(row(['Noida, Uttar Pradesh, IN']), US_ONLY), null);
-  assert.strictEqual(normalizeJob(row(['Munich, BY, DE']), US_ONLY), null);
+  assert.strictEqual(normalizeJob(row(['Munich, BY, DE']), US_ONLY).country, 'DE', 'Germany is the board\'s other country');
   assert.ok(normalizeJob(row(['Redmond, WA, US']), US_ONLY));
   assert.ok(normalizeJob(row(['US']), US_ONLY), 'a US-wide posting stays');
 });

@@ -30,9 +30,8 @@ const JOB_BASE = 'https://www.metacareers.com/profile/job_details/';
 const MAX_DETAIL_ROWS = 300;
 const DETAIL_GAP_MS = 1000;
 const DETAIL_BUDGET_MS = 8 * 60_000;
-// The API drops postings older than RETENTION_DAYS (14); don't send ones a
-// week past that.
-const MAX_AGE_DAYS = 21;
+// The API drops postings older than RETENTION_DAYS (45); don't send older.
+const MAX_AGE_DAYS = 45;
 const FAIL_STREAK_STOP = 5;
 const MAX_DESCRIPTION_CHARS = 20_000;
 

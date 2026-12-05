@@ -24,12 +24,26 @@ export const ROLE_OPTIONS = [
   ['MOBILE', 'Mobile'],
 ];
 
+// '' leaves out senior roles (3+ years asked, or a senior title the posting
+// doesn't bring into range): the board's range before they were kept.
 export const LEVEL_OPTIONS = [
-  ['', 'Entry + mid'],
+  ['', 'Up to 2 yrs (not senior)'],
   ['entry', 'Entry-level only'],
   ['mid', 'Mid-level (1-2 YOE)'],
-  ['early', 'Entry or mid'],
+  ['early', 'Entry or mid, stated'],
+  ['senior', 'Senior (3+ yrs)'],
+  ['any', 'Any level'],
 ];
+
+export const COUNTRY_OPTIONS = [
+  ['US', 'United States'],
+  ['DE', 'Germany'],
+];
+
+// The title to show: German postings in English once translated.
+export function shownTitle(job) {
+  return (job.lang && job.title_en) || job.job_title;
+}
 
 export const SPONSORSHIP_OPTIONS = [
   ['YES', 'Sponsors visas'],
@@ -127,6 +141,7 @@ export function levelText(job) {
   const suffix = yrs != null ? ` · ${yrs === 0 ? 'no exp' : `${yrs}+ yrs`}` : '';
   if (job.is_entry_level) return `entry${suffix}`;
   if (job.is_mid_level) return `mid${suffix}`;
+  if (job.is_senior) return `senior${suffix}`;
   if (yrs != null) return `${yrs}+ yrs`;
   return null;
 }
@@ -144,6 +159,8 @@ export function LevelPill({ job }) {
 }
 
 export function SponsorTag({ job }) {
+  // US visa sponsorship (H-1B records): says nothing about a German job.
+  if (job.country === 'DE') return null;
   const s = job.sponsorship || 'UNKNOWN';
   return <span className={`tag tag-sponsor-${s}`}>{SPONSORSHIP_LABEL[s] || s}</span>;
 }

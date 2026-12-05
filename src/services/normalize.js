@@ -266,6 +266,81 @@ function inUS(location, countries) {
   return Array.isArray(countries) && countries.length ? countries.includes('US') : looksUS(location);
 }
 
+// ─── Germany ────────────────────────────────────────────────────────────────
+// The board takes US and German roles only. A location is German when it
+// names Germany or a German state or city. looksUS runs first, so a US town
+// that shares a German name and carries its state ("Hanover, NH", "Hamburg,
+// NY") stays American; the German cities FOREIGN_MARKERS already lists
+// (Berlin, Munich, Frankfurt) never read as US.
+const GERMAN_PLACES =
+  /\b(germany|deutschland|bundesweit|berlin|munich|münchen|muenchen|hamburg|frankfurt|cologne|köln|koeln|stuttgart|düsseldorf|duesseldorf|dusseldorf|leipzig|dresden|hannover|hanover|nuremberg|nürnberg|nuernberg|karlsruhe|bonn|essen|dortmund|mannheim|heidelberg|aachen|bremen|potsdam|freiburg|darmstadt|walldorf|ingolstadt|wolfsburg|erlangen|münster|muenster|regensburg|augsburg|jena|kiel|lübeck|luebeck|mainz|wiesbaden|bochum|duisburg|grünheide|gruenheide|garching|unterföhring|unterfoehring|eschborn|böblingen|boeblingen|sindelfingen|ratingen|neuss|gütersloh|guetersloh|paderborn|osnabrück|osnabrueck|oldenburg|braunschweig|magdeburg|rostock|chemnitz|saarbrücken|saarbruecken|kassel|würzburg|wuerzburg|bielefeld|wuppertal|leverkusen|offenbach|heilbronn|pforzheim|tübingen|tuebingen|konstanz|ludwigshafen|koblenz|göttingen|goettingen|erfurt|bavaria|bayern|baden[- ]württemberg|baden[- ]wuerttemberg|nordrhein[- ]westfalen|north rhine[- ]westphalia|hesse|hessen|saxony|sachsen|niedersachsen|lower saxony|schleswig[- ]holstein|rheinland[- ]pfalz|rhineland[- ]palatinate|thüringen|thuringia|brandenburg)\b/i;
+
+function looksGermany(location) {
+  if (!location) return false;
+  const l = location.toLowerCase();
+  if (/(?:^|[\s,(])(deu|ger)$/.test(l.trim())) return true;
+  return GERMAN_PLACES.test(l);
+}
+
+// 'US', 'DE', or null for anywhere else (and for no location at all: a
+// posting that names no place can't be shown as either). `countries` is the
+// per-office country list some collectors pass (ISO codes or names).
+function countryOf(location, countries) {
+  if (Array.isArray(countries) && countries.length) {
+    const codes = countries.map((c) => String(c).trim().toUpperCase());
+    if (codes.includes('US') || codes.includes('USA') || codes.includes('UNITED STATES')) return 'US';
+    if (codes.includes('DE') || codes.includes('DEU') || codes.includes('GERMANY') || codes.includes('DEUTSCHLAND')) return 'DE';
+    return null;
+  }
+  if (!location || !String(location).trim()) return null;
+  if (looksUS(location)) return 'US';
+  if (looksGermany(location)) return 'DE';
+  return null;
+}
+
+// German job titles say their gender options and use German job words. For
+// the rules below (role, level) a title is read with those words in English:
+// "Backend-Entwickler (m/w/d)" as "Backend software developer". The title
+// stored and shown is the employer's, gender tag removed; the translator adds
+// an English one (src/scripts/translate-jobs.js).
+const GENDER_TAG = /\s*[([]\s*(?:[mwfdxi*]\s*[/|,]\s*){1,3}[mwfdxi*]\s*[)\]]|\s*\((?:all|alle)\s+gender[s]?\)|\s*\(gn\)|\s*\(w\/m\/divers\)|\s*\(m\/w\/divers\)/gi;
+function stripGenderTag(title) {
+  return String(title || '').replace(GENDER_TAG, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+// Prefixes on "-entwickler" that name something other than software.
+const NON_SOFTWARE_ENTWICKLER = /^(?:hardware|elektronik|produkt|gesch[äa]fts|business|personal|organisations|immobilien|konstruktions|maschinen|mechanik|schaltungs|leiterplatten|fpga|vertriebs|marken)$/i;
+const GERMAN_WORDS = [
+  [/\b(werkstudent(?:in)?|praktikant(?:in)?|praktikum|pflichtpraktikum|abschlussarbeit|masterarbeit|bachelorarbeit|ausbildung|azubi|duales\s+studium|dualer?\s+student(?:in)?|trainee)\b/gi, 'intern'],
+  [/\b(teamleiter(?:in)?|teamleitung|abteilungsleiter(?:in)?|bereichsleiter(?:in)?|leiter(?:in)?|leitung|gesch[äa]ftsf[üu]hrer(?:in)?)\b/gi, 'manager'],
+  [/\b(berufseinsteiger(?:in)?|einsteiger(?:in)?|absolvent(?:in|en)?|hochschulabsolvent(?:in|en)?)\b/gi, 'entry-level'],
+  [/\b(datenwissenschaftler(?:in)?)\b/gi, 'data scientist'],
+  [/\b(dateningenieur(?:in)?)\b/gi, 'data engineer'],
+  [/\b(softwareingenieur(?:in)?|software-ingenieur(?:in)?)\b/gi, 'software engineer'],
+  [/\b(softwarearchitekt(?:in)?)\b/gi, 'software architect'],
+  [/\bfachinformatiker(?:in)?\s+(?:f[üu]r\s+)?anwendungsentwicklung\b/gi, 'applications developer'],
+  [/\b(anwendungsentwickler(?:in)?)\b/gi, 'applications developer'],
+  [/\b(softwareentwicklung|anwendungsentwicklung)\b/gi, 'software developer'],
+  [/\b(it[- ]sicherheits(?:ingenieur|experte|spezialist)(?:in)?)\b/gi, 'security engineer'],
+  [/\b([a-zäöüß.#+]*?)[-\s]?entwickler(?:in)?\b/gi, (m, pre) => (pre && NON_SOFTWARE_ENTWICKLER.test(pre) ? `${pre} developer` : `${pre ? `${pre} ` : ''}software developer`)],
+];
+function titleForRules(title) {
+  let t = stripGenderTag(title);
+  if (!/[äöüß]|entwickl|informatik|leiter|leitung|werkstudent|praktik|ingenieur|einsteiger|absolvent|wissenschaftler|ausbildung|azubi|studium|gesch[äa]fts/i.test(t)) return t;
+  for (const [re, to] of GERMAN_WORDS) t = t.replace(re, to);
+  return t.replace(/\s{2,}/g, ' ').trim();
+}
+
+// 'de' when the text reads as German, else null (English or unknown). Counts
+// common German function words; English postings rarely use any of them.
+const GERMAN_WORD = /\b(und|der|die|das|mit|für|fuer|wir|sie|ist|nicht|auf|zu|ein|eine|einen|ihre|deine|dich|bei|von|oder|als|auch|werden|kenntnisse|erfahrung|aufgaben|dein|unser|unsere|bieten|suchen)\b/gi;
+function detectLang(text) {
+  const s = String(text || '').slice(0, 4000);
+  const words = s.split(/\s+/).filter(Boolean).length;
+  if (words < 8) return /[äöüß]/i.test(s) || (s.match(GERMAN_WORD) || []).length >= 2 ? 'de' : null;
+  return (s.match(GERMAN_WORD) || []).length / words > 0.06 ? 'de' : null;
+}
+
 // ─── Role-type classifier ──────────────────────────────────────────────────
 // Computer-science roles only: SWE, MLE, AI, DS, DATA_ENG, SRE, SECURITY,
 // MOBILE. Everything else → OTHER (which the collect pipeline drops by
@@ -613,7 +688,7 @@ function buildDedupeKey(company, title, location) {
 // Main entry. Returns a DB-ready row or null if filtered out.
 function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, retentionDays } = {}) {
   const company_name = cleanCompanyName(raw.company_name);
-  const job_title = (raw.job_title || '').trim();
+  const job_title = stripGenderTag(raw.job_title);
   const location = normalizeLocation(raw.location);
   const apply_url = stripTracking(raw.apply_url);
   const description = stripHtml(raw.description || '');
@@ -632,26 +707,28 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
     if (ageMs > retentionDays * 24 * 60 * 60 * 1000) return null;
   }
 
-  const role_type = classifyRole(job_title, raw.source);
+  // German titles are read with their job words in English (titleForRules).
+  const ruleTitle = titleForRules(job_title);
+  const role_type = classifyRole(ruleTitle, raw.source);
   if (filterSoftwareOnly && role_type === 'OTHER') return null;
-  if (filterUSOnly && !inUS(location, raw.countries)) return null;
+  // The board takes the US and Germany only: everything else, and postings
+  // that name no place at all, are left out.
+  const country = countryOf(location, raw.countries);
+  if (filterUSOnly && !country) return null;
   const mode = entryLevelMode || 'permissive';
-  if (!passesLevel(job_title, mode)) return null;
+  if (!passesLevel(ruleTitle, mode)) return null;
 
   // Years of experience stated in the description, e.g. "3+ years of
   // professional android development experience". Titles alone leave most rows
   // unlabelled — the majority read only "Software Engineer" — so a stated
   // number is the better signal where one exists.
-  const years = experienceProfile(`${job_title}\n${description}`);
+  const years = experienceProfile(`${ruleTitle}\n${description}`);
 
-  // Hard ceiling: 0-2 years only (MAX_YOE). Applies to every source, curated
-  // overrides included — a level label doesn't outrank the posting's own text.
-  // 375 of 1,599 visible rows asked for 3+ years before this (2026-11-02).
-  if (exceedsMaxYoe(years)) return null;
-
-  // A seniority word in the title ("Staff", "Senior", "III") needs the posting
-  // to put the role in range: stated years, or a new-grad track.
-  if (mode !== 'off' && !levelVerdict({ title: job_title, description, years }).keep) return null;
+  // Senior roles: more than MAX_YOE (0-2) years asked, or a seniority word in
+  // the title ("Staff", "Senior", "III") that nothing in the posting brings
+  // into range. Kept and marked; the board's Level filter hides them unless
+  // asked (they were dropped here until 2026-12-05).
+  const is_senior = mode !== 'off' && !levelVerdict({ title: ruleTitle, description, years }).keep ? 1 : 0;
 
   // A source can supply a pre-labeled sponsorship (e.g. the New-Grad-2027 repo
   // tags every posting). Trust it over the rule-based classifier when present.
@@ -663,7 +740,7 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
     raw.sponsorship_override && ['YES', 'NO', 'UNKNOWN'].includes(raw.sponsorship_override)
       ? raw.sponsorship_override
       : classifySponsorship(
-          `${job_title}\n${description}`,
+          `${ruleTitle}\n${description}`,
           company_name,
           raw.sponsor_company_fallbacks || []
         );
@@ -680,7 +757,7 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
   let is_entry_level;
   if (raw.entry_level_override != null) is_entry_level = raw.entry_level_override ? 1 : 0;
   else if (yearsLevel) is_entry_level = yearsLevel.is_entry_level;
-  else is_entry_level = looksExplicitEntry(job_title) || NEW_GRAD_TEXT.test(description) ? 1 : 0;
+  else is_entry_level = looksExplicitEntry(ruleTitle) || NEW_GRAD_TEXT.test(description) ? 1 : 0;
 
   // Mid-level stamp: Uber supplies this via its authoritative level field.
   // Otherwise years, then title. Don't double-stamp if entry.
@@ -688,7 +765,7 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
   if (!is_entry_level) {
     if (raw.mid_level_override != null) is_mid_level = raw.mid_level_override ? 1 : 0;
     else if (yearsLevel) is_mid_level = yearsLevel.is_mid_level;
-    else if (looksMidLevel(job_title)) is_mid_level = 1;
+    else if (looksMidLevel(ruleTitle)) is_mid_level = 1;
   }
 
   // Work-authorization restrictions (clearance / ITAR / citizenship). Kept in
@@ -723,6 +800,11 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
     category: classifyCategory(company_name, raw.source),
     restriction,
     yoe_min,
+    // A level label doesn't outrank the posting's own text: a curated
+    // "entry" row that asks for 3+ years is still senior.
+    is_senior,
+    country: country || 'US',
+    lang: country === 'DE' ? detectLang(`${job_title}\n${description}`) : null,
   };
 }
 
@@ -736,6 +818,11 @@ module.exports = {
   buildDedupeKey,
   looksUS,
   inUS,
+  looksGermany,
+  countryOf,
+  stripGenderTag,
+  titleForRules,
+  detectLang,
   US_STATES,
   looksSoftware,
   classifyRole,

@@ -233,13 +233,14 @@ async function fetchCompany(company) {
   const list = await fetchList(company);
 
   // A description costs a request against Workday's per-IP limit, so only
-  // postings that can still reach the board get one: within the retention
-  // window (a "30+ Days Ago" row is dropped anyway) and not already stored
-  // with a description (upsert keeps the stored one when this run sends none).
+  // postings the board can still show get one: inside its display window
+  // ("30+ Days Ago" is open-ended, so never) and not already stored with a
+  // description (upsert keeps the stored one when this run sends none).
   const described = company.described || new Set();
-  const maxAge = CONFIG.retentionDays || Infinity;
+  const maxAge = Math.min(CONFIG.visibleDays || Infinity, CONFIG.retentionDays || Infinity);
   const candidates = pickCandidates(list).filter((j) => {
     const age = postedAgeDays(j.postedOn);
+    if (/\d\+/.test(j.postedOn || '')) return false;
     if (age !== 9999 && age > maxAge) return false;
     return !described.has(applyUrl(company, j.externalPath));
   });

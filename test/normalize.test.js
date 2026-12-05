@@ -328,7 +328,7 @@ test('only http(s) apply links are kept: a javascript: or data: link is dropped'
   }
 });
 
-test('a numeric level 3+ is read like III: kept only when the posting puts it in range', () => {
+test('a numeric level 3+ is read like III: in range only when the posting puts it there', () => {
   const run = (title, description) =>
     normalizeJob(
       {
@@ -343,11 +343,11 @@ test('a numeric level 3+ is read like III: kept only when the posting puts it in
       { filterUSOnly: true, filterSoftwareOnly: true, entryLevelMode: 'permissive' }
     );
   for (const title of ['Software Engineer 3', 'Software Engineer III']) {
-    assert.strictEqual(run(title, 'Build things.'), null, title);
-    assert.ok(run(title, 'Requires 1+ years of experience.'), `${title} with a 0-2 year requirement`);
+    assert.strictEqual(run(title, 'Build things.').is_senior, 1, title);
+    assert.strictEqual(run(title, 'Requires 1+ years of experience.').is_senior, 0, `${title} with a 0-2 year requirement`);
   }
   // Not a level: "3D" and "5G", and "2" is mid-level like II.
   for (const title of ['3D Graphics Software Engineer', '5G Software Engineer', 'Software Engineer 2']) {
-    assert.ok(run(title, 'Build things.'), title);
+    assert.strictEqual(run(title, 'Build things.').is_senior, 0, title);
   }
 });

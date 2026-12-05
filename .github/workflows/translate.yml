@@ -1,0 +1,65 @@
+name: translate
+
+# English for German postings, after every collect (src/scripts/translate-jobs.js).
+# The model is Argos Translate's open-source German-English package, run on
+# the runner's CPU with CTranslate2 (scripts/translate.py): no account, key or
+# per-use cost. The 150 MB package is cached between runs.
+on:
+  workflow_run:
+    workflows: [collect]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: translate
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    # A failed collect stored nothing new.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MODEL_URL: https://argos-net.com/v1/translate-de_en-1_3.argosmodel
+      MODEL_DIR: ${{ github.workspace }}/.argos
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install the translator
+        run: pip install --quiet ctranslate2 sentencepiece
+
+      - name: Cache the German-English model
+        uses: actions/cache@v6
+        with:
+          path: .argos
+          key: argos-de-en-1_3
+
+      - name: Download the model
+        run: |
+          if [ ! -f "$MODEL_DIR/translate-de_en-1_3/sentencepiece.model" ]; then
+            mkdir -p "$MODEL_DIR"
+            curl -fsSL "$MODEL_URL" -o "$MODEL_DIR/model.zip"
+            unzip -q "$MODEL_DIR/model.zip" -d "$MODEL_DIR"
+            rm "$MODEL_DIR/model.zip"
+          fi
+
+      - name: Translate
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TRANSLATE_MODEL: ${{ github.workspace }}/.argos/translate-de_en-1_3
+          TRANSLATE_MINUTES: '25'
+          PYTHON: python
+        run: node src/scripts/translate-jobs.js

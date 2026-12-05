@@ -32,6 +32,7 @@ const bamboohr = require('./bamboohr');
 const mdtable = require('./mdtable');
 const jibe = require('./jibe');
 const jsearch = require('./jsearch');
+const arbeitnow = require('./arbeitnow');
 
 // Registry keyed by source. Adding a new source = drop a module here.
 //
@@ -75,6 +76,7 @@ const REGISTRY = {
   [mdtable.source]: mdtable,
   [jibe.source]: jibe,
   [jsearch.source]: jsearch,
+  [arbeitnow.source]: arbeitnow,
 };
 
 function getCollector(source) {

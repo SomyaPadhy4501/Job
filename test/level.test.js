@@ -25,6 +25,9 @@ const raw = (over) => ({
   ...over,
 });
 const kept = (over) => normalizeJob(raw(over), OPTS);
+// Senior roles are kept and marked (is_senior) since 2026-12-05; the board
+// hides them by default. 1 = marked senior, 0 = in range, undefined = dropped.
+const senior = (over) => kept(over)?.is_senior;
 const verdict = (title, description) => levelVerdict({ title, description, years: experienceProfile(`${title}\n${description}`) });
 
 test('a seniority word is kept when the posting asks for 0-2 years', () => {
@@ -39,24 +42,24 @@ test('a seniority word is kept when the posting asks for 0-2 years', () => {
   }));
 });
 
-test('a seniority word with nothing in range in the posting is dropped', () => {
-  assert.strictEqual(kept({ description: 'Build the platform behind our products.' }), null, 'no years, no new-grad track');
-  assert.strictEqual(kept({ description: '5+ years of experience building distributed systems.' }), null, 'over the cap');
+test('a seniority word with nothing in range in the posting is marked senior', () => {
+  assert.strictEqual(senior({ description: 'Build the platform behind our products.' }), 1, 'no years, no new-grad track');
+  assert.strictEqual(senior({ description: '5+ years of experience building distributed systems.' }), 1, 'over the cap');
   // "2+ years of Go" is in range, but the same posting asks for 8+ years.
   assert.strictEqual(
-    kept({ job_title: 'Senior Software Engineer', description: '8+ years of software engineering experience. 2+ years of experience with Go.' }),
-    null
+    senior({ job_title: 'Senior Software Engineer', description: '8+ years of software engineering experience. 2+ years of experience with Go.' }),
+    1
   );
 });
 
 test('a new-grad track in the title or the description keeps a seniority-worded role', () => {
-  assert.ok(kept({ job_title: 'Staff Software Engineer (New Grad)' }));
+  assert.strictEqual(senior({ job_title: 'Staff Software Engineer (New Grad)' }), 0);
   const recent = kept({ description: 'This role is open to recent graduates of a BS or MS program.' });
-  assert.ok(recent);
+  assert.strictEqual(recent.is_senior, 0);
   assert.strictEqual(recent.is_entry_level, 1);
-  assert.ok(kept({ description: 'Candidates graduating in 2027 are encouraged to apply.' }));
+  assert.strictEqual(senior({ description: 'Candidates graduating in 2027 are encouraged to apply.' }), 0);
   // Company boilerplate about programmes is not a track for this role.
-  assert.strictEqual(kept({ description: 'We run early career and university programs across the company.' }), null);
+  assert.strictEqual(senior({ description: 'We run early career and university programs across the company.' }), 1);
 });
 
 test('management and internships are rejected whatever the posting says', () => {
@@ -67,10 +70,10 @@ test('management and internships are rejected whatever the posting says', () => 
   assert.strictEqual(kept({ job_title: 'Software Engineer Intern', description: 'Students graduating in 2027.' }), null);
 });
 
-test('plain titles keep the 0-2 year cap and pass with nothing stated', () => {
-  assert.ok(kept({ job_title: 'Software Engineer', description: 'Build APIs.' }));
-  assert.strictEqual(kept({ job_title: 'Software Engineer', description: '3+ years of professional software development experience.' }), null);
-  assert.ok(kept({ job_title: 'Member of Technical Staff', description: 'Train models.' }), '"Technical Staff" is not a Staff level');
+test('plain titles keep the 0-2 year range and pass with nothing stated', () => {
+  assert.strictEqual(senior({ job_title: 'Software Engineer', description: 'Build APIs.' }), 0);
+  assert.strictEqual(senior({ job_title: 'Software Engineer', description: '3+ years of professional software development experience.' }), 1);
+  assert.strictEqual(senior({ job_title: 'Member of Technical Staff', description: 'Train models.' }), 0, '"Technical Staff" is not a Staff level');
 });
 
 test('the verdict names its reason', () => {
@@ -81,7 +84,7 @@ test('the verdict names its reason', () => {
   assert.match(verdict('Software Engineer', '4+ years of experience').reason, /over 2 years/);
 });
 
-test('prune-rejected judges stored seniority-worded rows by their description', () => {
+test('prune-rejected keeps stored seniority-worded rows (marked senior, not removed)', () => {
   const stored = (job_title, description) => ({
     source: 'workday',
     company_name: 'Acme',
@@ -91,7 +94,7 @@ test('prune-rejected judges stored seniority-worded rows by their description', 
     description,
   });
   assert.strictEqual(reason(stored('Staff Software Engineer', "Bachelor's degree and 0-2 years of experience.")), null);
-  assert.match(reason(stored('Staff Software Engineer', '')), /nothing in the posting/);
+  assert.strictEqual(reason(stored('Staff Software Engineer', '')), null);
   assert.strictEqual(reason(stored('Software Engineering Manager', '')), 'intern / management');
   assert.strictEqual(reason(stored('Software Engineer', '')), null);
 });
@@ -152,11 +155,11 @@ test('years: a range asks for its low end; a degree-bound requirement is kept ap
 test('a seniority-worded role is judged on its main requirement, not a side skill', () => {
   // Palantir "Senior Software Engineer, Network Infrastructure" (2026-11-23).
   assert.strictEqual(
-    kept({ job_title: 'Senior Software Engineer', description: '3+ years of professional software development experience. 1+ years of experience with networking.' }),
-    null
+    senior({ job_title: 'Senior Software Engineer', description: '3+ years of professional software development experience. 1+ years of experience with networking.' }),
+    1
   );
   // Rivian "Sr. Power Electronics Software Engineer": its only stated requirement is 2 years.
-  assert.ok(kept({ job_title: 'Sr. Software Engineer, Power Electronics', description: '2+ years of professional experience in developing real-time embedded software.' }));
+  assert.strictEqual(senior({ job_title: 'Sr. Software Engineer, Power Electronics', description: '2+ years of professional experience in developing real-time embedded software.' }), 0);
 });
 
 test('stripHtml reads markup that arrives escaped (Greenhouse content=true)', () => {

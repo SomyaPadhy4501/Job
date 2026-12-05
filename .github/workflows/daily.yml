@@ -56,8 +56,8 @@ jobs:
           FILTER_US:            'true'
           FILTER_SOFTWARE:      'true'
           ENTRY_LEVEL_MODE:     'permissive'
-          RETENTION_DAYS:       '14'
-          VISIBLE_DAYS:         '7'
+          RETENTION_DAYS:       '45'
+          VISIBLE_DAYS:         '30'
           # RapidAPI key with the free JSearch Basic plan.
           JSEARCH_API_KEY:      ${{ secrets.JSEARCH_API_KEY }}
           AI_TAGGING:           ${{ vars.AI_TAGGING }}

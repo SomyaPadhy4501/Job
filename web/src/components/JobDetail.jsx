@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { webHref } from '../safe-url.js';
 import { api, useAccount } from '../account.js';
@@ -17,9 +18,11 @@ import {
   ROLE_LABEL,
   sourceLabel,
   SponsorTag,
+  shownTitle,
   years,
 } from './jobFormat.jsx';
 import { STATUS_LABEL } from '../hooks/useTracking.js';
+import { useJobsById } from '../hooks/useJobs.js';
 
 // The board's right pane: one job in full, what the user has done with it,
 // how their resumes match it (our own rule-based matcher, no AI), and the
@@ -185,6 +188,50 @@ function FindPeople({ job }) {
   );
 }
 
+// A German posting in English (src/scripts/translate-jobs.js), with the
+// original a click away. The text comes from /jobs/:id: the list rows don't
+// carry descriptions.
+function Translation({ job }) {
+  const [original, setOriginal] = useState(false);
+  const [full] = useJobsById([job.id]);
+  const row = full?.data;
+  const english = row?.description_en;
+  const text = original || english == null ? row?.description : english;
+  return (
+    <section className="detail-section translation">
+      <h3>{original || english == null ? 'Posting (German)' : 'Posting in English'}</h3>
+      {full?.isLoading ? (
+        <div className="skeleton skeleton-row" />
+      ) : (
+        <>
+          <p className="muted small">
+            {english == null
+              ? 'The English translation is on its way: postings are translated within a few hours of being found.'
+              : original
+                ? 'The posting as the employer wrote it.'
+                : 'Machine-translated from German, offline and free. Check the original for anything that matters.'}
+            {english != null && (
+              <>
+                {' '}
+                <button type="button" className="text-btn" onClick={() => setOriginal((v) => !v)}>
+                  {original ? 'Show English' : 'Show the German original'}
+                </button>
+              </>
+            )}
+          </p>
+          {text ? (
+            <div className="posting-text" lang={original || english == null ? job.lang : 'en'}>
+              {text}
+            </div>
+          ) : (
+            <p className="muted small">No posting text was stored; open the posting to read it.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function MoreAtCompany({ job, filters, onSelect, statusFor }) {
   const q = useQuery({
     queryKey: ['jobs', { ...filters, company: job.company_name, page: 1, limit: 30 }],
@@ -203,7 +250,7 @@ function MoreAtCompany({ job, filters, onSelect, statusFor }) {
           return (
             <li key={r.id}>
               <button type="button" className="more-row" onClick={() => onSelect(r)}>
-                <span className="more-title">{r.job_title}</span>
+                <span className="more-title">{shownTitle(r)}</span>
                 <span className="more-meta">
                   {r.location || '—'} · <Age job={r} />
                   {st !== 'new' ? ` · ${STATUS_LABEL[st]}` : ''}
@@ -262,7 +309,8 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
             {' · '}
             <Age job={job} />
           </div>
-          <h2 className="detail-title">{job.job_title}</h2>
+          <h2 className="detail-title">{shownTitle(job)}</h2>
+          {job.lang && job.title_en && <div className="detail-original" lang={job.lang}>{job.job_title}</div>}
           <div className="job-tags">
             <SponsorTag job={job} />
             <LevelPill job={job} />
@@ -299,10 +347,12 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           <Fact label="Role type">{ROLE_LABEL[job.role_type] || job.role_type || '—'}</Fact>
           <Fact label="Level">{levelText(job) || 'Not stated'}</Fact>
           <Fact label="Experience asked">{yrs == null ? 'The posting doesn’t say' : yrs === 0 ? 'None' : `${yrs}+ years`}</Fact>
-          <Fact label="Sponsorship">
-            <SponsorTag job={job} />
-            <span className="fact-note">{SPONSOR_TEXT[job.sponsorship || 'UNKNOWN']}</span>
-          </Fact>
+          {job.country !== 'DE' && (
+            <Fact label="Sponsorship">
+              <SponsorTag job={job} />
+              <span className="fact-note">{SPONSOR_TEXT[job.sponsorship || 'UNKNOWN']}</span>
+            </Fact>
+          )}
           {job.restriction && (
             <Fact label="Work authorization">
               <RestrictionPill job={job} />
@@ -325,6 +375,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           )}
         </dl>
         <div className="detail-side">
+          {job.lang && <Translation job={job} />}
           <ResumeMatch job={job} />
           <FindPeople job={job} />
           <MoreAtCompany job={job} filters={filters} onSelect={onSelect} statusFor={tracking.signedIn ? tracking.statusFor : () => 'new'} />

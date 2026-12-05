@@ -57,7 +57,7 @@ export default function Insights() {
       </div>
       {error && <p className="error">{error.message}</p>}
       <div className="tiles">
-        <Tile label="Roles on the board" value={total?.toLocaleString()} note="Every US entry and mid-level role we hold" />
+        <Tile label="Roles on the board" value={total?.toLocaleString()} note="Every US and German software role we hold, all levels" />
         <Tile label="Entry-level" value={data?.entryLevel?.toLocaleString()} />
         <Tile label="Mid-level (1-2 YOE)" value={data?.midLevel?.toLocaleString()} />
         <Tile label="Confirmed sponsors" value={yes?.toLocaleString()} note={yes && total ? `${Math.round((yes / total) * 100)}% of roles` : null} />

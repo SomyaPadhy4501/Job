@@ -498,6 +498,14 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .check-warn .check-mark { color: var(--unknown-fg); }
 .check-block .check-mark { color: var(--no-fg); }
 .more-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+/* A German posting's English text: the whole posting, in a scroll box. */
+.translation .posting-text {
+  white-space: pre-wrap; font-size: 13px; line-height: 1.55; color: var(--text);
+  max-height: 420px; overflow: auto; padding: 10px 12px; margin-top: 6px;
+  background: var(--panel-2, var(--panel)); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+}
+.detail-original { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
+.country-switch { margin-bottom: 10px; }
 .people-links { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .people-links li { display: flex; flex-direction: column; gap: 1px; }
 .people-links a { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; width: fit-content; }

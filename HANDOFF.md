@@ -1093,6 +1093,41 @@ Response body for `GET /jobs`:
 
 ---
 
+## Germany, all levels, 30 days, strict 3-hour runs (2026-12-05)
+
+Owner's calls, 2026-12-05:
+- **Countries: the US and Germany only, hard.** `countryOf` (normalize.js)
+  gives 'US', 'DE' or null; null (Brazil, Canada, EMEA, *and no location at
+  all*) is dropped at collect time. `jobs.country` (migration 013) holds it;
+  `/jobs` and `/companies` take `country=DE` and default to US, so old callers
+  and alerts see what they always saw. `prune-rejected.js` removes stored rows
+  outside both countries (run it through backfill-derived.yml).
+- **All levels are kept.** The 0-2 year cap and the senior-title rule no
+  longer drop a posting: `levelVerdict` now sets `jobs.is_senior`. The board's
+  default Level (`''`) hides senior rows, as before; `level=senior` and
+  `level=any` show them. Interns and managers are still dropped. Alerts send
+  only `country='US' AND is_senior=0`.
+- **30 days shown, 45 kept** (VISIBLE_DAYS / RETENTION_DAYS in the workflows
+  and config.js; the Meta and Google scrapers send up to 45 days). Vercel has
+  its own RETENTION_DAYS env (ingest from the scraper uses it): keep it at 45.
+- **Germany sources:** every configured ATS board's German postings (they
+  were dropped as non-US before), `src/collectors/arbeitnow.js` (Arbeitnow's
+  free API, German places only), and discover-freehire.js now also searches
+  freehire for boards posting tech roles in Germany. German job words in
+  titles are read in English for the rules (`titleForRules`), and gender tags
+  ("(m/w/d)") are stripped from titles.
+- **English for German postings:** the collect marks German text
+  (`jobs.lang = 'de'`); translate.yml runs after every collect and fills
+  `title_en` / `description_en` with `scripts/translate.py` (Argos Translate's
+  open-source German-English model on CTranslate2, CPU, no key or cost), then
+  re-reads the level from the English (`src/scripts/translate-jobs.js`). The
+  board shows the English title, and the detail panel the English posting
+  with a toggle to the original. ~6 s a posting on a runner; 25 min a run.
+- **Every 3 hours, strictly:** due.sh now works in fixed 3-hour slots from
+  midnight UTC (00, 03, 06 …): the first 30-minute trigger in a slot with no
+  run yet does the work. collect, scrape and workday-wide (was twice a day)
+  use it. daily.yml stays daily: JSearch's free plan is 200 requests a month.
+
 ## Known issues (not blockers, just context)
 
 - **Same-title openings are indistinguishable in the list.** Separate openings now get separate rows, but they share company, title and location, so the list view shows them as identical lines until opened. The grouped view (the default) counts them under one company.

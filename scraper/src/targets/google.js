@@ -33,9 +33,9 @@ const LEVEL_CODES = { 1: 'EARLY', 2: 'MID', 3: 'ADVANCED' };
 const GOOGLE_COMPANIES = new Set(['google', 'youtube', 'deepmind', 'google deepmind']);
 
 const MAX_PAGES_PER_CRAWL = 40;
-// The list is newest first. The API keeps postings up to RETENTION_DAYS (14)
+// The list is newest first. The API keeps postings up to RETENTION_DAYS (45)
 // old; stop a crawl at the first page that is entirely older than this.
-const MAX_AGE_DAYS = 30;
+const MAX_AGE_DAYS = 45;
 const REQUEST_GAP_MS = 1200;
 const MAX_DESCRIPTION_CHARS = 20_000;
 

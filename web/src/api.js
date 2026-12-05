@@ -23,8 +23,10 @@ function filterParams({
   level = '',
   source = '',
   restriction = 'hide',
+  country = 'US',
 } = {}) {
   const params = new URLSearchParams();
+  if (country === 'DE') params.set('country', 'DE');
   params.set('page', page);
   params.set('limit', limit);
   if (search) params.set('search', search);

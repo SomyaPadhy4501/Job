@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import {
+  COUNTRY_OPTIONS,
   LEVEL_OPTIONS,
   RESTRICTION_OPTIONS,
   ROLE_OPTIONS,
@@ -137,6 +138,7 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
 
   return (
     <div className="toolbar">
+      <CountrySwitch value={filters.country} onChange={set('country')} />
       <div className="toolbar-search">
         <SearchPill value={filters.title} onChange={set('title')} placeholder="Search titles…" label="Search job titles" />
         <SearchPill value={filters.search} onChange={set('search')} placeholder="Company…" label="Search companies" />
@@ -144,8 +146,12 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
       <div className="toolbar-pills">
         <Drop {...common} name="role" label="Role" value={filters.role} options={ROLE_OPTIONS} onChange={set('role')} defaultValue="" counts={stats ? byRole : null} open={open === 'role'} />
         <Drop {...common} name="level" label="Level" value={filters.level} options={LEVEL_OPTIONS} onChange={set('level')} defaultValue="" open={open === 'level'} />
-        <Drop {...common} name="sponsorship" label="Visa" value={filters.sponsorship} options={SPONSORSHIP_OPTIONS} onChange={set('sponsorship')} defaultValue="YES" clearTo="ANY" counts={stats ? bySponsor : null} open={open === 'sponsorship'} />
-        <Drop {...common} name="restriction" label="Clearance/ITAR roles" value={filters.restriction} options={RESTRICTION_OPTIONS} onChange={set('restriction')} defaultValue="hide" clearTo="all" open={open === 'restriction'} />
+        {filters.country !== 'DE' && (
+          <>
+            <Drop {...common} name="sponsorship" label="Visa" value={filters.sponsorship} options={SPONSORSHIP_OPTIONS} onChange={set('sponsorship')} defaultValue="YES" clearTo="ANY" counts={stats ? bySponsor : null} open={open === 'sponsorship'} />
+            <Drop {...common} name="restriction" label="Clearance/ITAR roles" value={filters.restriction} options={RESTRICTION_OPTIONS} onChange={set('restriction')} defaultValue="hide" clearTo="all" open={open === 'restriction'} />
+          </>
+        )}
         <Drop {...common} name="source" label="Source" value={filters.source} options={sources} onChange={set('source')} defaultValue="" counts={stats ? bySource : null} open={open === 'source'} />
         {tracking.signedIn && (
           <Drop {...common} name="status" label="Status" value={filters.status} options={statusOptions} onChange={set('status')} defaultValue="open" clearTo={filters.status === 'open' ? 'all' : 'open'} counts={statusCounts} open={open === 'status'} />
@@ -161,6 +167,21 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
           <ViewSwitch value={filters.view} onChange={set('view')} />
         ) : null}
       </div>
+    </div>
+  );
+}
+
+// Which board: United States or Germany. Visa and clearance filters are US
+// only, so the Germany board doesn't show them.
+function CountrySwitch({ value, onChange }) {
+  return (
+    <div className="view-switch country-switch" role="radiogroup" aria-label="Country">
+      <span className="view-switch-label">Jobs in</span>
+      {COUNTRY_OPTIONS.map(([v, text]) => (
+        <button key={v} type="button" role="radio" aria-checked={v === value} className={v === value ? 'is-on' : ''} onClick={() => onChange(v)}>
+          {text}
+        </button>
+      ))}
     </div>
   );
 }

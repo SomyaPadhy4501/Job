@@ -96,7 +96,7 @@ test('the ceiling is 2 years and unknown years never exceed it', () => {
   assert.strictEqual(exceedsMaxYoe(null), false);
 });
 
-test('postings asking for more than 2 years are dropped, whatever the source says', () => {
+test('postings asking for more than 2 years are marked senior, whatever the source says', () => {
   // On 2026-11-02, 171 of the 882 jobs in the default view asked for 3+ years.
   const row = (description, extra = {}) => normalizeJob(
     {
@@ -105,8 +105,9 @@ test('postings asking for more than 2 years are dropped, whatever the source say
     },
     { filterUSOnly: true, filterSoftwareOnly: true }
   );
-  assert.strictEqual(row('You have 4+ years of experience building secure systems.'), null);
-  assert.strictEqual(row('3+ years of professional software development experience.', { entry_level_override: 1 }), null);
+  assert.strictEqual(row('You have 4+ years of experience building secure systems.').is_senior, 1);
+  assert.strictEqual(row('3+ years of professional software development experience.', { entry_level_override: 1 }).is_senior, 1);
+  assert.strictEqual(row('2+ years of professional software development experience.').is_senior, 0);
   assert.strictEqual(row('2+ years of professional software development experience.').yoe_min, 2);
   assert.strictEqual(row('Build secure systems.').yoe_min, -1, 'no stated number is kept');
 });

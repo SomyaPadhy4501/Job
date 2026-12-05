@@ -1,11 +1,11 @@
 name: collect
 
-# Every 3 hours, as steadily as GitHub allows. GitHub delays and drops
-# scheduled runs under load: on a 2-hour schedule (plus a backup slot) runs
-# still came 3.5-9 hours apart. So the workflow is triggered every 30 minutes
-# at off-peak minutes, and each trigger collects only when the last real
-# collect started 170+ minutes ago (or failed 55+ minutes ago); see
-# .github/scripts/due.sh. Skipped triggers take seconds and cost nothing on a
+# Every 3 hours, strictly: one collect in each 3-hour slot from midnight UTC
+# (00:00, 03:00, 06:00 …). GitHub delays and drops scheduled runs under load:
+# on a 2-hour schedule (plus a backup slot) runs still came 3.5-9 hours apart.
+# So the workflow is triggered every 30 minutes at off-peak minutes, and the
+# first trigger in a slot that has no collect yet runs one (a failed one is
+# retried after 55 minutes); see .github/scripts/due.sh. Skipped triggers take seconds and cost nothing on a
 # public repo. Manual runs always collect.
 on:
   schedule:
@@ -55,7 +55,7 @@ jobs:
         if: github.event_name == 'schedule' || inputs.gated
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/due.sh collect.yml "Run one-shot collect" 170 55
+        run: bash .github/scripts/due.sh collect.yml "Run one-shot collect" 180 55
 
       - uses: actions/setup-node@v7
         if: steps.due.outputs.due != 'false'
@@ -78,8 +78,8 @@ jobs:
           FILTER_US:         'true'
           FILTER_SOFTWARE:   'true'
           ENTRY_LEVEL_MODE:  'permissive'
-          RETENTION_DAYS:    '14'
-          VISIBLE_DAYS:      '7'
+          RETENTION_DAYS:    '45'
+          VISIBLE_DAYS:      '30'
           # Adzuna (src/collectors/adzuna.js). Empty until the secrets exist,
           # in which case the collector logs a skip and returns nothing.
           ADZUNA_APP_ID:     ${{ secrets.ADZUNA_APP_ID }}

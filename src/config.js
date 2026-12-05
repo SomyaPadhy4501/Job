@@ -1335,6 +1335,10 @@ const COMPANIES = [
   // company currently marked `isHiring` in akshaybhalotia/yc_company_scraper.
   { source: 'hn_hiring', displayName: 'HN Who is hiring (YC US)' },
 
+  // ─── Germany: Arbeitnow's public job board API (src/collectors/arbeitnow.js)
+  // The newest postings across its pages; German places only.
+  { source: 'arbeitnow', displayName: 'Arbeitnow (Germany)' },
+
   // ─── Rippling ATS (verified 2026-08-13, see src/collectors/rippling.js) ──
   // Found by scripts/probe-rippling.js. Rippling is where companies migrate
   // *to*: Opendoor's Greenhouse board 404s now, and its 74 postings were
@@ -1617,25 +1621,25 @@ const CONFIG = {
 
   // Entry-level filter mode:
   //   'off'        – keep everything
-  //   'permissive' – drop explicit senior/staff/principal/manager/II+ roles (DEFAULT)
+  //   'permissive' – drop managers; mark senior/staff/principal roles is_senior (DEFAULT)
   //   'strict'     – require an explicit entry-level signal (intern, new grad, I, associate…)
   entryLevelMode: process.env.ENTRY_LEVEL_MODE || 'permissive',
 
   // Retention: only keep jobs posted (or last seen) within the last N days.
   // Enforced at normalize time (dated rows older than window are rejected)
   // and again at the end of each collect run (post-upsert sweep).
-  // Owner's call, 2026-10-31: delete after 14 days (shown for the first 7 —
-  // see visibleDays).
-  retentionDays: Number(process.env.RETENTION_DAYS || 14),
+  // Owner's call, 2026-12-05: delete after 45 days (shown for the first 30 —
+  // see visibleDays). Was 14 / 7 from 2026-10-31.
+  retentionDays: Number(process.env.RETENTION_DAYS || 45),
 
   // Display window: the board only SHOWS jobs posted (or, for undated sources,
-  // first seen) within the last N days. Owner's call, 2026-10-31: nothing
-  // older than a week. Shorter than retentionDays on purpose — undated
+  // first seen) within the last N days. Owner's call, 2026-12-05: the last
+  // 30 days (a week before that). Shorter than retentionDays on purpose — undated
   // postings (Workday, Microsoft, the GitHub lists) are stamped with their
   // first-seen date, and deleting one lets the next collect re-insert it as
   // brand new. Kept but hidden in between, a still-open posting resurfaces
   // once per retention cycle rather than every week.
-  visibleDays: Number(process.env.VISIBLE_DAYS || 7),
+  visibleDays: Number(process.env.VISIBLE_DAYS || 30),
 
   requestTimeoutMs: 20_000,
   fetchConcurrency: 4, // parallel companies per source per run (default)

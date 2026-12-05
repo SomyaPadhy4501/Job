@@ -34,8 +34,8 @@ pub const MAX_CHAT_JOBS: usize = 10;
 /// Alerts one cron call handles; the caller calls again while some remain.
 /// Small, so a call ends well inside a Vercel function's time limit.
 pub const RUN_BATCH: i64 = 10;
-/// The board shows jobs from the last 7 days (`VISIBLE_DAYS` in collect.yml).
-pub const VISIBLE_DAYS: i64 = 7;
+/// The board shows jobs from the last 30 days (`VISIBLE_DAYS` in collect.yml).
+pub const VISIBLE_DAYS: i64 = 30;
 
 const ROLES: &[&str] = &[
     "SWE", "MLE", "AI", "DS", "DATA_ENG", "SRE", "SECURITY", "MOBILE",

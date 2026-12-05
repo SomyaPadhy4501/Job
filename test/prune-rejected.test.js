@@ -34,7 +34,7 @@ test('a bare country code is a country; a trailing one counts only if no state s
   assert.strictEqual(reason(row('microsoft', 'Redmond, WA')), null);
   assert.strictEqual(reason(row('microsoft', 'Mountain View, CA')), null);
   // A shared code with a foreign marker is still caught by looksUS.
-  assert.strictEqual(reason(row('pcsx', 'Noida, UP, IN')), 'not US');
+  assert.strictEqual(reason(row('pcsx', 'Noida, UP, IN')), 'not US or Germany');
 });
 
 test('stored Getro rows whose only US entry is a bare state beside places abroad', () => {
@@ -56,7 +56,7 @@ test('reason() flags the leaked rows and keeps the US ones', () => {
     row('getro', 'Tennessee, USA, Bengaluru, Karnataka, India, Chennai, Tamil Nadu, India'),
     row('workday', 'IN Sector 142 Noida'),
   ]) {
-    assert.strictEqual(reason(r), 'not US', r.location);
+    assert.strictEqual(reason(r), 'not US or Germany', r.location);
   }
   for (const r of [
     row('microsoft', 'Redmond, WA, US'),
@@ -68,8 +68,8 @@ test('reason() flags the leaked rows and keeps the US ones', () => {
   }
 });
 
-test('stored rows asking for more than 2 years are flagged; unstated ones are not', () => {
-  assert.strictEqual(reason({ ...row('greenhouse', 'Seattle, WA'), yoe_min: 4 }), 'over 2 years of experience');
+test('stored rows asking for more than 2 years stay (the board marks them senior)', () => {
+  assert.strictEqual(reason({ ...row('greenhouse', 'Seattle, WA'), yoe_min: 4 }), null);
   assert.strictEqual(reason({ ...row('greenhouse', 'Seattle, WA'), yoe_min: 2 }), null);
   assert.strictEqual(reason({ ...row('greenhouse', 'Seattle, WA'), yoe_min: -1 }), null);
 });

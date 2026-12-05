@@ -1,7 +1,8 @@
 name: discover-freehire
 
-# Monthly: ask freehire.me's public job search which companies post US tech
-# roles on Greenhouse, Lever, Ashby and the other slug-only ATSes we collect,
+# Monthly: ask freehire.me's public job search which companies post tech
+# roles in the US or Germany on Greenhouse, Lever, Ashby and the other
+# slug-only ATSes we collect,
 # check each board on the ATS itself, and commit
 # src/data/freehire-discovered.json, which the regular collect reads (see
 # scripts/discover-freehire.js). Boards already in the file are checked again,

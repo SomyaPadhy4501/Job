@@ -1,8 +1,8 @@
 name: scrape
 
-# Every 3 hours, like collect: triggered every 30 minutes, and each trigger
-# scrapes only when the last real scrape started 170+ minutes ago (or failed
-# 55+ minutes ago); see .github/scripts/due.sh. Triggers sit 15 minutes off
+# Every 3 hours, strictly, like collect: one scrape in each 3-hour slot from
+# midnight UTC, triggered every 30 minutes (a failed one is retried after 55
+# minutes); see .github/scripts/due.sh. Triggers sit 15 minutes off
 # collect's. Overlapping a collect is safe: both upsert in small transactions.
 on:
   schedule:
@@ -40,7 +40,7 @@ jobs:
         if: github.event_name == 'schedule' || inputs.gated
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/due.sh scrape.yml "Run one-shot scrape (all targets)" 170 55
+        run: bash .github/scripts/due.sh scrape.yml "Run one-shot scrape (all targets)" 180 55
 
       - uses: actions/setup-node@v7
         if: steps.due.outputs.due != 'false'

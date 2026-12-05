@@ -63,7 +63,8 @@ function parseFilters(req) {
     String(req.query.entry || '').toLowerCase() === 'true' || req.query.entry === '1';
 
   const VALID_ROLES = ['SWE', 'MLE', 'AI', 'DS', 'DATA_ENG', 'SRE', 'SECURITY', 'MOBILE'];
-  const VALID_LEVELS = ['entry', 'mid', 'early'];
+  // No level hides senior roles; 'any' shows them too, 'senior' only them.
+  const VALID_LEVELS = ['entry', 'mid', 'early', 'senior', 'any'];
   const sponsorship = ['YES', 'NO', 'UNKNOWN'].includes(sponsorshipRaw) ? sponsorshipRaw : '';
   const role = VALID_ROLES.includes(roleRaw) ? roleRaw : '';
   const level = VALID_LEVELS.includes(levelRaw) ? levelRaw : entryLegacy ? 'entry' : '';
@@ -80,7 +81,10 @@ function parseFilters(req) {
   const restrictionRaw = (req.query.restriction || '').toString().toLowerCase();
   const restriction = ['hide', 'all', 'only'].includes(restrictionRaw) ? restrictionRaw : 'hide';
 
-  return { search, title, sponsorship, company, role, level, source, restriction };
+  // 'US' (the default) or 'DE'.
+  const country = String(req.query.country || '').toUpperCase() === 'DE' ? 'DE' : 'US';
+
+  return { search, title, sponsorship, company, role, level, source, restriction, country };
 }
 
 function parsePage(req) {
@@ -114,13 +118,13 @@ function createApp() {
   }));
 
   app.get('/jobs', safe(async (req, res) => {
-    const { search, title, sponsorship, company, role, level, source, restriction } = parseFilters(req);
+    const { search, title, sponsorship, company, role, level, source, restriction, country } = parseFilters(req);
     const { limit, page, offset } = parsePage(req);
 
     // `restriction` MUST be in the cache key — without it a hide= request and
     // an all= request collide and serve each other's bodies for the 30s TTL,
     // and the Vercel edge would pin the wrong one publicly.
-    const cacheKey = JSON.stringify({ search, title, sponsorship, company, role, level, source, restriction, limit, offset });
+    const cacheKey = JSON.stringify({ search, title, sponsorship, company, role, level, source, restriction, country, limit, offset });
     const cached = jobsCache.get(cacheKey);
     if (cached) {
       res.setHeader('x-cache', 'HIT');
@@ -128,7 +132,7 @@ function createApp() {
     }
 
     const { total, rows } = await queryJobs({
-      search, title, sponsorship, company, role, level, source, restriction, limit, offset,
+      search, title, sponsorship, company, role, level, source, restriction, country, limit, offset,
     });
     const body = {
       data: rows,
@@ -138,7 +142,7 @@ function createApp() {
         total,
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
-      filters: { search, title, sponsorship, company, role, level, source, restriction },
+      filters: { search, title, sponsorship, company, role, level, source, restriction, country },
     };
 
     jobsCache.set(cacheKey, body);
