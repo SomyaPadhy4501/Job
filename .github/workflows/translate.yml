@@ -15,9 +15,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Translate only after a collect that stored postings. That's the "Run
+  # one-shot collect" step, not the run's result: a run can fail later at
+  # "Send job alerts" (e.g. a CRON_SECRET mismatch) with its postings already
+  # stored, and the 30-minute triggers that skip themselves succeed with
+  # nothing new.
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ "$EVENT" != workflow_run ]; then echo go=true >>"$GITHUB_OUTPUT"; exit 0; fi
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[].steps[] | select(.name == "Run one-shot collect") | .conclusion] | first // empty')
+          echo "collect step: ${result:-not run}"
+          echo "go=$([ "$result" = success ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
+
   translate:
-    # A failed collect stored nothing new.
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
