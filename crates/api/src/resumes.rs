@@ -106,13 +106,16 @@ pub async fn parse_and_store(
 ) -> ApiResult<(&'static str, Option<ParsedResume>)> {
     let keys = state.keyring()?;
     let job = tokio::task::spawn_blocking(move || {
-        extract_text(kind, &bytes).map(|text| parse_resume(&text))
+        extract_text(kind, &bytes).map(|text| {
+            let parsed = parse_resume(&text);
+            (text, parsed)
+        })
     });
     // A panic inside the PDF library, or a timeout, is just a failed parse.
-    let (status, parsed) = match tokio::time::timeout(PARSE_TIMEOUT, job).await {
-        Ok(Ok(Ok(parsed))) => ("parsed", Some(parsed)),
-        Ok(Ok(Err(e))) => (e.status(), None),
-        Ok(Err(_)) | Err(_) => ("failed", None),
+    let (status, text, parsed) = match tokio::time::timeout(PARSE_TIMEOUT, job).await {
+        Ok(Ok(Ok((text, parsed)))) => ("parsed", Some(text), Some(parsed)),
+        Ok(Ok(Err(e))) => (e.status(), None, None),
+        Ok(Err(_)) | Err(_) => ("failed", None, None),
     };
     let encrypted = parsed
         .as_ref()
@@ -126,7 +129,21 @@ pub async fn parse_and_store(
         encrypted.as_deref(),
     )
     .await?;
+    store_text(state, user_id, id, text.as_deref()).await;
     Ok((status, parsed))
+}
+
+/// Stores the file's text for the matcher (or clears it when the file had
+/// none), so it always belongs to the current file. Best effort: a database
+/// without migration 011 must not fail an upload, and the matcher falls back
+/// to the parsed fields.
+pub async fn store_text(state: &AppState, user_id: Uuid, id: Uuid, text: Option<&str>) {
+    let Ok(keys) = state.keyring() else { return };
+    let Ok(pool) = state.pool() else { return };
+    let encrypted = text.map(|t| keys.encrypt(Field::ResumeText, &user_id, t.as_bytes()));
+    if let Err(e) = db::matching::set_resume_text(pool, user_id, id, encrypted.as_deref()).await {
+        eprintln!("resume text not stored: {e}");
+    }
 }
 
 pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
@@ -137,6 +154,15 @@ pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Js
     let uploads_today =
         db::get_counter(pool, &format!("user:{user_id}"), "upload", &today()).await?;
     let c = &state.config;
+    let focus = crate::matching::focus_by_resume(&state, user_id).await;
+    let resumes: Vec<Value> = resumes
+        .iter()
+        .map(|r| {
+            let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+            v["focus"] = focus.get(&r.id).cloned().unwrap_or(Value::Null);
+            v
+        })
+        .collect();
     Ok(Json(json!({
         "resumes": resumes,
         "limits": {

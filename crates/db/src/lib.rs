@@ -18,6 +18,7 @@ pub use sqlx;
 pub mod alerts;
 pub mod chat;
 pub mod connectors;
+pub mod matching;
 pub mod queue;
 pub mod workday;
 
@@ -40,7 +41,9 @@ impl From<sqlx::Error> for DbError {
     fn from(err: sqlx::Error) -> Self {
         if let sqlx::Error::Database(db) = &err {
             match db.code().as_deref() {
-                Some("42P01") => {
+                // A missing table, or a missing column (a migration that
+                // adds one, like 011's resumes.text).
+                Some("42P01") | Some("42703") => {
                     // Postgres says `relation "<table>" does not exist`: the
                     // table's name only, no values, so it's safe to log. It
                     // tells the owner which migration is missing.

@@ -1666,6 +1666,12 @@ async fn every_per_user_route_refuses_another_users_data() {
             vec![],
         ),
         (
+            Method::POST,
+            format!("/api/me/jobs/{job}/match/choice"),
+            json_ct,
+            json!({ "resumeId": id }).to_string().into_bytes(),
+        ),
+        (
             Method::DELETE,
             format!("/api/me/resumes/{id}"),
             None,
@@ -1694,6 +1700,9 @@ async fn every_per_user_route_refuses_another_users_data() {
     }
     assert_eq!(bob.get("/api/me/profile").await.json()["version"], 0);
     assert_eq!(bob.get("/api/me/workday-login").await.json()["set"], false);
+    let m = bob.get(&format!("/api/me/jobs/{job}/match")).await;
+    assert_eq!(m.status, StatusCode::OK);
+    assert_eq!(m.json()["resumes"], json!([]));
     let export = bob.get("/api/me/export").await;
     assert_eq!(export.status, StatusCode::OK);
     let text = String::from_utf8_lossy(&export.body);
@@ -1733,6 +1742,28 @@ async fn every_per_user_route_refuses_another_users_data() {
     );
     let login = bob_ext.get("/api/autofill/workday-login").await.json();
     assert!(login["email"].is_null() && login["password"].is_null());
+    // Matching scores Bob's resumes only, and won't log a pick of Alice's.
+    let job_url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let page = json!({ "url": job_url, "title": "Engineer" });
+    let m = bob_ext
+        .json(Method::POST, "/api/autofill/match", page.clone())
+        .await;
+    assert_eq!(m.status, StatusCode::OK);
+    assert_eq!(m.json()["job"]["found"], "board");
+    assert_eq!(m.json()["resumes"], json!([]));
+    let mut pick = page.clone();
+    pick["resumeId"] = json!(id);
+    assert_eq!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/match/choice", pick)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
     // Answers saved with Bob's token land in Bob's bank only.
     let saved = bob_ext
         .json(
@@ -3448,4 +3479,334 @@ async fn workday_login_is_set_on_the_web_and_read_only_by_the_extension() {
     assert_eq!(web.get("/api/me/workday-login").await.json()["set"], false);
     let got = ext.get("/api/autofill/workday-login").await.json();
     assert!(got["email"].is_null() && got["password"].is_null());
+}
+
+// ---------------------------------------------------------------------------
+// Resume match scores (migrations/011_resume_match.sql)
+
+const BACKEND_LINES: &[&str] = &[
+    "Jane Doe",
+    "jane.doe@example.com",
+    "EXPERIENCE",
+    "Software Engineer Intern Jun 2025 – Aug 2025",
+    "Acme Payments Boston, MA",
+    "- Built payment services in Go handling 2M requests a day at low latency",
+    "- Designed REST APIs for merchants backed by PostgreSQL and Redis",
+    "PROJECTS",
+    "- Raft KV: a distributed key-value store in Go",
+    "SKILLS",
+    "Languages: Go, Python, Java",
+    "Tools: Docker, Kubernetes, AWS",
+];
+
+const ML_LINES: &[&str] = &[
+    "Jane Doe",
+    "jane.doe@example.com",
+    "EXPERIENCE",
+    "Machine Learning Intern Jun 2025 – Aug 2025",
+    "Acme Payments Boston, MA",
+    "- Trained PyTorch ranking models for merchant recommendations",
+    "- Built feature engineering pipelines in Python and Spark",
+    "SKILLS",
+    "Languages: Python, SQL",
+    "ML: PyTorch, scikit-learn, Pandas",
+];
+
+const BACKEND_JD: &str = "What you'll do Design and operate low latency payment services in Go on Kubernetes. Own APIs used by millions of merchants. Minimum Qualifications 1+ years of experience building distributed systems in Go, Java or Python. Experience with PostgreSQL and Redis. Benefits Health insurance.";
+
+const ML_JD: &str = "What you'll do Train and evaluate deep learning models for ranking and recommendation. Requirements Experience with PyTorch and Python. Familiarity with feature engineering. Nice to have Spark.";
+
+/// A board job with a description; returns (id, apply_url).
+async fn insert_described_job(
+    pool: &sqlx::PgPool,
+    title: &str,
+    description: &str,
+) -> (i32, String) {
+    let id = insert_job(pool, "Acme", title).await;
+    sqlx::query("UPDATE jobs SET description = $2, yoe_min = 1, sponsorship = 'YES' WHERE id = $1")
+        .bind(id)
+        .bind(description)
+        .execute(pool)
+        .await
+        .unwrap();
+    let url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (id, url)
+}
+
+async fn upload_id(b: &mut Browser<'_>, name: &str, lines: &[&str], title: &str) -> String {
+    let res = b.upload(name, &docx_resume(lines), title, "").await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    res.json()["resume"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn every_resume_is_scored_for_a_board_job() {
+    let Some(app) = app() else { return };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let ml = upload_id(&mut web, "ml.docx", ML_LINES, "ML Engineer").await;
+    let stored: bool =
+        sqlx::query_scalar("SELECT text IS NOT NULL FROM resumes WHERE id = $1::uuid")
+            .bind(&backend)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert!(stored, "the file's text is stored for matching");
+
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer, Payments", BACKEND_JD).await;
+    let res = web.get(&format!("/api/me/jobs/{job}/match")).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let m = res.json();
+    assert_eq!(m["job"]["found"], "board");
+    assert_eq!(m["resumes"].as_array().unwrap().len(), 2);
+    assert_eq!(m["resumes"][0]["id"], backend.as_str(), "{m:#}");
+    assert_eq!(m["pick"]["resumeId"], backend.as_str());
+    assert!(
+        m["resumes"][0]["score"].as_u64().unwrap() > m["resumes"][1]["score"].as_u64().unwrap()
+    );
+    assert_eq!(m["resumes"][0]["focus"][0], "backend");
+    assert!(
+        m["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "years"),
+        "{m:#}"
+    );
+    let cached: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_match_cache WHERE job_id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(cached, 1, "scoring a job caches its skills");
+
+    assert_eq!(
+        web.get("/api/me/jobs/2000000000/match").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        web.get("/api/me/jobs/abc/match").await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Picking the second-best resume is logged with the numbers, no text.
+    let res = web
+        .json(
+            Method::POST,
+            &format!("/api/me/jobs/{job}/match/choice"),
+            json!({ "resumeId": ml }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let (changed, source, features): (bool, String, Value) = sqlx::query_as(
+        "SELECT changed_from_top, source, features FROM match_choices WHERE resume_id = $1::uuid",
+    )
+    .bind(&ml)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(changed);
+    assert_eq!(source, "board");
+    assert_eq!(features.as_array().unwrap().len(), 2);
+    assert!(!features.to_string().contains("PyTorch"));
+    let other = Uuid::new_v4();
+    let res = web
+        .json(
+            Method::POST,
+            &format!("/api/me/jobs/{job}/match/choice"),
+            json!({ "resumeId": other }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "only your own resumes");
+
+    // The Resumes page shows what each reads as.
+    let list = web.get("/api/me/resumes").await.json();
+    let ml_row = list["resumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == ml.as_str())
+        .unwrap();
+    assert_eq!(ml_row["focus"]["reads"][0], "ai", "{ml_row:#}");
+
+    // Another user can't score against these resumes.
+    let mut eve = Browser::new(&app);
+    eve.sign_in().await;
+    let res = eve.get(&format!("/api/me/jobs/{job}/match")).await.json();
+    assert!(res["resumes"].as_array().unwrap().is_empty());
+    assert!(res["pick"].is_null());
+}
+
+#[tokio::test]
+async fn the_extension_scores_its_page() {
+    let Some(app) = app() else { return };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let ml = upload_id(&mut web, "ml.docx", ML_LINES, "ML Engineer").await;
+    let token = web
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ext = Browser::new(&app);
+    ext.bearer = Some(token);
+    ext.csrf = false;
+
+    // The board's job, found by its link (with tracking added).
+    let (job, url) = insert_described_job(&app.pool, "Backend Engineer", BACKEND_JD).await;
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/match",
+            json!({ "url": format!("{url}?utm_source=x"), "title": "Apply" }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let m = res.json();
+    assert_eq!(m["job"]["found"], "board");
+    assert_eq!(m["job"]["id"], job);
+    assert_eq!(m["job"]["description"], BACKEND_JD);
+    assert_eq!(m["resumes"][0]["id"], backend.as_str());
+
+    // Not on the board: scored from the page text it sends.
+    let page = json!({
+        "url": "https://careers.elsewhere.example/ml-123",
+        "title": "Machine Learning Engineer",
+        "text": ML_JD,
+    });
+    let m = ext
+        .json(Method::POST, "/api/autofill/match", page.clone())
+        .await
+        .json();
+    assert_eq!(m["job"]["found"], "page");
+    assert!(
+        m["job"]["description"].is_null(),
+        "the page's text isn't echoed"
+    );
+    assert_eq!(m["resumes"][0]["id"], ml.as_str(), "{m:#}");
+
+    // Title only: says so.
+    let m = ext
+        .json(
+            Method::POST,
+            "/api/autofill/match",
+            json!({ "title": "iOS Engineer" }),
+        )
+        .await
+        .json();
+    assert_eq!(m["job"]["found"], "title");
+    assert_eq!(m["job"]["titleOnly"], true);
+    let res = ext
+        .json(Method::POST, "/api/autofill/match", json!({}))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // A resume parsed before migration 011 gets its text on its first match.
+    sqlx::query("UPDATE resumes SET text = NULL WHERE id = $1::uuid")
+        .bind(&ml)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let m = ext
+        .json(Method::POST, "/api/autofill/match", page.clone())
+        .await
+        .json();
+    assert_eq!(m["resumes"][0]["id"], ml.as_str());
+    let back: bool = sqlx::query_scalar("SELECT text IS NOT NULL FROM resumes WHERE id = $1::uuid")
+        .bind(&ml)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(back);
+
+    // The extension logs the resume it filled with.
+    let mut choice = page.clone();
+    choice["resumeId"] = json!(ml);
+    let res = ext
+        .json(Method::POST, "/api/autofill/match/choice", choice)
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let (changed, source): (bool, String) = sqlx::query_as(
+        "SELECT changed_from_top, source FROM match_choices WHERE resume_id = $1::uuid",
+    )
+    .bind(&ml)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(!changed);
+    assert_eq!(source, "extension");
+
+    let mut anon = Browser::new(&app);
+    anon.csrf = false;
+    assert_eq!(
+        anon.json(Method::POST, "/api/autofill/match", page)
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_daily_cron_caches_job_skills() {
+    let Some(app) = app_with(|c| c.cron_secret = Some("a-long-enough-cron-secret".into())) else {
+        return;
+    };
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer", BACKEND_JD).await;
+    let mut b = Browser::new(&app);
+    b.bearer = Some("a-long-enough-cron-secret".into());
+    let res = b.get("/api/cron/cleanup").await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert!(
+        res.json()["matching"]["jobsCached"].as_u64().is_some(),
+        "{:#}",
+        res.json()
+    );
+    let skills: Vec<String> =
+        sqlx::query_scalar("SELECT skills FROM job_match_cache WHERE job_id = $1")
+            .bind(job)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert!(
+        skills.contains(&"Go".to_owned()) && skills.contains(&"Redis".to_owned()),
+        "{skills:?}"
+    );
 }

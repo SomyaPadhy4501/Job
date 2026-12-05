@@ -31,6 +31,7 @@ pub mod error;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
+pub mod matching;
 pub mod notify;
 pub mod profile;
 pub mod queue;
@@ -366,6 +367,11 @@ pub fn router(state: AppState) -> Router {
             "/api/me/chat/telegram",
             post(chat::new_telegram_code).delete(chat::unlink_telegram),
         )
+        .route("/api/me/jobs/{id}/match", get(matching::for_board))
+        .route(
+            "/api/me/jobs/{id}/match/choice",
+            post(matching::choose_on_board),
+        )
         .route("/api/me/queue", get(queue::list).post(queue::add_web))
         .route(
             "/api/me/queue/{id}",
@@ -402,6 +408,11 @@ pub fn router(state: AppState) -> Router {
     let token_routes = Router::new()
         .route("/api/autofill/profile", get(autofill::profile))
         .route("/api/autofill/resumes", get(autofill::resumes))
+        .route("/api/autofill/match", post(matching::for_extension))
+        .route(
+            "/api/autofill/match/choice",
+            post(matching::choose_in_extension),
+        )
         .route(
             "/api/autofill/resumes/{id}/file",
             get(autofill::resume_file),

@@ -10,6 +10,8 @@
 #   aliases as `=Name`, it is not added again ignoring case.
 # - Skills in the same group earn partial credit for each other (a job asks
 #   for AWS, the resume shows GCP). Leave the group empty when they shouldn't.
+# - The group `role-word` marks words for a kind of role ("Backend"): they
+#   point to a family, earn no partial credit, and are never listed as missing.
 # - Role families are the ones in rank.rs: ai, data, platform, backend,
 #   frontend, fullstack, mobile, security, embedded, qa, swe.
 
@@ -295,12 +297,12 @@ Code review | code reviews | |
 Technical documentation | documentation | |
 Linux systems programming | systems programming | | embedded, platform
 Performance optimization | performance tuning, profiling | | backend
-Web development | | | frontend, fullstack
-Full-stack development | full stack, full-stack, fullstack | | fullstack
-Backend development | backend, back-end, back end | | backend
-Frontend development | frontend, front-end, front end | | frontend
-Mobile development | mobile app development | | mobile
-Payments | payment systems, payment processing | | backend
+Web development | | role-word | frontend, fullstack
+Full-stack development | full stack, full-stack, fullstack | role-word | fullstack
+Backend development | backend, back-end, back end | role-word | backend
+Frontend development | frontend, front-end, front end | role-word | frontend
+Mobile development | mobile app development | role-word | mobile
+Payments | payment, payment systems, payment processing | | backend
 Blockchain | web3, ethereum | |
 Figma | | | frontend
 Jira | | |

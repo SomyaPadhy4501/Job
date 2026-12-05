@@ -1631,4 +1631,23 @@ Python, Go, TypeScript, Kubernetes, PostgreSQL
         assert_eq!(p.education.len(), 2);
         assert_eq!(p.schema, 1);
     }
+
+    #[test]
+    fn documents_keep_projects_summary_and_coursework() {
+        let d = parse_document(
+            "Jane Doe\nSUMMARY\nBackend engineer who likes payments.\nEXPERIENCE\nEngineer Jan 2024 – Present\nAcme\n• Built APIs\nPROJECTS\n• Raft KV in Go\nRelevant Coursework\nDistributed Systems, Databases\nSKILLS\nLanguages: Go\nAwards\nHackathon winner",
+        );
+        assert_eq!(d.summary, ["Backend engineer who likes payments."]);
+        assert_eq!(d.experience.len(), 1);
+        assert_eq!(d.experience[0].description, "Built APIs");
+        assert_eq!(d.projects, ["Raft KV in Go"]);
+        assert_eq!(d.education, ["Distributed Systems, Databases"]);
+        assert_eq!(d.skills, ["Languages: Go"]);
+        assert_eq!(d.other, ["Hackathon winner"]);
+        assert!(!d.unsectioned);
+
+        let flat = parse_document("Jane Doe\nI write Go services");
+        assert!(flat.unsectioned);
+        assert_eq!(flat.other, ["Jane Doe", "I write Go services"]);
+    }
 }

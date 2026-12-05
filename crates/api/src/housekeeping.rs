@@ -53,9 +53,15 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
     let sweep = db::sweep(pool).await?;
     let keys = db::pending_deletions(pool, None, 200).await?;
     let (deleted, failed) = delete_objects(&state, &keys).await;
-    Ok(Json(
-        json!({ "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed }),
-    ))
+    // Resume matching (migration 011): its failure mustn't stop the sweep.
+    let matching = crate::matching::cron(&state).await.unwrap_or_else(|e| {
+        eprintln!("match cron: {e:?}");
+        json!({ "error": "failed" })
+    });
+    Ok(Json(json!({
+        "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
+        "matching": matching,
+    })))
 }
 
 /// `GET /api/admin/usage`: counts only, no personal data. Owner only

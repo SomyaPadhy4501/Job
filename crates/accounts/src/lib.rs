@@ -7,6 +7,7 @@ pub mod answers;
 pub mod crypto;
 pub mod gmail;
 pub mod google;
+pub mod matching;
 pub mod parser;
 pub mod profile;
 pub mod rank;

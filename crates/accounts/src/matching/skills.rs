@@ -45,6 +45,8 @@ pub struct Vocabulary {
     words: HashSet<String>,
 }
 
+const ROLE_WORD: &str = "role-word";
+
 /// An ambiguous alias counts only with another skill this close (bytes).
 const CONTEXT_BYTES: usize = 60;
 
@@ -162,13 +164,19 @@ impl Vocabulary {
         self.words.contains(word)
     }
 
+    /// A word for a kind of role ("Backend") rather than a skill to show.
+    pub fn is_role_word(&self, id: SkillId) -> bool {
+        self.skill(id).group == ROLE_WORD
+    }
+
     /// Skills that share a group with `id` (not `id` itself).
     pub fn siblings(&self, id: SkillId) -> impl Iterator<Item = SkillId> + '_ {
         let group = &self.skill(id).group;
+        let shares = !group.is_empty() && group != ROLE_WORD;
         self.skills
             .iter()
             .enumerate()
-            .filter(move |(i, s)| !group.is_empty() && s.group == *group && *i != usize::from(id))
+            .filter(move |(i, s)| shares && s.group == *group && *i != usize::from(id))
             .map(|(i, _)| i as SkillId)
     }
 
@@ -243,10 +251,10 @@ fn bounded(text: &str, start: usize, end: usize, strict: bool) -> bool {
     };
     let before = text[..start].chars().next_back();
     let after = text[end..].chars().next();
-    if let Some(b) = before {
-        if (is_word(first) && is_word(b)) || b == '@' || (is_word(first) && b == '.') {
-            return false;
-        }
+    if let Some(b) = before
+        && ((is_word(first) && (is_word(b) || b == '.')) || b == '@')
+    {
+        return false;
     }
     if let Some(a) = after {
         if is_word(last) && is_word(a) {
@@ -320,7 +328,11 @@ mod tests {
     fn whole_words_only() {
         assert!(names("HTML email templates").contains(&"HTML".to_owned()));
         assert!(!names("HTML email templates").contains(&"Machine learning".to_owned()));
-        assert!(names("javascripts gorgeous ruby-red").iter().all(|n| n != "Go"));
+        assert!(
+            names("javascripts gorgeous ruby-red")
+                .iter()
+                .all(|n| n != "Go")
+        );
         assert!(names("mail me at java@example.com").is_empty());
         assert_eq!(names("JavaScript"), ["JavaScript"]);
     }
@@ -335,7 +347,11 @@ mod tests {
         assert_eq!(names("Go, Python or Java"), ["Go", "Python", "Java"]);
         assert_eq!(names("Swift and Kotlin"), ["Swift", "Kotlin"]);
         // Exact case only.
-        assert!(names("a swift response, using Python").iter().all(|n| n != "Swift"));
+        assert!(
+            names("a swift response, using Python")
+                .iter()
+                .all(|n| n != "Swift")
+        );
     }
 
     #[test]
@@ -352,5 +368,8 @@ mod tests {
         let sib: Vec<&str> = v.siblings(aws).map(|s| v.skill(s).name.as_str()).collect();
         assert!(sib.contains(&"Google Cloud") && sib.contains(&"Microsoft Azure"));
         assert_eq!(v.siblings(v.lookup("Python").unwrap()).count(), 0);
+        let backend = v.lookup("Backend development").unwrap();
+        assert!(v.is_role_word(backend));
+        assert_eq!(v.siblings(backend).count(), 0);
     }
 }

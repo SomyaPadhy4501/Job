@@ -9,12 +9,20 @@
 //! - [`resume`]: a resume's skill evidence, lines, families and years.
 //! - [`similar`]: word-overlap similarity between two lines.
 //! - [`score`]: the four parts, the 0–100 score, reasons and the pick.
+//! - [`checks`]: sponsorship, restriction and years checks, beside the score.
+//! - [`urls`]: the apply links a page's address may be stored under.
 
+pub mod checks;
 pub mod job;
 pub mod resume;
 pub mod score;
 pub mod similar;
 pub mod skills;
+pub mod urls;
+
+/// Stored with cached job skills and logged picks. Bump it when
+/// `data/skills.txt` or how postings are read changes, so caches rebuild.
+pub const MATCH_VERSION: i16 = 1;
 
 pub use job::{JobInput, JobProfile, Section};
 pub use resume::{Month, Place, ResumeInput, ResumeProfile};

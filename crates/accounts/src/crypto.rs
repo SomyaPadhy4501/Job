@@ -58,6 +58,8 @@ pub enum Field {
     GmailFlow,
     /// The Workday email and password the extension signs in with.
     WorkdayLogin,
+    /// The text extracted from a resume's file, for matching it to jobs.
+    ResumeText,
 }
 
 impl Field {
@@ -74,6 +76,7 @@ impl Field {
             Field::GmailAccess => "gmail_connections.access_data",
             Field::GmailFlow => "cookie.gmail_flow",
             Field::WorkdayLogin => "workday_logins.login_data",
+            Field::ResumeText => "resumes.text",
         }
     }
 }
