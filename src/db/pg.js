@@ -243,41 +243,56 @@ async function upsertRowByRow(client, rows) {
   return { inserted, updated, failed };
 }
 
+// Chunks saved at once, each on its own pooled connection (the pool holds 5).
+// Every row costs 3-4 round trips to Neon, so one connection took 14+ minutes
+// for the ~8,000 rows a collect has fetched since all levels and 45 days are
+// kept (2026-12-05), and the workflow's timeout killed it mid-save. A run's
+// rows are deduped first, so two chunks never write the same row.
+const UPSERT_WORKERS = 4;
+
+// One chunk in one transaction; if any row fails, redo it row by row.
+async function upsertChunk(client, chunk) {
+  try {
+    await client.query('BEGIN');
+    const r = { inserted: 0, updated: 0, failed: 0 };
+    for (const row of chunk) {
+      const one = await upsertJob(row, client);
+      r.inserted += one.inserted;
+      r.updated += one.updated;
+    }
+    await client.query('COMMIT');
+    return r;
+  } catch {
+    await client.query('ROLLBACK').catch(() => {});
+    return upsertRowByRow(client, chunk);
+  }
+}
+
 /**
- * Bulk-upsert normalised rows in transactions of UPSERT_CHUNK rows.
- * Returns { inserted, updated, failed }.
+ * Bulk-upsert normalised rows in transactions of UPSERT_CHUNK rows,
+ * UPSERT_WORKERS chunks at a time. Returns { inserted, updated, failed }.
  */
 async function bulkUpsert(rows) {
   if (!rows.length) return { inserted: 0, updated: 0, failed: 0 };
-  const client = await getPool().connect();
-  let inserted = 0;
-  let updated = 0;
-  let failed = 0;
-  try {
-    for (let i = 0; i < rows.length; i += UPSERT_CHUNK) {
-      const chunk = rows.slice(i, i + UPSERT_CHUNK);
-      let r;
-      try {
-        await client.query('BEGIN');
-        r = { inserted: 0, updated: 0, failed: 0 };
-        for (const row of chunk) {
-          const one = await upsertJob(row, client);
-          r.inserted += one.inserted;
-          r.updated += one.updated;
-        }
-        await client.query('COMMIT');
-      } catch {
-        await client.query('ROLLBACK').catch(() => {});
-        r = await upsertRowByRow(client, chunk);
+  const chunks = [];
+  for (let i = 0; i < rows.length; i += UPSERT_CHUNK) chunks.push(rows.slice(i, i + UPSERT_CHUNK));
+  const total = { inserted: 0, updated: 0, failed: 0 };
+  let next = 0;
+  const worker = async () => {
+    const client = await getPool().connect();
+    try {
+      while (next < chunks.length) {
+        const r = await upsertChunk(client, chunks[next++]);
+        total.inserted += r.inserted;
+        total.updated += r.updated;
+        total.failed += r.failed;
       }
-      inserted += r.inserted;
-      updated += r.updated;
-      failed += r.failed;
+    } finally {
+      client.release();
     }
-  } finally {
-    client.release();
-  }
-  return { inserted, updated, failed };
+  };
+  await Promise.all(Array.from({ length: Math.min(UPSERT_WORKERS, chunks.length) }, worker));
+  return total;
 }
 
 async function pruneStaleJobs(days) {

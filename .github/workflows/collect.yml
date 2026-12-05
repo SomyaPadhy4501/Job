@@ -45,7 +45,10 @@ jobs:
     # 2026-12-02 and runs took 30-45 minutes; one was killed at 45 and lost
     # everything. FETCH_MINUTES below stops waiting on a rate-limited platform
     # first, so a slow run still stores what it fetched.
-    timeout-minutes: 60
+    # 75 (2026-12-05): with all levels and 45 days kept, a run saves ~8,000
+    # rows; saving one connection at a time took 14+ minutes and was killed
+    # at 60. Saves now run 4 at a time (src/db/pg.js), with this as margin.
+    timeout-minutes: 75
 
     steps:
       - uses: actions/checkout@v7

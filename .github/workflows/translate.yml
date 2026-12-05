@@ -19,7 +19,8 @@ jobs:
   # one-shot collect" step, not the run's result: a run can fail later at
   # "Send job alerts" (e.g. a CRON_SECRET mismatch) with its postings already
   # stored, and the 30-minute triggers that skip themselves succeed with
-  # nothing new.
+  # nothing new. A collect stopped mid-save (cancelled) still stored the
+  # batches it finished, so it counts too.
   gate:
     runs-on: ubuntu-latest
     permissions:
@@ -37,7 +38,8 @@ jobs:
           result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
             --jq '[.jobs[].steps[] | select(.name == "Run one-shot collect") | .conclusion] | first // empty')
           echo "collect step: ${result:-not run}"
-          echo "go=$([ "$result" = success ] && echo true || echo false)" >>"$GITHUB_OUTPUT"
+          case "$result" in success|failure|cancelled) go=true ;; *) go=false ;; esac
+          echo "go=$go" >>"$GITHUB_OUTPUT"
 
   translate:
     needs: gate
