@@ -1,0 +1,177 @@
+// How a job's fields read on the board: labels, pills, dates.
+
+export const ROLE_LABEL = {
+  SWE: 'SWE',
+  MLE: 'MLE',
+  AI: 'AI',
+  DS: 'Data Science',
+  DATA_ENG: 'Data Eng',
+  SRE: 'DevOps/SRE',
+  SECURITY: 'Security',
+  MOBILE: 'Mobile',
+  OTHER: 'Other',
+};
+
+export const ROLE_OPTIONS = [
+  ['', 'Any role'],
+  ['SWE', 'SWE / SDE'],
+  ['MLE', 'ML Engineer'],
+  ['AI', 'AI / Research'],
+  ['DS', 'Data Scientist'],
+  ['DATA_ENG', 'Data Engineer'],
+  ['SRE', 'DevOps / SRE'],
+  ['SECURITY', 'Security'],
+  ['MOBILE', 'Mobile'],
+];
+
+export const LEVEL_OPTIONS = [
+  ['', 'Entry + mid'],
+  ['entry', 'Entry-level only'],
+  ['mid', 'Mid-level (1-2 YOE)'],
+  ['early', 'Entry or mid'],
+];
+
+export const SPONSORSHIP_OPTIONS = [
+  ['YES', 'Sponsors visas'],
+  ['ANY', 'Any sponsorship'],
+  ['NO', 'Does not sponsor'],
+  ['UNKNOWN', 'Unknown'],
+];
+
+export const RESTRICTION_OPTIONS = [
+  ['hide', 'Hidden'],
+  ['all', 'Shown'],
+  ['only', 'Only these'],
+];
+
+export const SPONSORSHIP_LABEL = { YES: 'Sponsors', NO: 'No sponsorship', UNKNOWN: 'Sponsorship unknown' };
+
+export const RESTRICTION_LABEL = {
+  CLEARANCE: 'clearance',
+  EXPORT_CONTROL: 'ITAR / US person',
+  CITIZENSHIP: 'US citizens only',
+  GOVERNMENT: 'gov / federal',
+  DEFENSE_EMPLOYER: 'defense employer',
+  NO_SPONSORSHIP: 'no sponsorship',
+  EXPORT_ADVISORY: 'export note',
+  CLEARANCE_PREFERRED: 'clearance a plus',
+};
+
+export const RESTRICTION_TITLE = {
+  CLEARANCE: 'Requires a US security clearance — needs US citizenship, not obtainable on a visa.',
+  EXPORT_CONTROL: 'ITAR / export control: restricted to US persons (citizens or green-card holders).',
+  CITIZENSHIP: 'Posting explicitly requires US citizenship.',
+  GOVERNMENT: 'Government / federal / defense programme role — almost always needs citizenship or a clearance.',
+  DEFENSE_EMPLOYER: 'Defense / ITAR employer whose roles are effectively US-person only; no description was available to say otherwise.',
+  NO_SPONSORSHIP: 'Posting says the employer will not sponsor a visa.',
+  EXPORT_ADVISORY: 'Mentions export-control law but imposes no citizenship requirement — still applicable.',
+  CLEARANCE_PREFERRED: 'Clearance listed as preferred, not required — still applicable.',
+};
+
+export function fmtDate(s) {
+  if (!s) return '—';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+export function fmtDateTime(s) {
+  if (!s) return '';
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// Short age: "just now", "5m", "3h", "2d", then the date.
+export function fmtAge(s) {
+  if (!s) return null;
+  const ms = Date.now() - new Date(s).getTime();
+  if (Number.isNaN(ms) || ms < 0) return null;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(ms / 86_400_000);
+  if (days < 7) return `${days}d ago`;
+  return new Date(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+// The posting date when the source gave one, else when we first saw the job.
+export function postedAt(job) {
+  return job.date_posted || job.first_seen_at;
+}
+
+export function Age({ job }) {
+  const ts = postedAt(job);
+  const age = fmtAge(ts);
+  if (!age) return null;
+  const title = job.date_posted
+    ? `Posted ${fmtDateTime(ts)}`
+    : `The source gave no posting date; first seen ${fmtDateTime(ts)}`;
+  return (
+    <span className="age" title={title}>
+      {job.date_posted ? age : `seen ${age}`}
+    </span>
+  );
+}
+
+// yoe_min is the lowest years-of-experience figure stated in the posting;
+// -1 means the posting stated none.
+export function years(job) {
+  return typeof job.yoe_min === 'number' && job.yoe_min >= 0 ? job.yoe_min : null;
+}
+
+export function levelText(job) {
+  const yrs = years(job);
+  const suffix = yrs != null ? ` · ${yrs === 0 ? 'no exp' : `${yrs}+ yrs`}` : '';
+  if (job.is_entry_level) return `entry${suffix}`;
+  if (job.is_mid_level) return `mid${suffix}`;
+  if (yrs != null) return `${yrs}+ yrs`;
+  return null;
+}
+
+export function LevelPill({ job }) {
+  const text = levelText(job);
+  if (!text) return null;
+  const yrs = years(job);
+  const kind = job.is_entry_level ? 'entry' : job.is_mid_level ? 'mid' : 'senior';
+  return (
+    <span className={`tag tag-${kind}`} title={yrs != null ? `Posting states ${yrs}+ years` : 'Level inferred from the title'}>
+      {text}
+    </span>
+  );
+}
+
+export function SponsorTag({ job }) {
+  const s = job.sponsorship || 'UNKNOWN';
+  return <span className={`tag tag-sponsor-${s}`}>{SPONSORSHIP_LABEL[s] || s}</span>;
+}
+
+// Fixed base class + data attribute rather than an interpolated class name, so
+// a value without a specific CSS rule still renders styled instead of invisible.
+export function RestrictionPill({ job }) {
+  const r = job.restriction;
+  if (!r) return null;
+  return (
+    <span className="tag tag-restriction" data-reason={r} title={RESTRICTION_TITLE[r] || 'Restricted role'}>
+      {RESTRICTION_LABEL[r] || 'restricted'}
+    </span>
+  );
+}
+
+const SOURCE_LABEL = {
+  ghlistings: 'GitHub listings',
+  mdtable: 'GitHub listings',
+  hn_hiring: 'HN Who is hiring',
+  oracle_hcm: 'Oracle HCM',
+  smartrecruiters: 'SmartRecruiters',
+  goldman_sachs: 'Goldman Sachs',
+  extension: 'Shared by users',
+  builtin: 'Built In',
+};
+
+export function sourceLabel(s) {
+  if (!s) return '';
+  return SOURCE_LABEL[s] || s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}

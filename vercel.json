@@ -75,6 +75,10 @@
     {
       "source": "/queue",
       "destination": "/index.html"
+    },
+    {
+      "source": "/insights",
+      "destination": "/index.html"
     }
   ],
   "headers": [

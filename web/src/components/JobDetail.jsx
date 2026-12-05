@@ -1,0 +1,284 @@
+import { useQuery } from '@tanstack/react-query';
+import { webHref } from '../safe-url.js';
+import { api, useAccount } from '../account.js';
+import { Link } from '../router.jsx';
+import { fetchJobs } from '../api.js';
+import Icon from './Icon.jsx';
+import {
+  Age,
+  fmtDateTime,
+  LevelPill,
+  levelText,
+  postedAt,
+  RESTRICTION_TITLE,
+  RestrictionPill,
+  ROLE_LABEL,
+  sourceLabel,
+  SponsorTag,
+  years,
+} from './jobFormat.jsx';
+import { STATUS_LABEL } from '../hooks/useTracking.js';
+
+// The board's right pane: one job in full, what the user has done with it,
+// how their resumes match it (our own rule-based matcher, no AI), and the
+// company's other open roles.
+
+const SPONSOR_TEXT = {
+  YES: 'This employer has sponsored visas (H-1B filings or a source that says so).',
+  NO: 'This employer is not known to sponsor visas.',
+  UNKNOWN: 'No sponsorship record for this employer yet.',
+};
+
+function Fact({ label, children }) {
+  return (
+    <div className="fact">
+      <dt>{label}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+function MatchRing({ score, label }) {
+  return (
+    <span className={`ring ring-${label}`} aria-label={`Match ${score} of 100`}>
+      {score}
+    </span>
+  );
+}
+
+const CHECK_MARK = { ok: '✓', warn: '!', block: '✕' };
+
+function ResumeMatch({ job }) {
+  const { data: account } = useAccount();
+  const q = useQuery({
+    queryKey: ['match', job.id],
+    queryFn: () => api(`/api/me/jobs/${job.id}/match`),
+    enabled: !!account?.user,
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  if (!account?.user) return null;
+  if (q.isLoading) {
+    return (
+      <section className="detail-section">
+        <h3>Resume match</h3>
+        <div className="skeleton skeleton-row" />
+      </section>
+    );
+  }
+  if (q.error) {
+    return (
+      <section className="detail-section">
+        <h3>Resume match</h3>
+        <p className="muted small">{q.error.status === 404 ? 'This job can’t be matched yet.' : q.error.message}</p>
+      </section>
+    );
+  }
+  const data = q.data;
+  const best = data?.resumes?.[0];
+  if (!best) {
+    return (
+      <section className="detail-section">
+        <h3>Resume match</h3>
+        <p className="muted small">
+          <Link to="/resumes">Upload a resume</Link> to see how it matches each job.
+        </p>
+      </section>
+    );
+  }
+  const has = best.matched.slice(0, 10).map((m) => m.skill);
+  const lacks = best.missing.slice(0, 8).map((m) => m.skill);
+  return (
+    <section className="detail-section">
+      <h3>Resume match</h3>
+      <div className="match-head">
+        <MatchRing score={best.score} label={best.label} />
+        <div>
+          <div className="match-resume">{best.title}</div>
+          <div className="muted small">
+            {best.label === 'strong' ? 'Strong match' : best.label === 'good' ? 'Good match' : best.label === 'fair' ? 'Fair match' : 'Weak match'}
+            {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
+            {data.job?.titleOnly ? ' · from the title only' : ''}
+          </div>
+        </div>
+      </div>
+      {data.resumes.length > 1 && (
+        <ul className="match-others">
+          {data.resumes.slice(1, 4).map((r) => (
+            <li key={r.id}>
+              <span className="mono">{r.score}</span> {r.title}
+            </li>
+          ))}
+        </ul>
+      )}
+      {has.length > 0 && (
+        <div className="chip-row">
+          <span className="chip-label">Has</span>
+          {has.map((s) => (
+            <span key={s} className="chip chip-good">{s}</span>
+          ))}
+        </div>
+      )}
+      {lacks.length > 0 && (
+        <div className="chip-row">
+          <span className="chip-label">Missing</span>
+          {lacks.map((s) => (
+            <span key={s} className="chip">{s}</span>
+          ))}
+        </div>
+      )}
+      {data.checks?.length > 0 && (
+        <ul className="checks">
+          {data.checks.map((c) => (
+            <li key={c.kind} className={`check check-${c.status}`}>
+              <span className="check-mark" aria-hidden="true">{CHECK_MARK[c.status] || '·'}</span>
+              {c.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function MoreAtCompany({ job, filters, onSelect, statusFor }) {
+  const q = useQuery({
+    queryKey: ['jobs', { ...filters, company: job.company_name, page: 1, limit: 30 }],
+    queryFn: () => fetchJobs({ ...filters, company: job.company_name, page: 1, limit: 30 }),
+    staleTime: 60_000,
+  });
+  // The company filter is a substring match: keep this company's own rows.
+  const rows = (q.data?.data ?? []).filter((r) => r.id !== job.id && r.company_name === job.company_name);
+  if (!rows.length) return null;
+  return (
+    <section className="detail-section">
+      <h3>More at {job.company_name}</h3>
+      <ul className="more-list">
+        {rows.slice(0, 12).map((r) => {
+          const st = statusFor(r);
+          return (
+            <li key={r.id}>
+              <button type="button" className="more-row" onClick={() => onSelect(r)}>
+                <span className="more-title">{r.job_title}</span>
+                <span className="more-meta">
+                  {r.location || '—'} · <Age job={r} />
+                  {st !== 'new' ? ` · ${STATUS_LABEL[st]}` : ''}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export default function JobDetail({ job, filters, onClose, onSelect, tracking, isLoading, error }) {
+  if (error) {
+    return (
+      <div className="detail-empty">
+        <p>That job couldn’t be loaded. It may have closed.</p>
+        {onClose && (
+          <button type="button" className="text-btn" onClick={onClose}>Back to the list</button>
+        )}
+      </div>
+    );
+  }
+  if (isLoading || !job) {
+    return isLoading ? (
+      <div className="detail-pad"><div className="skeleton skeleton-row" /><div className="skeleton skeleton-row" /></div>
+    ) : (
+      <div className="detail-empty">
+        <div className="detail-empty-title">Pick a job</div>
+        <p className="muted">Its details, your resume match and the company’s other roles show here.</p>
+        <p className="muted small">
+          Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>s</kbd> save · <kbd>x</kbd> skip · <kbd>a</kbd> applied · <kbd>o</kbd> open · <kbd>?</kbd> all keys
+        </p>
+      </div>
+    );
+  }
+  const href = webHref(job.apply_url);
+  const status = tracking.signedIn ? tracking.statusFor(job) : 'new';
+  const yrs = years(job);
+  const item = tracking.signedIn ? tracking.itemFor(job) : null;
+  const set = (target) => tracking.onStatus(job, target);
+
+  return (
+    <article className="detail">
+      <header className="detail-head">
+        {onClose && (
+          <button type="button" className="detail-back" onClick={onClose} aria-label="Back to the list">
+            <Icon name="back" size={18} />
+          </button>
+        )}
+        <div className="detail-titles">
+          <div className="eyebrow">
+            {job.company_name}
+            {job.source && sourceLabel(job.source).toLowerCase() !== (job.company_name || '').toLowerCase() ? ` · ${sourceLabel(job.source)}` : ''}
+            {' · '}
+            <Age job={job} />
+          </div>
+          <h2 className="detail-title">{job.job_title}</h2>
+          <div className="job-tags">
+            <SponsorTag job={job} />
+            <LevelPill job={job} />
+            <RestrictionPill job={job} />
+            {status !== 'new' && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
+          </div>
+        </div>
+        <div className="detail-actions">
+          {href && (
+            <a className="btn btn-primary" href={href} target="_blank" rel="noopener noreferrer">
+              Apply <Icon name="external" size={13} />
+            </a>
+          )}
+          {tracking.signedIn && (
+            <>
+              <button type="button" className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`} onClick={() => set(status === 'saved' ? 'new' : 'saved')}>
+                <Icon name="heart" size={13} /> {status === 'saved' ? 'Saved' : 'Save'}
+              </button>
+              <button type="button" className={`btn btn-ghost${status === 'applied' ? ' is-on' : ''}`} onClick={() => set(status === 'applied' ? 'saved' : 'applied')}>
+                <Icon name="check" size={13} /> {status === 'applied' ? 'Applied' : 'I applied'}
+              </button>
+              <button type="button" className={`btn btn-ghost${status === 'skipped' ? ' is-on' : ''}`} onClick={() => set(status === 'skipped' ? 'new' : 'skipped')}>
+                {status === 'skipped' ? 'Skipped' : 'Skip'}
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      <div className="detail-body">
+        <dl className="facts">
+          <Fact label="Location">{job.location || 'Not listed'}</Fact>
+          <Fact label="Role type">{ROLE_LABEL[job.role_type] || job.role_type || '—'}</Fact>
+          <Fact label="Level">{levelText(job) || 'Not stated'}</Fact>
+          <Fact label="Experience asked">{yrs == null ? 'The posting doesn’t say' : yrs === 0 ? 'None' : `${yrs}+ years`}</Fact>
+          <Fact label="Sponsorship">
+            <SponsorTag job={job} />
+            <span className="fact-note">{SPONSOR_TEXT[job.sponsorship || 'UNKNOWN']}</span>
+          </Fact>
+          {job.restriction && (
+            <Fact label="Work authorization">
+              <RestrictionPill job={job} />
+              <span className="fact-note">{RESTRICTION_TITLE[job.restriction]}</span>
+            </Fact>
+          )}
+          <Fact label={job.date_posted ? 'Posted' : 'First seen'}>{fmtDateTime(postedAt(job))}</Fact>
+          {job.last_seen_at && <Fact label="Last seen open">{fmtDateTime(job.last_seen_at)}</Fact>}
+          {job.source && <Fact label="Found on">{sourceLabel(job.source)}</Fact>}
+          {item && (
+            <Fact label="In your queue">
+              {STATUS_LABEL[status]} · <Link to="/queue">Open the queue</Link>
+            </Fact>
+          )}
+        </dl>
+        <div className="detail-side">
+          <ResumeMatch job={job} />
+          <MoreAtCompany job={job} filters={filters} onSelect={onSelect} statusFor={tracking.signedIn ? tracking.statusFor : () => 'new'} />
+        </div>
+      </div>
+    </article>
+  );
+}

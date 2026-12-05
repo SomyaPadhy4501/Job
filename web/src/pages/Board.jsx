@@ -1,18 +1,34 @@
-import { useEffect, useRef } from 'react';
-import TopBar from '../components/TopBar.jsx';
-import Filters from '../components/Filters.jsx';
-import JobsTable from '../components/JobsTable.jsx';
-import CompanyGroups from '../components/CompanyGroups.jsx';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import BoardToolbar from '../components/BoardToolbar.jsx';
+import { CompanyGroup, JobCard, ListState } from '../components/JobList.jsx';
+import JobDetail from '../components/JobDetail.jsx';
 import Pager from '../components/Pager.jsx';
-import { useJobs, useCompanies } from '../hooks/useJobs.js';
+import Icon from '../components/Icon.jsx';
+import { useStats } from '../components/Shell.jsx';
+import { toast } from '../components/Toasts.jsx';
+import { useJobs, useCompanies, useCompanyRoles, useJobsById } from '../hooks/useJobs.js';
 import useUrlFilters from '../hooks/useUrlFilters.js';
+import { STATUS_LABEL, statusOf, useTracking } from '../hooks/useTracking.js';
 import { usePrivateQuery } from '../account.js';
+import { webHref } from '../safe-url.js';
+
+const PERSONAL = ['saved', 'applied', 'skipped'];
+const KEYS = [
+  ['j  ↓', 'Next job'],
+  ['k  ↑', 'Previous job'],
+  ['s', 'Save / unsave'],
+  ['x', 'Skip / unskip'],
+  ['a', 'Mark applied'],
+  ['o  Enter', 'Open the posting'],
+  ['Esc', 'Close the job (phone)'],
+  ['?', 'Show these keys'],
+];
+
+const wide = () => window.matchMedia?.('(min-width: 1100px)').matches;
 
 export default function Board() {
   // Filters live in the URL query string (see useUrlFilters). Reloading the
-  // page keeps the user's search + paging position; TanStack Query's cache
-  // then serves the prior rows instantly while it revalidates in the
-  // background. No cold-boot flash on refresh.
+  // page keeps the user's search, paging and open job.
   const [filters, dispatch] = useUrlFilters();
   // Open with the person's saved defaults (Profile → Job board), unless the
   // URL already says which filters to use.
@@ -25,22 +41,92 @@ export default function Board() {
     const values = Object.fromEntries(Object.entries(board).filter(([, v]) => v));
     if (Object.keys(values).length) dispatch({ type: 'defaults', values });
   }, [profile.data]);
-  const grouped = filters.view === 'grouped';
-  // In grouped mode the job query only supplies the role total (TopBar, new-
-  // jobs toast), so it asks for a single row; the companies query drives the
-  // page.
-  const jobsQuery = useJobs(grouped ? { ...filters, page: 1, limit: 1 } : filters);
-  const companiesQuery = useCompanies(filters, { enabled: grouped });
-  const { data, refetch } = jobsQuery;
+
+  const tracking = useTracking();
+  const stats = useStats();
+  const personal = tracking.signedIn && PERSONAL.includes(filters.status);
+  const hideDone = tracking.signedIn && filters.status === 'open';
+  const grouped = filters.view === 'grouped' && !personal;
+
+  // What the server filters on. Selection, status and view stay out of the
+  // cache key, so picking a job never refetches the list.
+  const query = useMemo(
+    () => ({
+      search: filters.search,
+      title: filters.title,
+      sponsorship: filters.sponsorship,
+      role: filters.role,
+      level: filters.level,
+      source: filters.source,
+      restriction: filters.restriction,
+      page: filters.page,
+      limit: filters.limit,
+    }),
+    [filters.search, filters.title, filters.sponsorship, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
+  );
+  const scope = { ...query, page: undefined, limit: undefined };
+  const scopeKey = JSON.stringify(scope);
+
+  // In grouped mode the job query only supplies the role total, so it asks for
+  // a single row; the companies query drives the list.
+  const jobsQuery = useJobs(grouped ? { ...query, page: 1, limit: 1 } : query, { enabled: !personal });
+  const companiesQuery = useCompanies(query, { enabled: grouped });
   const active = grouped ? companiesQuery : jobsQuery;
-  const { isLoading, error } = active;
+  const total = jobsQuery.data?.pagination?.total;
   const isFetching = jobsQuery.isFetching || (grouped && companiesQuery.isFetching);
 
-  // New jobs simply appear: both queries poll every 60 s (see useJobs) and
-  // swap fresh rows in without a flash. There used to be a "N new jobs ·
-  // click to add" toast on top of that, which asked for a click to show what
-  // had already arrived; removed at the owner's request.
-  const total = data?.pagination?.total;
+  // Expanded companies, closed again whenever the filters change.
+  const [openCompanies, setOpenCompanies] = useState([]);
+  useEffect(() => setOpenCompanies([]), [scopeKey, filters.page, grouped]);
+  const roleQueries = useCompanyRoles({ ...query, page: undefined, limit: undefined }, openCompanies);
+  const rolesOf = (company) => {
+    const i = openCompanies.indexOf(company);
+    return i < 0 ? undefined : roleQueries[i];
+  };
+  const toggleCompany = (company) =>
+    setOpenCompanies((list) => (list.includes(company) ? list.filter((c) => c !== company) : [...list, company]));
+
+  // The user's own lists (Saved / Applied / Skipped): from the queue, each job
+  // read by id so it shows the same details as the board.
+  const personalItems = personal ? tracking.items.filter((it) => statusOf(it) === filters.status && it.jobId != null) : [];
+  const personalJobs = useJobsById(personalItems.map((it) => it.jobId));
+  const personalRows = personalItems.map((it, i) => {
+    const q = personalJobs[i];
+    return q?.data || { id: it.jobId, job_title: it.title, company_name: it.company, apply_url: it.applyUrl, location: '', first_seen_at: it.createdAt };
+  });
+
+  const show = (job) => !hideDone || !['skipped', 'applied'].includes(tracking.statusFor(job));
+  const listRows = personal ? personalRows : (jobsQuery.data?.data ?? []).filter(show);
+  const groups = companiesQuery.data?.data ?? [];
+
+  // Every job on screen, in the order the keyboard walks them.
+  let visible = listRows;
+  if (grouped) {
+    visible = [];
+    for (const g of groups) {
+      const newest = g.newest || g.job;
+      if (!newest) continue;
+      visible.push(newest);
+      const roles = rolesOf(g.company_name)?.data;
+      if (roles) for (const r of roles) if (r.id !== newest.id && show(r)) visible.push(r);
+    }
+  }
+
+  // The open job: from the list, else read by id (a deep link).
+  const fromList = filters.job ? visible.find((j) => j.id === filters.job) : null;
+  const [linked] = useJobsById(filters.job && !fromList ? [filters.job] : []);
+  const [lastSelected, setLastSelected] = useState(null);
+  const selected = fromList || linked?.data || (lastSelected?.id === filters.job ? lastSelected : null);
+  useEffect(() => {
+    if (fromList) setLastSelected(fromList);
+  }, [fromList]);
+  const select = (job) => dispatch({ type: 'select', value: job ? job.id : null });
+
+  // On a wide screen the first job opens by itself, as in a mail app.
+  const listReady = !active.isLoading && (!personal || personalJobs.every((q) => !q.isLoading));
+  useEffect(() => {
+    if (!filters.job && listReady && visible.length && wide()) select(visible[0]);
+  }, [filters.job, listReady, visible.length]);
 
   // Clamp page if filter change narrows totalPages below current page.
   const totalPages = active.data?.pagination?.totalPages ?? 1;
@@ -48,43 +134,221 @@ export default function Board() {
   useEffect(() => {
     if (totalPages !== prevTotalPages.current) {
       prevTotalPages.current = totalPages;
-      if (filters.page > totalPages) {
-        dispatch({ type: 'clamp', max: totalPages });
-      }
+      if (filters.page > totalPages) dispatch({ type: 'clamp', max: totalPages });
     }
   }, [totalPages, filters.page]);
 
-  const handleManualRefresh = () => {
-    refetch();
+  const onStatus = async (job, target) => {
+    if (!tracking.signedIn) return;
+    const from = tracking.statusFor(job);
+    // A job leaving the list hands the selection to the next one.
+    if (hideDone && ['skipped', 'applied'].includes(target) && filters.job === job.id && !grouped) {
+      const i = visible.findIndex((j) => j.id === job.id);
+      const next = visible[i + 1] || visible[i - 1];
+      if (next) select(next);
+    }
+    const verb = target === 'new' ? `Moved back to new` : STATUS_LABEL[target];
+    toast({
+      msg: `${verb}: ${job.job_title}`,
+      kind: 'undo',
+      action: 'Undo',
+      onAction: () => tracking.setStatus(job, from).catch((e) => toast({ msg: e.message, kind: 'error' })),
+    });
+    try {
+      await tracking.setStatus(job, target);
+    } catch (e) {
+      toast({ msg: `Couldn't update “${job.job_title}”: ${e.message}`, kind: 'error' });
+    }
+  };
+
+  // Keyboard: j/k move, s/x/a mark, o opens, ? shows the keys.
+  const [help, setHelp] = useState(false);
+  const keyState = useRef();
+  keyState.current = { visible, selected, onStatus, tracking };
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+      const { visible: list, selected: job, onStatus: mark, tracking: tr } = keyState.current;
+      const idx = job ? list.findIndex((j) => j.id === job.id) : -1;
+      const move = (to) => {
+        const next = list[Math.max(0, Math.min(list.length - 1, to))];
+        if (!next) return;
+        select(next);
+        requestAnimationFrame(() => document.querySelector(`.board-list [data-job="${next.id}"]`)?.scrollIntoView({ block: 'nearest' }));
+      };
+      let handled = true;
+      switch (e.key) {
+        case 'j':
+        case 'ArrowDown':
+          move(idx + 1);
+          break;
+        case 'k':
+        case 'ArrowUp':
+          move(idx - 1);
+          break;
+        case 's':
+          if (job && tr.signedIn) mark(job, tr.statusFor(job) === 'saved' ? 'new' : 'saved');
+          break;
+        case 'x':
+          if (job && tr.signedIn) mark(job, tr.statusFor(job) === 'skipped' ? 'new' : 'skipped');
+          break;
+        case 'a':
+          if (job && tr.signedIn) mark(job, tr.statusFor(job) === 'applied' ? 'saved' : 'applied');
+          break;
+        case 'o':
+        case 'Enter': {
+          const href = job && webHref(job.apply_url);
+          if (href) window.open(href, '_blank', 'noopener,noreferrer');
+          else handled = false;
+          break;
+        }
+        case 'Escape':
+          if (help) setHelp(false);
+          else if (!wide()) select(null);
+          else handled = false;
+          break;
+        case '?':
+          setHelp((v) => !v);
+          break;
+        default:
+          handled = false;
+      }
+      if (handled) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [help]);
+
+  const refresh = () => {
+    jobsQuery.refetch();
     if (grouped) companiesQuery.refetch();
   };
 
+  const cardProps = (job) => ({
+    selected: filters.job === job.id,
+    onSelect: select,
+    status: tracking.signedIn ? tracking.statusFor(job) : 'new',
+    onStatus,
+    tracking: tracking.signedIn,
+  });
+
+  const subtitle = [
+    total != null ? `${total.toLocaleString()} matching roles` : null,
+    stats.data?.total != null ? `${stats.data.total.toLocaleString()} on the board` : null,
+    tracking.signedIn ? `${tracking.counts.saved} saved` : null,
+    tracking.signedIn ? `${tracking.counts.applied} applied` : null,
+  ].filter(Boolean);
+
+  const countLine = personal
+    ? `${personalRows.length} ${STATUS_LABEL[filters.status].toLowerCase()}`
+    : grouped
+      ? active.data
+        ? `${groups.length} of ${active.data.pagination.total.toLocaleString()} companies · page ${filters.page}`
+        : ' '
+      : jobsQuery.data
+        ? `${listRows.length} shown · ${total?.toLocaleString()} matching`
+        : ' ';
+
+  const loading = personal ? personalJobs.some((q) => q.isLoading) && !personalRows.length : active.isLoading;
+
   return (
-    <div className="app">
-      <TopBar total={total} isFetching={isFetching} onRefresh={handleManualRefresh} />
-      <Filters
+    <div className={`board${filters.job ? ' has-selection' : ''}`}>
+      <header className="board-head">
+        <div>
+          <h1 className="page-title">Jobs</h1>
+          <p className="page-sub">{subtitle.join(' · ') || ' '}</p>
+        </div>
+        <button type="button" className="icon-btn" onClick={refresh} title="Check for new jobs" aria-label="Check for new jobs">
+          <Icon name="refresh" size={16} className={isFetching ? 'spinning' : ''} />
+        </button>
+      </header>
+      <BoardToolbar
         filters={filters}
         onChange={(key, value) => dispatch({ type: 'set', key, value })}
+        onReset={() => dispatch({ type: 'reset' })}
+        stats={stats.data}
+        tracking={tracking}
       />
-      <main className="main">
-        {grouped ? (
-          <CompanyGroups
-            groups={companiesQuery.data?.data ?? []}
-            filters={filters}
-            isLoading={isLoading}
-            error={error}
+      <div className="board-body">
+        <section className="board-list" aria-label="Jobs">
+          <div className="list-head">
+            <span>{countLine}</span>
+            {hideDone && <span className="muted">· skipped & applied hidden</span>}
+            <button type="button" className="key-btn" onClick={() => setHelp((v) => !v)} title="Keyboard shortcuts" aria-expanded={help}>
+              ?
+            </button>
+            {help && (
+              <>
+                <div className="menu-backdrop" onClick={() => setHelp(false)} />
+                <div className="menu keys-menu" role="dialog" aria-label="Keyboard shortcuts">
+                  <div className="menu-eyebrow">Keyboard</div>
+                  {KEYS.map(([k, d]) => (
+                    <div key={k} className="keys-row">
+                      <span className="mono">{k}</span>
+                      <span className="muted">{d}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+          <div className="list-scroll">
+            {personal && <p className="list-note muted small">Your {STATUS_LABEL[filters.status].toLowerCase()} jobs, newest first. The board's filters don't apply here.</p>}
+            {loading || active.error || (!personal && !(grouped ? groups.length : listRows.length)) || (personal && !personalRows.length) ? (
+              <ListState
+                error={personal ? null : active.error}
+                isLoading={loading}
+                empty
+                emptyText={personal ? `Nothing ${STATUS_LABEL[filters.status].toLowerCase()} yet.` : 'No jobs match these filters.'}
+                onReset={personal ? null : () => dispatch({ type: 'reset' })}
+              />
+            ) : grouped ? (
+              groups.map((g) => {
+                const rq = rolesOf(g.company_name);
+                return (
+                  <CompanyGroup
+                    key={g.company_name}
+                    group={g}
+                    open={!!rq}
+                    onToggle={() => toggleCompany(g.company_name)}
+                    roles={rq?.data?.filter(show)}
+                    rolesLoading={rq?.isLoading}
+                    cardProps={cardProps}
+                  />
+                );
+              })
+            ) : (
+              listRows.map((job) => <JobCard key={job.id} job={job} {...cardProps(job)} />)
+            )}
+            {!personal && (
+              <Pager
+                page={filters.page}
+                totalPages={totalPages}
+                limit={filters.limit}
+                onPage={(p) => {
+                  dispatch({ type: 'setPage', value: p });
+                  document.querySelector('.list-scroll')?.scrollTo(0, 0);
+                }}
+                onLimit={(n) => dispatch({ type: 'setLimit', value: n })}
+              />
+            )}
+          </div>
+        </section>
+        <section className="board-detail" aria-label="Job details">
+          <JobDetail
+            key={selected?.id ?? 'none'}
+            job={selected}
+            isLoading={!!filters.job && !selected && linked?.isLoading}
+            error={!!filters.job && !selected && linked?.error}
+            filters={scope}
+            onClose={() => select(null)}
+            onSelect={select}
+            tracking={{ ...tracking, onStatus }}
           />
-        ) : (
-          <JobsTable rows={data?.data ?? []} isLoading={isLoading} error={error} />
-        )}
-        <Pager
-          page={filters.page}
-          totalPages={totalPages}
-          limit={filters.limit}
-          onPage={(p) => dispatch({ type: 'setPage', value: p })}
-          onLimit={(n) => dispatch({ type: 'setLimit', value: n })}
-        />
-      </main>
+        </section>
+      </div>
     </div>
   );
 }

@@ -722,9 +722,17 @@ What to know:
 ### Styling
 `web/src/styles.css` is a handwritten CSS file — no Tailwind, no CSS-in-JS.
 All color/spacing/radius tokens at the top as custom properties; swap
-them to re-theme. Palette is light Figma-ish: off-white bg, pure white
-cards, violet accent, soft pastel pills for entry/mid/YES/NO/UNKNOWN.
-Inter via Google Fonts (loaded in `web/index.html`).
+them to re-theme. Layout and "Paper" palette follow JobNavigator's frontend
+(MIT; ideas and look only, no code copied): dark left rail
+(`components/Shell.jsx`, collapses to icons, a drawer on phones), warm
+off-white ground, green accent, Newsreader / Public Sans / JetBrains Mono.
+`:root[data-appearance='dark']` holds the dark set; `src/theme.js` and
+`public/theme-boot.js` (a file, because the CSP blocks inline scripts) pick it.
+The board is a split view: filter pills (`BoardToolbar.jsx`), job cards or
+company groups (`JobList.jsx`), and the open job (`JobDetail.jsx`, `?job=<id>`;
+a full-screen sheet below 1100px). Saved / Applied / Skipped are stored in the
+apply queue (`hooks/useTracking.js`), so they follow the account. Keys: j/k,
+s, x, a, o, ?. `/insights` is the Stats page (reads `/stats`).
 
 ### Running the dev server separately
 ```bash

@@ -1,26 +1,7 @@
 /* Account pages: navigation, cards, forms, resumes, profile, settings.
  * Uses the design tokens defined at the top of styles.css. */
 
-/* ─── Navigation and account ─────────────────────────────────────────────── */
-.brand-link { text-decoration: none; }
-.nav { display: flex; gap: 4px; flex-wrap: wrap; }
-.nav-link {
-  padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  text-decoration: none;
-  font-weight: 500;
-}
-.nav-link:hover { color: var(--text); background: var(--panel); }
-.nav-link.is-active { color: var(--accent-fg); background: var(--accent-soft); }
-.topbar-actions { display: flex; align-items: center; gap: 10px; }
-.account-menu { position: relative; }
-.avatar-btn {
-  width: 36px; height: 36px; border-radius: 50%;
-  border: 1px solid var(--border); background: var(--accent-soft); color: var(--accent-fg);
-  font-weight: 700; cursor: pointer; padding: 0; overflow: hidden;
-}
-.avatar-btn img { width: 100%; height: 100%; object-fit: cover; }
+/* ─── Menus ───────────────────────────────────────────────────────────────── */
 .menu {
   position: absolute; right: 0; top: 44px; z-index: 10; min-width: 220px;
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md);
@@ -67,7 +48,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 8px 16px; border-radius: var(--radius-md); border: 1px solid var(--accent);
-  background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
+  background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
 }
 .btn:hover:not(:disabled) { filter: brightness(1.06); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -149,8 +130,6 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .prose h3 { margin: 18px 0 6px; }
 
 @media (max-width: 720px) {
-  .topbar { flex-wrap: wrap; }
-  .nav { order: 3; width: 100%; }
   .parsed-grid { grid-template-columns: 1fr; }
   .answer-list li { flex-direction: column; }
   .simple-table { display: block; overflow-x: auto; }
@@ -170,7 +149,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .steps > li { counter-increment: step; position: relative; padding-left: 56px; }
 .steps > li::before {
   content: counter(step); position: absolute; left: 18px; top: 18px; width: 26px; height: 26px; border-radius: 50%;
-  background: var(--accent); color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--accent-ink); font-weight: 700; display: flex; align-items: center; justify-content: center;
 }
 .steps p { margin: 6px 0; }
 .substeps { margin: 6px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
@@ -199,7 +178,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
   background: var(--pill-bg); font-weight: 700; font-size: 12px;
 }
 .stepper .is-current button { border-color: var(--accent); color: var(--accent-fg); }
-.stepper .is-current .step-num { background: var(--accent); color: #fff; }
+.stepper .is-current .step-num { background: var(--accent); color: var(--accent-ink); }
 .stepper .is-done .step-num { background: var(--yes-bg); color: var(--yes-fg); }
 .step-nav { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; }
 .subhead { margin-top: 18px !important; }
@@ -211,7 +190,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 
 /* Resume preview (Resumes page; the LaTeX editor reuses .pdf-viewer). */
 .resume-preview { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.pdf-viewer, .docx-viewer { background: #f3f4f6; border: 1px solid var(--border); border-radius: 10px; padding: 12px; max-height: 80vh; overflow: auto; }
+.pdf-viewer, .docx-viewer { background: var(--panel-hover); border: 1px solid var(--border); border-radius: 10px; padding: 12px; max-height: 80vh; overflow: auto; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .pdf-page { display: block; max-width: 100%; height: auto; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15); }
 @media (max-width: 720px) {
@@ -231,7 +210,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .latex-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .latex-preview .pdf-viewer { max-height: 75vh; }
 .latex-problem .error { margin: 0 0 6px; }
-.latex-log { max-height: 240px; overflow: auto; font-size: 11px; background: #f6f7f9; border: 1px solid var(--border); border-radius: 8px; padding: 8px; white-space: pre-wrap; }
+.latex-log { max-height: 240px; overflow: auto; font-size: 11px; background: var(--panel-hover); border: 1px solid var(--border); border-radius: 8px; padding: 8px; white-space: pre-wrap; }
 .link-button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 @media (max-width: 900px) {
   .latex-split { grid-template-columns: 1fr; }
@@ -241,7 +220,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 /* ─── Profile: sections as cards, readable fields ────────────────────────── */
 .profile-form .card.section {
   padding: 0; overflow: visible; border-color: var(--border-strong);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--shadow-sm);
 }
 .section-head {
   padding: 14px 20px 12px; border-bottom: 1px solid var(--border);
@@ -254,7 +233,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .profile-form .section > .section-body { padding: 16px 20px 18px; }
 .profile-form .field > span { color: var(--text); font-weight: 550; font-size: 12.5px; }
 .profile-form .field input, .profile-form .field select, .profile-form .field textarea {
-  border-color: var(--border-strong); background: #fff; padding: 9px 11px;
+  border-color: var(--border-strong); background: var(--panel); padding: 9px 11px;
 }
 .profile-form .field input::placeholder { color: var(--text-subtle); }
 .small { font-size: 12.5px; }
@@ -262,16 +241,16 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .segmented { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .segmented button {
   min-width: 72px; padding: 7px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-strong);
-  background: #fff; color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
+  background: var(--panel); color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
 }
 .segmented button:hover { border-color: var(--accent); }
-.segmented button.is-on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.segmented button.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .segmented em { font-style: normal; }
 
 .address-search { position: relative; }
 .address-search .suggestions {
   position: absolute; z-index: 20; top: 62px; left: 0; right: 0; margin: 0; padding: 4px; list-style: none;
-  background: #fff; border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
 }
 .address-search .suggestions button {
   width: 100%; text-align: left; padding: 8px 10px; border: 0; background: none; border-radius: var(--radius-sm);
@@ -289,7 +268,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 .tabs button {
-  display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); background: #fff;
+  display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-strong); background: var(--panel);
   border-radius: var(--radius-pill); padding: 6px 14px; font: inherit; font-weight: 550; color: var(--text); cursor: pointer;
 }
 .tabs button.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-fg); }
@@ -300,7 +279,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
   width: 28px; height: 28px; border: 0; border-radius: 50%; background: none; color: var(--accent-fg);
   font-size: 20px; line-height: 1; cursor: pointer;
 }
-.notice-close:hover { background: rgba(10, 101, 204, 0.12); }
+.notice-close:hover { background: var(--panel); }
 .latex-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 
 /* Resume upload: one drop zone, then a name. */

@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App.jsx';
 import InstallHint from './components/InstallHint.jsx';
+import Toasts from './components/Toasts.jsx';
+import './theme.js';
 import { ME } from './account.js';
 import './styles.css';
 import './account.css';
@@ -47,6 +49,7 @@ createRoot(document.getElementById('root')).render(
     <QueryClientProvider client={queryClient}>
       <App />
       <InstallHint />
+      <Toasts />
     </QueryClientProvider>
   </React.StrictMode>
 );

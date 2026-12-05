@@ -1,0 +1,139 @@
+import { webHref } from '../safe-url.js';
+import Icon from './Icon.jsx';
+import { Age, LevelPill, RestrictionPill, ROLE_LABEL, SponsorTag } from './jobFormat.jsx';
+import { STATUS_LABEL } from '../hooks/useTracking.js';
+
+// The board's left column: job cards, either one per job (newest first) or
+// one group per company with its newest role on top.
+
+export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany = false, tracking = true }) {
+  const href = webHref(job.apply_url);
+  const marked = status && status !== 'new';
+  return (
+    <div
+      className={`job-card${selected ? ' is-selected' : ''}${status === 'skipped' ? ' is-skipped' : ''}`}
+      data-job={job.id}
+    >
+      <button type="button" className="job-card-main" onClick={() => onSelect(job)} aria-current={selected ? 'true' : undefined}>
+        <span className="job-card-top">
+          <span className="job-title">{job.job_title}</span>
+          {marked && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
+        </span>
+        {!hideCompany && <span className="job-company">{job.company_name}</span>}
+        <span className="job-meta">
+          <span className="job-loc">{job.location || 'Location not listed'}</span>
+          <span className="sep" aria-hidden="true">·</span>
+          <span>{ROLE_LABEL[job.role_type] || job.role_type || '—'}</span>
+          <span className="sep" aria-hidden="true">·</span>
+          <Age job={job} />
+        </span>
+        <span className="job-tags">
+          <SponsorTag job={job} />
+          <LevelPill job={job} />
+          <RestrictionPill job={job} />
+        </span>
+      </button>
+      <div className="job-actions">
+        {tracking && (
+          <>
+            <button
+              type="button"
+              className={`act act-save${status === 'saved' ? ' is-on' : ''}`}
+              title={status === 'saved' ? 'Unsave (s)' : 'Save to your queue (s)'}
+              aria-label={status === 'saved' ? 'Unsave' : 'Save'}
+              aria-pressed={status === 'saved'}
+              onClick={() => onStatus(job, status === 'saved' ? 'new' : 'saved')}
+            >
+              <Icon name="heart" size={14} />
+            </button>
+            <button
+              type="button"
+              className={`act act-skip${status === 'skipped' ? ' is-on' : ''}`}
+              title={status === 'skipped' ? 'Unskip (x)' : 'Skip (x)'}
+              aria-label={status === 'skipped' ? 'Unskip' : 'Skip'}
+              aria-pressed={status === 'skipped'}
+              onClick={() => onStatus(job, status === 'skipped' ? 'new' : 'skipped')}
+            >
+              <Icon name="skip" size={13} />
+            </button>
+          </>
+        )}
+        {href && (
+          <a className="act act-open" href={href} target="_blank" rel="noopener noreferrer" title="Open the posting (o)" aria-label="Open the posting">
+            <Icon name="external" size={13} />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function CompanyGroup({ group, open, onToggle, roles, rolesLoading, cardProps }) {
+  const newest = group.newest || group.job;
+  if (!newest) return null;
+  const more = group.roles - 1;
+  if (more < 1) return <JobCard job={newest} {...cardProps(newest)} />;
+  const others = (roles ?? []).filter((r) => r.id !== newest.id);
+  return (
+    <div className={`company-group${open ? ' is-open' : ''}`}>
+      <button type="button" className="company-head" onClick={onToggle} aria-expanded={open}>
+        <span className="company-name">{group.company_name}</span>
+        <span className="company-count">
+          {group.roles} roles
+        </span>
+        <span className="company-chevron" aria-hidden="true" />
+      </button>
+      <JobCard job={newest} hideCompany {...cardProps(newest)} />
+      {open && (
+        <div className="company-more">
+          {rolesLoading && !roles ? (
+            <div className="skeleton skeleton-card" />
+          ) : others.length ? (
+            others.map((r) => <JobCard key={r.id} job={r} hideCompany {...cardProps(r)} />)
+          ) : (
+            <p className="muted small company-empty">No other roles match right now.</p>
+          )}
+        </div>
+      )}
+      {!open && (
+        <button type="button" className="company-more-btn" onClick={onToggle}>
+          + {more} more {more === 1 ? 'role' : 'roles'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function ListState({ error, isLoading, empty, emptyText, onReset }) {
+  if (error) {
+    return (
+      <div className="list-state">
+        <strong>Couldn't load jobs.</strong>
+        <span className="muted">{error.message}</span>
+        <span className="muted small">It keeps retrying in the background.</span>
+      </div>
+    );
+  }
+  if (isLoading) {
+    return (
+      <div className="list-skeleton">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="skeleton skeleton-card" />
+        ))}
+      </div>
+    );
+  }
+  if (empty) {
+    return (
+      <div className="list-state">
+        <span>{emptyText}</span>
+        {onReset && (
+          <button type="button" className="text-btn" onClick={onReset}>
+            Reset filters
+          </button>
+        )}
+      </div>
+    );
+  }
+  return null;
+}

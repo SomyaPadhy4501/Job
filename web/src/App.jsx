@@ -9,7 +9,8 @@ import Welcome from './pages/Welcome.jsx';
 import Landing from './pages/Landing.jsx';
 import Alerts from './pages/Alerts.jsx';
 import Queue from './pages/Queue.jsx';
-import TopBar from './components/TopBar.jsx';
+import Insights from './pages/Insights.jsx';
+import Shell from './components/Shell.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
 
@@ -25,26 +26,39 @@ const PAGES = {
   '/welcome': Welcome,
   '/alerts': Alerts,
   '/queue': Queue,
+  '/insights': Insights,
 };
 
-// Pages anyone can open without signing in.
-const PUBLIC = { '/privacy': Privacy };
+const Loading = () => (
+  <div className="card">
+    <div className="skeleton skeleton-row" />
+  </div>
+);
 
 export default function App() {
   const path = usePath().replace(/\/+$/, '') || '/';
   const { data, isLoading } = useAccount();
 
-  if (PUBLIC[path]) return <Shell><Privacy /></Shell>;
+  // Pages anyone can open without signing in.
+  if (path === '/privacy') {
+    return data?.user ? <Shell><Privacy /></Shell> : <main className="main page page-solo"><Privacy /></main>;
+  }
   // Everything else needs an account: signed-out visitors get the sign-in page.
-  if (isLoading) return <Shell><div className="card"><div className="skeleton skeleton-row" /></div></Shell>;
+  if (isLoading) return <main className="main page page-solo"><Loading /></main>;
   if (!data?.user) return <Landing />;
 
-  if (path === '/') return <Board />;
+  if (path === '/') {
+    return (
+      <Shell flush>
+        <Board />
+      </Shell>
+    );
+  }
   const Page = PAGES[path];
   return (
-    <Shell>
+    <Shell wide={path.startsWith('/resumes/latex')}>
       {Page ? (
-        <Suspense fallback={<div className="card"><div className="skeleton skeleton-row" /></div>}>
+        <Suspense fallback={<Loading />}>
           <Page />
         </Suspense>
       ) : (
@@ -56,14 +70,5 @@ export default function App() {
         </div>
       )}
     </Shell>
-  );
-}
-
-function Shell({ children }) {
-  return (
-    <div className="app">
-      <TopBar />
-      <main className={`main page${usePath().startsWith('/resumes/latex') ? ' page-wide' : ''}`}>{children}</main>
-    </div>
   );
 }

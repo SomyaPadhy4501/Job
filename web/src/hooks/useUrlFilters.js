@@ -27,16 +27,24 @@ const DEFAULT_SPONSORSHIP = 'YES';
 // Grouped by company by default; 'list' is the flat one-row-per-job table.
 const DEFAULT_VIEW = 'grouped';
 
+// The signed-in user's own marks (see useTracking). 'open' hides jobs they
+// skipped or applied to; 'saved' / 'applied' / 'skipped' list only those.
+export const STATUSES = ['open', 'all', 'saved', 'applied', 'skipped'];
+const DEFAULT_STATUS = 'open';
+
 export const INITIAL = {
   search: '',
   title: '',
   sponsorship: DEFAULT_SPONSORSHIP,
   role: '',
   level: '',
+  source: '',
   restriction: DEFAULT_RESTRICTION,
+  status: DEFAULT_STATUS,
   view: DEFAULT_VIEW,
   page: 1,
   limit: DEFAULT_LIMIT,
+  job: null,
 };
 
 function readFromUrl() {
@@ -48,10 +56,13 @@ function readFromUrl() {
     sponsorship: p.get('sponsorship') || DEFAULT_SPONSORSHIP,
     role: p.get('role') || '',
     level: p.get('level') || '',
+    source: p.get('source') || '',
     restriction: p.get('restriction') || DEFAULT_RESTRICTION,
+    status: STATUSES.includes(p.get('status')) ? p.get('status') : DEFAULT_STATUS,
     view: p.get('view') === 'list' ? 'list' : DEFAULT_VIEW,
     page: Math.max(1, Number(p.get('page')) || 1),
     limit: normalizeLimit(p.get('per')),
+    job: Number(p.get('job')) || null,
   };
 }
 
@@ -65,14 +76,17 @@ function writeToUrl(filters) {
   }
   if (filters.role) p.set('role', filters.role);
   if (filters.level) p.set('level', filters.level);
+  if (filters.source) p.set('source', filters.source);
   // Inverted guard: the usual `if (filters.x)` idiom would drop a meaningful
   // non-empty default, silently resetting "Show all" back to "hide" on reload.
   if (filters.restriction && filters.restriction !== DEFAULT_RESTRICTION) {
     p.set('restriction', filters.restriction);
   }
+  if (filters.status !== DEFAULT_STATUS) p.set('status', filters.status);
   if (filters.view !== DEFAULT_VIEW) p.set('view', filters.view);
   if (filters.page > 1) p.set('page', filters.page);
   if (filters.limit !== DEFAULT_LIMIT) p.set('per', filters.limit);
+  if (filters.job) p.set('job', filters.job);
   const qs = p.toString();
   const next = qs
     ? `${window.location.pathname}?${qs}${window.location.hash}`
@@ -82,11 +96,27 @@ function writeToUrl(filters) {
   if (next !== current) window.history.replaceState(null, '', next);
 }
 
+// The filters a person can narrow by, and their "nothing chosen" values.
+export const FILTER_DEFAULTS = {
+  search: '',
+  title: '',
+  sponsorship: DEFAULT_SPONSORSHIP,
+  role: '',
+  level: '',
+  source: '',
+  restriction: DEFAULT_RESTRICTION,
+  status: DEFAULT_STATUS,
+};
+
 function reducer(state, action) {
   switch (action.type) {
     case 'set':
       // Any filter change resets paging — users expect "new filter, start over".
       return { ...state, [action.key]: action.value, page: 1 };
+    case 'reset':
+      return { ...state, ...FILTER_DEFAULTS, page: 1 };
+    case 'select':
+      return { ...state, job: action.value };
     case 'setPage':
       return { ...state, page: action.value };
     case 'setLimit':

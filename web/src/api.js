@@ -21,6 +21,7 @@ function filterParams({
   company = '',
   role = '',
   level = '',
+  source = '',
   restriction = 'hide',
 } = {}) {
   const params = new URLSearchParams();
@@ -32,6 +33,7 @@ function filterParams({
   if (company) params.set('company', company);
   if (role) params.set('role', role);
   if (level) params.set('level', level);
+  if (source) params.set('source', source);
   if (restriction) params.set('restriction', restriction);
   return params.toString();
 }
@@ -52,6 +54,11 @@ export async function fetchCompanies(filters = {}) {
     throw new Error('Malformed /companies response');
   }
   return payload;
+}
+
+// One job by id (a deep link, or a saved job off the current page).
+export async function fetchJob(id) {
+  return httpJson(`/jobs/${encodeURIComponent(id)}`);
 }
 
 export async function fetchStats() {

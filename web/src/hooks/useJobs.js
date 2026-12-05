@@ -1,5 +1,5 @@
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
-import { fetchJobs, fetchCompanies } from '../api';
+import { useQuery, useQueries, keepPreviousData } from '@tanstack/react-query';
+import { fetchJobs, fetchCompanies, fetchJob } from '../api';
 
 // `filters` is the full query shape — paging + filter selects. TanStack Query
 // uses it as the cache key, so switching filters navigates between independent
@@ -10,12 +10,13 @@ import { fetchJobs, fetchCompanies } from '../api';
 // `refetchInterval: 60_000` is the auto-refresh tick. Combined with the
 // server-side 30s cache, the effective staleness of what the user sees is
 // bounded by ~60s + 30s = 90s — well under the 2h collect cadence.
-export function useJobs(filters) {
+export function useJobs(filters, { enabled = true } = {}) {
   return useQuery({
     queryKey: ['jobs', filters],
     queryFn: () => fetchJobs(filters),
     placeholderData: keepPreviousData,
     refetchInterval: 60_000,
+    enabled,
   });
 }
 
@@ -30,13 +31,28 @@ export function useCompanies(filters, { enabled = true } = {}) {
   });
 }
 
-// One expanded company's roles. Fetched only when the row is opened.
-export function useCompanyJobs(filters, company, { enabled }) {
-  return useQuery({
-    queryKey: ['jobs', { ...filters, company, page: 1, limit: 200 }],
-    queryFn: () => fetchJobs({ ...filters, company, page: 1, limit: 200 }),
-    placeholderData: keepPreviousData,
-    refetchInterval: 60_000, // an open group picks up new roles on its own
-    enabled,
+// The roles of every expanded company, fetched only while it is open. The
+// server's company filter is a substring match, so each list keeps only the
+// company's own rows.
+export function useCompanyRoles(filters, companies) {
+  return useQueries({
+    queries: companies.map((company) => ({
+      queryKey: ['jobs', { ...filters, company, page: 1, limit: 200 }],
+      queryFn: () => fetchJobs({ ...filters, company, page: 1, limit: 200 }),
+      refetchInterval: 60_000, // an open group picks up new roles on its own
+      select: (d) => d.data.filter((r) => r.company_name === company),
+    })),
+  });
+}
+
+// Single jobs by id: a deep link, or the user's saved jobs.
+export function useJobsById(ids) {
+  return useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ['job', id],
+      queryFn: () => fetchJob(id),
+      staleTime: 5 * 60_000,
+      retry: 1,
+    })),
   });
 }
