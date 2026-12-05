@@ -180,6 +180,7 @@ function pastDeadline(platform) {
 // address (a WAF page, no Retry-After). Workday answered 255 of 256 employers
 // with 429 on 2026-11-24 from GitHub's runners while a home connection got 200.
 const noted429 = new Set();
+const noted303 = new Set();
 async function noteFirst429(platform, res) {
   if (noted429.has(platform)) return;
   noted429.add(platform);
@@ -255,6 +256,19 @@ async function fetchJson(
       if (res.status === 404) {
         const err = new Error(`Not found: ${url}`);
         err.status = 404;
+        throw err;
+      }
+      // Workday's Cloudflare also paces with a 303 (2026-12-05: 122 tenants
+      // from a GitHub runner, while the same request from a home connection
+      // got 200). The module doesn't follow redirects, and this isn't one to
+      // follow: treat it as "too fast", like a 429 without Retry-After.
+      if (res.status === 303 && NODE_HTTP_PLATFORMS.has(platform)) {
+        const err = new Error(`HTTP 303 for ${url} (redirected to ${res.headers.get('location') || 'nowhere'}; pacing)`);
+        err.status = 429;
+        if (!noted303.has(platform)) {
+          noted303.add(platform);
+          console.warn(`[http] first 303 from ${platform}: location ${res.headers.get('location')}`);
+        }
         throw err;
       }
       if (!res.ok) {

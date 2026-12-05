@@ -1142,6 +1142,12 @@ Owner's calls, 2026-12-05:
   its concurrency is on the job so skipped triggers can't cancel it.
   `collect-source.yml` collects one source on demand; `alerts.yml` sends due
   alerts on demand.
+- **Workday's listed employers run apart:** the 256 Workday entries in
+  config.js get `cadence: 'workday'` and run in collect.yml's `workday` job,
+  beside the main collect on their own runner (the `due` job gates both).
+  Inside the main collect 244 of 256 failed (Cloudflare 303s, then the
+  25-in-a-row breaker); workday-wide, paced and alone, loses none. A 303 from
+  Workday is now treated as "too fast" (paced and retried, location logged).
 
 ## Known issues (not blockers, just context)
 

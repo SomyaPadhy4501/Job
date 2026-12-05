@@ -27,11 +27,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  collect:
+  # Is this slot's collect still to do? Scheduled and gated runs ask
+  # (.github/scripts/due.sh); a plain manual run always collects.
+  due:
+    if: github.event_name == 'schedule' || inputs.gated
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read   # due.sh lists this workflow's runs
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/due.sh collect.yml "Run one-shot collect" 180 55
+
+  collect:
+    needs: due
+    # Runs when due, and on manual runs (where `due` is skipped).
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # Was 15 when the fan-out was ~7 min across 700+ companies. The getro,
     # smartrecruiters, eightfold and rippling sources add roughly 5 min: getro
     # pages 16 VC networks until each crosses the retention window and then
@@ -53,25 +72,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Is a collect due?
-        id: due
-        if: github.event_name == 'schedule' || inputs.gated
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/due.sh collect.yml "Run one-shot collect" 180 55
-
       - uses: actions/setup-node@v7
-        if: steps.due.outputs.due != 'false'
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
-        if: steps.due.outputs.due != 'false'
         run: npm ci
 
       - name: Run one-shot collect
-        if: steps.due.outputs.due != 'false'
         run: npm run collect
         env:
           DATABASE_URL:      ${{ secrets.DATABASE_URL }}
@@ -106,8 +115,62 @@ jobs:
       # after a successful collect; does nothing until CRON_SECRET is set in
       # the repository's secrets (the same value as in Vercel).
       - name: Send job alerts
-        if: steps.due.outputs.due != 'false'
         run: bash .github/scripts/send-alerts.sh
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SITE_URL:    https://job-two-xi.vercel.app
+
+  # Workday's listed employers (NVIDIA, Adobe, Intel, PayPal …), beside the
+  # main collect on a runner of its own. Workday's Cloudflare paces GitHub's
+  # runners: inside the main collect, six at a time next to everything else,
+  # 244 of 256 failed on 2026-12-05; workday-wide.yml, alone and paced, lost
+  # none of 1,244. Its postings get alerts from the next collect.
+  workday:
+    needs: due
+    if: ${{ !cancelled() && needs.due.outputs.due != 'false' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Collect Workday employers
+        run: npm run collect -- --cadence workday
+        env:
+          DATABASE_URL:      ${{ secrets.DATABASE_URL }}
+          # Fail instead of writing to a throwaway SQLite file if the secret is missing.
+          REQUIRE_DATABASE_URL: '1'
+          FETCH_MINUTES:     '50'
+          FILTER_US:         'true'
+          FILTER_SOFTWARE:   'true'
+          ENTRY_LEVEL_MODE:  'permissive'
+          RETENTION_DAYS:    '45'
+          VISIBLE_DAYS:      '30'
+          # Adzuna (src/collectors/adzuna.js). Empty until the secrets exist,
+          # in which case the collector logs a skip and returns nothing.
+          ADZUNA_APP_ID:     ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY:    ${{ secrets.ADZUNA_APP_KEY }}
+          # AI tagging of new postings through MINA (src/services/ai-tagger.js).
+          # Off until the repository variable AI_TAGGING is 'true'. MINA_BASE_URL
+          # must be an HTTPS address the GitHub runner can reach (e.g.
+          # https://<host>/v1). If MINA is unreachable, or a run's budget runs
+          # out, the run still finishes and those postings keep the rule-based
+          # tags (they are not re-sent later unless their text changes).
+          AI_TAGGING:        ${{ vars.AI_TAGGING }}
+          MINA_BASE_URL:     ${{ vars.MINA_BASE_URL }}
+          MINA_MODEL:        ${{ vars.MINA_MODEL }}
+          MINA_API_KEY:      ${{ secrets.MINA_API_KEY }}
+          AI_TAG_LIMIT:      ${{ vars.AI_TAG_LIMIT }}
+          AI_TAG_MINUTES:    ${{ vars.AI_TAG_MINUTES }}
+          # COLLECT_TOKEN is only needed if you want to also hit /admin/collect.
+          # The npm run collect script writes directly to Neon via DATABASE_URL.
+

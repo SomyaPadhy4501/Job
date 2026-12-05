@@ -1601,9 +1601,16 @@ function discoveredBoards(rows, companies) {
 
 COMPANIES.push(...discoveredBoards(require('./data/freehire-discovered.json').companies, COMPANIES));
 
+// Workday's own employers get a run of their own ('workday': collect.yml's
+// workday job). Its Cloudflare paces GitHub's runners: in the regular collect,
+// six tenants at once next to everything else, 244 of 256 failed (303s, then
+// 25 rate limits in a row tripped the breaker; 2026-12-05), while workday-wide,
+// paced and alone, lost none of its 1,244.
+for (const c of COMPANIES) if (c.source === 'workday' && !c.cadence) c.cadence = 'workday';
+
 // What the regular collect (collect.yml, /admin/collect) runs: everything
 // without a `cadence`. 'daily' entries sit on metered free plans; 'wide' ones
-// are the discovered Workday employers. Each runs from its own workflow, via
+// are the discovered Workday employers, 'workday' the listed ones. Each runs from its own workflow, via
 // `npm run collect -- --source <name>` or `--cadence <name>`.
 const SCHEDULED_COMPANIES = COMPANIES.filter((c) => !c.cadence);
 
