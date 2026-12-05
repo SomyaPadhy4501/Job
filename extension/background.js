@@ -1,7 +1,7 @@
 // Service worker: de-duplicates captured rows, posts them to the portal's
 // /admin/ingest in batches, keeps a short capture log for the popup, and opens
 // the saved boards once a day.
-importScripts('schedule.js', 'application-pages.js', 'gmail.js', 'autofill-api.js', 'updates.js');
+importScripts('schedule.js', 'application-pages.js', 'gmail.js', 'autofill-api.js', 'updates.js', 'page-state.js', 'tailor.js');
 
 // The toolbar icon opens the extension in Chrome's side panel (docked on the
 // right, and it stays open while you switch tabs) instead of a popup.

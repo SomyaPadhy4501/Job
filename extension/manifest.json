@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Job Board Capture",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "description": "Sends the job listings a careers page loads to your own job board, and fills job applications, sign-ups and emailed codes from your profile. Personal use; load unpacked.",
   "permissions": [
     "storage",
     "alarms",
     "activeTab",
     "scripting",
-    "sidePanel"
+    "sidePanel",
+    "nativeMessaging"
   ],
   "optional_host_permissions": [
     "https://*/*"
@@ -79,6 +80,28 @@
         "https://*.linkedin.com/*",
         "https://*.indeed.com/*",
         "https://*.glassdoor.com/*",
+        "https://*.vercel.app/*"
+      ]
+    },
+    {
+      "matches": [
+        "https://*/*"
+      ],
+      "js": [
+        "application-pages.js",
+        "job-extract.js",
+        "job-page.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "exclude_matches": [
+        "https://mail.google.com/*",
+        "https://docs.google.com/*",
+        "https://drive.google.com/*",
+        "https://calendar.google.com/*",
+        "https://www.google.com/*",
+        "https://www.youtube.com/*",
+        "https://github.com/*",
         "https://*.vercel.app/*"
       ]
     },

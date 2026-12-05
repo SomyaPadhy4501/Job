@@ -5,7 +5,8 @@
 (() => {
   // Runs in the page's world, separate from the isolated capture consumer.
   // On an autofill host, only known public board endpoints may be observed.
-  const ats = /(?:^|\.)(?:myworkdayjobs|myworkdaysite)\.com$|^(?:jobs\.ashbyhq\.com|jobs\.lever\.co|(?:job-)?boards\.greenhouse\.io)$/i.test(location.hostname);
+  // Same hosts as JobApplicationPages.ats(), EU boards included.
+  const ats = /(?:^|\.)(?:myworkdayjobs|myworkdaysite)\.com$|^(?:jobs\.ashbyhq\.com|jobs(?:\.eu)?\.lever\.co|(?:job-)?boards(?:\.eu)?\.greenhouse\.io)$/i.test(location.hostname);
   function application() {
     return /\/(?:apply|application|applications|userHome|candidateHome|login|signin)(?:\/|$)/i.test(location.pathname) ||
       ats && (location.hostname.includes('myworkday') ? /\/job\/|candidate|apply|register/i.test(location.pathname) :

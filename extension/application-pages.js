@@ -9,7 +9,11 @@
       {
         'boards.greenhouse.io': 'greenhouse',
         'job-boards.greenhouse.io': 'greenhouse',
+        // EU data residency boards (StubHub and others): same forms, same mail.
+        'boards.eu.greenhouse.io': 'greenhouse',
+        'job-boards.eu.greenhouse.io': 'greenhouse',
         'jobs.lever.co': 'lever',
+        'jobs.eu.lever.co': 'lever',
         'jobs.ashbyhq.com': 'ashby',
       }[host] || ''
     );
@@ -177,11 +181,128 @@
       return false;
     }
   }
+  // ─── Job pages, for detection and tailoring (job-page.js, side panel) ───
+  // Sites that show other companies' jobs. LinkedIn, Indeed and Glassdoor
+  // are never collected from (see extract.js): there the extension only
+  // recognises the job from the address, and reads the page when you press
+  // Tailor. `posting` says whether an address shows one job.
+  const AGGREGATORS = {
+    linkedin: {
+      hosts: ['linkedin.com'],
+      sensitive: true,
+      posting: (u) => /^\/jobs\/view\/\d+/.test(u.pathname) || u.searchParams.has('currentJobId'),
+    },
+    indeed: {
+      hosts: ['indeed.com'],
+      sensitive: true,
+      posting: (u) => /\/(?:m\/)?viewjob/.test(u.pathname) || u.searchParams.has('vjk') || u.searchParams.has('jk'),
+    },
+    glassdoor: {
+      hosts: ['glassdoor.com'],
+      sensitive: true,
+      posting: (u) => /\/job-listing\//i.test(u.pathname) || u.searchParams.has('jl'),
+    },
+    handshake: { hosts: ['joinhandshake.com'], posting: (u) => /\/(?:stu\/)?jobs\/\d+/.test(u.pathname) },
+    wellfound: { hosts: ['wellfound.com', 'angel.co'], posting: (u) => /\/jobs\/\d+/.test(u.pathname) },
+    builtin: {
+      hosts: [
+        'builtin.com',
+        'builtinnyc.com',
+        'builtinsf.com',
+        'builtinla.com',
+        'builtinboston.com',
+        'builtinchicago.org',
+        'builtinaustin.com',
+        'builtinseattle.com',
+        'builtincolorado.com',
+      ],
+      posting: (u) => /^\/job\//.test(u.pathname),
+    },
+    simplify: { hosts: ['simplify.jobs'], posting: (u) => /^\/p\//.test(u.pathname) },
+    jobright: { hosts: ['jobright.ai'], posting: (u) => /^\/jobs\/info\//.test(u.pathname) },
+    ycombinator: {
+      hosts: ['ycombinator.com', 'workatastartup.com'],
+      posting: (u) => /\/companies\/[^/]+\/jobs\/[\w-]+|^\/jobs\/\d+/.test(u.pathname),
+    },
+    ziprecruiter: { hosts: ['ziprecruiter.com'], posting: (u) => /\/job\//i.test(u.pathname) || u.searchParams.has('jid') },
+    dice: { hosts: ['dice.com'], posting: (u) => /^\/job-detail\//.test(u.pathname) },
+    hiringcafe: { hosts: ['hiring.cafe'], posting: (u) => /\/viewjob\//.test(u.pathname) },
+  };
+  function aggregator(host) {
+    const h = String(host || '').toLowerCase();
+    for (const [name, a] of Object.entries(AGGREGATORS)) if (a.hosts.some((d) => within(h, d))) return name;
+    return '';
+  }
+  // One posting's page and its application page, per system: hints only.
+  // The page itself (JSON-LD, the form) decides in job-page.js.
+  const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+  const PAGES = {
+    greenhouse: { posting: /\/jobs\/\d+/, apply: /^\/embed\/job_app/ },
+    lever: { posting: new RegExp('^/[^/]+/' + UUID + '/?$', 'i'), apply: new RegExp('^/[^/]+/' + UUID + '/apply', 'i') },
+    ashby: {
+      posting: new RegExp('^/[^/]+/' + UUID + '/?$', 'i'),
+      apply: new RegExp('^/[^/]+/' + UUID + '/application', 'i'),
+    },
+    workday: { posting: /\/job\//, apply: /\/apply(?:\/|$)|\/applyManually|\/autofillWithResume|\/useMyLastApplication/i },
+    smartrecruiters: { posting: /^\/[^/]+\/\d{6,}/, apply: /\/oneclick-ui\/|\/apply/ },
+    icims: { posting: /\/jobs\/\d+\/[^/]*\/job/, apply: /\/jobs\/\d+\/[^/]*\/(?:login|candidate)|\/jobs\/candidate/ },
+    workable: { posting: /\/j\/[0-9a-f]{6,}/i, apply: /\/j\/[0-9a-f]{6,}\/apply/i },
+    oracle: { posting: /\/job\/\d+/, apply: /\/apply\// },
+    taleo: { posting: /jobdetail\.ftl/i, apply: /jobapply\.ftl|\/flow\.jsf/i },
+    successfactors: { posting: /\/job\/|career_job_req_id|jobId=/i, apply: /\/talentcommunity\/apply|\/apply/i },
+    jobvite: { posting: /\/job\/[a-z0-9]+/i, apply: /\/apply/i },
+    rippling: { posting: new RegExp('/jobs/' + UUID, 'i'), apply: /\/apply/ },
+    breezy: { posting: /^\/p\//, apply: /\/apply/ },
+    bamboohr: { posting: /\/careers\/\d+/, apply: /\/careers\/\d+\/apply/ },
+    recruitee: { posting: /^\/o\//, apply: /\/c\/new/ },
+    teamtailor: { posting: /^\/jobs\/\d+/, apply: /\/applications\/new/ },
+    pinpoint: { posting: /\/postings\//, apply: /\/applications\/new/ },
+    jazzhr: { posting: /^\/apply\/[a-z0-9]+/i, apply: /^\/apply\/[a-z0-9]+/i },
+    dover: { posting: /^\/apply\//, apply: /^\/apply\// },
+    gem: { posting: /^\/[^/]+\/[a-z0-9-]{6,}/i, apply: /\/apply/ },
+    eightfold: { posting: /pid=|\/job\//, apply: /\/apply/ },
+    amazon: { posting: /\/jobs\/\d+/, apply: /\/applicant\// },
+  };
+  // A company's own site: a job id in the query (?gh_jid=, ?ashby_jid=,
+  // ?jobId=…) or a path that names one job.
+  const JOB_ID_PARAMS = ['gh_jid', 'ashby_jid', 'jobId', 'job_id', 'jobid', 'jid', 'reqId', 'requisitionId'];
+  const GENERIC_POSTING = /\/(?:jobs?|careers?|positions?|openings?|vacanc\w*|requisitions?|opportunit\w+)\/(?:[^/?#]*\/)*[^/?#]*\d{3,}|\/job\/[^/?#]+/i;
+  const GENERIC_APPLY = /\/(?:apply|application|applications|candidate)(?:\/|$|\?)/i;
+  // What an address says about a page, before reading it:
+  // {system, aggregator, sensitive, posting, apply, embedParam}.
+  function jobPage(href) {
+    let u;
+    try {
+      u = new URL(href);
+    } catch {
+      return { system: '', aggregator: '', sensitive: false, posting: false, apply: false, embedParam: '' };
+    }
+    const host = u.hostname.toLowerCase();
+    const agg = aggregator(host);
+    if (agg) {
+      const a = AGGREGATORS[agg];
+      return { system: '', aggregator: agg, sensitive: !!a.sensitive, posting: a.posting(u), apply: false, embedParam: '' };
+    }
+    const system = ats(host) || applySystem(host);
+    const p = PAGES[system];
+    const embedParam = JOB_ID_PARAMS.find((k) => u.searchParams.has(k)) || '';
+    const path = u.pathname + (system === 'taleo' || system === 'successfactors' || system === 'eightfold' ? u.search : '');
+    return {
+      system,
+      aggregator: '',
+      sensitive: false,
+      posting: p ? p.posting.test(path) : !!embedParam || GENERIC_POSTING.test(u.pathname),
+      apply: p ? p.apply.test(path) : GENERIC_APPLY.test(u.pathname),
+      embedParam,
+    };
+  }
   const api = Object.freeze({
+    aggregator,
     ats,
     applySystem,
     greenhouseBoard,
     hostWithin,
+    jobPage,
     linkHosts,
     mailDomains,
     privatePage,

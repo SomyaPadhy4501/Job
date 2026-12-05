@@ -38,6 +38,63 @@ popup log says why). Rows land in the board under source `extension`, after
 the same US / software / level / sponsorship / ITAR filters as every other
 source.
 
+## The job card and Tailor resume (1.23.0)
+
+**What's on the page.** Every frame of an https page reports what it shows
+(`job-page.js`): a job posting, an application form, both, or neither. It
+also reports Greenhouse and other ATS forms embedded from another site. The
+worker keeps this per tab (`page-state.js`), so the side panel is right
+after a tab switch and after in-page navigation. It no longer reads the
+tab's address, which it can't see without the "tabs" permission. A tab
+opened from a posting (LinkedIn's Apply → the company's ATS) remembers that
+posting. A page opened before the extension updated shows **Reload this
+page**.
+
+**Job card.** On a posting, the panel shows the job and an instant match
+score: your portal resumes against it, from `POST /api/autofill/match`, which
+needs migration 011. The description is read from the page by
+`job-extract.js`. It tries, in order: JSON-LD, the site's own description
+block, the ATS's public job API (application pages), the job board's copy,
+and the page's most job-like text. You can also use selected text, or paste
+the description.
+
+**Tailor resume.** This runs your `tailor-resume` skill through Claude Code
+on this Mac, in the background, using the bridge in `../bridge/` (a
+native-messaging host; install it once with `zsh bridge/install.sh`). The
+panel shows each step, then:
+- keywords found, check results, interview chances and flags;
+- the items that need your OK;
+- Resume, Cover letter, Report and Folder buttons, plus **Review in Claude**.
+
+The PDFs stay on this computer. The bridge serves only files whose checks
+passed.
+
+**Autofill with the tailored files.** The in-page panel lists "Tailored:
+Company — Role" first, picked when it matches this company. It attaches
+the tailored resume and, where the form has a slot, the cover letter: one
+upload of each kind, the required one first. A cover-letter text box gets
+**Insert cover letter**. Free-text questions get **Draft with Claude**: one
+short read-only run drafts them from your master resume's facts and this
+job. Each draft is shown first, and you insert it yourself. There are no
+drafts for authorization, sponsorship, EEO, salary or consent questions.
+Nothing is ever submitted.
+
+**Your Resumes for Job folder.** Each application's checked
+`form_answers.md` fills the questions it covers (why this company, a project
+you're proud of, a hard problem, graduation), but only when your answer bank
+has nothing for that question. These fields are marked "check it". After
+you submit a form that Autofill attached a tailored resume to, the
+confirmation page marks that application **Applied**. That runs
+`tools/track.py`, then a commit of only that folder and `tracker.md`. The
+panel's result card also has "I applied: mark it in my tracker". A
+**Tailored, not applied yet** card lists the rest, soonest deadline first,
+and opens each posting in one click.
+
+**LinkedIn, Indeed, Glassdoor.** The job is recognized from the address
+only. Its text is read only when you press Tailor or Read from page. It goes
+only to the bridge on this Mac, never to the job board or the matcher.
+Autofill doesn't run there.
+
 ## Fill an application
 
 Autofill works by itself on every job application (1.22.0). On Workday,
@@ -296,6 +353,14 @@ switches the scripts off immediately unless the host looks like a careers
 site (`careers.`, `jobs.`, a known ATS) or the path mentions careers, jobs,
 search results or openings. Chrome's match patterns can't express "host
 starts with careers.", which is why this isn't done in the manifest.
+
+The page reporter (`application-pages.js`, `job-extract.js`, `job-page.js`)
+runs at document idle in every frame of every https page, including
+LinkedIn, Indeed and Glassdoor, where it uses only the address until you
+click. It sends only a short summary of the page to this extension's
+worker. `nativeMessaging` (1.23.0) lets the worker talk to the tailoring
+bridge on this Mac (`com.jobboard.bridge`, installed by `bridge/install.sh`).
+Without the bridge, the Tailor card shows the install command.
 
 Autofill's isolated scripts (`application-pages.js`, `autofill-fields.js`,
 `autofill-adapters.js`, `autofill.js`) and the code filler

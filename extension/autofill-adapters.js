@@ -104,17 +104,109 @@
   }
   const placeholder = (s) =>
     /^(?:select(?: one| an option)?|please select|choose(?: one| an option)?|--)?[.\s…-]*$/i.test(s);
+  // Inside an open shadow root, the host and its ancestors count too.
   function visible(el) {
-    if (!el?.isConnected || el.closest('[hidden],[inert],[aria-hidden="true"],fieldset[disabled]'))
-      return false;
+    if (!el?.isConnected) return false;
     const win = el.ownerDocument.defaultView;
-    if (win.getComputedStyle) {
-      for (let p = el; p?.nodeType === 1; p = p.parentElement) {
-        const css = win.getComputedStyle(p);
-        if (css.display === 'none' || css.visibility === 'hidden') return false;
+    for (let node = el; node; node = node.getRootNode?.()?.host) {
+      if (node.closest('[hidden],[inert],[aria-hidden="true"],fieldset[disabled]')) return false;
+      if (win.getComputedStyle) {
+        for (let p = node; p?.nodeType === 1; p = p.parentElement) {
+          const css = win.getComputedStyle(p);
+          if (css.display === 'none' || css.visibility === 'hidden') return false;
+        }
       }
     }
     return true;
+  }
+  // ─── Attachments ──────────────────────────────────────────────────────
+  // Upload widgets that hide their <input type=file> behind a styled button.
+  const dropZone =
+    '[data-automation-id="file-upload-drop-zone"],[class*="dropzone" i],[class*="drop-zone" i],[class*="drop_zone" i],[data-testid*="dropzone" i],[data-testid*="drop-zone" i]';
+  const uploadBox =
+    dropZone +
+    ',[data-automation-id*="upload" i],[data-testid*="upload" i],[class*="upload" i],[class*="attach" i],[class*="file-input" i],[class*="fileinput" i]';
+  const fileName =
+    '.file-upload__filename,.filename,[data-automation-id="fileName"],[data-automation-id="file-upload-item-name"],[class*="file-name" i],[class*="filename" i]';
+  const fileInText = /[^\s/\\,;:()<>"']+\.(?:pdf|docx?|rtf|txt|odt|pages)\b/i;
+  const headings = 'h1,h2,h3,h4,h5,h6,legend,[role="heading"]';
+  // The light-DOM element an element sits under (itself outside shadow roots).
+  function outerHost(el) {
+    let node = el;
+    for (let host = node?.getRootNode?.()?.host; host; host = node.getRootNode?.()?.host) node = host;
+    return node;
+  }
+  function hostChain(el) {
+    const chain = [el];
+    for (let host = el.getRootNode?.()?.host; host; host = host.getRootNode?.()?.host) chain.unshift(host);
+    return chain;
+  }
+  // Document order across open shadow roots.
+  function composedOrder(a, b) {
+    const ca = hostChain(a),
+      cb = hostChain(b);
+    for (let i = 0; i < Math.max(ca.length, cb.length); i++) {
+      const x = ca[i],
+        y = cb[i];
+      if (!x || !y) return x ? 1 : -1;
+      if (x === y) continue;
+      const pos = x.compareDocumentPosition(y);
+      return pos & 4 ? -1 : pos & 2 ? 1 : 0;
+    }
+    return 0;
+  }
+  function openRoots(node, out = []) {
+    for (const el of all(node, '*')) {
+      if (el.shadowRoot) {
+        out.push(el.shadowRoot);
+        openRoots(el.shadowRoot, out);
+      }
+    }
+    return out;
+  }
+  function uploadWidget(el) {
+    for (let node = el; node; node = node.getRootNode?.()?.host) {
+      const box = node === el ? node.parentElement?.closest(uploadBox) : node.closest(uploadBox);
+      if (box) return box;
+    }
+    return null;
+  }
+  // The heading, legend or titled section nearest before an upload control
+  // ("Resume/CV" above Workday's drop zone), and the element that holds it.
+  function sectionHeading(el) {
+    let node = el;
+    for (let depth = 0; node && depth < 8; depth++) {
+      const p = node.parentElement;
+      if (!p) {
+        node = node.getRootNode?.()?.host;
+        continue;
+      }
+      if (p.matches('body,html')) break;
+      const before = all(p, headings).filter(
+        (h) => !h.contains(node) && h.compareDocumentPosition(node) & 4 && text(h) && text(h).length <= 80
+      );
+      if (before.length) return { text: text(before.at(-1)), area: p };
+      if (p.matches('section,fieldset,[role="region"],[role="group"]') && attr(p, 'aria-label'))
+        return { text: F.clean(attr(p, 'aria-label')), area: p };
+      if (p.matches('form,main,[role="main"],[role="form"]')) break;
+      node = p;
+    }
+    return { text: '', area: null };
+  }
+  // A page without layout (tests) has no sizes; treat everything as sized.
+  function sized(el) {
+    const box = el.getBoundingClientRect?.();
+    const page = el.ownerDocument.documentElement.getBoundingClientRect?.();
+    if (!box || !page || (!page.width && !page.height)) return true;
+    return box.width > 0 && box.height > 0;
+  }
+  // An input whose accept list rules out PDF gets nothing attached.
+  function acceptsPdf(el) {
+    const accept = attr(el, 'accept').toLowerCase().split(',').map((a) => a.trim()).filter(Boolean);
+    return (
+      !accept.length ||
+      accept.some((a) => ['.pdf', 'pdf', 'application/pdf', 'application/*', '*/*', '*'].includes(a))
+    );
   }
   function safeButton(el) {
     if (
@@ -167,6 +259,7 @@
     const scope = roots[ats];
     let generic = null;
     function inScope(el) {
+      el = outerHost(el);
       if (ats === 'generic') return !!generic && generic.contains(el) && !el.closest(pageChrome);
       // Workday's sign-in panel belongs to autofill-login.js alone.
       if (ats === 'workday' && el.closest('[data-automation-id="signInContent"]')) return false;
@@ -218,6 +311,15 @@
       );
       return groups.filter((el) => !groups.some((other) => el !== other && el.contains(other)));
     }
+    // Extra fields on a file or drop descriptor: the upload widget, the
+    // section heading (for label-less uploads) and whether it is on screen.
+    function attachment(d, upload) {
+      const heading = sectionHeading(d.el);
+      d.upload = upload || null;
+      d.section = heading.text;
+      d.area = heading.area;
+      d.shown = visible(d.anchor) && sized(d.anchor);
+    }
     function collect() {
       const fields = [],
         choiceSets = new Map();
@@ -226,7 +328,9 @@
       const rowMap = new Map();
       for (const section of Object.keys(rowSelectors))
         rows(section).forEach((el, index) => rowMap.set(el, { section, index }));
-      for (const el of all(doc, controls)) {
+      const shadows = openRoots(doc);
+      const shadowFiles = shadows.flatMap((r) => all(r, 'input[type="file" i]'));
+      for (const el of [...all(doc, controls), ...shadowFiles]) {
         if (
           !inScope(el) ||
           el.closest(captcha) ||
@@ -259,7 +363,10 @@
         )
           continue;
         const box = el.closest(wrapper) || (ats === 'generic' ? el.closest(genericBox) : null);
-        const anchor = type === 'file' ? box || el.closest('.application--questions') || el : el;
+        let anchor = type === 'file' ? box || el.closest('.application--questions') || el : el;
+        // A hidden file input behind a visible upload widget is still a target.
+        const upload = type === 'file' ? uploadWidget(el) : null;
+        if (upload && !visible(anchor) && visible(upload)) anchor = upload;
         if (
           !visible(anchor) ||
           el.disabled ||
@@ -285,7 +392,10 @@
           .filter((id) => id && id !== el.id)
           .map((id) => text(doc.getElementById(id)))
           .join(' ');
-        const linked = labels.get(el.id);
+        const root = el.getRootNode?.();
+        const linked =
+          labels.get(el.id) ||
+          (root && root !== doc && el.id ? all(root, 'label[for]').find((l) => attr(l, 'for') === el.id) : null);
         const label =
           (['radio', 'checkbox', 'yesno'].includes(type) && (text(boxLabel) || text(legend))) ||
           attr(el, 'aria-label') ||
@@ -334,6 +444,7 @@
         ) {
           d.label = id === 'resume' ? 'Resume' : 'Cover letter';
         }
+        if (type === 'file') attachment(d, upload);
         if (el.closest('.phone-input__country')) d.label = 'Phone country code';
         for (let p = el; p; p = p.parentElement) {
           if (rowMap.has(p)) {
@@ -360,6 +471,65 @@
         if (buttons) d.members = all(el, 'button[data-option]');
         fields.push(d);
       }
+      // Drop-only upload zones (no file input anywhere inside them).
+      const taken = fields.filter((d) => d.type === 'file');
+      const zones = [doc, ...shadows].flatMap((r) => all(r, dropZone));
+      for (const zone of zones) {
+        if (
+          zones.some((other) => other !== zone && other.contains(zone)) ||
+          zone.querySelector('input[type="file" i]') ||
+          shadowFiles.some((input) => zone.contains(outerHost(input)) || zone.contains(input)) ||
+          !inScope(zone) ||
+          !visible(zone) ||
+          zone.closest(captcha) ||
+          zone.closest('form')?.querySelector('input[type=password]')
+        )
+          continue;
+        const box = zone.closest(wrapper) || (ats === 'generic' ? zone.closest(genericBox) : null);
+        if (box && taken.some((d) => box.contains(d.el) || d.el.contains?.(box))) continue;
+        const boxLabel = box?.querySelector('.application-label,.ashby-application-form-question-title,legend,label');
+        const labelledBy = attr(zone, 'aria-labelledby')
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((id) => text(doc.getElementById(id)))
+          .join(' ');
+        const own = text(zone);
+        const label =
+          attr(zone, 'aria-label') || labelledBy || text(boxLabel) || (own.length <= 100 ? own : '') || '';
+        const d = {
+          el: zone,
+          anchor: zone,
+          box,
+          type: 'drop',
+          name: '',
+          id: zone.id || attr(box, 'data-field-path'),
+          label,
+          automationId: attr(zone, 'data-automation-id') || attr(box, 'data-automation-id').replace(/^formField-/, ''),
+          required: !!(
+            attr(zone, 'aria-required') === 'true' ||
+            /[✱*]/.test(label) ||
+            boxLabel?.className?.includes?.('_required_')
+          ),
+          autocomplete: '',
+          placeholder: '',
+          boxId: attr(box, 'data-automation-id'),
+          datePicker: false,
+          safetyText: [text(boxLabel), labelledBy].join(' '),
+          eeo: false,
+        };
+        if (/captcha|turnstile/i.test([d.label, d.safetyText, d.automationId].join(' '))) continue;
+        attachment(d, zone);
+        fields.push(d);
+      }
+      // Ranking inputs for F.attachmentRank, and a widget scope per upload
+      // that holds no other upload (for holds()).
+      const uploads = fields.filter((d) => d.type === 'file' || d.type === 'drop');
+      [...uploads].sort((a, b) => composedOrder(a.el, b.el)).forEach((d, i) => (d.order = i));
+      for (const d of uploads) {
+        if (d.area && uploads.some((o) => o !== d && d.area.contains(outerHost(o.el)) && o.el !== d.el))
+          d.area = null;
+        d.label = F.attachmentLabel(d);
+      }
       for (const d of fields) {
         if (d.type === 'select') d.members = all(d.el, 'option');
         if (d.members)
@@ -373,11 +543,9 @@
 
     function read(d) {
       const el = d.el;
-      if (d.type === 'file') {
-        const uploaded = d.box?.querySelector(
-          '.file-upload__filename,.filename,[data-automation-id="fileName"]'
-        );
-        return el.files?.[0]?.name || el.value || text(uploaded);
+      if (d.type === 'file' || d.type === 'drop') {
+        if (d.type === 'file' && (el.files?.[0]?.name || el.value)) return el.files?.[0]?.name || el.value;
+        return attachedName(d);
       }
       if (d.type === 'radio') {
         const selected = d.options[d.members.findIndex((m) => m.checked)];
@@ -401,24 +569,41 @@
       }
       return el.value || '';
     }
+    function widgets(d) {
+      return [d.box, d.upload, d.type === 'drop' ? d.el : null].filter(
+        (n, i, list) => n?.isConnected && list.indexOf(n) === i
+      );
+    }
+    // A file the ATS shows as attached: its file-name chip, or a file name
+    // in the upload widget's text.
+    function attachedName(d) {
+      for (const scope of widgets(d)) {
+        const chip = all(scope, fileName).find((n) => text(n) && !/^(?:no file|none)\b/i.test(text(n)));
+        if (chip) return text(chip);
+      }
+      for (const scope of widgets(d)) {
+        const match = fileInText.exec(text(scope));
+        if (match) return match[0];
+      }
+      return '';
+    }
     // The answer the user gave, for the answer bank: only an option of this
     // control itself (never the "Already selected" stand-in), never a file.
     function answer(d) {
-      if (d.type === 'file' || d.type === 'checkbox') return '';
+      if (d.type === 'file' || d.type === 'drop' || d.type === 'checkbox') return '';
       if (d.type === 'radio') return d.options[d.members.findIndex((m) => m.checked)] || '';
       return F.clean(read(d));
     }
     // Final-value check: React forms can revert a programmatic value on the
     // next render, so a field counts as filled only if it still holds it.
     function holds(d, values) {
-      if (d.type === 'file') {
+      if (d.type === 'file' || d.type === 'drop') {
         if (d.el.isConnected && read(d)) return true;
         // Greenhouse swaps the input for an upload widget, then a file chip.
-        const box = d.box?.isConnected && d.box;
-        return (
-          !!box &&
-          (!!box.querySelector('[role="progressbar"]') || values.some((v) => v && text(box).includes(v)))
-        );
+        const named = (scope) => values.some((v) => v && text(scope).includes(v));
+        if (widgets(d).some((box) => !!box.querySelector('[role="progressbar"]') || named(box))) return true;
+        // Workday can replace the whole drop zone; its section still shows the name.
+        return !!d.area?.isConnected && named(d.area);
       }
       if (!d.el.isConnected) return false;
       if (placeSearch(d)) return F.pickPlace([read(d)], values[0]) === 0;
@@ -550,12 +735,19 @@
       if (!active() || !available(d)) return false;
       const kind = F.classify(d).kind;
       if (kind === 'protected' || kind === 'manual') return false;
-      if (kind === 'resume') {
-        if (!getFile) return false;
+      if (kind === 'resume' || kind === 'coverLetter') {
+        if (!getFile || !acceptsPdf(d.el)) return false;
         const file = await getFile();
         if (!active() || !available(d)) return false;
-        const transfer = new doc.defaultView.DataTransfer();
+        const win = doc.defaultView;
+        const transfer = new win.DataTransfer();
         transfer.items.add(file);
+        if (d.type === 'drop') {
+          for (const type of ['dragenter', 'dragover', 'drop'])
+            d.el.dispatchEvent(new win.DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+          await pause(150);
+          return true;
+        }
         nativeSet(d.el, 'files', transfer.files);
         changed(d.el);
         return true;

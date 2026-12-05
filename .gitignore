@@ -9,5 +9,10 @@ node_modules/
 /web/dist/
 .claude/worktrees/
 .claude/settings.local.json
+# Vercel CLI link (project and org ids)
+.vercel/
 /web/public/pdfjs/
 /web/public/siglum/
+
+# Resume-matcher eval set: your real resumes (crates/accounts/examples/match_eval.rs)
+/eval/

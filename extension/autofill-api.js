@@ -308,6 +308,36 @@
         : /filename="?([^";]+)/i.exec(disposition)?.[1];
       return { base64: btoa(raw), fileName: filename, mimeType: res.headers.get('Content-Type') };
     }
+    // Match scores for the job in the side panel: your resumes against it.
+    // Never for LinkedIn / Indeed / Glassdoor: their pages' text and
+    // addresses don't leave this computer. `null` from a portal without it.
+    // The side panel names the job; a page's Autofill always asks for its
+    // own address. `autofill:matchChoice` records the resume you used.
+    if (msg.type === 'autofill:match' || msg.type === 'autofill:matchChoice') {
+      const job = msg.job && typeof msg.job === 'object' ? msg.job : {};
+      const text = (v, n) => (typeof v === 'string' ? v.replace(/[ \t]+/g, ' ').trim().slice(0, n) : '');
+      const asked = isPopup ? job.url : sender.url;
+      const jobUrl = /^https:\/\//.test(asked || '') ? asked.slice(0, 2000) : '';
+      if (job.sensitive || (jobUrl && JobApplicationPages.jobPage(jobUrl).sensitive))
+        throw new Error('Scores aren’t asked for LinkedIn, Indeed or Glassdoor jobs.');
+      const id = (v) => (typeof v === 'string' && /^[a-z0-9_-]{1,128}$/i.test(v) ? v : undefined);
+      const body = { url: jobUrl, title: text(job.title, 300), text: text(job.text, 30000), preferredResumeId: id(msg.preferredResumeId) };
+      if (msg.type === 'autofill:matchChoice') {
+        if (!id(msg.resumeId)) throw new Error('Invalid resume.');
+        body.resumeId = msg.resumeId;
+      }
+      const res = await request(
+        msg.type === 'autofill:match' ? 'match' : 'match/choice',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        true,
+        true
+      );
+      if (!res) return null;
+      const data = await res.json();
+      if (msg.type === 'autofill:matchChoice') return {};
+      if (!data?.job || !Array.isArray(data.resumes)) throw new Error('Invalid match response.');
+      return data;
+    }
     if (msg.type === 'autofill:saveAnswers') {
       if (!Array.isArray(msg.answers) || !msg.answers.length) throw new Error('Choose answers to save.');
       const answers = msg.answers.map(({ question, answer, company }) => {

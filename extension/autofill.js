@@ -9,16 +9,9 @@
   }
   const F = globalThis.AutofillFields;
   const hostName = location.hostname;
-  const ats =
-    hostName === 'jobs.lever.co'
-      ? 'lever'
-      : hostName === 'jobs.ashbyhq.com'
-        ? 'ashby'
-        : hostName.endsWith('.greenhouse.io')
-          ? 'greenhouse'
-          : /(?:^|\.)(?:myworkdayjobs|myworkdaysite)\.com$/.test(hostName)
-            ? 'workday'
-            : 'generic';
+  // The four systems with their own adapters (EU Greenhouse and Lever
+  // boards included); everything else is filled from its markup.
+  const ats = globalThis.JobApplicationPages?.ats(hostName) || 'generic';
   // Embedded forms (Stripe shows Greenhouse in an iframe sized to the whole
   // form, under its own page header) hide a pinned corner: there the button
   // sits in the page flow, just above the form.
@@ -174,7 +167,11 @@
           preview.className = 'small';
           preview.onclick = (e) => {
             e.preventDefault();
-            if (e.isTrusted) chrome.runtime.sendMessage({ type: 'autofill:previewResume', id }).catch(() => {});
+            if (!e.isTrusted) return;
+            const app = tailoredFor(id);
+            chrome.runtime
+              .sendMessage(app ? { type: 'tailor:openFile', folder: app.folder, which: 'resume' } : { type: 'autofill:previewResume', id })
+              .catch(() => {});
           };
           row.append(preview);
         }
@@ -205,7 +202,17 @@
   let generation = 0,
     busy = false,
     account,
-    previousStep = '';
+    previousStep = '',
+    tailored = [], // resumes tailored for this job on this Mac (bridge/, tailor.js)
+    matched = null; // the portal's match scores for this page, when it has them
+  const TAILORED = 'tailored:';
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const tailoredFor = (value) => (String(value).startsWith(TAILORED) ? tailored[Number(value.slice(TAILORED.length))] : null);
+  async function tailorApi(type, params = {}) {
+    const r = await chrome.runtime.sendMessage({ type: 'tailor:' + type, ...params });
+    if (!r?.ok) throw new Error(r?.error || 'Could not reach the tailoring bridge.');
+    return r;
+  }
   const marked = new Map();
   async function api(type, params = {}) {
     const r = await chrome.runtime.sendMessage({ type: 'autofill:' + type, ...params });
@@ -269,17 +276,40 @@
       account = data;
       const title = F.clean(document.querySelector('h1')?.textContent || document.title);
       picker.add(new Option('Leave resume empty', ''));
-      const [ranked, fields] = await Promise.all([
+      const [ranked, fields, mine] = await Promise.all([
         rank(data, title, settings.autofillDefault),
         // Best effort: the form still fills from its markup without it.
         api('formSchema', { binding: data.binding }).then((r) => r.fields, () => []),
+        // Resumes tailored for this job on this Mac, if the bridge is installed.
+        tailorApi('forPage', { title, company: globalThis.__jobPage?.state?.().company || companyName() }).then(
+          (r) => r.applications || [],
+          () => []
+        ),
       ]);
       if (version !== generation) return;
       if (fields.length)
         adapter = AutofillAdapters.create(document, ats, new Map(fields.map((f) => [f.name, f])));
+      tailored = mine.filter((a) => a.resume);
+      tailored.forEach((a, i) => {
+        const kw = a.scores?.keywords;
+        picker.add(
+          new Option(
+            'Tailored: ' + [a.company, a.role].filter(Boolean).join(' — ') + (kw ? ' · keywords ' + kw.hit + '/' + kw.total : '') +
+              (a.servable?.resume ? '' : ' · checks not passed'),
+            TAILORED + i
+          )
+        );
+      });
       for (const r of ranked) picker.add(new Option(r.title || r.fileName, r.id));
-      picker.value = ranked[0]?.id || '';
-      status.textContent = data.user.email + ' · pick the resume for this role, then fill.';
+      // A tailored resume for this company comes first; the portal's best
+      // match otherwise.
+      const here = norm([document.title, title, companyName(), hostName].join(' '));
+      const fit = tailored.findIndex(
+        (a) => a.servable?.resume && (a.match === 'url' || a.match === 'req' || (norm(a.company) && here.includes(norm(a.company))))
+      );
+      picker.value = fit >= 0 ? TAILORED + fit : ranked[0]?.id || '';
+      status.textContent =
+        data.user.email + (fit >= 0 ? ' · your tailored resume is picked; check it, then fill.' : ' · pick the resume for this role, then fill.');
       previousStep = step();
       fill.disabled = false;
     } catch (err) {
@@ -297,6 +327,11 @@
     /\b(?:apply|applying|application|applicant|resume|r[ée]sum[ée]|cv|cover letter|candidate|careers?|jobs?|positions?|role|hiring|recruit\w*|talent|employment|work experience|linkedin|requisition|vacanc\w+|opening)\b/i;
   function looksLikeApplication() {
     if (ats !== 'generic') return true;
+    // A known system's application address (iCIMS, Oracle, Taleo,
+    // SmartRecruiters…): their first step is often a sign-in or a lone
+    // resume upload, which the checks below would miss.
+    const page = globalThis.JobApplicationPages?.jobPage?.(location.href);
+    if (page?.system && page.apply && document.querySelector('input:not([type=hidden]),textarea,select')) return true;
     const controls = document.querySelectorAll(
       'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=search]):not([type=password]),textarea,select'
     );
@@ -331,6 +366,7 @@
     document.addEventListener('click', onSubmitLike, true);
     // A page that follows a submit (Greenhouse's confirmation page) offers too.
     if (window === window.top) setTimeout(offerHeld, 1500);
+    globalThis.__jobPage?.update(); // the side panel shows "form on this page"
   }
   function watchForApplication() {
     let last = 0,
@@ -365,12 +401,12 @@
     show();
     return true;
   }
-  globalThis.__jobAutofill = { show, openFromPanel };
+  globalThis.__jobAutofill = { show, openFromPanel, isActive: () => active };
   // Only a frame that opened answers, so the side panel hears from the frame
   // holding the form (any frame) or from none.
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
-    if (msg?.type === 'autofill:ping' && window === window.top) reply({ form: active });
+    if (msg?.type === 'autofill:ping' && window === window.top) reply({ form: active, url: location.href, ats });
     else if (msg?.type === 'autofill:openHere' && openFromPanel()) reply({ opened: true });
   });
   // Started from the popup (older path, scripts injected on demand): only
@@ -383,6 +419,20 @@
   async function rank(data, title, preferred) {
     const local = () =>
       F.rankResumes(data.resumes, title, document.body.innerText.slice(0, 30000), preferred);
+    const byId = new Map(data.resumes.map((r) => [r.id, r]));
+    // The portal's matcher scores each resume against this job (found on the
+    // board by this page's address, else from the title): its pick first.
+    matched = null;
+    try {
+      const m = await api('match', { binding: data.binding, job: { title }, preferredResumeId: preferred || undefined });
+      if (m?.resumes?.length) {
+        matched = m;
+        const order = m.resumes.map((r) => r.id);
+        if (m.pick?.resumeId) order.unshift(m.pick.resumeId);
+        const ordered = order.map((id) => byId.get(id)).filter(Boolean);
+        return [...new Set([...ordered, ...local()])];
+      }
+    } catch {}
     let server;
     try {
       server = (await api('rankResumes', { title, binding: data.binding })).resumes;
@@ -390,7 +440,6 @@
       return local();
     }
     if (!server) return local();
-    const byId = new Map(data.resumes.map((r) => [r.id, r]));
     const ordered = server.map((r) => byId.get(r.id)).filter(Boolean);
     return [...new Set([...ordered, ...local()])];
   }
@@ -418,18 +467,121 @@
     const bytes = Uint8Array.from(atob(file.base64), (ch) => ch.charCodeAt(0));
     return new File([bytes], file.fileName || resume.fileName, { type: file.mimeType || resume.mimeType });
   }
+  // ─── Drafted answers (Claude, from your tailored application) ──────────
+  // Free-text questions still empty get "Draft with Claude": one short run
+  // on this Mac drafts them all from your master resume's facts and this
+  // job, reading only (bridge/). You see each draft and insert it yourself.
+  // Never for work authorization, sponsorship, EEO, salary or consent.
+  const NOT_DRAFTED =
+    /sponsor|visa|authori[sz]|citizen|clearance|immigra|salary|compensation|pay\b|gender|race|ethnic|veteran|disab|pronoun|\bage\b|criminal|convict|consent|signature|social security|date of birth/i;
+  // Which saved answer a form's question asks for: the same topic (why this
+  // company, a project you're proud of, a hard problem, graduation), else
+  // most of the same words.
+  const TOPICS = [
+    ['why', /\bwhy\b.*\b(?:work|join|interest|apply|applying|company|team|role|us|here)\b|what (?:excites|interests|draws|attracts) you|motivat/i],
+    ['proud', /proud|favou?rite project|project you|accomplishment|achievement/i],
+    ['hard', /\b(?:hard|difficult|challenging|toughest)\b.*\b(?:problem|technical|situation|bug)\b|technical (?:problem|challenge)|obstacle/i],
+    ['graduate', /graduat/i],
+  ];
+  const topicOf = (q) => TOPICS.find(([, re]) => re.test(q))?.[0] || '';
+  function savedAnswerFor(label, saved) {
+    const q = F.clean(label);
+    const topic = topicOf(q);
+    if (topic) return saved.find((a) => topicOf(a.question) === topic)?.answer || '';
+    const words = (t) => new Set(norm(t).split(' ').filter((w) => w.length > 3));
+    const want = words(q);
+    let best = '',
+      bestScore = 0;
+    for (const a of saved) {
+      const got = words(a.question);
+      const common = [...want].filter((w) => got.has(w)).length;
+      const score = want.size && got.size ? common / Math.max(want.size, got.size) : 0;
+      if (score > bestScore) [best, bestScore] = [a.answer, score];
+    }
+    return bestScore >= 0.7 ? best : '';
+  }
+  function offerDrafts(records, app) {
+    const draftable = records.filter(
+      (r) =>
+        r.group === 'Needs you' && !r.action && F.classify(r.d).kind === 'question' &&
+        ['textarea', 'text'].includes(r.d.type) && r.d.label && !NOT_DRAFTED.test(r.d.label)
+    ).slice(0, 12);
+    if (!draftable.length) return;
+    let batch = null;
+    const draftAll = () =>
+      (batch ||= (async () => {
+        const questions = draftable.map((r, i) => ({
+          id: String(i),
+          label: F.clean(r.d.label).slice(0, 1000),
+          ...(r.d.el?.maxLength > 0 ? { maxLength: r.d.el.maxLength } : {}),
+        }));
+        const title = F.clean(document.querySelector('h1')?.textContent || document.title);
+        const { id } = await tailorApi('draft', { folder: app.folder, job: { title, company: companyName(), url: location.href }, questions });
+        for (let t = 0; t < 100; t++) {
+          await pause(3000);
+          const st = await tailorApi('draftStatus', { id });
+          if (st.state === 'done') return new Map((st.drafts || []).map((x) => [String(x.id), String(x.answer || '')]));
+          if (st.state === 'failed' || st.state === 'cancelled') throw new Error(st.error || 'Drafting failed');
+        }
+        throw new Error('Drafting took too long');
+      })()).catch((err) => {
+        batch = null;
+        throw err;
+      });
+    draftable.forEach((r, i) => {
+      let draft = null;
+      r.action = {
+        label: 'Draft with Claude',
+        run: async ({ item, button }) => {
+          if (draft === null) {
+            button.textContent = 'Drafting… (about a minute)';
+            draft = (await draftAll()).get(String(i)) || '';
+            if (!draft) throw new Error('No draft for this one');
+            item.append(element('p', draft.length > 600 ? draft.slice(0, 597) + '…' : draft));
+            button.textContent = 'Insert draft';
+            return 'keep';
+          }
+          if (!r.d.el.isConnected || adapter.read(r.d)) throw new Error('Already answered');
+          if (!(await adapter.write(r.d, [draft], null, () => true))) throw new Error('Paste it yourself');
+        },
+      };
+    });
+  }
+  async function tailoredFile(app, which) {
+    const file = await tailorApi('file', { folder: app.folder, which });
+    const bytes = Uint8Array.from(atob(file.base64), (ch) => ch.charCodeAt(0));
+    return new File([bytes], file.name, { type: file.mime || 'application/pdf' });
+  }
   function render(records) {
     for (const group of ['Filled', 'Needs you', 'Skipped']) {
       const rows = records.filter((r) => r.group === group);
       if (!rows.length) continue;
       const list = element('ul');
       results.append(element('strong', group + ' (' + rows.length + ')'), list);
-      for (const { d, reason } of rows) {
+      for (const { d, reason, action } of rows) {
         const item = element('li');
         const description = d.label || d.name || d.automationId || 'Unlabelled field';
         item.textContent =
           (description.length > 180 ? description.slice(0, 177) + '…' : description) +
           (reason ? ' · ' + reason : '');
+        if (action && group !== 'Filled') {
+          const b = element('button', action.label);
+          b.className = 'small';
+          b.onclick = async (e) => {
+            if (!e.isTrusted) return;
+            b.disabled = true;
+            try {
+              if ((await action.run({ item, button: b })) !== 'keep') b.textContent = 'Done';
+              else b.disabled = false;
+            } catch (err) {
+              b.textContent = err.message;
+            }
+          };
+          const row = element('div');
+          row.className = 'row';
+          row.append(b);
+          item.append(row);
+        }
         list.append(item);
         if (d.required && group !== 'Filled' && d.anchor.isConnected && !adapter.read(d)) {
           const old = d.anchor.style.outline;
@@ -454,11 +606,16 @@
       // Recheck the account binding and refresh answers after a previous save.
       const data = await api('getProfile', { binding: current.binding });
       if (!active()) return;
-      const resume = data.resumes.find((r) => r.id === picker.value);
+      const app = tailoredFor(picker.value);
+      const resume = app ? null : data.resumes.find((r) => r.id === picker.value);
       // Education and experience come from the resume being attached: each
       // resume can list different jobs and points (set per resume on the
-      // Profile page). Without one, the profile's own lists are used.
-      const own = resume && data.history?.[resume.id];
+      // Profile page). Without one, the profile's own lists are used. A
+      // tailored resume keeps your jobs, titles and dates, so it uses your
+      // default resume's.
+      const { autofillDefault } = await chrome.storage.local.get('autofillDefault');
+      const basis = resume || (app && (data.resumes.find((r) => r.id === autofillDefault) || data.resumes.find((r) => r.isDefault) || data.resumes[0]));
+      const own = basis && data.history?.[basis.id];
       const profile = own
         ? {
             ...data.profile,
@@ -468,38 +625,69 @@
         : data.profile;
       const records = [];
       const initial = adapter.collect();
-      const attachments = initial.filter((d) => F.classify(d).kind === 'resume');
+      const isUpload = (d) => ['resume', 'coverLetter'].includes(F.classify(d).kind);
+      const targets = F.attachmentTargets(initial);
       const started = initial.some(
         (d) => ['text', 'email', 'tel', 'textarea', 'url'].includes(d.type) && adapter.read(d)
       );
       // Lever can parse an uploaded file directly into name/contact fields.
       // Attach first, and leave its parser to the user on a started form.
-      for (const d of attachments) {
+      // One upload of each kind gets the file (the required one, else the
+      // first on screen); the cover letter only from a tailored application.
+      let attachedResume = false;
+      for (const kind of ['resume', 'coverLetter']) {
+        const d = targets[kind];
+        if (!d) continue;
         let group = 'Needs you',
           reason,
           attached;
+        const servable = app?.servable || {};
+        const source =
+          kind === 'resume'
+            ? app
+              ? servable.resume && (() => tailoredFile(app, 'resume'))
+              : resume && (() => fileFor(resume, data.binding))
+            : app?.cover && servable.cover && (() => tailoredFile(app, 'cover'));
         if (adapter.read(d)) {
           group = 'Skipped';
           reason = 'File already attached';
-        } else if (!resume || attachments.length !== 1) reason = 'Choose or attach a resume';
-        else if (started && ats === 'lever') reason = 'Attach manually to review changes from resume parsing';
+        } else if (!source) {
+          if (kind === 'coverLetter') {
+            group = d.required ? 'Needs you' : 'Skipped';
+            reason = app ? 'The tailored cover letter didn’t pass its checks: attach it yourself' : 'No tailored cover letter for this job';
+          } else reason = app ? 'The tailored resume didn’t pass its checks: attach it yourself' : 'Choose or attach a resume';
+        } else if (started && ats === 'lever' && kind === 'resume') reason = 'Attach manually to review changes from resume parsing';
         else {
           try {
-            const getFile = async () => (attached = await fileFor(resume, data.binding));
+            const getFile = async () => (attached = await source());
             if (await adapter.write(d, [], getFile, active)) {
               group = 'Filled';
+              if (kind === 'resume') {
+                attachedResume = true;
+                // Remembered for this tab: when the page confirms your
+                // submission, the tracker marks this application Applied.
+                if (app) tailorApi('attached', { folder: app.folder }).catch(() => {});
+              }
               await settle(active);
-            } else reason = 'Check the attachment';
+            } else reason = attached || !d.el?.accept ? 'Check the attachment' : 'This upload doesn’t take PDFs: attach a file yourself';
           } catch (err) {
             reason = err.message;
           }
         }
         records.push({ d, group, reason, values: attached ? [attached.name] : [] });
       }
+      if (attachedResume && resume && matched)
+        api('matchChoice', { binding: data.binding, job: { title: F.clean(document.querySelector('h1')?.textContent || document.title) }, resumeId: resume.id }).catch(() => {});
       if (!active()) return;
       await adapter.expand(profile, active);
       if (!active()) return;
-      const fields = adapter.collect().filter((d) => F.classify(d).kind !== 'resume');
+      // Other uploads of the same kinds are left alone.
+      const fields = adapter.collect().filter((d) => !isUpload(d));
+      // The tailored form answers (form_answers.md) for this job.
+      const saved = app?.formAnswers && app.servable?.resume
+        ? await tailorApi('savedAnswers', { folder: app.folder }).then((r) => r.answers || [], () => [])
+        : [];
+      if (!active()) return;
       const mixed = new Set(
         fields
           .filter((d) => d.row && adapter.read(d) && F.pick([adapter.read(d)], F.resolve(d, profile)) !== 0)
@@ -508,15 +696,35 @@
       for (const d of fields) {
         if (!active()) return;
         const kind = F.classify(d).kind;
-        const values = F.resolve(d, profile, data.answers, companyName());
+        let values = F.resolve(d, profile, data.answers, companyName());
+        // A question your tailored form answers cover, when your answer bank
+        // has nothing for it. Shown as "check it", like everything filled.
+        let fromTailored = false;
+        if (!values.length && saved.length && kind === 'question' && ['textarea', 'text'].includes(d.type) && !NOT_DRAFTED.test(d.label || '')) {
+          const a = savedAnswerFor(d.label, saved);
+          if (a && !(d.el?.maxLength > 0 && a.length > d.el.maxLength)) {
+            values = [a];
+            fromTailored = true;
+          }
+        }
         let group = 'Needs you',
-          reason = '';
+          reason = '',
+          action = null;
         if (!d.el.isConnected) {
           group = 'Skipped';
           reason = 'Form changed';
         } else if (adapter.read(d)) {
           group = 'Skipped';
           reason = 'Already answered';
+        } else if (app?.coverText && app.servable?.cover && d.type === 'textarea' && /cover letter/i.test(d.label || '')) {
+          reason = 'Your tailored cover letter can go here';
+          action = {
+            label: 'Insert cover letter',
+            run: async () => {
+              const { text } = await tailorApi('coverText', { folder: app.folder });
+              if (!text || !(await adapter.write(d, [text], null, () => true))) throw new Error('Paste it yourself');
+            },
+          };
         } else if (kind === 'protected') {
           group = d.required ? 'Needs you' : 'Skipped';
           reason = 'Complete personally';
@@ -525,7 +733,7 @@
           try {
             if (await adapter.write(d, values, null, active)) {
               group = 'Filled';
-              reason = SENSITIVE[kind] || '';
+              reason = fromTailored ? 'From your tailored form answers, check it' : SENSITIVE[kind] || '';
             } else {
               reason = 'Check the value or choose an option';
             }
@@ -542,8 +750,9 @@
                 ? 'Complete personally'
                 : 'Not in your profile (add it there to fill this)';
         }
-        records.push({ d, group, reason, values });
+        records.push({ d, group, reason, values, action });
       }
+      if (app) offerDrafts(records, app);
       // Final-value check, after the form has had a chance to re-render.
       await pause(400);
       if (!active()) return;
@@ -644,11 +853,41 @@
       if (!finalWords.test(words)) return;
     }
     hold(true);
+    chrome.runtime.sendMessage({ type: 'tailor:submitted' }).catch(() => {});
     watchForConfirmation();
   }
 
   let offered = false;
+  // ─── Applied: your tracker in Resumes for Job ─────────────────────────
+  // After a submission this tab's Autofill attached a tailored resume to,
+  // a confirmation page marks that application Applied (tools/track.py, then
+  // a commit of only that folder and tracker.md, through the bridge).
+  let appliedAsked = false;
+  async function markApplied() {
+    if (appliedAsked || !confirmation.test(document.body?.innerText || '')) return;
+    appliedAsked = true;
+    let r;
+    try {
+      r = await tailorApi('confirmApplied');
+    } catch {
+      return;
+    }
+    if (!r.changed) return;
+    const card = element('div');
+    card.className = 'card';
+    card.setAttribute('role', 'status');
+    const done = element('button', 'OK');
+    done.onclick = (e) => e.isTrusted && card.remove();
+    const row = element('div');
+    row.className = 'row';
+    row.append(done);
+    card.append(element('h2', 'Marked as applied'), element('p', (r.label || 'Your tailored application') + ' is now “Applied” in your tracker.'), row);
+    card.querySelector('h2').className = 'ok';
+    shadow.append(card);
+    setTimeout(() => card.remove(), 15000);
+  }
   async function offerHeld() {
+    markApplied();
     if (offered || window !== window.top && !document.querySelector('form')) return;
     let pending;
     try {

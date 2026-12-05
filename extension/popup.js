@@ -81,8 +81,17 @@ async function showConnection() {
   try {
     data = await autofill('getProfile');
   } catch (err) {
-    // Not connected (or the token was rejected): only the connect card shows.
     $('ready').hidden = true;
+    // The portal couldn't be reached (offline, a deploy, HTTP 5xx): say so
+    // and offer Retry, instead of asking you to connect again.
+    if (!/^Connect the autofill token|^Token rejected|^Account changed|^Connection changed/.test(err.message)) {
+      $('connectCard').hidden = true;
+      $('portalErrorText').textContent = err.message;
+      $('portalError').hidden = false;
+      return;
+    }
+    // Not connected (or the token was rejected): only the connect card shows.
+    $('portalError').hidden = true;
     $('connectCard').hidden = false;
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
     $('portalUrl').value = portalUrl;
@@ -91,6 +100,7 @@ async function showConnection() {
     return;
   }
   $('connectCard').hidden = true;
+  $('portalError').hidden = true;
   $('ready').hidden = false;
   $('account').textContent = data.user.email;
   resumes = data.resumes;
@@ -133,6 +143,10 @@ $('previewResume').onclick = () => {
   const id = $('defaultResume').value;
   if (id) chrome.runtime.sendMessage({ type: 'autofill:previewResume', id }).catch(() => {});
 };
+$('retryPortal').onclick = () => {
+  $('portalErrorText').textContent = 'Trying again…';
+  showConnection();
+};
 $('autofillToken').addEventListener('keydown', (e) => e.key === 'Enter' && $('connect').click());
 showConnection();
 
@@ -169,10 +183,16 @@ async function openOnPage(tabId) {
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: FILES });
 }
 
+// The open tab and its address, from the page's own report: the side panel
+// can't read tab.url (no "tabs" permission), so after a tab switch it was
+// always empty here before 1.23.0.
 async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !/^https:\/\//.test(tab.url || '')) throw new Error('Open the application form (an https:// page) first.');
-  return tab;
+  const id = await activeTabId();
+  const page = await pageFor(id);
+  if (!page?.top) throw new Error('Reload this page, then try again. (Pages opened before the extension updated can’t be read.)');
+  if (page.top.sensitive) throw new Error('Autofill doesn’t run on LinkedIn, Indeed or Glassdoor: apply on the company’s own site.');
+  if (!/^https:\/\//.test(page.top.url)) throw new Error('Open the application form (an https:// page) first.');
+  return { id, url: page.top.url };
 }
 
 // Since 1.22.0 the autofill script is already on every https page: ask it
@@ -214,11 +234,8 @@ $('fillPage').onclick = async () => {
           .filter((o) => o.startsWith('https://')),
     });
     pendingFrames = [];
-    const knownAts = (host) =>
-      /(?:^|\.)(?:myworkdayjobs|myworkdaysite)\.com$/.test(host) ||
-      ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.lever.co', 'jobs.ashbyhq.com'].includes(host);
     for (const origin of new Set(frames)) {
-      if (knownAts(new URL(origin).hostname)) continue;
+      if (JobApplicationPages.ats(new URL(origin).hostname)) continue;
       const p = origin + '/*';
       if (!builtIn.has(p) && !(await chrome.permissions.contains({ origins: [p] }))) pendingFrames.push(p);
     }
@@ -234,6 +251,8 @@ $('fillPage').onclick = async () => {
     showSites();
   } catch (err) {
     $('fillStatus').textContent = err.message;
+  } finally {
+    showSite();
   }
 };
 
@@ -316,32 +335,118 @@ function view(settings) {
 $('openSettings').onclick = () => view($('settings').hidden);
 $('closeSettings').onclick = () => view(false);
 
-// ─── Is autofill ready on the open page? ───────────────────────────────────
-async function showSite() {
-  const banner = (kind, mark, title, sub) => {
-    $('siteBanner').className = 'banner ' + kind;
-    $('siteMark').textContent = mark;
-    $('siteTitle').textContent = title;
-    $('siteSub').textContent = sub;
-  };
+// ─── What is the open page? ────────────────────────────────────────────────
+// Every frame of a page reports itself (job-page.js); the worker keeps it per
+// tab (page-state.js). The panel asks the page first and falls back to the
+// worker's copy, and follows the tab you're on in this window only.
+const NAMES = {
+  greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', workday: 'Workday', smartrecruiters: 'SmartRecruiters',
+  icims: 'iCIMS', workable: 'Workable', oracle: 'Oracle', taleo: 'Taleo', successfactors: 'SuccessFactors',
+  jobvite: 'Jobvite', rippling: 'Rippling', bamboohr: 'BambooHR', eightfold: 'Eightfold', linkedin: 'LinkedIn',
+  indeed: 'Indeed', glassdoor: 'Glassdoor', handshake: 'Handshake', wellfound: 'Wellfound', builtin: 'Built In',
+  simplify: 'Simplify', jobright: 'Jobright', ycombinator: 'Y Combinator', ziprecruiter: 'ZipRecruiter', dice: 'Dice',
+};
+const systemName = (s) => NAMES[s] || (s ? s[0].toUpperCase() + s.slice(1) : '');
+let panelWindow = null,
+  siteGeneration = 0,
+  shownTab = null,
+  currentPage = null;
+const windowReady = chrome.windows.getCurrent().then((w) => (panelWindow = w.id), () => null);
+
+async function activeTabId() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  let url;
-  try {
-    url = new URL(tab?.url || '');
-  } catch {}
-  $('fillPage').disabled = url?.protocol !== 'https:';
-  if (url?.protocol !== 'https:') return banner('', 'i', 'Open a job application', 'Autofill works on application forms.');
-  const here = tab?.id ? await chrome.tabs.sendMessage(tab.id, { type: 'autofill:ping' }, { frameId: 0 }).catch(() => null) : null;
-  const ready =
-    here ||
-    JobApplicationPages.ats(url.hostname) ||
-    (await chrome.permissions.contains({ origins: [url.origin + '/*'] }));
-  if (here?.form) banner('ready', '✓', 'Autofill is ready on this page', 'Use the tab on the right edge of the page, or the button below.');
-  else if (ready) banner('ready', '✓', 'Autofill is on for this site', 'The tab appears on the right edge once the application form shows, or press the button below.');
-  else banner('setup', '!', 'Autofill isn’t loaded on this page', 'Reload the page, or press Autofill once to allow it here.');
+  return tab?.id ?? null;
+}
+// {tabId, top, frames, posting, from}: top is null when no page script
+// answers (a browser page, an excluded site, or a tab opened before the
+// extension last updated).
+async function pageFor(tabId) {
+  if (tabId == null) return null;
+  const [live, stored] = await Promise.all([
+    chrome.tabs.sendMessage(tabId, { type: 'page:get' }, { frameId: 0 }).catch(() => null),
+    chrome.runtime.sendMessage({ type: 'page:forTab', tabId }).catch(() => null),
+  ]);
+  const kept = stored?.ok ? stored.page : { frames: [], posting: null, from: null };
+  const top = live?.ok ? live.state : null;
+  const ownPosting = top && (top.kind === 'posting' || top.kind === 'both') ? { ...top, tabId } : null;
+  const framePosting = (kept.frames || []).find((f) => f.kind === 'posting' || f.kind === 'both');
+  return {
+    tabId,
+    top,
+    frames: top ? kept.frames || [] : [],
+    from: kept.from || null,
+    posting: ownPosting || (framePosting && { ...framePosting, url: top?.url || framePosting.url, tabId }) || kept.from || null,
+  };
+}
+
+function describe(p) {
+  const t = p?.top;
+  if (!t)
+    return {
+      kind: 'setup', mark: '!', title: 'Nothing to read on this page',
+      sub: 'Open a job posting or application. A page opened before the extension last updated needs a reload.',
+      reload: p?.tabId != null,
+    };
+  const frameForm = p.frames.find((f) => f.form);
+  const frameApp = p.frames.find((f) => f.kind === 'application' || f.kind === 'both');
+  const embedded = frameForm || frameApp || t.embeds[0];
+  if (t.form)
+    return { kind: 'ready', mark: '✓', title: 'Autofill is ready on this page', sub: 'Use the tab on the right edge of the page, or the button below.' };
+  if (frameForm)
+    return { kind: 'ready', mark: '✓', title: systemName(frameForm.system) + ' form inside this page', sub: 'Use the Autofill button above the form, or the one below.' };
+  if (t.sensitive) {
+    const site = systemName(t.aggregator);
+    return t.kind === 'posting'
+      ? { kind: 'ready', mark: 'i', title: site + ' job', sub: 'Autofill doesn’t run on ' + site + ': apply on the company’s site, and it opens there.' }
+      : { kind: '', mark: 'i', title: site, sub: 'Open one job to see it here.' };
+  }
+  if (embedded)
+    return { kind: 'ready', mark: '✓', title: systemName(embedded.system) + ' application inside this page', sub: 'The Autofill button appears above the form once it shows, or press the one below.' };
+  if (t.kind === 'application' || t.kind === 'both')
+    return { kind: 'ready', mark: '✓', title: (t.system ? systemName(t.system) + ' application' : 'Application page'), sub: 'The tab appears on the right edge once the form shows, or press the button below.' };
+  if (t.kind === 'posting')
+    return { kind: 'ready', mark: '✓', title: 'Job posting', sub: 'When you apply, Autofill opens on the application form.' };
+  return { kind: '', mark: 'i', title: 'Open a job application', sub: 'Autofill works on application forms.' };
+}
+
+function renderPage(p) {
+  const d = describe(p);
+  $('siteBanner').className = 'banner ' + d.kind;
+  $('siteMark').textContent = d.mark;
+  $('siteTitle').textContent = d.title;
+  $('siteSub').textContent = d.sub;
+  $('reloadPage').hidden = !d.reload;
+  $('fillPage').disabled = !p?.top || p.top.sensitive;
+  const job = p?.posting;
+  $('jobCard').hidden = !job;
+  if (job) {
+    const from = job === p.from && p.top?.url !== job.url;
+    $('jobSource').textContent = (from ? 'Opened from ' : '') + (systemName(job.aggregator || job.system) || 'Company site');
+    $('jobTitle').textContent = job.title || 'This job';
+    $('jobCompany').textContent = job.company || '';
+  }
+  document.dispatchEvent(new CustomEvent('page-shown', { detail: p }));
+}
+
+async function showSite() {
+  const mine = ++siteGeneration;
+  await windowReady;
+  const id = await activeTabId();
+  const page = await pageFor(id);
+  if (mine !== siteGeneration) return; // a newer tab switch won
+  shownTab = id;
+  currentPage = page;
+  renderPage(page);
 }
 showSite();
-$('fillPage').addEventListener('click', () => setTimeout(showSite, 300));
+$('reloadPage').onclick = async () => {
+  const id = await activeTabId();
+  if (id == null) return;
+  await chrome.tabs.reload(id).catch(() => {});
+  $('siteTitle').textContent = 'Reloading…';
+  $('siteSub').textContent = '';
+  $('reloadPage').hidden = true;
+};
 // The side panel stays open across tabs: follow the tab you're on.
 function tabChanged() {
   $('allowFrames').hidden = true;
@@ -349,10 +454,18 @@ function tabChanged() {
   $('fillStatus').textContent = 'Nothing is ever submitted for you.';
   showSite();
 }
-chrome.tabs.onActivated.addListener(tabChanged);
-chrome.tabs.onUpdated.addListener((id, info, tab) => {
-  if (tab.active && (info.url || info.status === 'complete')) tabChanged();
+chrome.tabs.onActivated.addListener((info) => {
+  if (panelWindow == null || info.windowId === panelWindow) tabChanged();
 });
+chrome.tabs.onUpdated.addListener((id, info, tab) => {
+  if (tab.active && (panelWindow == null || tab.windowId === panelWindow) && info.status === 'complete') showSite();
+});
+// A page reported a change (in-page navigation, the form appeared).
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'page:changed' && msg.tabId === shownTab) showSite();
+});
+// A permission granted from Chrome's own prompt or menu.
+chrome.permissions.onAdded.addListener(() => showSite());
 
 // "Find more jobs": the connected job board.
 async function showMoreJobs() {

@@ -509,6 +509,92 @@
     return [clean(v)];
   }
 
+  // ─── Attachments: resume and cover letter uploads ──────────────────────
+  // A file input (type 'file') or a drop-only upload zone (type 'drop') is a
+  // resume or cover-letter target only when its own label, its id, or (when
+  // the label is just an upload prompt) its section heading says so. Every
+  // other document (transcript, portfolio, references, …) stays the user's.
+  const NOT_RESUME =
+    /\b(?:cover(?:ing)? ?letters?|motivation(?:al)? letters?|transcripts?|portfolios?|writing samples?|work samples?|samples?|other|additional|references?|recommendations?|certificat\w*|certs?|photos?|photographs?|pictures?|headshots?|images?|id|identification|passport|licen[cs]es?|supporting)\b/;
+  const RESUME_WORD = /(?<![\p{L}\p{N}])(?:r[eé]sum[eé]s?|cvs?|curriculum vitae)(?![\p{L}\p{N}])/u;
+  const COVER_WORD = /\bcover(?:ing)? ?letters?\b/;
+  const VERB =
+    "(?:please )?(?:(?:upload|attach|add|submit|drop|choose|select|include|provide|drag (?:and|&) drop)(?: (?:a|an|your|the|my))?(?: (?:most recent|recent|current|latest|updated|up to date))? )?";
+  const DOC = "r[eé]sum[eé]|cv|curriculum vitae";
+  const TAIL = '(?: (?:upload|file|document|attachment))?(?: here)?';
+  const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\/|or|and|&) ?(?:${DOC}))?${TAIL}$`);
+  const COVER_LABEL = new RegExp(`^${VERB}cover(?:ing)? ?letter${TAIL}$`);
+  const PROMPT_WORDS = new Set(
+    'attach attached upload browse choose select add drop drag and or & a an your the file files document documents here to click tap no chosen from computer device my this enter manually dropbox google drive'.split(' ')
+  );
+  function attachmentText(value) {
+    return key(value)
+      .replace(/[✱*]/g, ' ')
+      .replace(/\s*\([^)]*\)/g, ' ')
+      .replace(/\s*[-–—|:]\s*(?:required|optional)$/, '')
+      .replace(/\s+or\s+(?:click|tap|browse|select|choose|upload)\b.*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  // 'resume', 'coverLetter', 'excluded' (names another document, or both) or ''.
+  function labelKind(value) {
+    const raw = key(value);
+    const n = attachmentText(value);
+    if (!n) return '';
+    const cover = COVER_WORD.test(raw);
+    const resume = RESUME_WORD.test(raw);
+    if (cover && resume) return 'excluded';
+    if (cover) return NOT_RESUME.test(raw.replace(COVER_WORD, ' ')) ? 'excluded' : COVER_LABEL.test(n) ? 'coverLetter' : '';
+    if (NOT_RESUME.test(raw)) return 'excluded';
+    return resume && RESUME_LABEL.test(n) ? 'resume' : '';
+  }
+  // A label that only says how to upload ("Attach", "Choose file", "Drop
+  // files here"), naming no document.
+  function uploadPrompt(value) {
+    return key(value)
+      .replace(/[^a-z&]+/g, ' ')
+      .split(' ')
+      .filter(Boolean)
+      .every((w) => PROMPT_WORDS.has(w));
+  }
+  function attachmentKind(d, ids) {
+    const own = labelKind(d.label);
+    if (own === 'excluded') return 'protected';
+    const coverId = ids.some((id) => /(?:^| )cover letter(?: |$)/.test(id));
+    const resumeId = ids.some((id) => ['systemfield resume', 'resume'].includes(id));
+    const idKind = coverId && resumeId ? 'excluded' : coverId ? 'coverLetter' : resumeId ? 'resume' : '';
+    if (own) return idKind && idKind !== own ? 'protected' : own;
+    if (!uploadPrompt(d.label)) return 'protected';
+    const section = labelKind(d.section);
+    if (idKind === 'excluded') return 'protected';
+    if (idKind) return ['resume', 'coverLetter'].includes(section) && section !== idKind ? 'protected' : idKind;
+    return ['resume', 'coverLetter'].includes(section) ? section : 'protected';
+  }
+  // The label to show for an attachment: its section heading when its own
+  // label is only an upload prompt and the heading names what it holds.
+  function attachmentLabel(d) {
+    const kind = classify(d).kind;
+    return ['resume', 'coverLetter'].includes(kind) && uploadPrompt(d.label) && labelKind(d.section) === kind
+      ? clean(d.section)
+      : d.label;
+  }
+  // Sort key for choosing one attachment target per kind (lower is better):
+  // required first, then shown on screen when collected (d.shown, set by the
+  // adapter; unknown counts as shown), then document order (d.order).
+  function attachmentRank(d) {
+    const order = Number.isFinite(d.order) ? Math.min(d.order, 1e8 - 1) : 1e8 - 1;
+    return (d.required ? 0 : 2e8) + (d.shown === false ? 1e8 : 0) + order;
+  }
+  // The best resume and cover-letter target among collected fields, or null.
+  function attachmentTargets(fields) {
+    const best = { resume: null, coverLetter: null };
+    for (const d of fields) {
+      const kind = classify(d).kind;
+      if (kind in best && (!best[kind] || attachmentRank(d) < attachmentRank(best[kind]))) best[kind] = d;
+    }
+    return best;
+  }
+
   function classify(d) {
     const label = key(d.label);
     const plain = labelKey(d.label);
@@ -522,17 +608,7 @@
       ['password', 'checkbox'].includes(d.type)
     )
       return { kind: 'protected' };
-    if (d.type === 'file') {
-      const resume = /^(?:resume(?:\/cv)?|cv|résumé|attach resume(?:\/cv)?)$/;
-      if (ids.some((id) => id.includes('cover letter'))) return { kind: 'protected' };
-      const resumeId = ids.some((id) => ['systemfield resume', 'resume'].includes(id));
-      return {
-        kind:
-          resume.test(label) || (resumeId && /^(?:attach|upload|resume|)$/.test(label))
-            ? 'resume'
-            : 'protected',
-      };
-    }
+    if (d.type === 'file' || d.type === 'drop') return { kind: attachmentKind(d, ids) };
     if (d.row) {
       const names = rows[d.row.section];
       if (names) {
@@ -959,6 +1035,9 @@
     similar,
     labelKey,
     rankResumes,
+    attachmentRank,
+    attachmentTargets,
+    attachmentLabel,
     degreeLevel,
     primaryEducation,
     highestEducation,
