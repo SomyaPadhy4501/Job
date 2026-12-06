@@ -133,6 +133,7 @@ pub async fn export(State(state): State<AppState>, signed: Signed) -> ApiResult<
         "gmailConnection": crate::connectors::export_json(&state, user_id).await?,
         "workdayLogin": crate::workday_login::export_json(&state, user_id).await?,
         "story": crate::story::export_json(&state, user_id).await?,
+        "aiResumeScores": crate::ai_scores::export_json(&state, user_id).await?,
     });
     db::audit(pool, Some(user_id), "export").await?;
     let headers = [(

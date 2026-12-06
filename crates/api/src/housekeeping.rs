@@ -54,9 +54,14 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
             eprintln!("summary sweep: {e:?}");
             0
         });
+    // AI resume scores (migration 016): kept 30 days.
+    let ai_scores = db::ai_scores::drop_old(pool, 30).await.unwrap_or_else(|e| {
+        eprintln!("ai scores sweep: {e:?}");
+        0
+    });
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
-        "matching": matching, "summariesDeleted": summaries,
+        "matching": matching, "summariesDeleted": summaries, "aiScoresDeleted": ai_scores,
     })))
 }
 

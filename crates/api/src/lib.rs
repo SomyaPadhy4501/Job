@@ -21,6 +21,7 @@
 //! may ever be, because it serves one signed-in user's data.
 
 pub mod account;
+pub mod ai_scores;
 pub mod alerts;
 pub mod answers;
 pub mod auth;
@@ -114,6 +115,9 @@ pub struct Config {
     pub drafts: drafts::Settings,
     /// Jobs a user may start auto-applying to per day (owners aren't counted).
     pub auto_apply_per_day: i64,
+    /// Jobs a user may get AI resume scores for per day (owners aren't
+    /// counted; a job already scored and unchanged isn't asked again).
+    pub ai_scores_per_day: i64,
     /// Name a pasted job link from its posting's public API (Greenhouse,
     /// Lever, Ashby). Off: from the link alone (tests).
     pub look_up_links: bool,
@@ -146,6 +150,7 @@ impl Default for Config {
             drafts: drafts::Settings::default(),
             auto_apply_per_day: 20,
             look_up_links: true,
+            ai_scores_per_day: 60,
         }
     }
 }
@@ -215,6 +220,7 @@ impl Config {
             drafts: drafts::Settings::from_env(),
             auto_apply_per_day: env_int("AUTOAPPLY_PER_DAY", d.auto_apply_per_day),
             look_up_links: d.look_up_links,
+            ai_scores_per_day: env_int("AI_SCORES_PER_DAY", d.ai_scores_per_day),
         }
     }
 
@@ -398,6 +404,10 @@ pub fn router(state: AppState) -> Router {
             post(chat::new_telegram_code).delete(chat::unlink_telegram),
         )
         .route("/api/me/jobs/{id}/match", get(matching::for_board))
+        .route(
+            "/api/me/jobs/{id}/ai-scores",
+            get(ai_scores::show).post(ai_scores::rescore),
+        )
         .route(
             "/api/me/jobs/{id}/match/choice",
             post(matching::choose_on_board),

@@ -15,6 +15,7 @@ pub mod matching;
 pub mod parser;
 pub mod profile;
 pub mod rank;
+pub mod scoring;
 pub mod storage;
 pub mod story;
 pub mod tags;

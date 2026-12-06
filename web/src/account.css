@@ -345,3 +345,19 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .auto-start .resume-select { max-width: 260px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
 .auto-approve { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding-top: 8px; border-top: 1px solid var(--border); }
 @media (max-width: 640px) { .auto-row { grid-template-columns: 1fr; gap: 2px; } }
+
+/* AI resume scores (job pane) */
+.ai-scores { list-style: none; padding: 0; margin: 6px 0 8px; display: flex; flex-direction: column; gap: 6px; }
+.ai-score-row { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.ai-score-row:hover { border-color: var(--border-strong); }
+.ai-score { flex: 0 0 auto; min-width: 34px; padding: 2px 6px; border-radius: 6px; font-family: var(--mono, monospace); font-weight: 700; text-align: center; }
+.ai-strong { background: var(--yes-bg); color: var(--yes-fg); }
+.ai-good { background: var(--accent-soft); color: var(--accent-fg); }
+.ai-fair { background: var(--unknown-bg); color: var(--unknown-fg); }
+.ai-weak, .ai-none { background: var(--border); color: var(--text-muted); }
+.ai-score-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ai-score-title { font-weight: 600; font-size: 13px; }
+.ai-score-why { padding: 4px 8px 2px 52px; }
+.ai-score-why p { margin: 2px 0; }
+.ai-plus { color: var(--yes-fg); }
+.ai-minus { color: var(--unknown-fg); }

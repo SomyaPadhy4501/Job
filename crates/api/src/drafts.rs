@@ -682,7 +682,7 @@ async fn board_notes(url: &str, company: &str) -> Option<String> {
 }
 
 /// A resume parsed before its text was stored: its parsed history as text.
-fn parsed_text(p: &ParsedResume) -> String {
+pub(crate) fn parsed_text(p: &ParsedResume) -> String {
     let mut out = Vec::new();
     for e in &p.experience {
         out.push(format!(
