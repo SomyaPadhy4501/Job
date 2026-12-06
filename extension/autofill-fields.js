@@ -1117,6 +1117,7 @@
     return best;
   }
 
+  const PHONE_TYPE = /^(?:phone|telephone|contact number)(?: device| number| line)? type$|^(?:phone )?device type$|^type of (?:phone|telephone|phone number|number)$/;
   function classify(d) {
     const label = key(d.label);
     const plain = labelKey(d.label);
@@ -1167,6 +1168,10 @@
     if (edu && d.type !== 'file') return edu;
     if (/^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
       return { kind: 'profile', path: 'misc.howDidYouHear' };
+    // "Phone Device Type", "Phone Type", "Type of phone": the phone in your
+    // profile, as a mobile.
+    if (PHONE_TYPE.test(plain) || PHONE_TYPE.test(label.replace(/[\s✱*?:.]+$/, '')))
+      return { kind: 'profile', path: 'contact.phoneType' };
     if (label === 'preferred name | what would you like us to call you')
       return { kind: 'profile', path: 'identity.preferredName' };
     if (/^(?:are you|confirm (?:that )?you are|i am) (?:at least |over )?(?:18|eighteen)(?: years(?: of age| old)?)?(?: or older| and older| or over)?$/.test(plain))
@@ -1453,13 +1458,14 @@
     if (now === true || future === true) return true;
     return now === false && future === false ? false : null;
   }
-  function resolve(d, profile = {}, answers = [], company = '') {
-    const c = classify(d);
+  // `c`: what the field is (classify), or a field lookup's answer.
+  function resolve(d, profile = {}, answers = [], company = '', c = classify(d)) {
     let value;
     switch (c.kind) {
       case 'profile':
         // Phones and countries are worked out from the whole profile.
         if (c.path === 'contact.phone') return phoneValues(profile, d);
+        if (c.path === 'contact.phoneType') return phoneTypeValues(profile);
         if (c.path === 'contact.phoneCountryCode') return phoneCodeValues(profile, d);
         if (c.path === 'address.country') return addressCountryValues(profile);
         if (c.path === 'currentCompany') return companyNow(profile);
@@ -1481,8 +1487,11 @@
         // Nothing in the profile: a saved answer to the same question, if any.
         if ((value == null || value === '') && /^(?:preferences|misc)\./.test(c.path)) value = savedAnswer(d.label, answers, company);
         if (c.path === 'preferences.workMode') return workModeLabels[value] || [];
-        // Option lists spell states their own way.
-        if (d.members && typeof value === 'string' && clean(value) && c.path === 'address.state') return stateValues(value);
+        // Option lists spell states their own way (a Workday dropdown too,
+        // whose options show only once it's open).
+        if ((d.members || d.type === 'combo') && typeof value === 'string' && clean(value) && c.path === 'address.state') return stateValues(value);
+        // "LinkedIn" is also "Job Board - LinkedIn" or "LinkedIn job posting".
+        if (c.path === 'misc.howDidYouHear' && typeof value === 'string' && clean(value)) return loose([clean(value)]);
         break;
       case 'row':
         if (d.row.section === 'education' || d.row.section === 'experience')
@@ -1565,6 +1574,24 @@
       ? [String(value).trim()]
       : [];
   }
+  // Values an option may also contain, whole words, when exactly one does
+  // ("LinkedIn" → "Job Board - LinkedIn"). Not enumerable: a plain list still.
+  function loose(values) {
+    Object.defineProperty(values, 'loose', { value: true });
+    return values;
+  }
+  // A phone's type: the phone in your profile, taken as a mobile (what job
+  // applications nearly always mean), and said so.
+  function phoneTypeValues(profile) {
+    if (!clean(profile.contact?.phone)) return [];
+    const values = tiered([
+      ['Mobile'],
+      ['Cell', 'Cell Phone', 'Cellular', 'Mobile Phone', 'Mobile Number', 'Mobile/Cell', 'Cell/Mobile', 'Mobile / Cell'],
+      ['Personal Mobile', 'Personal Cell', 'Personal Cell Phone', 'Home Cellular', 'Cellular Phone'],
+    ]);
+    values.note = 'Your phone, as a mobile number';
+    return values;
+  }
   function pick(options, values) {
     // A country (or its calling code) in any of the ways forms list it.
     if (values.country) return pickCountry(options, values.country);
@@ -1603,6 +1630,15 @@
       if (matches.length === 1) return matches[0];
       if (matches.length > 1) return -1;
     }
+    if (values.loose)
+      for (const tier of tiers) {
+        const wanted = tier.map(key).filter((v) => v.length >= 3);
+        const matches = options
+          .map((label, i) => (wanted.some((v) => (' ' + key(label).replace(/[^a-z0-9]+/g, ' ') + ' ').includes(' ' + v.replace(/[^a-z0-9]+/g, ' ') + ' ')) ? i : -1))
+          .filter((i) => i >= 0);
+        if (matches.length === 1) return matches[0];
+        if (matches.length > 1) return -1;
+      }
     return -1;
   }
   // Location search boxes list places as "City, State, Country". The profile
@@ -2158,23 +2194,62 @@ ZW|Zimbabwe|ZWE|263`;
       'sexual orientation|transgender|lgbt|criminal|convict|felony|arrest',
       'salary|compensation|\\bpay\\b|date of birth|\\bage\\b|\\bssn\\b|social security',
       'signature|certify|attest|i agree|\\bagree\\b|consent|acknowledg|terms|privacy|background check|drug test',
-      'how did you (?:hear|find|learn)|where did you (?:hear|find|learn)|\\breferr(?:al|ed|er)',
+      '\\breferr(?:al|ed|er)',
       'years of (?:relevant |professional |work )?experience|how many years',
       '\\b(?:start|end) (?:date )?(?:month|year|day)\\b|^(?:month|year|day)$',
     ].join('|'),
     'i'
   );
   const MAX_CHOICES = 8;
-  function choosable(label) {
+  // `retry`: a rule knew the question, but no option is your answer's spelling.
+  function choosable(label, retry = false) {
     const text = clean(label);
-    return !!text && !CHOICE_BLOCKED.test(text) && !reworded(text) && !eeoText.test(key(text));
+    return !!text && !CHOICE_BLOCKED.test(text) && (retry || !reworded(text)) && !eeoText.test(key(text));
   }
-  // `items`: { label, type, kind } per still-empty choice field; at most
-  // MAX_CHOICES go with the form's one request.
+  // `items`: { label, type, kind, retry } per still-empty choice field; at
+  // most MAX_CHOICES go with the form's one request. `retry`: your profile
+  // has the answer, but none of the options is spelled that way ("MA" for
+  // "Massachusetts", "LinkedIn" for "Social Media - LinkedIn").
   function choiceCandidates(items) {
     return items
-      .filter((it) => it && it.kind === 'question' && ['select', 'radio', 'combo', 'yesno'].includes(it.type) && choosable(it.label))
+      .filter((it) => it && (it.kind === 'question' || it.retry) && ['select', 'radio', 'combo', 'yesno'].includes(it.type) && choosable(it.label, !!it.retry))
       .slice(0, MAX_CHOICES);
+  }
+
+  // ─── Field lookups (the AI names the profile field a box asks for) ──────
+  // A one-line box no rule recognized ("Which state do you reside in?",
+  // "Mobile #"): the portal is told the names of the profile fields you've
+  // filled, never their values, and the AI names the one the box asks for.
+  // It is filled from your profile here. Never someone else's details, a
+  // second value, or anything only you can answer.
+  const LOOKUP_PATHS = new Map([
+    ['identity.firstName', 'first name'], ['identity.middleName', 'middle name'], ['identity.lastName', 'last name'],
+    ['fullName', 'full name'], ['identity.preferredName', 'preferred name'], ['contact.email', 'email'],
+    ['contact.phone', 'phone'], ['address.line1', 'street address'], ['address.line2', 'address line 2'],
+    ['address.city', 'city'], ['address.state', 'state'], ['address.postalCode', 'postal code'],
+    ['address.country', 'country'], ['location', 'location'], ['links.linkedin', 'LinkedIn'], ['links.github', 'GitHub'],
+    ['links.portfolio', 'portfolio'], ['links.website', 'website'], ['currentCompany', 'current company'],
+    ['misc.howDidYouHear', '“How did you hear about us?” answer'],
+  ]);
+  const MAX_LOOKUPS = 8;
+  function lookupable(label) {
+    const text = clean(label);
+    return !!text && text.length <= 300 && !CHOICE_BLOCKED.test(text) && !SOMEONE_ELSE.test(key(text)) && !eeoText.test(key(text)) && !reworded(text);
+  }
+  // `items`: { label, type, kind } per still-empty field; the one-line boxes
+  // to look up, at most MAX_LOOKUPS.
+  function lookupCandidates(items) {
+    return items
+      .filter((it) => it && it.kind === 'question' && ['text', 'email', 'tel', 'url', 'search'].includes(it.type) && lookupable(it.label) && !OPEN_QUESTION.test(clean(it.label)))
+      .slice(0, MAX_LOOKUPS);
+  }
+  // A field lookup's answer, as the values to fill (none for a path this
+  // extension doesn't know).
+  function lookupValues(d, profile, path) {
+    if (!LOOKUP_PATHS.has(path)) return [];
+    const values = resolve(d, profile, [], '', { kind: 'profile', path });
+    if (values.length) values.from = LOOKUP_PATHS.get(path);
+    return values;
   }
   // A dropdown's real options, without its prompt ("Select...", "Choose one").
   function realOptions(options) {
@@ -2321,6 +2396,8 @@ ZW|Zimbabwe|ZWE|263`;
     searchQueries,
     choosable,
     choiceCandidates,
+    lookupCandidates,
+    lookupValues,
     realOptions,
     agreementAnswer,
     autoSummary,

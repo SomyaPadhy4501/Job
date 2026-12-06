@@ -566,12 +566,25 @@
       .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, maxLength: r.d.el?.maxLength, record: r }));
     return F.draftCandidates(items).map((item) => item.record);
   }
-  // Still-empty Yes/No and dropdown questions an AI may answer (F.choiceCandidates).
+  // Still-empty Yes/No and dropdown questions an AI may answer
+  // (F.choiceCandidates): no rule settled them, or your profile has the
+  // answer but no option is spelled that way (`retry`).
   function choiceRecords(records) {
     const items = records
       .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
-      .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, record: r }));
+      .map((r) => {
+        const kind = F.classify(r.d).kind;
+        return { label: r.d.label, type: r.d.type, kind, retry: kind === 'profile' && !!r.values?.length, record: r };
+      });
     return F.choiceCandidates(items).map((item) => item.record);
+  }
+  // Still-empty one-line boxes no rule recognized: the AI names the profile
+  // field each asks for (F.lookupCandidates), and it's filled from there.
+  function lookupRecords(records) {
+    const items = records
+      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, record: r }));
+    return F.lookupCandidates(items).map((item) => item.record);
   }
   function offerDrafts(records, app) {
     const draftable = draftableRecords(records);
@@ -657,7 +670,9 @@
     const questions = list.map((r, i) =>
       r.choice
         ? { id: 'q' + i, label: F.clean(r.d.label).slice(0, 1000), kind: 'choice', options: r.choice }
-        : {
+        : r.lookup
+          ? { id: 'q' + i, label: F.clean(r.d.label).slice(0, 1000), kind: 'field' }
+          : {
             id: 'q' + i,
             label: F.clean(r.d.label).slice(0, 1000),
             kind: r.d.type === 'textarea' ? 'long' : 'short',
@@ -770,6 +785,10 @@
     }
     if (result.error) {
       for (const r of list) {
+        if (r.lookup) {
+          r.reason = 'Not matched to your profile (the AI didn’t answer): fill it yourself';
+          continue;
+        }
         r.reason = 'No AI draft: ' + explain(result.error);
         r.action = { label: 'Draft with AI', retry: true, run: () => draftOne(r, binding, resumeId) };
       }
@@ -780,12 +799,13 @@
     }
     busy = true;
     fill.disabled = true;
-    let n = 0;
+    let n = 0,
+      found = 0;
     try {
       for (const [i, r] of list.entries()) {
         const { answer, reason, note } = result.drafts[i];
         if (!answer) {
-          r.reason = reason || 'No draft for this one: answer it yourself';
+          r.reason = r.lookup ? 'Nothing in your profile answers this: fill it yourself' : reason || 'No draft for this one: answer it yourself';
           continue;
         }
         freshField(r);
@@ -795,6 +815,25 @@
         }
         if (!adapter.blank(r.d) || r.d.el.matches(':focus')) {
           r.reason = 'You started this one, so it has no AI draft';
+          continue;
+        }
+        // A field lookup: the AI named the profile field this box asks for;
+        // its value comes from your profile, here.
+        if (r.lookup) {
+          const values = F.lookupValues(r.d, r.lookup.profile, answer);
+          let ok = false;
+          try {
+            ok = values.length > 0 && (await adapter.write(r.d, values, null, live));
+          } catch {}
+          if (ok) {
+            Object.assign(r, {
+              group: 'Filled',
+              values,
+              action: null,
+              reason: 'Your profile’s ' + values.from + ', matched to this question by AI: check it',
+            });
+            found++;
+          } else r.reason = values.length ? 'Couldn’t fill your profile’s ' + values.from + ' here: fill it yourself' : 'Nothing in your profile answers this: fill it yourself';
           continue;
         }
         const typed = await typeDraft(r, answer, live);
@@ -823,9 +862,11 @@
     if (!live()) return;
     refresh();
     render(records);
-    status.textContent = n
-      ? n + (n === 1 ? ' answer was' : ' answers were') + ' drafted by AI from this job, your resume and your story. Read and edit each one before you submit.'
-      : 'Review your answers before continuing. No AI drafts this time.';
+    status.textContent =
+      (n
+        ? n + (n === 1 ? ' answer was' : ' answers were') + ' drafted by AI from this job, your resume and your story. Read and edit each one before you submit.'
+        : 'Review your answers before continuing.' + (found ? '' : ' No AI drafts this time.')) +
+      (found ? ' ' + found + (found === 1 ? ' question was' : ' questions were') + ' matched to your profile by AI: check them.' : '');
     if (n) recheckDrafts(list, records, live);
   }
   // A page can empty a box after it was filled (a re-render, a validation
@@ -1155,7 +1196,10 @@
         // Auto-apply: questions with an AI draft kept from the last fill
         // (opts.keepDrafts) aren't asked again; that draft is typed instead.
         const kept = (r) => !!opts.keepDrafts?.has(labelKey(r.d));
-        const list = draftableRecords(records).filter((r) => !kept(r));
+        // A one-line box asking for a fact ("Which state do you live in?")
+        // is looked up in your profile rather than drafted.
+        const lookups = lookupRecords(records).filter((r) => !kept(r));
+        const list = draftableRecords(records).filter((r) => !kept(r) && !lookups.includes(r));
         // Yes/No and dropdown questions no rule settled: their options are
         // read (a closed menu is opened and closed, nothing chosen) and they
         // go in the same request; the AI picks one only when your profile
@@ -1172,6 +1216,15 @@
             list.push(r);
           }
         }
+        // One-line boxes no rule recognized, however they're worded: the AI
+        // names the profile field each asks for (never seeing its value).
+        for (const r of lookups) {
+          if (list.length >= 16) break;
+          if (list.includes(r)) continue;
+          r.lookup = { profile };
+          list.push(r);
+        }
+        list.splice(16);
         if (list.length) {
           const resumeId = resume?.id;
           for (const r of list) r.reason = 'Drafting with AI…';

@@ -1468,3 +1468,44 @@ test('a search list without your field searches related fields, and takes a weak
   assert.equal(adapter.read(field), 'Computer Science');
   assert.match(values.note, /closest option/);
 });
+
+test('Workday "How Did You Hear About Us?": searched, and the one result that names your answer picked', async () => {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr>*</abbr></span></label>' +
+      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer">' +
+      '<input enterkeyhint="search" placeholder="Search" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source">' +
+      '</div></div></div></div>'
+  );
+  formPolyfill(window);
+  window.KeyboardEvent = class extends window.Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key;
+    }
+  };
+  const input = document.getElementById('source--source');
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="listbox" data-automation-id="activeListContainer"><div role="option">Job Board - LinkedIn</div><div role="option">Company Website</div></div>'
+    );
+    for (const option of document.querySelectorAll('[data-automation-id="activeListContainer"] [role="option"]'))
+      option.addEventListener('click', () => {
+        input
+          .closest('[data-uxi-widget-type="multiselect"]')
+          .insertAdjacentHTML(
+            'beforeend',
+            `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${option.textContent}</p></div></li></ul>`
+          );
+        document.querySelector('[data-automation-id="activeListContainer"]').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { misc: { howDidYouHear: 'LinkedIn' } });
+  assert.ok(await adapter.write(field, values));
+  assert.equal(adapter.read(field), 'Job Board - LinkedIn');
+  assert.ok(adapter.holds(field, values));
+});

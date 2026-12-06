@@ -879,6 +879,8 @@
       const now = d.el.matches('[data-uxi-widget-type="selectinput"]') ? pickedItems(d) : [value];
       if (values.picked && now.some((l) => F.clean(l) === F.clean(values.picked))) return true;
       if (d.members || d.type === 'combo' || values.country || values.match) return F.pick([value], values) === 0;
+      // An option that names your answer ("Job Board - LinkedIn" for "LinkedIn").
+      if (values.loose && now.some((l) => F.pick([l], values) === 0)) return true;
       if (value === values[0]) return true;
       // A number the form wrote its own way ("3.8" shown as "3.80").
       const number = /^\s*\d+(?:\.\d+)?\s*$/;
@@ -1271,6 +1273,13 @@
       // "Country Phone Code"): type the country's name, pick its one option.
       if (values.country && d.type !== 'combo' && d.el.localName === 'input' && d.el.matches(searchBoxes))
         return search(d, values, active, { query: values.query, match: (labels) => F.pick(labels, values) });
+      // Workday's search pickers ("How Did You Hear About Us?"): searched for
+      // the answer, and only the one result that is it is picked.
+      if (d.el.localName === 'input' && d.el.matches('[data-uxi-widget-type="selectinput"]'))
+        return search(d, values, active, {
+          queries: [...new Set([...values].map((v) => F.clean(v)).filter(Boolean))].slice(0, 3),
+          match: (labels) => F.pick(labels, values),
+        });
       if (d.type === 'combo') return combo(d, values, active);
       if (d.members) {
         let i = F.pick(d.options, values),

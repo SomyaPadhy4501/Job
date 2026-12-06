@@ -524,7 +524,6 @@ test('field names inside other wordings fill from the profile', () => {
     'Do you have a LinkedIn?',
     'Have you lived in this state for 2 years?',
     'Company website',
-    'Phone Type',
     'Opt in to SMS',
     'Statement of purpose',
   ])
@@ -871,4 +870,59 @@ test('Workday rows the page filled: each takes the profile entry it holds, blank
   // Nothing filled anywhere: the usual order.
   const blank = F.matchRows(fields.map((d) => ({ ...d, shown: '' })), p, (d) => d.shown);
   assert.deepEqual([rowA, rowB, rowC, rowD].map((r) => blank.get(r)), [0, 1, 2, 3]);
+});
+
+test('questions worded their own way still fill from the profile: phone type, state names, how you heard', () => {
+  const p = { contact: { phone: '617 555 0100' }, address: { state: 'MA' }, misc: { howDidYouHear: 'LinkedIn' } };
+  // "Phone Device Type": your phone, as a mobile.
+  for (const label of ['Phone Device Type', 'Phone Type', 'Type of phone', 'Device Type'])
+    assert.deepEqual(F.classify({ label, type: 'combo' }), { kind: 'profile', path: 'contact.phoneType' }, label);
+  const type = F.resolve({ label: 'Phone Device Type', type: 'combo' }, p);
+  assert.equal(F.pick(['Home', 'Mobile', 'Work'], type), 1);
+  assert.equal(F.pick(['Home Phone', 'Personal Cell', 'Work Phone'], type), 1);
+  assert.deepEqual(F.resolve({ label: 'Phone Device Type', type: 'combo' }, {}), []);
+  // A Workday "State" dropdown (no option list until it opens): "MA" is Massachusetts.
+  const state = F.resolve({ label: 'State', type: 'combo' }, p);
+  assert.equal(F.pick(['Maine', 'Massachusetts', 'Michigan'], state), 1);
+  // "LinkedIn" fits the one option that names it.
+  const heard = F.resolve({ label: 'How Did You Hear About Us?', type: 'combo' }, p);
+  assert.deepEqual(heard, ['LinkedIn']);
+  assert.equal(F.pick(['Company Website', 'Job Board - LinkedIn', 'Employee Referral'], heard), 1);
+  assert.equal(F.pick(['LinkedIn Job Posting', 'LinkedIn Recruiter Message'], heard), -1, 'two options name it: ambiguous');
+  assert.equal(F.pick(['Company Website', 'Indeed'], heard), -1);
+  // Loose matching is only for how you heard: a state stays exact.
+  assert.equal(F.pick(['North Massachusetts Region'], state), -1);
+});
+
+test('choices the profile answers in other words go to the AI; fact boxes are looked up in the profile', () => {
+  const heard = { label: 'How did you hear about us?', type: 'combo', kind: 'profile' };
+  assert.deepEqual(F.choiceCandidates([heard]), []);
+  assert.deepEqual(F.choiceCandidates([{ ...heard, retry: true }]).map((x) => x.label), [heard.label]);
+  assert.deepEqual(F.choiceCandidates([{ label: 'Were you referred by an employee?', type: 'combo', kind: 'question' }]), []);
+
+  const q = (label, type = 'text') => ({ label, type, kind: F.classify({ label, type }).kind });
+  const asked = [
+    q('Which state do you currently reside in?'),
+    q('Mobile #'),
+    q('Your current place of residence'),
+  ];
+  const refused = [
+    q('Reference phone number'),
+    q('Emergency contact name'),
+    q('Why do you want to work here?'),
+    q('Describe your last project', 'textarea'),
+    q('Gender'),
+    q('What are your salary expectations?'),
+  ];
+  const got = F.lookupCandidates([...asked, ...refused]).map((x) => x.label);
+  for (const r of refused) assert.ok(!got.includes(r.label), r.label);
+  for (const a of asked.filter((x) => x.kind === 'question')) assert.ok(got.includes(a.label), a.label);
+
+  // The AI names a path; the value comes from the profile.
+  const p = { address: { state: 'MA', city: 'Boston' }, contact: { phone: '617 555 0100' } };
+  const state = F.lookupValues({ label: 'Which state do you currently reside in?', type: 'text' }, p, 'address.state');
+  assert.deepEqual([...state], ['MA']);
+  assert.equal(state.from, 'state');
+  assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'eeo.gender'), []);
+  assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'address.postalCode'), []);
 });

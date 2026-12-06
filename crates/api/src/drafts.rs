@@ -342,13 +342,27 @@ pub async fn draft(
     let mut seen = std::collections::HashSet::new();
     let mut skipped: Vec<Value> = Vec::new();
     let mut asked: Vec<Question> = Vec::new();
+    // Your profile: what a field lookup may name, and whether "How did you
+    // hear about us?" has an answer in it.
+    let profile = crate::profile::load(&state, user_id).await?.profile;
+    let heard = !profile.misc.how_did_you_hear.trim().is_empty();
     for q in &b.questions {
         if !drafting::valid_id(&q.id) || !seen.insert(q.id.clone()) {
             return Err(ApiError::bad("Each question needs its own id (q0, q1, …)."));
         }
-        let built = if Kind::parse(&q.kind) == Kind::Choice {
+        let kind = Kind::parse(&q.kind);
+        let built = if kind == Kind::Choice {
             drafting::choosable(&q.label)
+                .and_then(|()| {
+                    if drafting::heard_question(&q.label) && !heard {
+                        Err("Add your usual answer to “How did you hear about us?” on the Profile page to fill this.")
+                    } else {
+                        Ok(())
+                    }
+                })
                 .and_then(|()| Question::choice(&q.id, &q.label, &q.options))
+        } else if kind == Kind::Field {
+            drafting::lookupable(&q.label).map(|()| Question::field(&q.id, &q.label))
         } else {
             drafting::draftable(&q.label).and_then(|()| {
                 Question::new(
@@ -439,7 +453,6 @@ pub async fn draft(
                 .map(|p| parsed_text(&p))
         })
         .unwrap_or_default();
-    let profile = crate::profile::load(&state, user_id).await?.profile;
     let answers = crate::answers::all(&state, user_id).await?;
     let bank: Vec<SavedIn<'_>> = answers
         .iter()
@@ -466,9 +479,13 @@ pub async fn draft(
     let mut materials = Materials::new(job, &resume_text, &profile, saved)
         .with_research(research)
         .with_story(story);
-    // Work preferences and the home city go only with a choice question.
+    // Work preferences and the home city go only with a choice question;
+    // the names of your profile's fields only with a field lookup.
     if asked.iter().any(|q| q.kind == Kind::Choice) {
         materials = materials.with_preferences(&profile);
+    }
+    if asked.iter().any(|q| q.kind == Kind::Field) {
+        materials = materials.with_profile_fields(&profile);
     }
 
     let answered = generate(&state, settings, &materials, &asked, started).await;
