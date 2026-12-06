@@ -83,6 +83,11 @@
     return m ? { at: Number(m[1]), of: Number(m[2]), title: clean(m[3]) } : null;
   }
 
+  const WORKDAY_NEXT = '[data-automation-id="bottom-navigation-next-button"],[data-automation-id="pageFooterNextButton"]';
+  const WORKDAY_BACK = '[data-automation-id="bottom-navigation-previous-button"],[data-automation-id="pageFooterBackButton"]';
+  // The one shown, of a step button's possible names.
+  const workdayButton = (doc, selector) => [...doc.querySelectorAll(selector)].find(visible) || null;
+
   const SYSTEMS = {
     workday: {
       label: 'Workday',
@@ -90,12 +95,14 @@
       steps: true,
       // A posting's own page: straight to "Apply Manually".
       entry: (u) => (/\/apply(?:\/|$)/i.test(u.pathname) ? u : ((u.pathname = u.pathname.replace(/\/+$/, '') + '/apply/applyManually'), u)),
+      // Its step button: "bottom-navigation-next-button", or in the newer
+      // layout "pageFooterNextButton" (Vanguard). On Review it says Submit.
       next(doc) {
-        const b = doc.querySelector('[data-automation-id="bottom-navigation-next-button"]');
+        const b = workdayButton(doc, WORKDAY_NEXT);
         return b && usable(b) && !FINAL.test(words(b)) ? b : null;
       },
       submit(doc) {
-        const b = doc.querySelector('[data-automation-id="bottom-navigation-next-button"]');
+        const b = workdayButton(doc, WORKDAY_NEXT + ',[data-automation-id="pageFooterSubmitButton"]');
         return b && usable(b) && /^submit$/i.test(words(b)) ? b : null;
       },
       title: (doc) => workdayStep(doc)?.title || '',
@@ -289,6 +296,7 @@
     codeButton,
     waitingForEmail,
     workdayStep,
+    workdayBack: (doc) => workdayButton(doc, WORKDAY_BACK),
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ApplyFlows = api;

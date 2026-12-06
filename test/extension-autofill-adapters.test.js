@@ -1510,52 +1510,171 @@ test('Workday "How Did You Hear About Us?": searched, and the one result that na
   assert.ok(adapter.holds(field, values));
 });
 
-test('Workday search picker by its list: options read with nothing picked, a category lists its choices, "Job Board > LinkedIn" picks LinkedIn', async () => {
+// A Workday search picker as it is on a live form (Vanguard's "How Did You
+// Hear About Us?", inspected Dec 2026): a press on the box opens a list in a
+// popup; each row is a "menuItem" whose inner "promptLeafNode" takes a press
+// (the row itself doesn't); a category (side arrow, no radio) opens its own
+// choices under a Back arrow; only 14 rows are drawn until the list is
+// scrolled; a press on a chosen row un-chooses it; Enter searches (results
+// may name one choice twice, from two categories); Escape does nothing, and
+// only a press elsewhere on the page closes the list.
+function liveWorkdayPicker({ tree, picked = [], searchable = true }) {
   const { adapter, document, window } = fixture(
     'workday',
-    '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr>*</abbr></span></label>' +
-      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer">' +
-      '<input enterkeyhint="search" placeholder="Search" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source">' +
-      '</div></div></div></div>'
+    '<div data-automation-id="applyFlowPage"><h2>My Information</h2><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr aria-hidden="true">*</abbr></span></label>' +
+      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer"><div>' +
+      '<input enterkeyhint="search" placeholder="Search" aria-required="true" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source" value="">' +
+      '</div></div><div data-pills></div></div></div></div>'
   );
   formPolyfill(window);
   keyEvents(window);
   const input = document.getElementById('source--source');
-  const container = input.closest('[data-uxi-widget-type="multiselect"]');
-  const category = (l) => `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptOption" data-automation-label="${l}">${l}</div></div>`;
-  const leaf = (l) => `<div role="option" data-automation-id="promptLeafNode"><div data-automation-id="promptOption" data-automation-label="${l}">${l}</div></div>`;
-  const list = () => document.querySelector('[data-automation-id="activeListContainer"]');
-  const show = (html) => {
-    list()?.remove();
-    document.body.insertAdjacentHTML('beforeend', `<div role="listbox" data-automation-id="activeListContainer">${html}</div>`);
-    for (const o of list().querySelectorAll('[role="option"]'))
-      o.addEventListener('click', () => {
-        const label = o.textContent;
-        if (label === 'Job Board') return show(leaf('LinkedIn') + leaf('Indeed'));
-        container.insertAdjacentHTML(
-          'beforeend',
-          `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${label}</p></div></li></ul>`
-        );
-        list().remove();
-      });
+  const state = { open: false, level: null, rows: [], scrollTop: 0, presses: [], picked: [...picked] };
+  const ROW = 32,
+    DRAWN = 14;
+  const pills = () => {
+    document.querySelector('[data-pills]').innerHTML = state.picked.length
+      ? '<ul role="listbox" data-automation-id="selectedItemList">' +
+        state.picked
+          .map((l) => `<li role="presentation" data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem"><p data-automation-id="promptOption" data-automation-label="${l}">${l}</p></div></li>`)
+          .join('') +
+        '</ul>'
+      : '';
   };
-  // A press opens the top of the list; Escape closes it; searching finds nothing.
-  input.addEventListener('click', () => list() || show(category('Job Board') + leaf('Company Website')));
-  input.addEventListener('keydown', (e) => e.key === 'Escape' && list()?.remove());
+  const levelRows = (level) =>
+    level === null
+      ? Object.keys(tree).map((k) => ({ label: k, category: Array.isArray(tree[k]) }))
+      : tree[level].map((l) => ({ label: l, category: false, path: level }));
+  let box = null;
+  const draw = () => {
+    if (!state.open) {
+      document.querySelector('[data-automation-id="responsiveMonikerPrompt"]')?.remove();
+      box = null;
+      return;
+    }
+    let popup = document.querySelector('[data-automation-id="responsiveMonikerPrompt"]');
+    if (!popup) {
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<div data-automation-id="responsiveMonikerPrompt"><div data-automation-id="multiSelectHeader"></div><div role="listbox" data-automation-id="activeListContainer"><div role="presentation"></div></div></div>'
+      );
+      popup = document.querySelector('[data-automation-id="responsiveMonikerPrompt"]');
+      box = popup.querySelector('[data-automation-id="activeListContainer"]');
+      // The list draws the rows in view; scrolling draws others.
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => DRAWN * ROW });
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => Math.max(DRAWN, state.rows.length) * ROW });
+      Object.defineProperty(box, 'scrollTop', {
+        configurable: true,
+        get: () => state.scrollTop,
+        set: (v) => (state.scrollTop = Math.max(0, Math.min(v, Math.max(0, state.rows.length - DRAWN) * ROW))),
+      });
+      box.addEventListener('scroll', () => draw());
+    }
+    popup.querySelector('[data-automation-id="multiSelectHeader"]').innerHTML =
+      typeof state.level === 'string' && tree[state.level] ? `<span data-automation-id="backButton"></span><span data-automation-id="promptTitle">${state.level}</span>` : '';
+    const first = Math.floor(state.scrollTop / ROW);
+    box.firstElementChild.innerHTML = state.rows
+      .slice(first, first + DRAWN)
+      .map((r, i) => {
+        const on = !r.category && state.picked.includes(r.label);
+        return (
+          `<div role="option" data-automation-id="menuItem" data-row="${first + i}" aria-label="${r.label} ${on ? 'checked' : 'not checked'}">` +
+          `<div data-automation-id="promptLeafNode" data-automation-checked="${on ? 'Checked' : 'Not Checked'}" data-uxi-multiselectlistitem-hassidecharm="${r.category}" data-uxi-multiselectlistitem-isselected="${on}">` +
+          (r.category ? '' : '<div data-automation-id="radioBtn"></div>') +
+          `<div data-automation-id="promptOption" data-automation-label="${r.label}">${r.label}</div></div></div>`
+        );
+      })
+      .join('');
+  };
+  const show = (level, rows) => {
+    state.open = true;
+    state.level = level;
+    state.rows = rows;
+    state.scrollTop = 0;
+    draw();
+  };
+  input.addEventListener('click', () => state.open || show(null, levelRows(null)));
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !searchable || !input.value) return;
+    const q = input.value.toLowerCase();
+    const found = Object.entries(tree).flatMap(([k, v]) =>
+      Array.isArray(v) ? v.filter((l) => l.toLowerCase().includes(q)).map((l) => ({ label: l, category: false, path: k })) : k.toLowerCase().includes(q) ? [{ label: k, category: false }] : []
+    );
+    show('§search', found);
+  });
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('[data-automation-id="backButton"]')) return show(null, levelRows(null));
+    const leaf = e.target.closest?.('[data-automation-id="promptLeafNode"]');
+    if (!leaf || !state.open) return;
+    const row = state.rows[Number(leaf.parentElement.getAttribute('data-row'))];
+    state.presses.push(row.path ? row.path + ' > ' + row.label : row.label);
+    if (row.category) return show(row.label, levelRows(row.label));
+    // One answer (radio): a press chooses it, or un-chooses it if chosen.
+    state.picked = state.picked.includes(row.label) ? [] : [row.label];
+    pills();
+    draw();
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (e.target === input || e.target.closest?.('[data-automation-id="responsiveMonikerPrompt"]')) return;
+    state.open = false;
+    draw();
+  });
+  pills();
   const field = adapter.collect().find((d) => d.el === input);
-  assert.ok(field.picker);
+  return { adapter, document, window, input, field, state, popup: () => document.querySelector('[data-automation-id="responsiveMonikerPrompt"]') };
+}
+const JOB_BOARDS = ['12twenty', 'AboveBoard', 'Brokerhunter.com', 'CFA Institute', 'CFP Board', 'Entelo', 'Glassdoor', 'Hackajob', 'Handshake', 'Indeed', 'LinkedIn', 'Naukri', 'Other', 'RecruitMilitary', 'Simply Hired', 'The Muse'];
+const VANGUARD_SOURCES = { 'Job Board': JOB_BOARDS, 'Social Media': ['Facebook', 'LinkedIn'], 'Company Website': null };
 
-  assert.deepEqual(await adapter.peekOptions(field), ['Job Board', 'Company Website']);
-  assert.equal(adapter.read(field), '', 'reading the list picks nothing');
-  assert.equal(list(), null, 'and closes it');
+test('Workday picker (live layout): its choices read through every category and the whole list, with nothing picked', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  assert.ok(w.field.picker);
+  const options = await w.adapter.peekOptions(w.field);
+  assert.deepEqual(options, [...JOB_BOARDS.map((l) => 'Job Board > ' + l), 'Social Media > Facebook', 'Social Media > LinkedIn', 'Company Website']);
+  assert.ok(options.includes('Job Board > The Muse'), 'rows drawn only after scrolling');
+  assert.deepEqual(w.state.picked, [], 'nothing picked');
+  assert.equal(w.popup(), null, 'and the list is closed (a press elsewhere: Escape does nothing)');
+});
 
+test('Workday picker (live layout): an answer it holds already is left alone (a press would un-choose it)', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, picked: ['LinkedIn'] });
+  const values = F.loosely(['LinkedIn']);
+  // A box that holds an answer isn't written: the run counts it as answered.
+  assert.equal(await w.adapter.write(w.field, values), false);
+  assert.ok(w.adapter.holds(w.field, values));
+  assert.deepEqual(w.state.presses, []);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+});
+
+test('Workday picker (live layout): "LinkedIn" found twice by the search is one answer, and the list is closed after', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  const values = F.loosely(['LinkedIn']);
+  assert.equal(await w.adapter.write(w.field, values), true);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+  assert.deepEqual(w.state.presses, ['Job Board > LinkedIn']);
+  assert.equal(values.picked, 'LinkedIn');
+  assert.equal(w.popup(), null);
+  assert.equal(w.input.value, '', 'no search text left behind');
+});
+
+test('Workday picker (live layout): without a search, the answer is found in its category, scrolled to', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, searchable: false });
+  assert.equal(await w.adapter.write(w.field, F.loosely(['The Muse'])), true);
+  assert.deepEqual(w.state.picked, ['The Muse']);
+  assert.equal(w.state.presses.at(-1), 'Job Board > The Muse');
+  assert.equal(w.popup(), null);
+});
+
+test('Workday picker (live layout): "Social Media > LinkedIn" picks that one; a category alone lists its choices', async () => {
+  let w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  assert.equal(await w.adapter.write(w.field, F.loosely(['Social Media > LinkedIn'])), true);
+  assert.deepEqual(w.state.presses, ['Social Media', 'Social Media > LinkedIn']);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+
+  w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, searchable: false });
   const values = F.loosely(['Job Board']);
-  assert.equal(await adapter.write(field, values), false, 'a category is not an answer');
-  assert.deepEqual(values.choices, ['Job Board > LinkedIn', 'Job Board > Indeed']);
-  assert.equal(adapter.read(field), '');
-
-  const nested = F.loosely(['Job Board > LinkedIn']);
-  assert.ok(await adapter.write(field, nested));
-  assert.equal(adapter.read(field), 'LinkedIn');
-  assert.ok(adapter.holds(field, nested));
+  assert.equal(await w.adapter.write(w.field, values), false, 'a category is not an answer');
+  assert.deepEqual(values.choices, JOB_BOARDS.map((l) => 'Job Board > ' + l));
+  assert.deepEqual(w.state.picked, []);
+  assert.equal(w.popup(), null);
 });

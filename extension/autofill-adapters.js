@@ -1056,7 +1056,7 @@
       if (d.picker) {
         if (!available(d)) return [];
         try {
-          return [...new Set((await openPrompt(d, active)).map((o) => F.clean(o.label)).filter(Boolean))];
+          return [...new Set(await pickerOptions(d, active))];
         } finally {
           closePrompt(d);
         }
@@ -1109,17 +1109,47 @@
       return all(doc, '[data-automation-id="promptOption"]')
         .filter((o) => visible(o) && !(own && own.contains(o)) && !o.closest('[data-automation-id="selectedItem"]'))
         .map((o) => ({
-          el: o.closest('[role="option"],[data-automation-id="promptLeafNode"]') || o,
+          // The inner row takes a press; the outer one ("menuItem") doesn't.
+          el: o.closest('[data-automation-id="promptLeafNode"],[role="option"]') || o,
           label: F.clean(attr(o, 'data-automation-label') || text(o)),
         }));
     }
     // ─── Workday search pickers, by their list ──────────────────────────
-    // A press opens the list (its choices are promptResults); a choice may
-    // be a category ("Job Board") whose press shows choices of its own.
+    // As seen on a live Workday form (Vanguard, "How Did You Hear About
+    // Us?"): a press opens the list; each row is a "menuItem" whose inner
+    // "promptLeafNode" is what takes a press (a press on the row itself does
+    // nothing). A category ("Job Board": a side arrow and no box to tick)
+    // shows choices of its own, with a Back arrow above them. The list draws
+    // only the rows in view, so it's scrolled for the rest; a row already
+    // chosen is un-chosen by a press; and only a press elsewhere on the page
+    // closes the list (Escape doesn't).
+    const openLists = () => all(doc, '[data-automation-id="activeListContainer"]').filter(visible);
     const promptChoices = (d) => promptResults(d).filter((o) => o.label && safeButton(o.el));
+    function chosen(el) {
+      const marked = (n) =>
+        attr(n, 'data-automation-checked') === 'Checked' || attr(n, 'data-uxi-multiselectlistitem-isselected') === 'true';
+      return marked(el) || !!el.querySelector?.('[data-automation-checked="Checked"],[data-uxi-multiselectlistitem-isselected="true"]');
+    }
+    function isCategory(el) {
+      const leaf = el.matches?.('[data-automation-id="promptLeafNode"]') ? el : el.querySelector?.('[data-automation-id="promptLeafNode"]') || el;
+      return (
+        attr(leaf, 'data-uxi-multiselectlistitem-hassidecharm') === 'true' &&
+        !leaf.querySelector('[data-automation-id="radioBtn"],[data-automation-id="checkboxPanel"],input[type="radio"],input[type="checkbox"]')
+      );
+    }
+    // F.pick, where one label listed twice (LinkedIn under "Job Board" and
+    // under "Social Media") is one answer: its first place.
+    function onePick(labels, target) {
+      const clean = labels.map((l) => F.clean(l));
+      const uniq = [...new Set(clean)];
+      const i = F.pick(uniq, target);
+      return i < 0 ? -1 : clean.indexOf(uniq[i]);
+    }
     async function openPrompt(d, active) {
       const el = d.el,
         win = doc.defaultView;
+      // A list left open (by this box or another) would be read as this one.
+      closePrompt(d);
       for (const kind of ['mousedown', 'mouseup', 'click'])
         el.dispatchEvent(new win.MouseEvent(kind, { button: 0, bubbles: true, cancelable: true, view: win }));
       for (let n = 0; n < 40; n++) {
@@ -1131,71 +1161,160 @@
       return [];
     }
     function closePrompt(d) {
-      if (!d.el.isConnected) return;
-      if (attr(d.el, 'aria-expanded') !== 'false')
-        d.el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      d.el.blur();
+      const win = doc.defaultView;
+      if (openLists().length && doc.body)
+        for (const kind of ['mousedown', 'mouseup', 'click']) doc.body.dispatchEvent(new win.MouseEvent(kind, { bubbles: true, cancelable: true, view: win }));
+      if (d.el.isConnected) d.el.blur();
     }
-    // After a press on `label`: the choices under it (a category), or none
-    // (it was picked, or nothing changed).
-    async function choicesUnder(d, before, label, active) {
+    // Through the open list from its top, scrolled a screen at a time, until
+    // `look(rows)` (the rows drawn now) returns something.
+    async function throughList(d, active, look) {
+      const win = doc.defaultView;
+      const box = openLists()[0];
+      if (box && box.scrollTop) {
+        box.scrollTop = 0;
+        box.dispatchEvent(new win.Event('scroll'));
+        await pause(120);
+      }
+      // More below: the list knows its sizes, and isn't at its end.
+      const more = () =>
+        !!box?.isConnected &&
+        [box.scrollTop, box.clientHeight, box.scrollHeight].every(Number.isFinite) &&
+        box.scrollTop + box.clientHeight < box.scrollHeight - 2;
+      for (let n = 0; n < 60; n++) {
+        const got = look(promptChoices(d));
+        if (got) return got;
+        if (!more()) return null;
+        const was = box.scrollTop;
+        box.scrollTop = Math.min(box.scrollHeight, was + Math.max(32, box.clientHeight - 64));
+        // A list that doesn't scroll: all of it is drawn.
+        if (!(box.scrollTop > was)) return null;
+        box.dispatchEvent(new win.Event('scroll'));
+        await pause(120);
+        if (!active() || !d.el.isConnected) return null;
+      }
+      return null;
+    }
+    // Every choice in the open list: its label, and whether it's a category.
+    async function listed(d, active) {
+      const seen = new Map();
+      await throughList(d, active, (rows) => {
+        for (const o of rows) if (!seen.has(F.clean(o.label))) seen.set(F.clean(o.label), isCategory(o.el));
+        return null;
+      });
+      return seen;
+    }
+    // Waits for the list to change after a press (into a category, or back).
+    async function listChanged(d, before, active) {
       for (let n = 0; n < 30; n++) {
         await pause(75);
-        if (!active() || !d.el.isConnected) return [];
-        if (pickedItems(d).some((l) => F.clean(l) === label)) return [];
+        if (!active() || !d.el.isConnected) return false;
         const now = promptChoices(d).map((o) => F.clean(o.label));
-        if (now.length && now.some((l) => !before.includes(l))) return now.filter((l) => l !== label);
+        if (now.length && now.some((l) => !before.includes(l))) return true;
       }
-      return [];
+      return false;
     }
-    // Your answer in a Workday search picker. Searched for first (the last
-    // part of "Job Board > LinkedIn"), else found in its list, category by
-    // category. A category with choices of its own isn't an answer: its
+    // Into the category `ok` accepts (found wherever it is in the list).
+    async function intoCategory(d, ok, active) {
+      const o = await throughList(d, active, (rows) => rows.find((x) => ok(x.label) && isCategory(x.el)));
+      if (!o) return false;
+      const before = promptChoices(d).map((x) => F.clean(x.label));
+      press(o.el);
+      return listChanged(d, before, active);
+    }
+    // Back to the top of the list: its Back arrow, else closed and opened.
+    async function backUp(d, active) {
+      const back = all(doc, '[data-automation-id="backButton"]').find(visible);
+      if (back) {
+        const before = promptChoices(d).map((x) => F.clean(x.label));
+        press(back);
+        if (await listChanged(d, before, active)) return true;
+      }
+      return (await openPrompt(d, active)).length > 0;
+    }
+    // A search picker's choices for you to pick from on the job board: each
+    // one, and each category's own as "Job Board > LinkedIn" (up to 250, in
+    // about 30 s at most).
+    async function pickerOptions(d, active) {
+      const started = Date.now();
+      if (!(await openPrompt(d, active)).length) return [];
+      const top = await listed(d, active);
+      const out = [];
+      for (const [label, category] of top) {
+        if (out.length >= 250 || !active()) break;
+        if (!category) {
+          out.push(label);
+          continue;
+        }
+        if (Date.now() - started > 30000) break;
+        if (!(await intoCategory(d, (l) => F.clean(l) === label, active))) continue;
+        for (const [under] of await listed(d, active)) out.push(label + ' > ' + under);
+        if (!(await backUp(d, active))) break;
+      }
+      return out.slice(0, 250);
+    }
+    // Your answer in a Workday search picker. Held already: nothing pressed.
+    // "Job Board > LinkedIn": that category, then that choice. A plain
+    // answer: searched for, else looked for in the list and then in each of
+    // its categories. An answer that is a category itself isn't one: its
     // choices go on `values.choices` ("Job Board > LinkedIn", …) for you to
     // pick from on the job board.
     async function pickerWrite(d, values, active) {
       const path = F.clean(values[0]).split(/\s+>\s+/).filter(Boolean);
       const nested = values.length === 1 && path.length > 1;
       const target = nested ? [path[path.length - 1]] : values;
-      const holding = () => pickedItems(d).find((l) => F.pick([l], target) === 0);
-      const found = await search(d, target, active, {
-        queries: [...new Set([...target].map((v) => F.clean(v)).filter(Boolean))].slice(0, 3),
-        match: (labels) => F.pick(labels, target),
-      });
-      if (found) {
-        values.picked = holding() || F.clean(target[0]);
-        return true;
-      }
-      if (!active() || !available(d)) return false;
-      // The search may have opened a category ("Job Board"): from the top.
-      closePrompt(d);
-      await pause(150);
-      let list = await openPrompt(d, active);
-      try {
-        for (const step of nested ? path.slice(0, -1) : []) {
-          const o = list.find((x) => F.pick([x.label], [step]) === 0);
-          if (!o) return false;
-          const before = list.map((x) => F.clean(x.label));
-          press(o.el);
-          const under = await choicesUnder(d, before, F.clean(o.label), active);
-          if (!under.length) return false;
-          list = promptChoices(d);
-        }
-        const i = F.pick(list.map((x) => x.label), target);
-        if (i < 0) return false;
-        const label = F.clean(list[i].label);
-        const before = list.map((x) => F.clean(x.label));
-        press(list[i].el);
-        const under = await choicesUnder(d, before, label, active);
-        if (under.length) {
-          const prefix = [...(nested ? path.slice(0, -1) : []), label].join(' > ');
-          values.choices = under.map((l) => prefix + ' > ' + l).slice(0, 100);
-          return false;
-        }
-        await pause(50);
-        const got = pickedItems(d).find((l) => F.clean(l) === label) || holding();
+      const holding = () => pickedItems(d).find((l) => onePick([l], target) === 0);
+      const done = () => {
+        const got = holding();
         if (got) values.picked = F.clean(got);
         return !!got;
+      };
+      if (done()) return true;
+      // A plain answer: Workday's own search first.
+      if (!nested) {
+        const found = await search(d, target, active, {
+          queries: [...new Set([...target].map((v) => F.clean(v)).filter(Boolean))].slice(0, 3),
+          match: (labels) => onePick(labels, target),
+        });
+        if (found && done()) return true;
+      }
+      if (!active() || !available(d)) return false;
+      if (!(await openPrompt(d, active)).length) return false;
+      const started = Date.now();
+      // The answer among the rows drawn now: pressed, then held.
+      const pickHere = async () => {
+        const o = await throughList(d, active, (rows) => {
+          const open = rows.filter((x) => !chosen(x.el));
+          const i = onePick(open.map((x) => x.label), target);
+          return i < 0 ? null : open[i];
+        });
+        if (!o) return null;
+        const label = F.clean(o.label);
+        if (isCategory(o.el)) return { category: label };
+        press(o.el);
+        for (let n = 0; n < 20 && !done(); n++) await pause(75);
+        return { picked: done() };
+      };
+      try {
+        for (const step of nested ? path.slice(0, -1) : [])
+          if (!(await intoCategory(d, (l) => F.pick([l], [step]) === 0, active))) return false;
+        let got = await pickHere();
+        // Not on the top list: in each category, in turn.
+        if (!got && !nested) {
+          for (const [label, category] of await listed(d, active)) {
+            if (!category || Date.now() - started > 30000 || !active()) continue;
+            if (!(await backUp(d, active)) || !(await intoCategory(d, (l) => F.clean(l) === label, active))) continue;
+            got = await pickHere();
+            if (got) break;
+          }
+        }
+        if (got?.category) {
+          const prefix = [...(nested ? path.slice(0, -1) : []), got.category].join(' > ');
+          if (await intoCategory(d, (l) => F.clean(l) === got.category, active))
+            values.choices = [...(await listed(d, active)).keys()].map((l) => prefix + ' > ' + l).slice(0, 100);
+          return false;
+        }
+        return !!got?.picked;
       } finally {
         closePrompt(d);
       }
@@ -1207,11 +1326,13 @@
       values.note = F.nearNote(values, label, how);
     }
     // A full press on a result (Workday's options act on mouse down).
+    // On Workday a row's inner "promptLeafNode" takes it, not the row.
     function press(el) {
       const win = doc.defaultView;
+      const target = (el.matches?.('[role="option"]') && el.querySelector('[data-automation-id="promptLeafNode"]')) || el;
       for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
-        el.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
-      el.click();
+        target.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
+      target.click();
     }
     async function search(d, values, active, how = {}) {
       const el = d.el,
@@ -1223,6 +1344,9 @@
         match = how.match || ((labels) => F.pickPlace(labels, value));
       let query = queries[0];
       if (!query || !available(d)) return false;
+      const workdayPicker = ats === 'workday' && el.matches('[data-uxi-widget-type="selectinput"]');
+      // Held already: a press on it would un-choose it.
+      if (workdayPicker && pickedItems(d).some((l) => match([l]) === 0)) return true;
       const type = (v) => {
         nativeSet(el, 'value', v);
         el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
@@ -1249,8 +1373,14 @@
           const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
           if (added.length === 1) menu = added[0];
         }
-        const options = menu ? menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el)) : [];
-        return options.length || ats !== 'workday' ? options : promptResults(d).filter((o) => safeButton(o.el));
+        // Workday: its own rows first (the inner ones take a press), never
+        // one already chosen (a press would un-choose it).
+        if (workdayPicker) {
+          const own = promptResults(d).filter((o) => safeButton(o.el) && !chosen(o.el));
+          if (own.length) return own;
+        }
+        const options = menu ? menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el) && !(workdayPicker && chosen(o.el))) : [];
+        return options.length || ats !== 'workday' ? options : promptResults(d).filter((o) => safeButton(o.el) && !chosen(o.el));
       };
       const pickNear = async (option) => {
         const label = F.clean(option.label);
@@ -1319,8 +1449,11 @@
       } finally {
         if (el.isConnected && attr(el, 'aria-expanded') === 'true')
           el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        // Don't leave a half-typed city behind for the user to notice.
-        if (!picked && el.isConnected && el.value === query) type('');
+        // Don't leave a half-typed city behind for the user to notice (nor,
+        // in Workday's search pickers, the search once a choice is held).
+        if ((!picked || workdayPicker) && el.isConnected && el.value === query) type('');
+        // Workday's list closes only on a press elsewhere on the page.
+        if (workdayPicker) closePrompt(d);
         el.blur();
       }
     }

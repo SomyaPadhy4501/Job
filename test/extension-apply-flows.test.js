@@ -64,6 +64,29 @@ test('Workday: Save and Continue moves on; on the Review step only Submit sends 
   assert.equal(A.isFinal(doc), false);
 });
 
+test('Workday, newer layout (Vanguard): its pageFooter buttons step on, back and submit', () => {
+  const url = 'https://vanguard.wd5.myworkdayjobs.com/en-US/vanguard_external/job/Malvern-PA/X_1/apply';
+  const step = (n, of, title, buttons) =>
+    '<main><div data-automation-id="applyFlowPage"><ol data-automation-id="progressBar">' +
+    `<li data-automation-id="progressBarActiveStep"><label>current step ${n} of ${of}</label><label>${title}</label></li></ol>` +
+    '<div data-automation-id="formField-source"><label for="s">How Did You Hear About Us?</label><input id="s"></div>' +
+    `<div><div data-automation-id="pageFooter"><div>${buttons}</div></div></div></div></main>`;
+  let doc = page(url, step(1, 5, 'My Information', '<button data-automation-id="pageFooterNextButton" type="submit">Save and Continue</button>'));
+  assert.equal(A.nextButton(doc)?.textContent, 'Save and Continue');
+  assert.equal(A.workdayBack(doc), null, 'no Back on the first step');
+  assert.equal(A.isFinal(doc), false);
+  doc = page(
+    url,
+    step(3, 5, 'Application Questions', '<button data-automation-id="pageFooterBackButton">Back</button><button data-automation-id="pageFooterNextButton" type="submit">Save and Continue</button>')
+  );
+  assert.equal(A.workdayBack(doc)?.textContent, 'Back');
+  assert.equal(A.nextButton(doc)?.textContent, 'Save and Continue');
+  doc = page(url, step(5, 5, 'Review', '<button data-automation-id="pageFooterBackButton">Back</button><button data-automation-id="pageFooterNextButton" type="submit">Submit</button>'));
+  assert.equal(A.nextButton(doc), null, 'Submit is never a step');
+  assert.equal(A.submitButton(doc)?.textContent, 'Submit');
+  assert.equal(A.isFinal(doc), true);
+});
+
 test('Oracle: the email step\'s Next, then Submit at the end', () => {
   const url = 'https://icfcjb.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/Aerospace/job/130591/apply/email';
   const flow = (buttons) =>

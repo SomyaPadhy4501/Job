@@ -1166,6 +1166,9 @@
     if (eeoText.test(label) || d.eeo || ids.some((id) => id.startsWith('eeo '))) return { kind: 'manual' };
     const edu = eduQuestion(label) || (plain !== label && eduQuestion(plain));
     if (edu && d.type !== 'file') return edu;
+    // A county (Workday's "County" box is "regionSubdivision1", which reads
+    // as a region, so a state): not in your profile, so it's left for you.
+    if (/^(?:county|parish|borough|county or parish)$/.test(plain)) return { kind: 'manual' };
     if (/^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
       return { kind: 'profile', path: 'misc.howDidYouHear' };
     // "Phone Device Type", "Phone Type", "Type of phone": the phone in your

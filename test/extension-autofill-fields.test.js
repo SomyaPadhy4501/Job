@@ -17,6 +17,14 @@ const profile = {
 };
 const field = (label, extra = {}) => ({ label, type: 'text', ...extra });
 const answer = (label, p = profile) => F.resolve(field(label), p)[0];
+test('Workday\'s County box ("regionSubdivision1") is left for you, never given the state', () => {
+  const c = (label, id, type = 'text') => F.classify({ label, type, id, automationId: 'formField-' + id, name: id });
+  assert.deepEqual(c('County', 'regionSubdivision1'), { kind: 'manual' });
+  assert.deepEqual(c('State*', 'countryRegion', 'combo'), { kind: 'profile', path: 'address.state' });
+  assert.deepEqual(c('Country*', 'country', 'combo'), { kind: 'profile', path: 'address.country' });
+  assert.deepEqual(c('Postal Code*', 'postalCode'), { kind: 'profile', path: 'address.postalCode' });
+});
+
 test('sponsorship distinguishes present, future, either, and unknown', () => {
   for (const label of [
     'Do you now or will you in the future require immigration sponsorship to work at Cloudflare?',

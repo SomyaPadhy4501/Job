@@ -1692,7 +1692,7 @@
   async function toFirstStep() {
     if (Flows.system(location.href) !== 'workday') return;
     for (let i = 0; i < 8; i++) {
-      const back = document.querySelector('[data-automation-id="bottom-navigation-previous-button"]');
+      const back = Flows.workdayBack(document);
       if (!shows(back) || back.disabled) return;
       await goOn(back, Flows.stepTitle(document) || 'this step');
     }
