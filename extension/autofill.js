@@ -1141,13 +1141,17 @@
       // in when they arrive, after this fill has finished.
       let drafting = null;
       if (!app && opts.drafts !== false && (await aiDraftsOn())) {
-        const list = draftableRecords(records);
+        // Auto-apply: questions with an AI draft kept from the last fill
+        // (opts.keepDrafts) aren't asked again; that draft is typed instead.
+        const kept = (r) => !!opts.keepDrafts?.has(labelKey(r.d));
+        const list = draftableRecords(records).filter((r) => !kept(r));
         // Yes/No and dropdown questions no rule settled: their options are
         // read (a closed menu is opened and closed, nothing chosen) and they
         // go in the same request; the AI picks one only when your profile
         // settles it.
         for (const r of choiceRecords(records)) {
           if (!active()) return;
+          if (kept(r)) continue;
           let options = [];
           try {
             options = F.realOptions(await adapter.peekOptions(r.d, active));
@@ -1489,54 +1493,73 @@
   }
   // Opens the panel (it shows what's happening, should you look at the
   // window) and loads your profile and resumes.
-  async function autoStart(resumeId, { captcha = true } = {}) {
+  // `resumeId`: the resume to attach (undefined: the best match for this
+  // job). `gone`: what to say when it's no longer among your resumes.
+  async function autoStart(
+    resumeId,
+    { captcha = true, gone = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.' } = {}
+  ) {
     if (!(await waitForForm())) throw new Error('No application form showed up on this page. Use Open to apply yourself.');
     activate();
     await show();
     if (!account) throw new Error(status.textContent || 'Couldn’t load your profile.');
     if (captcha && adapter.challenge()) throw new Error(CAPTCHA_STOP);
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
-    else if (resumeId && !rankedIds.includes(resumeId))
-      throw new Error('The resume you approved is no longer on your Profile page. Press Retry to fill it again.');
+    else if (resumeId && !rankedIds.includes(resumeId)) throw new Error(gone);
     picker.value = resumeId;
     return resumeId;
+  }
+  const labelKey = (d) => F.clean(itemLabel(d)).slice(0, 400).toLowerCase();
+  const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
+  // The answers kept with a job: yours (typed on the Queue page) and the AI
+  // drafts kept from its last fill (`ai: true`).
+  function splitAnswers(answers) {
+    const list = (Array.isArray(answers) ? answers : []).filter(
+      (a) => a && typeof a.label === 'string' && typeof a.value === 'string' && a.value.trim()
+    );
+    const drafts = list.filter((a) => a.ai === true);
+    return { own: list.filter((a) => a.ai !== true), drafts, keep: new Set(drafts.map((a) => F.clean(a.label).slice(0, 400).toLowerCase())) };
   }
   // Answers you typed for this job on the Queue page, for the questions an
   // earlier fill couldn't answer: typed into the same question, whatever it
   // is (your own answer, never a guess). An AI draft there gives way.
-  async function applyAnswers(records, answers) {
-    if (!Array.isArray(answers) || !answers.length) return 0;
-    const want = new Map(
-      answers
-        .filter((a) => a && typeof a.label === 'string' && typeof a.value === 'string' && a.value.trim())
-        .map((a) => [F.clean(a.label).slice(0, 400).toLowerCase(), a.value])
-    );
+  // `ai`: AI drafts kept from the job's last fill, typed again (still
+  // listed as AI drafts) into the same questions, only where they're empty.
+  async function applyAnswers(records, answers, { ai = false } = {}) {
+    if (!answers?.length) return 0;
+    const want = new Map(answers.map((a) => [F.clean(a.label).slice(0, 400).toLowerCase(), a.value]));
     let n = 0;
     for (const r of records) {
       const d = freshField(r);
       if (isFile(d) || !d.el?.isConnected) continue;
-      const value = want.get(F.clean(itemLabel(d)).slice(0, 400).toLowerCase());
+      const value = want.get(labelKey(d));
       if (!value) continue;
       let ok = shownValue(d) === F.clean(value);
       try {
-        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true, { own: true });
-        else if (!ok && r.group === 'AI drafts' && r.draft) ok = await adapter.replace(d, r.draft, value, () => true);
+        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true, { own: !ai });
+        else if (!ok && !ai && r.group === 'AI drafts' && r.draft) ok = await adapter.replace(d, r.draft, value, () => true);
       } catch {}
-      if (ok) {
+      if (ok && ai) {
+        Object.assign(r, { group: 'AI drafts', values: [value], draft: value, action: null, reason: 'AI draft from the last fill, read before submitting' });
+        drafted.add(F.clean(r.d.label).slice(0, 500));
+        n++;
+      } else if (ok) {
         Object.assign(r, { group: 'Filled', values: [value], reason: 'Your answer from the Queue page', action: null });
         n++;
-      } else r.reason = 'Couldn’t type your answer from the Queue page here: answer it yourself';
+      } else r.reason = ai ? 'The AI draft from the last fill didn’t fit here: answer it yourself' : 'Couldn’t type your answer from the Queue page here: answer it yourself';
     }
     return n;
   }
-  async function autoFill(id, answers) {
-    const resumeId = await autoStart();
+  async function autoFill(id, answers, picked) {
+    const { own, drafts, keep } = splitAnswers(answers);
+    const resumeId = await autoStart(picked || undefined, { gone: PICKED_GONE });
     status.textContent = 'Auto-apply is filling this application. Nothing is submitted until you approve it on the job board.';
-    const out = await runFill({ auto: true, resumeId });
+    const out = await runFill({ auto: true, resumeId, keepDrafts: keep });
     if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
     // The AI drafts, at most 2½ minutes.
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
-    await applyAnswers(out.records, answers);
+    await applyAnswers(out.records, drafts, { ai: true });
+    await applyAnswers(out.records, own);
     await pause(800);
     const summary = autoSummaryOf(out.records, out.resume);
     status.textContent = 'Filled. Read it and press Submit on the job board’s Queue page to send it.';
@@ -1545,13 +1568,15 @@
   // "Open and fill" from the Queue page: this tab, in front of you, filled
   // like a background fill, with your Queue-page answers. Agreements and
   // Submit are yours; nothing is reported back.
-  async function autoPrefill(answers) {
-    const resumeId = await autoStart(undefined, { captcha: false });
+  async function autoPrefill(answers, picked) {
+    const { own, drafts, keep } = splitAnswers(answers);
+    const resumeId = await autoStart(picked || undefined, { captcha: false, gone: PICKED_GONE });
     status.textContent = 'Filling this application from your profile…';
-    const out = await runFill({ auto: true, resumeId });
+    const out = await runFill({ auto: true, resumeId, keepDrafts: keep });
     if (!out) throw new Error('The page changed while it was being filled. Fill it again from this panel.');
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
-    const n = await applyAnswers(out.records, answers);
+    await applyAnswers(out.records, drafts, { ai: true });
+    const n = await applyAnswers(out.records, own);
     refresh();
     render(out.records);
     status.textContent =
@@ -1663,10 +1688,10 @@
     autoTask = msg.id;
     reply({ accepted: true });
     if (msg.type === 'autoapply:prefill') {
-      autoPrefill(msg.answers).catch((err) => (status.textContent = explain(err)));
+      autoPrefill(msg.answers, msg.resumeId).catch((err) => (status.textContent = explain(err)));
       return;
     }
-    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id, msg.answers) : autoSubmit(msg.id, msg.summary);
+    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id, msg.answers, msg.resumeId) : autoSubmit(msg.id, msg.summary);
     run.catch((err) => {
       const reason = explain(err);
       status.textContent = reason;

@@ -50,11 +50,19 @@ export function useStartAutoApply() {
   const qc = useQueryClient();
   return useMutation({
     // A job on the board (jobId), or an item already in the queue (id),
-    // with answers typed for it on the Queue page.
-    mutationFn: ({ jobId, id, answers }) =>
-      id
-        ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body: answers?.length ? { answers } : {} })
-        : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true } }),
+    // with answers typed for it on the Queue page, a picked resume ('' for
+    // the best match; undefined keeps the one it has), and `redraft` to
+    // ask the AI again instead of reusing the last fill's drafts.
+    mutationFn: ({ jobId, id, answers, resumeId, redraft }) => {
+      const body = {
+        ...(answers?.length ? { answers } : {}),
+        ...(resumeId !== undefined ? { resumeId } : {}),
+        ...(redraft ? { redraft: true } : {}),
+      };
+      return id
+        ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body })
+        : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true, ...body } });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['queue'] });
       wakeExtension();
@@ -62,10 +70,50 @@ export function useStartAutoApply() {
   });
 }
 
+// Your resumes, for the one auto-apply attaches. '' is the best match for
+// the job (the board's matcher picks, as Fill does).
+export function useResumes() {
+  return usePrivateQuery(['resumes'], '/api/me/resumes').data?.resumes ?? [];
+}
+export const resumeName = (resumes, id) => {
+  const r = resumes.find((x) => x.id === id);
+  return r ? r.title || r.fileName : id ? 'a resume you deleted' : 'best match for the job';
+};
+export function ResumeSelect({ value, onChange, resumes }) {
+  return (
+    <select className="resume-select" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Resume to attach">
+      <option value="">Best match for this job</option>
+      {resumes.map((r) => (
+        <option key={r.id} value={r.id}>
+          {(r.title || r.fileName) + (r.isDefault ? ' (default)' : '')}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// Starting auto-apply: pick the resume first.
+export function AutoApplyStart({ onStart, onCancel, pending, label = 'Start auto-apply', initial = '' }) {
+  const resumes = useResumes();
+  const [resumeId, setResumeId] = useState(initial);
+  return (
+    <span className="auto-start">
+      <ResumeSelect value={resumeId} onChange={setResumeId} resumes={resumes} />
+      <button type="button" className="btn btn-primary btn-small" disabled={pending} onClick={() => onStart(resumeId)}>
+        {label}
+      </button>
+      <button type="button" className="btn btn-ghost btn-small" onClick={onCancel}>
+        Cancel
+      </button>
+    </span>
+  );
+}
+
 // "Auto-apply" beside Apply on the board's job pane.
 export function AutoApplyButton({ job, item }) {
   const start = useStartAutoApply();
   const { installed, ready } = useAutoApplyReady();
+  const [picking, setPicking] = useState(false);
   if (!autoApplySupported(job.apply_url)) return null;
   const busy = isAuto(item) && [...AUTO_ACTIVE, 'prepared', 'submitted'].includes(item.status);
   if (busy || ['submitted', 'submitted_by_you'].includes(item?.status)) return null;
@@ -74,31 +122,67 @@ export function AutoApplyButton({ job, item }) {
     : installed
       ? `Auto-apply needs extension ${AUTO_APPLY_VERSION} or later in this browser. Update it from the Autofill page.`
       : 'Auto-apply runs in the autofill extension. Install it from the Autofill page first.';
+  if (picking)
+    return (
+      <AutoApplyStart
+        pending={start.isPending}
+        onCancel={() => setPicking(false)}
+        onStart={(resumeId) =>
+          start.mutate(
+            { jobId: job.id, resumeId },
+            {
+              onSuccess: () => {
+                setPicking(false);
+                toast({
+                  msg: ready
+                    ? 'Auto-apply started. It shows as Pending on your Queue page while it fills.'
+                    : 'Queued for auto-apply. It starts once this browser has the extension ' + AUTO_APPLY_VERSION + ' or later.',
+                  action: 'Open the queue',
+                  onAction: () => navigate('/queue'),
+                });
+              },
+              onError: (e) => toast({ msg: e.message, kind: 'error' }),
+            }
+          )
+        }
+      />
+    );
   return (
-    <button
-      type="button"
-      className="btn btn-ghost"
-      title={title}
-      disabled={start.isPending}
-      onClick={() =>
-        start.mutate(
-          { jobId: job.id },
-          {
-            onSuccess: () =>
-              toast({
-                msg: ready
-                  ? 'Auto-apply started. It shows as Pending on your Queue page while it fills.'
-                  : 'Queued for auto-apply. It starts once this browser has the extension ' + AUTO_APPLY_VERSION + ' or later.',
-                action: 'Open the queue',
-                onAction: () => navigate('/queue'),
-              }),
-            onError: (e) => toast({ msg: e.message, kind: 'error' }),
-          }
-        )
-      }
-    >
+    <button type="button" className="btn btn-ghost" title={title} onClick={() => setPicking(true)}>
       Auto-apply
     </button>
+  );
+}
+
+// The resume an auto-apply job attaches, and changing it (which fills the
+// application again with the new one).
+export function ResumeChoice({ item, editable }) {
+  const resumes = useResumes();
+  const start = useStartAutoApply();
+  const [changing, setChanging] = useState(false);
+  const current = item.resumeId || '';
+  return (
+    <p className="small muted">
+      Resume: {resumeName(resumes, current)}
+      {editable && !changing && (
+        <>
+          {' · '}
+          <button type="button" className="link-button" onClick={() => setChanging(true)}>
+            Change
+          </button>
+        </>
+      )}
+      {changing && (
+        <AutoApplyStart
+          initial={current}
+          label="Fill again with it"
+          pending={start.isPending}
+          onCancel={() => setChanging(false)}
+          onStart={(resumeId) => start.mutate({ id: item.id, resumeId }, { onSuccess: () => setChanging(false) })}
+        />
+      )}
+      {start.error && <span className="error"> {start.error.message}</span>}
+    </p>
   );
 }
 

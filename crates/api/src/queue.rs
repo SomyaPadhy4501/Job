@@ -152,6 +152,7 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "createdAt": rfc(row.created_at),
         "updatedAt": rfc(row.updated_at),
         "autoApply": row.auto_apply,
+        "resumeId": row.resume_id,
         "hasSummary": row.summary_sha.is_some(),
         "approved": row.approved_sha.is_some(),
     }))
@@ -334,6 +335,29 @@ pub struct AddBody {
     /// Auto-apply: the extension fills it in the background for approval.
     #[serde(default)]
     auto: bool,
+    /// The resume to attach ("" for the best match; absent: as it was).
+    #[serde(default)]
+    resume_id: Option<String>,
+}
+
+/// A resume picked for auto-apply: absent (keep), "" (the best match), or
+/// one of the user's own resumes.
+async fn picked_resume(
+    state: &AppState,
+    user_id: Uuid,
+    raw: Option<&str>,
+) -> ApiResult<Option<Option<Uuid>>> {
+    let Some(raw) = raw.map(str::trim) else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(Some(None));
+    }
+    let id = Uuid::parse_str(raw).map_err(|_| ApiError::bad("Pick one of your resumes."))?;
+    if db::get_resume(state.pool()?, user_id, id).await?.is_none() {
+        return Err(ApiError::bad("Pick one of your resumes."));
+    }
+    Ok(Some(Some(id)))
 }
 
 pub async fn add_web(
@@ -353,13 +377,15 @@ pub async fn add_web(
             "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
         ));
     }
-    // Over the daily limit: refused before anything is added.
+    // Over the daily limit, or a resume that isn't theirs: refused before
+    // anything is added.
+    let resume = picked_resume(&state, signed.user.id, body.resume_id.as_deref()).await?;
     if body.auto {
         check_auto_limit(&state, &signed).await?;
     }
     let (row, added) = add(&state, signed.user.id, &job, Actor::You).await?;
     let row = if body.auto {
-        start_auto(&state, &signed, row).await?
+        start_auto(&state, &signed, row, false, resume).await?
     } else {
         row
     };
@@ -399,13 +425,29 @@ async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
 
 /// Starts auto-apply on an item, unless it's already under way or done.
 /// Counts against the daily limit only when it starts.
-async fn start_auto(state: &AppState, signed: &Signed, row: QueueRow) -> ApiResult<QueueRow> {
+/// `redraft`: drop the AI drafts kept from earlier fills, so the next fill
+/// asks the AI again; otherwise the last fill's drafts are kept for it.
+/// `resume`: a resume picked for it (see `picked_resume`).
+async fn start_auto(
+    state: &AppState,
+    signed: &Signed,
+    row: QueueRow,
+    redraft: bool,
+    resume: Option<Option<Uuid>>,
+) -> ApiResult<QueueRow> {
     let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped")
         || (row.auto_apply && row.status == "prepared");
-    if !restartable || (row.auto_apply && row.status == "queued") {
+    let waiting = row.auto_apply && row.status == "queued";
+    let user_id = signed.user.id;
+    let row = match resume {
+        Some(resume) if restartable => {
+            db::queue::set_resume(state.pool()?, user_id, row.id, resume).await?
+        }
+        _ => row,
+    };
+    if !restartable || waiting {
         return Ok(row);
     }
-    let user_id = signed.user.id;
     if Role::of(&state.config, &signed.user) != Role::Owner {
         let max = state.config.auto_apply_per_day;
         crate::auth::rate_limit(
@@ -417,6 +459,7 @@ async fn start_auto(state: &AppState, signed: &Signed, row: QueueRow) -> ApiResu
         )
         .await?;
     }
+    keep_drafts(state, user_id, row.id, redraft).await?;
     let pool = state.pool()?;
     let mut tx = pool.begin().await.map_err(db::DbError::from)?;
     let started = db::queue::start_auto(&mut tx, user_id, row.id).await?;
@@ -446,11 +489,85 @@ pub struct AnswerIn {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct AutoBody {
     /// Answers for questions the fill couldn't answer, typed on the Queue
     /// page: kept with this job and typed in by the next fill.
     #[serde(default)]
     answers: Vec<AnswerIn>,
+    /// Ask the AI again instead of reusing the last fill's drafts.
+    #[serde(default)]
+    redraft: bool,
+    /// The resume to attach ("" for the best match; absent: as it was).
+    #[serde(default)]
+    resume_id: Option<String>,
+}
+
+async fn save_answers(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    answers: &[Value],
+) -> ApiResult<()> {
+    let enc = if answers.is_empty() {
+        None
+    } else {
+        let bytes = serde_json::to_vec(answers).map_err(|_| ApiError::Internal)?;
+        Some(
+            state
+                .keyring()?
+                .encrypt(Field::ApplyAnswers, &user_id, &bytes),
+        )
+    };
+    db::queue::set_answers(state.pool()?, user_id, id, enc.as_deref()).await?;
+    Ok(())
+}
+
+/// The last fill's AI drafts, kept with the job (`"ai": true`) so the next
+/// fill types them again instead of asking the AI for the same questions;
+/// your own answer for a question always wins. `redraft` drops them all.
+async fn keep_drafts(state: &AppState, user_id: Uuid, id: Uuid, redraft: bool) -> ApiResult<()> {
+    let key = |s: &str| accounts::clean_line(s).to_lowercase();
+    let kept = answers_json(state, user_id, id).await?;
+    let mut answers: Vec<Value> = kept
+        .iter()
+        .filter(|a| !(redraft && a["ai"] == true))
+        .cloned()
+        .collect();
+    if !redraft && let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, id).await? {
+        let summary = decrypt_summary(state, user_id, &enc)?;
+        let drafted = summary["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["group"] == "drafted");
+        for f in drafted {
+            let label = accounts::clean_line(accounts::truncate_chars(
+                f["label"].as_str().unwrap_or(""),
+                400,
+            ));
+            let value = accounts::truncate_chars(
+                f["value"].as_str().unwrap_or("").trim(),
+                MAX_ANSWER_CHARS,
+            )
+            .to_owned();
+            if label.is_empty() || value.is_empty() {
+                continue;
+            }
+            let same = |a: &Value| key(a["label"].as_str().unwrap_or("")) == key(&label);
+            if answers.iter().any(|a| same(a) && a["ai"] != true) {
+                continue;
+            }
+            answers.retain(|a| !same(a));
+            if answers.len() < MAX_ANSWERS {
+                answers.push(json!({ "label": label, "value": value, "ai": true }));
+            }
+        }
+    }
+    if answers != kept {
+        save_answers(state, user_id, id, &answers).await?;
+    }
+    Ok(())
 }
 
 /// The user's answers for one job: `[{label, value}]`.
@@ -509,19 +626,12 @@ pub async fn auto_web(
             "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
         ));
     }
+    let resume = picked_resume(&state, user_id, body.resume_id.as_deref()).await?;
     if !body.answers.is_empty() {
         let answers = merge_answers(answers_json(&state, user_id, id).await?, &body.answers)?;
-        let enc = (!answers.is_empty())
-            .then(|| -> ApiResult<Vec<u8>> {
-                let bytes = serde_json::to_vec(&answers).map_err(|_| ApiError::Internal)?;
-                Ok(state
-                    .keyring()?
-                    .encrypt(Field::ApplyAnswers, &user_id, &bytes))
-            })
-            .transpose()?;
-        db::queue::set_answers(state.pool()?, user_id, id, enc.as_deref()).await?;
+        save_answers(&state, user_id, id, &answers).await?;
     }
-    let row = start_auto(&state, &signed, row).await?;
+    let row = start_auto(&state, &signed, row, body.redraft, resume).await?;
     Ok(Json(item_json(&state, user_id, &row)?))
 }
 
@@ -796,6 +906,7 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
     });
     if task == "fill" {
         item["answers"] = json!(answers_json(&state, user_id, row.id).await?);
+        item["resumeId"] = json!(row.resume_id);
     }
     if task == "submit" {
         // Only the summary the user approved is ever submitted.
@@ -954,6 +1065,7 @@ pub async fn auto_item(
         "company": row.company,
         "title": row.title,
         "answers": answers_json(&state, user_id, id).await?,
+        "resumeId": row.resume_id,
     }})))
 }
 

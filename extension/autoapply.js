@@ -159,7 +159,7 @@
     const msg =
       item.task === 'submit'
         ? { type: 'autoapply:submit', id: item.id, summary: item.summary }
-        : { type: 'autoapply:fill', id: item.id, answers: item.answers || [] };
+        : { type: 'autoapply:fill', id: item.id, answers: item.answers || [], resumeId: item.resumeId || '' };
     // The page's script answers once it has loaded (a minute at most).
     for (let i = 0; i < 40; i++) {
       await pause(1500);
@@ -235,7 +235,7 @@
       windowId: sender.tab.windowId,
       index: sender.tab.index + 1,
     });
-    const msg = { type: 'autoapply:prefill', id, answers: got.item.answers || [] };
+    const msg = { type: 'autoapply:prefill', id, answers: got.item.answers || [], resumeId: got.item.resumeId || '' };
     for (let i = 0; i < 40; i++) {
       await pause(1500);
       const r = await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }).catch(() => null);

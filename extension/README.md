@@ -271,7 +271,8 @@ found again by its question before the draft is typed.
 Greenhouse, Lever and Ashby application pages only; no sign-ins.
 
 1. Press **Auto-apply** on a job (the board's job pane, or a queued job on the
-   Queue page). The job shows as **Pending**.
+   Queue page) and pick the resume to attach (or "Best match for this job").
+   The job shows as **Pending**.
 2. The extension opens the application in a background window of this
    browser and fills it like **Fill this page** (AI drafts included, the
    portal's best-matching resume attached). Agreements ("I certify…", "I
@@ -294,6 +295,11 @@ an error, or no confirmation appears; after Submit, the window stays open
 (with a notification) so you can finish there. It never solves a CAPTCHA,
 signs in or creates an account, and the job board refuses a submission you
 didn't approve. One job at a time; at most 20 auto-apply starts a day.
+
+Filling a job again (Retry, Save and fill again, Fill again) keeps the AI
+answers from its last fill and asks the AI only about questions without
+one; **New AI answers** asks it again for all of them. "Resume: … · Change"
+on the Queue page picks another resume and fills the job again with it.
 
 **Open and fill** on the Queue page opens a job's application in a new tab
 beside it, filled the same way (with your Queue-page answers); you check it,

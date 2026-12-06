@@ -216,7 +216,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
     },
     result: async (id, outcome, reason) => calls.results.push({ id, outcome, reason }),
     item: async (id) => ({
-      item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
+      item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', resumeId: 'r-2', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
     }),
   };
   const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone };
@@ -244,7 +244,7 @@ test('worker: a wake from the board opens the job in a background window and sta
   await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await w.settle();
   assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
-  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID, answers: [] }, opts: { frameId: 0 } });
+  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID, answers: [], resumeId: '' }, opts: { frameId: 0 } });
   assert.equal((await w.run()).stage, 'working');
 
   // Only that tab's top frame reports for that job.
@@ -341,11 +341,11 @@ test('the summary keeps an empty choice question\'s options, so it can be answer
 });
 
 test('worker: the fill gets the answers typed on the Queue page', async () => {
-  const answers = [{ label: 'Notice period', value: 'Two weeks' }];
-  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1', answers }] });
+  const answers = [{ label: 'Notice period', value: 'Two weeks' }, { label: 'Why Acme?', value: 'Payments.', ai: true }];
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1', answers, resumeId: 'r-9' }] });
   await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await w.settle();
-  assert.deepEqual(w.calls.sent[0].msg, { type: 'autoapply:fill', id: ID, answers });
+  assert.deepEqual(w.calls.sent[0].msg, { type: 'autoapply:fill', id: ID, answers, resumeId: 'r-9' }, 'with the picked resume');
 });
 
 test('worker: "Open and fill" opens the job beside the Queue page and fills it, only from the board', async () => {
@@ -362,7 +362,7 @@ test('worker: "Open and fill" opens the job beside the Queue page and fills it, 
   ]);
   assert.deepEqual(w.calls.sent[0], {
     tabId: 777,
-    msg: { type: 'autoapply:prefill', id: ID, answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
+    msg: { type: 'autoapply:prefill', id: ID, answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }], resumeId: 'r-2' },
     opts: { frameId: 0 },
   });
   assert.equal(w.calls.opened.length, 0, 'no background run');

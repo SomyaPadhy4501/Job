@@ -5336,7 +5336,7 @@ async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fil
     assert_eq!(next["item"]["task"], "fill");
     assert_eq!(
         next["item"]["answers"],
-        json!([{ "label": question, "value": "Yes" }])
+        json!([{ "label": question, "value": "Yes" }, { "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }])
     );
 
     // "Open and fill" reads the job and its answers, and changes nothing.
@@ -5364,7 +5364,7 @@ async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fil
         ext.get(&format!("/api/autofill/autoapply/{item}"))
             .await
             .json()["item"]["answers"],
-        json!([{ "label": question, "value": "No" }])
+        json!([{ "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }, { "label": question, "value": "No" }])
     );
     web.json(
         Method::POST,
@@ -5376,7 +5376,7 @@ async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fil
         ext.get(&format!("/api/autofill/autoapply/{item}"))
             .await
             .json()["item"]["answers"],
-        json!([])
+        json!([{ "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }])
     );
     let unlabelled = web
         .json(
@@ -5415,4 +5415,126 @@ async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fil
         .await;
     assert_eq!(again.json()["status"], "queued");
     assert_eq!(again.json()["hasSummary"], false);
+}
+
+#[tokio::test]
+async fn auto_apply_uses_the_picked_resume_and_keeps_ai_drafts_across_refills() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let file = docx_resume(RESUME);
+    let res = web.upload("cv.docx", &file, "Backend", "").await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let resume = res.json()["resume"]["id"].as_str().unwrap().to_owned();
+    let job = insert_greenhouse_job(&app.pool, &unique("Resume")).await;
+
+    // Someone else's resume can't be picked.
+    let (mut other, _) = auto_user(&app).await;
+    let theirs = other.upload("cv.docx", &file, "Theirs", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true, "resumeId": theirs }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true, "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    assert_eq!(added.json()["item"]["resumeId"], resume.as_str());
+    let item = added.json()["item"]["id"].as_str().unwrap().to_owned();
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["resumeId"], resume.as_str());
+
+    // The fill drafted one answer and couldn't answer another.
+    let summary = |draft: &str, missing: bool| {
+        json!({ "fields": [
+            { "label": "Why Acme?", "value": draft, "group": "drafted", "type": "textarea", "n": 0 },
+            { "label": "Notice period", "value": if missing { "" } else { "Two weeks" }, "group": if missing { "needs" } else { "filled" }, "type": "text", "n": 0, "required": true },
+        ], "missing": if missing { json!(["Notice period"]) } else { json!([]) } })
+    };
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": summary("Because payments.", true) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+
+    // Answered and filled again, now with the best match: the AI draft is
+    // kept for the next fill instead of asking the AI again.
+    let retry = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Notice period", "value": "Two weeks" }], "resumeId": "" }),
+        )
+        .await;
+    assert_eq!(
+        retry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&retry.body)
+    );
+    assert_eq!(retry.json()["resumeId"], Value::Null);
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["resumeId"], Value::Null);
+    assert_eq!(
+        next["item"]["answers"],
+        json!([
+            { "label": "Notice period", "value": "Two weeks" },
+            { "label": "Why Acme?", "value": "Because payments.", "ai": true },
+        ])
+    );
+
+    // "New AI answers": the kept drafts go, your own answers stay.
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": summary("Because payments.", false) }),
+    )
+    .await;
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
+    let redraft = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "redraft": true }),
+        )
+        .await;
+    assert_eq!(redraft.json()["status"], "queued");
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(
+        next["item"]["answers"],
+        json!([{ "label": "Notice period", "value": "Two weeks" }])
+    );
 }

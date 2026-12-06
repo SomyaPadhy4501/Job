@@ -336,5 +336,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .auto-answers { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--unknown-fg); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .auto-answers h4 { margin: 0; font-size: 13px; }
 .auto-answers .field { width: 100%; max-width: 520px; }
+.auto-start { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0; }
+.auto-start .resume-select { max-width: 260px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
 .auto-approve { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding-top: 8px; border-top: 1px solid var(--border); }
 @media (max-width: 640px) { .auto-row { grid-template-columns: 1fr; gap: 2px; } }

@@ -7,8 +7,10 @@ import { Link } from '../router.jsx';
 import {
   AUTO_ACTIVE,
   AUTO_APPLY_VERSION,
+  AutoApplyStart,
   AutoSummary,
   MissingAnswers,
+  ResumeChoice,
   autoApplySupported,
   isAuto,
   openAndFill,
@@ -178,6 +180,7 @@ function Item({ item }) {
   const qc = useQueryClient();
   const [history, setHistory] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  const [picking, setPicking] = useState(false);
   const auto = useStartAutoApply();
   const { ready } = useAutoApplyReady();
   const autoItem = isAuto(item);
@@ -215,6 +218,14 @@ function Item({ item }) {
           Added {formatDate(item.createdAt)}
           {item.addedVia !== 'you' ? ` from ${item.addedVia}` : ''}
         </p>
+        {autoItem && !DONE.includes(item.status) && <ResumeChoice item={item} editable={!working} />}
+        {picking && (
+          <AutoApplyStart
+            pending={auto.isPending}
+            onCancel={() => setPicking(false)}
+            onStart={(resumeId) => auto.mutate({ id: item.id, resumeId }, { onSuccess: () => setPicking(false) })}
+          />
+        )}
         {error && <p className="error">{error.message}</p>}
         {approval && <AutoSummary item={item} />}
         {autoItem && item.status === 'needs_you' && item.hasSummary && <MissingAnswers item={item} />}
@@ -238,13 +249,33 @@ function Item({ item }) {
           )
         )}
         {canAuto && (
-          <button className="btn btn-small btn-ghost" disabled={auto.isPending} onClick={() => auto.mutate({ id: item.id })}>
+          <button
+            className="btn btn-small btn-ghost"
+            disabled={auto.isPending}
+            onClick={() => (autoItem ? auto.mutate({ id: item.id }) : setPicking(true))}
+            title={autoItem ? 'Fills it again, keeping the AI answers from the last fill' : undefined}
+          >
             {autoItem ? 'Retry' : 'Auto-apply'}
           </button>
         )}
         {approval && (
-          <button className="btn btn-small btn-ghost" disabled={auto.isPending} onClick={() => auto.mutate({ id: item.id })}>
+          <button
+            className="btn btn-small btn-ghost"
+            disabled={auto.isPending}
+            onClick={() => auto.mutate({ id: item.id })}
+            title="Fills it again, keeping the AI answers from the last fill"
+          >
             Fill again
+          </button>
+        )}
+        {autoItem && item.hasSummary && ['prepared', 'needs_you'].includes(item.status) && (
+          <button
+            className="btn btn-small btn-ghost"
+            disabled={auto.isPending}
+            onClick={() => auto.mutate({ id: item.id, redraft: true })}
+            title="Fills it again and asks the AI for new answers to its open questions"
+          >
+            New AI answers
           </button>
         )}
         {autoItem && item.status === 'approved' && (

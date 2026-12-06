@@ -17,7 +17,8 @@
 -- Additive and idempotent, one transaction. Safe to re-run.
 --
 -- Stored in the clear: whether an item is auto-applied, the summary's hash,
--- the hash the user approved, and when the extension took the item.
+-- the hash the user approved, when the extension took the item, and which of
+-- the user's resumes they picked for it (cleared if that resume is deleted).
 -- Encrypted by the application (BYTEA columns marked "encrypted"): the summary
 -- itself (every question and answer), and the answers the user typed on the
 -- Queue page for questions the fill couldn't answer, bound to the user id.
@@ -36,7 +37,8 @@ ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS summary      BYTEA;        -- e
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS summary_sha  TEXT;         -- sha256 of the summary, hex
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS approved_sha TEXT;         -- the summary the user approved
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS claimed_at   TIMESTAMPTZ;  -- when the extension took it
-ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS answers      BYTEA;        -- encrypted: the user's answers for this job
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS answers      BYTEA;        -- encrypted: the user's answers for this job, and AI drafts kept from the last fill
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS resume_id    UUID REFERENCES resumes(id) ON DELETE SET NULL;  -- picked for auto-apply; NULL = best match
 
 -- The extension's next piece of work: one user's auto-apply items by status.
 CREATE INDEX IF NOT EXISTS idx_apply_queue_auto

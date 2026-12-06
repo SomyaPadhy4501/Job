@@ -31,11 +31,13 @@ pub struct QueueRow {
     pub approved_sha: Option<String>,
     /// When the extension took it (filling or submitting).
     pub claimed_at: Option<OffsetDateTime>,
+    /// The resume the user picked for auto-apply (none: the best match).
+    pub resume_id: Option<Uuid>,
 }
 
 const QUEUE_COLUMNS: &str =
     "id, job_id, company, title, apply_url, status, note, added_via, created_at, updated_at,
-     auto_apply, summary_sha, approved_sha, claimed_at";
+     auto_apply, summary_sha, approved_sha, claimed_at, resume_id";
 
 /// Statuses on the way to an approved submit: an approval outlives only these.
 const APPROVED_PATH: &str = "('approved', 'submitting', 'submitted')";
@@ -361,6 +363,24 @@ pub async fn approve(
 
 /// Summaries of applications finished more than `days` ago are deleted (the
 /// row stays, without the answers).
+/// The resume picked for auto-apply (`None`: the best match). The caller
+/// checks it is one of the user's.
+pub async fn set_resume(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+    resume_id: Option<Uuid>,
+) -> Result<QueueRow> {
+    Ok(sqlx::query_as(&format!(
+        "UPDATE apply_queue SET resume_id = $3 WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .bind(resume_id)
+    .fetch_one(db)
+    .await?)
+}
+
 /// The answers the user typed for this job on the Queue page (encrypted).
 pub async fn answers_of(
     db: impl PgExecutor<'_>,
