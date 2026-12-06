@@ -68,6 +68,12 @@ services:
       # Set this to try real Google sign-in locally (the dev server also
       # offers an email-only sign-in).
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      # Set these in .env to try the Gmail connector locally (emailed codes and
+      # verify links for auto-apply): a Google Cloud OAuth client (Web) whose
+      # redirect URI is http://localhost:5173/api/connectors/gmail/callback.
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_REDIRECT_URI: ${GMAIL_REDIRECT_URI:-http://localhost:5173/api/connectors/gmail/callback}
       # Set these in .env to try AI-drafted answers locally (/api/autofill/draft).
       # GEMINI_MODELS: comma-separated, best first (default: Pro, Flash, Flash-Lite).
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
