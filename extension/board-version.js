@@ -35,11 +35,13 @@
     if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;
     const id = String(e.data.id || '');
     if (type === 'job-board:auto-apply-open' && !/^[0-9a-f-]{36}$/i.test(id)) return;
-    if (Date.now() - last < 1500) return;
+    // You pressed Retry (or Fill again, Approve) on this job: always passed on.
+    const fresh = type === 'job-board:auto-apply' && /^[0-9a-f-]{36}$/i.test(String(e.data.fresh || '')) ? String(e.data.fresh) : '';
+    if (!fresh && Date.now() - last < 1500) return;
     last = Date.now();
     try {
       chrome.runtime
-        .sendMessage(type === 'job-board:auto-apply' ? { type: 'autoapply:wake' } : { type: 'autoapply:open', id })
+        .sendMessage(type === 'job-board:auto-apply' ? { type: 'autoapply:wake', ...(fresh ? { fresh } : {}) } : { type: 'autoapply:open', id })
         .catch(() => {});
     } catch {}
   });

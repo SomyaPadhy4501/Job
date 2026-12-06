@@ -277,6 +277,23 @@ test('worker: a wake from the board opens the job in a background window and sta
   assert.equal(await w.run(), undefined);
 });
 
+test('worker: Retry pressed on the board marks that job’s next run fresh, once', async () => {
+  const OTHER = '00000000-0000-4000-8000-000000000002';
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1111' }, { id: OTHER, task: 'fill', url: 'https://jobs.lever.co/acme/2222' }] });
+  // Only the board's own page can say so.
+  await w.message({ type: 'autoapply:wake', fresh: OTHER }, { id: 'ext', url: 'https://evil.example/', tab: { id: 2 } });
+  await w.message({ type: 'autoapply:wake', fresh: ID }, BOARD_TAB);
+  await w.settle();
+  assert.equal((await w.run()).fresh, true);
+  // The next job: not one you retried.
+  await w.listeners.removed(10);
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal((await w.run()).id, OTHER);
+  assert.equal((await w.run()).fresh, false);
+  assert.deepEqual((await w.chrome.storage.session.get('autoApplyFresh')).autoApplyFresh, {}, 'used up');
+});
+
 test('worker: an approved job is submitted only after the page says it is pressing Submit, then confirmed', async () => {
   let checks = 0;
   const w = worker({

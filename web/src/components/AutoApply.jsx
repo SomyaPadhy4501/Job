@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.5';
+export const AUTO_APPLY_VERSION = '1.27.6';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
@@ -30,9 +30,11 @@ export function autoApplySupported(url) {
 
 // Tells the extension in this browser there's work (its board-version.js
 // listens on this board's own pages). Only a nudge: the extension asks the
-// board what to do.
-export function wakeExtension() {
-  window.postMessage({ type: 'job-board:auto-apply' }, window.location.origin);
+// board what to do. `fresh`: the queue item you just pressed Retry (or Fill
+// again, or Approve) on: its next run starts the extension's sign-in limit
+// for that site over, since you may have fixed what stopped it.
+export function wakeExtension(fresh) {
+  window.postMessage({ type: 'job-board:auto-apply', ...(fresh ? { fresh } : {}) }, window.location.origin);
 }
 
 // Whether the extension in this browser can hear this page: 'yes', 'no'
@@ -106,9 +108,9 @@ export function useStartAutoApply() {
         ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body })
         : api('/api/me/queue', { method: 'POST', body: { ...(jobId ? { jobId } : {}), ...(link || {}), auto: true, ...body } });
     },
-    onSuccess: () => {
+    onSuccess: (_, { id }) => {
       qc.invalidateQueries({ queryKey: ['queue'] });
-      wakeExtension();
+      wakeExtension(id);
     },
   });
 }
@@ -390,7 +392,7 @@ export function AutoSummary({ item }) {
     mutationFn: () => api(`/api/me/queue/${item.id}/approve`, { method: 'POST', body: { summarySha: data.summarySha } }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['queue'] });
-      wakeExtension();
+      wakeExtension(item.id);
     },
   });
   if (isLoading) return <div className="skeleton skeleton-row" />;

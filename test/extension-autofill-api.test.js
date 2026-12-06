@@ -660,7 +660,30 @@ test('sign-in: an auto-apply window gets five tries per company in 10 minutes, a
   const limit = await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab);
   assert.match(limit.error, /Auto-apply stopped signing in here/);
   assert.match(limit.error, /Wrong email address or password/);
-  assert.match(limit.error, /Wait 10 minutes and press Retry/);
+  assert.match(limit.error, /press Retry: Retry starts the count over/);
+});
+
+test('sign-in: a job you pressed Retry on starts the count over, once per site in that run', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const tab = WORKDAY({ tab: { id: 9 } });
+  const said = 'Verify your account before you sign in or request a verification email.';
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 1 } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true);
+  await api.send({ type: 'autofill:loginResult', result: 'verify', error: said }, tab);
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, false, 'the limit');
+  // A run that didn't come from your Retry: still the limit.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 2 } });
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, false);
+  // You verified the account yourself and pressed Retry.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 3, fresh: true } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true, 'try ' + (i + 1));
+  const again = await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab);
+  assert.equal(again.ok, false, 'once per site in that run');
+  assert.doesNotMatch(again.error, /Verify your account/, 'the old message went with the old count');
+  // Its next Retry: over again.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 4, fresh: true } });
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true);
 });
 
 test('what a site\'s sign-in message says about your account there', () => {

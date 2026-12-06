@@ -195,8 +195,29 @@
       }));
   }
 
+  // Jobs you just pressed Retry (or Fill again, Approve) on, for an hour:
+  // their next run (`fresh`) starts the sign-in limit over for the sites it
+  // signs in at (autofill-api.js), once each.
+  const FRESH = 'autoApplyFresh';
+  async function markFresh(id) {
+    const all = (await chrome.storage.session.get(FRESH))[FRESH] || {};
+    const now = Date.now();
+    for (const k of Object.keys(all)) if (now - all[k] > 3600_000) delete all[k];
+    all[id] = now;
+    await chrome.storage.session.set({ [FRESH]: all });
+  }
+  async function takeFresh(id) {
+    const all = (await chrome.storage.session.get(FRESH))[FRESH] || {};
+    const at = all[id];
+    if (!at) return false;
+    delete all[id];
+    await chrome.storage.session.set({ [FRESH]: all });
+    return Date.now() - at < 3600_000;
+  }
+
   // `retried`: this is the second try at submitting (see onReport).
   async function start(item, { retried = false } = {}) {
+    const fresh = !retried && (await takeFresh(item.id));
     const url = applicationUrl((item.task === 'submit' && item.summary?.url) || item.url) || applicationUrl(item.url);
     if (!url) {
       await AutofillAutoApply.result(item.id, 'needs_you', 'Auto-apply can’t open this page. Use Open to apply yourself.');
@@ -216,6 +237,7 @@
       title: item.title || '',
       page: 0,
       retried,
+      fresh,
       ...(item.task === 'submit'
         ? // A submit keeps its approved job, for one more try.
           { summary: item.summary, item: { ...item, summary: undefined } }
@@ -342,7 +364,9 @@
       // Only a nudge to ask the job board for work, which it hands to this
       // user alone.
       (async () => {
-        if (await fromBoard(sender)) await tick({ wake: true });
+        if (!(await fromBoard(sender))) return;
+        if (typeof msg.fresh === 'string' && /^[0-9a-f-]{36}$/i.test(msg.fresh)) await markFresh(msg.fresh);
+        await tick({ wake: true });
       })().catch(() => {});
       return;
     }

@@ -24,6 +24,8 @@
 
   // Per-company sign-in attempts (session storage: content scripts can't read it).
   const LEDGER = 'workdayLogins';
+  // The sites whose count a run you retried has started over (above).
+  const FRESH_SITES = 'autoApplyFreshSites';
   // Sites where you have an account, as far as this browser knows: signed
   // in there, or an account made there (local storage, the site's name and
   // when only). There auto-apply signs in and never makes another.
@@ -144,7 +146,7 @@
         return {};
       }
       // Read from the account once `request` exists, below.
-      workdayAsk = { tenant, ledger, entry, now, autoRun };
+      workdayAsk = { tenant, ledger, entry, now, autoRun, run };
     }
     // ─── Gmail: codes and verify links (gmail.js) ───────────────────────
     // Gmail is connected on the portal (Alerts & Connectors); here only the
@@ -261,12 +263,25 @@
       return res;
     }
     if (workdayAsk) {
-      const { tenant, ledger, entry, now, autoRun } = workdayAsk;
+      const { tenant, ledger, entry, now, autoRun, run } = workdayAsk;
       const res = await request('workday-login', undefined, true);
       const saved = res ? await res.json() : null;
       if (typeof saved?.password !== 'string' || !saved.password) return { password: null };
       // A password changed on the site may work where the old one failed.
       if (entry.changedAt !== saved.updatedAt) Object.assign(entry, { failed: false, changedAt: saved.updatedAt });
+      // A job you just pressed Retry on (autoapply.js `fresh`): you may have
+      // fixed what stopped it (verified the account, say), so this site's
+      // count starts over, once per site in that run.
+      if (autoRun && run?.fresh) {
+        const key = `${run.id}:${run.started}`;
+        const done = (await chrome.storage.session.get(FRESH_SITES))[FRESH_SITES];
+        const sites = done?.run === key && Array.isArray(done.sites) ? done.sites : [];
+        if (!sites.includes(tenant)) {
+          Object.assign(entry, { grants: [], failed: false });
+          delete entry.lastError;
+          await chrome.storage.session.set({ [FRESH_SITES]: { run: key, sites: [...sites, tenant].slice(-20) } });
+        }
+      }
       // At most 3 fills per company per 10 minutes (5 in an auto-apply
       // window: sign in, make the account, sign in once it's verified);
       // after a failed sign-in, no automatic attempt until the password
@@ -276,7 +291,7 @@
         const said = entry.lastError ? ` The site said: “${entry.lastError}”` : '';
         throw new Error(
           autoRun
-            ? `Auto-apply stopped signing in here after several tries in 10 minutes.${said} Wait 10 minutes and press Retry, or use Open.`
+            ? `Auto-apply stopped signing in here after several tries in 10 minutes.${said} Once that’s sorted on the site (if it needs you), press Retry: Retry starts the count over. Or use Open.`
             : `Too many sign-in attempts here. Sign in yourself.${said}`
         );
       }
