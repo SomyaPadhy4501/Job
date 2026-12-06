@@ -24,6 +24,23 @@
 
   // Per-company sign-in attempts (session storage: content scripts can't read it).
   const LEDGER = 'workdayLogins';
+  // Sites where you have an account, as far as this browser knows: signed
+  // in there, or an account made there (local storage, the site's name and
+  // when only). There auto-apply signs in and never makes another.
+  const ACCOUNTS = 'jobSiteAccounts';
+  async function knownAccount(tenant, mark) {
+    const all = (await chrome.storage.local.get(ACCOUNTS))[ACCOUNTS] || {};
+    if (mark) {
+      all[tenant] = { ...(all[tenant] || {}), [mark]: Date.now() };
+      const keys = Object.keys(all);
+      // The 500 most recent sites.
+      if (keys.length > 500)
+        for (const k of keys.sort((a, b) => Math.max(all[a].signedIn || 0, all[a].created || 0) - Math.max(all[b].signedIn || 0, all[b].created || 0)).slice(0, keys.length - 500))
+          delete all[k];
+      await chrome.storage.local.set({ [ACCOUNTS]: all });
+    }
+    return !!(all[tenant]?.signedIn || all[tenant]?.created);
+  }
   // Extension-origin IndexedDB is separate from the content script's origin:
   // no page or content script can read what's kept here.
   function credentials(update, key = 'account') {
@@ -116,11 +133,14 @@
       if (msg.type === 'autofill:loginResult') {
         // 'verify': the site wants the email verified first; the password
         // is fine, so automatic sign-in isn't stopped for it.
+        // 'created': an account was just made here with this password.
         entry.failed = msg.result === 'failed';
         if (typeof msg.error === 'string' && msg.error.trim()) entry.lastError = msg.error.replace(/\s+/g, ' ').trim().slice(0, 300);
-        else if (msg.result === 'ok') delete entry.lastError;
+        else if (msg.result === 'ok' || msg.result === 'created') delete entry.lastError;
         ledger[tenant] = entry;
         await chrome.storage.session.set({ [LEDGER]: ledger });
+        if (msg.result === 'ok') await knownAccount(tenant, 'signedIn');
+        if (msg.result === 'created') await knownAccount(tenant, 'created');
         return {};
       }
       // Read from the account once `request` exists, below.
@@ -264,7 +284,8 @@
       ledger[tenant] = entry;
       await chrome.storage.session.set({ [LEDGER]: ledger });
       const email = typeof saved.email === 'string' && saved.email.includes('@') ? saved.email.slice(0, 254) : null;
-      return { email, password: saved.password, autoSignIn: !entry.failed };
+      // `known`: you have an account here (signed in, or one made here).
+      return { email, password: saved.password, autoSignIn: !entry.failed, known: await knownAccount(tenant) };
     }
     if (gmailAsk?.kind === 'link')
       return { opened: await AutofillGmail.openVerifyLink(request, gmailAsk.tenant, gmailAsk.other || null) };

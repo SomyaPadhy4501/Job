@@ -296,6 +296,30 @@
       embedParam,
     };
   }
+  // What a site's sign-in or sign-up message says about your account there
+  // (autofill-login.js, autofill-account.js): 'unverified' (verify your
+  // email first), 'exists' (an account with this email is already there),
+  // 'none' (no account with this email), 'locked' (too many tries / locked),
+  // 'wrong' (wrong email or password), or '' when it says none of these.
+  function signInHint(message) {
+    const t = String(message || '').replace(/\s+/g, ' ');
+    if (/verify (?:your )?(?:account|email|e-mail)|not (?:yet )?verified|verification (?:email|link)|activate your account|confirm your (?:email|account)/i.test(t))
+      return 'unverified';
+    if (
+      /already (?:exists|registered|in use|taken|been registered|have an account|has an account|associated)|account (?:with|for) (?:this|that|the) e-?mail(?: address)? (?:already )?exists|e-?mail(?: address)? (?:is )?already (?:taken|used|registered|in use|exists)|user(?:name)? already exists|already a (?:user|member|candidate)/i.test(t)
+    )
+      return 'exists';
+    if (
+      /no account|(?:couldn['’]?t|could not|cannot|can['’]?t|unable to) find (?:an |any |your )?account|account (?:does not|doesn['’]?t) exist|(?:e-?mail|user)(?: address| name)? (?:is |was )?not (?:found|registered|recognized|recognised)|don['’]?t have an account|unknown (?:user|e-?mail)|not (?:a )?registered/i.test(t)
+    )
+      return 'none';
+    if (/locked|too many (?:failed |sign[- ]?in |login )?attempts|temporarily (?:disabled|blocked|suspended)|try again later/i.test(t)) return 'locked';
+    if (
+      /(?:wrong|incorrect|invalid|bad) (?:e-?mail|password|user ?name|credentials|login|sign[- ]?in)|(?:e-?mail|password|user ?name|credentials)(?: (?:you entered|entered))? (?:is |are |was )?(?:wrong|incorrect|invalid|not valid)|(?:password|credentials)s? (?:does not|doesn['’]?t|do not|don['’]?t) match|(?:sign[- ]?in|log[- ]?in) (?:failed|unsuccessful)|unable to (?:sign|log) ?in/i.test(t)
+    )
+      return 'wrong';
+    return '';
+  }
   const api = Object.freeze({
     aggregator,
     ats,
@@ -307,6 +331,7 @@
     mailDomains,
     privatePage,
     publicResponse,
+    signInHint,
     siteDomain,
     workdayTenant,
   });

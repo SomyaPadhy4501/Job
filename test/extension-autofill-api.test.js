@@ -312,7 +312,7 @@ test('Workday sign-in: read from the account, with the bearer token, never kept 
   });
   await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
   const ok = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
-  assert.deepEqual(ok, { ok: true, data: { email: 'wd@example.invalid', password: 'Str0ng!Password', autoSignIn: true } });
+  assert.deepEqual(ok, { ok: true, data: { email: 'wd@example.invalid', password: 'Str0ng!Password', autoSignIn: true, known: false } });
   assert.equal(auth, 'Bearer tok');
   assert.ok(!JSON.stringify(api.local.data).includes('Str0ng'));
   assert.ok(!JSON.stringify(api.session.data).includes('Str0ng'));
@@ -661,4 +661,38 @@ test('sign-in: an auto-apply window gets five tries per company in 10 minutes, a
   assert.match(limit.error, /Auto-apply stopped signing in here/);
   assert.match(limit.error, /Wrong email address or password/);
   assert.match(limit.error, /Wait 10 minutes and press Retry/);
+});
+
+test('what a site\'s sign-in message says about your account there', () => {
+  const hint = pages.signInHint;
+  assert.equal(hint('Verify your account before you sign in or request a verification email.'), 'unverified');
+  assert.equal(hint('An account with this email address already exists.'), 'exists');
+  assert.equal(hint('This email is already registered. Please sign in.'), 'exists');
+  assert.equal(hint('We could not find an account with that email.'), 'none');
+  assert.equal(hint('Email address not recognized'), 'none');
+  assert.equal(hint('Your account is locked. Try again later.'), 'locked');
+  assert.equal(hint('Wrong email address or password.'), 'wrong');
+  assert.equal(hint('Invalid username or password'), 'wrong');
+  assert.equal(hint('The password you entered is incorrect.'), 'wrong');
+  assert.equal(hint('Something went wrong'), '', 'not about the account');
+  assert.equal(hint(''), '');
+});
+
+test('sign-in: sites where you have an account are remembered (signed in, or made there), per company', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const acme = WORKDAY();
+  const other = WORKDAY({ url: 'https://other.wd1.myworkdayjobs.com/x/job/1' });
+  const third = WORKDAY({ url: 'https://third.wd1.myworkdayjobs.com/x/job/1' });
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, acme)).data.known, false);
+  await api.send({ type: 'autofill:loginResult', result: 'ok' }, acme);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, acme)).data.known, true, 'signed in there');
+  await api.send({ type: 'autofill:loginResult', result: 'created' }, other);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, other)).data.known, true, 'an account made there');
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, third);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, third)).data.known, false, 'a failed sign-in proves nothing');
+  // Kept in local storage: the site's name and when, nothing else.
+  const kept = (await api.local.get('jobSiteAccounts')).jobSiteAccounts;
+  assert.equal(Object.keys(kept).length, 2);
+  for (const v of Object.values(kept)) for (const k of Object.keys(v)) assert.ok(['signedIn', 'created'].includes(k), k);
 });

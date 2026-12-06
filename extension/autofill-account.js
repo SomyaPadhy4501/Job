@@ -100,6 +100,27 @@
   // Just after making the account here: most sites ask you to verify your
   // email first. Sign-in waits for that, once, instead of failing (and
   // using up attempts) before the account is verified.
+  // An account here that your job-site password didn't open: a different
+  // password at this site. Never reset for you: you sign in once yourself.
+  function existing(site, said) {
+    report('failed', {
+      message:
+        `You seem to have an account at ${site} already, and your job-site password didn’t sign in` +
+        (said ? ` (the site says: “${said}”)` : '') +
+        '. Sign in there yourself once (or use its Forgot password), then press Retry.',
+    });
+  }
+  // A locked account or too many tries: the site's words, and wait.
+  function locked(said) {
+    report('failed', { message: `The site says: “${said}” Wait a while and sign in there yourself, then press Retry.` });
+  }
+  let siteKnown = false;
+  // The link to this site's other form (sign in <-> sign up), never a
+  // Google/LinkedIn/… button.
+  const otherForm = (re) =>
+    [...document.querySelectorAll('a,button,[role="button"],[role="tab"]')].find(
+      (b) => visible(b) && re.test(text(b)) && text(b).length <= 40 && !/google|linkedin|apple|facebook|microsoft|indeed|forgot|reset/i.test(text(b))
+    );
   async function verifiedFirst(scope) {
     const s = globalThis.__jobSignIn;
     if (!auto() || !s?.created || s.verified) return true;
@@ -245,7 +266,8 @@
       profile = await ask('getProfile');
     } catch {}
     const email = secret.email || profile?.profile?.contact?.email || profile?.user?.email || '';
-    return { email, password: secret.password, auto: secret.autoSignIn, identity: profile?.profile?.identity || {} };
+    siteKnown = !!secret.known;
+    return { email, password: secret.password, auto: secret.autoSignIn, known: !!secret.known, identity: profile?.profile?.identity || {} };
   }
 
   // Auto-apply: sign in, or make the account (when you allowed it), with
@@ -255,6 +277,14 @@
     const run = auto();
     for (const el of form.emails) set(el, creds.email, true);
     for (const el of form.passwords) set(el, creds.password, true);
+    if (form.signUp && creds.known && !globalThis.__jobSignIn?.triedSignIn) {
+      const toSignIn = otherForm(SIGN_IN);
+      if (toSignIn) {
+        report('working', { action: 'sign-in', triedSignIn: true });
+        toSignIn.click();
+        return;
+      }
+    }
     if (form.signUp) {
       if (run.accounts === false)
         return report('needs-account', { message: 'This site needs an account. Turn on account creation in the extension, or use Open.' });
@@ -279,7 +309,7 @@
     if (form.captcha) return report('captcha', { message: 'The site asks to prove you’re a person before signing in. Use Open to do it yourself.' });
     if (!form.submit) return report('failed', { message: 'Couldn’t find the Sign in button here. Use Open to do it yourself.' });
     if (!creds.auto) return report('failed', { message: 'Signing in failed here before. Check your job-site password on the Autofill page, then press Retry.' });
-    report('working', { action: 'sign-in' });
+    report('working', { action: 'sign-in', triedSignIn: true });
     await new Promise((r) => setTimeout(r, 300));
     press(form.submit);
     watch(form, false);
@@ -350,8 +380,9 @@
       if (gone) {
         clearInterval(timer);
         hide();
-        // Signed in, or an account made with this password: sign-in may be tried again.
-        await ask('loginResult', { result: 'ok' }).catch(() => {});
+        // Signed in, or an account made with this password: sign-in may be
+        // tried again, and the account is remembered as yours.
+        await ask('loginResult', { result: created ? 'created' : 'ok' }).catch(() => {});
         if (created) say('Account created with your job-site login. If the site emails a code or a link, it is filled or opened from Gmail for you.');
         if (auto()) report(created ? 'created' : 'signed-in', created ? { site: location.hostname, created: true } : {});
         return;
@@ -373,12 +404,22 @@
         return unverified(globalThis.__jobSignIn?.site || location.hostname, said);
       }
       if (auto()) {
+        // What the site said decides what's next.
+        const hint = JobApplicationPages.signInHint(said);
+        if (hint === 'locked') return locked(said);
+        if (created && hint === 'exists') {
+          // Already have one here: the sign-in form instead (once).
+          const toSignIn = !globalThis.__jobSignIn?.triedSignIn && otherForm(SIGN_IN);
+          if (toSignIn) {
+            report('working', { action: 'sign-in', triedSignIn: true });
+            toSignIn.click();
+            return;
+          }
+          return existing(location.hostname, said);
+        }
+        if (!created && siteKnown && hint !== 'none') return existing(location.hostname, said);
         // No account here yet: the sign-up form, once, when you allowed it.
-        const signUp = !created && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate
-          ? [...document.querySelectorAll('a,button,[role="button"]')].find(
-              (b) => visible(b) && SIGN_UP.test(text(b)) && !/google|linkedin|apple|facebook|microsoft|indeed/i.test(text(b))
-            )
-          : null;
+        const signUp = !created && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate ? otherForm(SIGN_UP) : null;
         if (signUp) {
           report('working', { action: 'create', triedCreate: true });
           signUp.click();
