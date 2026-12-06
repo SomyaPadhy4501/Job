@@ -36,6 +36,14 @@
   const auto = () => globalThis.__jobAutoRun || null;
   function report(state, extra = {}) {
     globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
+    // What was tried, kept for this run on the site's next page (its sign-in
+    // and sign-up forms are often two pages), so each is tried once only.
+    const run = globalThis.__jobAutoRun?.id;
+    const s = globalThis.__jobSignIn;
+    if (run)
+      try {
+        sessionStorage.setItem('jobAutoSignIn:' + run, JSON.stringify({ triedCreate: s.triedCreate, triedSignIn: s.triedSignIn, locked: s.locked }));
+      } catch {}
   }
   const handledAuto = new WeakSet();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -106,9 +114,15 @@
         '. Sign in there yourself once (or use its Forgot password), then press Retry.',
     });
   }
-  // A locked account or too many tries: the site's words, and wait.
-  function locked(said) {
-    report('failed', { message: `The site says: “${said}” Wait a while and sign in there yourself, then press Retry.` });
+  // A locked account or too many tries ("try again later"), where a new
+  // account couldn't be made instead (`then`: what the site said to that).
+  function locked(said, then) {
+    report('failed', {
+      message:
+        `The site says: “${said}”` +
+        (then === undefined ? '' : ' A new account couldn’t be made either' + (then ? `: “${then}”` : '') + '.') +
+        ' Wait a while, then sign in there yourself and press Retry.',
+    });
   }
   // You have an account here, as far as this browser knows.
   let siteKnown = false;
@@ -287,18 +301,20 @@
       }
       const create = $(panel, 'createAccountLink');
       // Auto-apply: what Workday said decides what's next. No account here
-      // yet: one is made (when you allowed it), with the same email and
-      // password; but never where you have one (this browser signed you in
-      // or made it here), and a locked account waits.
+      // yet, or a locked one ("try again later"): an account is made (when
+      // you allowed it), with the same email and password, without asking.
+      // Never where you have one that only the password didn't open (this
+      // browser signed you in or made it here).
       const hint = JobApplicationPages.signInHint(said);
-      if (auto() && hint === 'locked') return locked(said);
-      if (auto() && siteKnown && hint !== 'none') return existing(location.hostname, said);
+      const fresh = hint === 'none' || hint === 'locked';
+      if (auto() && siteKnown && !fresh) return existing(location.hostname, said);
       if (auto()) {
         if (create && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate) {
-          report('working', { action: 'create', triedCreate: true });
+          report('working', { action: 'create', triedCreate: true, ...(hint === 'locked' ? { locked: said } : {}) });
           create.click();
           return;
         }
+        if (hint === 'locked') return locked(said);
         return report(auto().accounts === false ? 'needs-account' : 'failed', {
           message:
             auto().accounts === false
@@ -410,6 +426,9 @@
       const hint = JobApplicationPages.signInHint(said);
       await ask('loginResult', { result: 'failed', error: said }).catch(() => {});
       if (auto()) {
+        // Made after a locked sign-in: no second try at signing in.
+        const lockedSaid = globalThis.__jobSignIn?.locked;
+        if (lockedSaid) return locked(lockedSaid, said);
         // Already have one here: sign in instead (once), else it's yours.
         const toSignIn = $(panel, 'signInLink');
         if (hint === 'exists' && toSignIn && !globalThis.__jobSignIn?.triedSignIn) {

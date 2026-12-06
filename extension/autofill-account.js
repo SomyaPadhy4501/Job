@@ -40,6 +40,14 @@
   const auto = () => globalThis.__jobAutoRun || null;
   function report(state, extra = {}) {
     globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
+    // What was tried, kept for this run on the site's next page (its sign-in
+    // and sign-up forms are often two pages), so each is tried once only.
+    const run = globalThis.__jobAutoRun?.id;
+    const s = globalThis.__jobSignIn;
+    if (run)
+      try {
+        sessionStorage.setItem('jobAutoSignIn:' + run, JSON.stringify({ triedCreate: s.triedCreate, triedSignIn: s.triedSignIn, locked: s.locked }));
+      } catch {}
   }
   const handledAuto = new WeakSet();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -110,9 +118,15 @@
         '. Sign in there yourself once (or use its Forgot password), then press Retry.',
     });
   }
-  // A locked account or too many tries: the site's words, and wait.
-  function locked(said) {
-    report('failed', { message: `The site says: “${said}” Wait a while and sign in there yourself, then press Retry.` });
+  // A locked account or too many tries ("try again later"), where a new
+  // account couldn't be made instead (`then`: what the site said to that).
+  function locked(said, then) {
+    report('failed', {
+      message:
+        `The site says: “${said}”` +
+        (then === undefined ? '' : ' A new account couldn’t be made either' + (then ? `: “${then}”` : '') + '.') +
+        ' Wait a while, then sign in there yourself and press Retry.',
+    });
   }
   let siteKnown = false;
   // The link to this site's other form (sign in <-> sign up), never a
@@ -141,7 +155,7 @@
   }
 
   function set(el, value, force = false) {
-    if (!value || (el.value && !force)) return false;
+    if (!el || !value || (el.value && !force)) return false; // (a form may have no last-name box)
     el.focus();
     let proto = Object.getPrototypeOf(el);
     while (proto) {
@@ -406,7 +420,11 @@
       if (auto()) {
         // What the site said decides what's next.
         const hint = JobApplicationPages.signInHint(said);
-        if (hint === 'locked') return locked(said);
+        // A new account after a locked sign-in didn't work: no second try
+        // at signing in.
+        const lockedSaid = globalThis.__jobSignIn?.locked;
+        if (created && lockedSaid) return locked(lockedSaid, said);
+        if (created && hint === 'locked') return locked(said);
         if (created && hint === 'exists') {
           // Already have one here: the sign-in form instead (once).
           const toSignIn = !globalThis.__jobSignIn?.triedSignIn && otherForm(SIGN_IN);
@@ -417,14 +435,18 @@
           }
           return existing(location.hostname, said);
         }
-        if (!created && siteKnown && hint !== 'none') return existing(location.hostname, said);
-        // No account here yet: the sign-up form, once, when you allowed it.
+        // No account here yet, or a locked one ("try again later"): the
+        // sign-up form, once, without asking (unless you turned that off).
+        // Never where you have one that only the password didn't open.
+        const fresh = hint === 'none' || hint === 'locked';
+        if (!created && siteKnown && !fresh) return existing(location.hostname, said);
         const signUp = !created && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate ? otherForm(SIGN_UP) : null;
         if (signUp) {
-          report('working', { action: 'create', triedCreate: true });
+          report('working', { action: 'create', triedCreate: true, ...(hint === 'locked' ? { locked: said } : {}) });
           signUp.click();
           return;
         }
+        if (hint === 'locked') return locked(said);
         return report('failed', {
           message:
             (said ? `The site says: “${said}” ` : '') +

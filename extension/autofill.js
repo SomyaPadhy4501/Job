@@ -1665,6 +1665,17 @@
     // for the summary.
     if (task.account?.created && !globalThis.__jobSignIn?.created)
       globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), created: true, site: task.account.site, terms: task.account.terms || [] };
+    // Sign-in or sign-up tried on this site's previous page, in this run.
+    try {
+      const kept = JSON.parse(sessionStorage.getItem('jobAutoSignIn:' + task.id) || 'null');
+      if (kept && typeof kept === 'object')
+        globalThis.__jobSignIn = {
+          ...(globalThis.__jobSignIn || {}),
+          ...(kept.triedCreate ? { triedCreate: true } : {}),
+          ...(kept.triedSignIn ? { triedSignIn: true } : {}),
+          ...(typeof kept.locked === 'string' && kept.locked ? { locked: kept.locked.slice(0, 300) } : {}),
+        };
+    } catch {}
     let accountSent = !!task.account?.created;
     const sendAccount = async () => {
       const s = globalThis.__jobSignIn;
