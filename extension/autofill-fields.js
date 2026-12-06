@@ -2208,7 +2208,7 @@ ZW|Zimbabwe|ZWE|263`;
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
   // asks you to agree. '' otherwise (such a question is yours to answer).
   function agreementAnswer(item) {
-    const label = clean(item.label);
+    const label = clean([item.question, item.label].filter(Boolean).join(' '));
     if (!AGREE_LABEL.test(label) || NOT_AN_AGREEMENT.test(label)) return '';
     if (item.type === 'checkbox') return item.single === false ? '' : 'Checked';
     if (!['select', 'radio', 'yesno', 'combo'].includes(item.type)) return '';
@@ -2235,9 +2235,21 @@ ZW|Zimbabwe|ZWE|263`;
       const where = { ...(page ? { page } : {}), ...(it.step ? { step: clean(it.step).slice(0, 120) } : {}) };
       const answer = it.kind === 'protected' && !value ? agreementAnswer(it) : '';
       if (answer) {
+        // `question`: the text a lone box sits under ("I hereby certify…"
+        // over "I confirm I have read the above."), shown with it.
         // `continued`: a step that wouldn't go on without it, so it was
         // ticked during the fill (nothing was sent).
-        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '', ...where, ...(it.ticked ? { continued: true } : {}) });
+        const question = clean(it.question).slice(0, 2000);
+        agreements.push({
+          label,
+          type: it.type,
+          n,
+          required,
+          answer: required ? answer : '',
+          ...(question ? { question } : {}),
+          ...where,
+          ...(it.ticked ? { continued: true } : {}),
+        });
         continue;
       }
       const group = value && it.group === 'Needs you' ? 'filled' : SUMMARY_GROUPS[it.group] || 'needs';

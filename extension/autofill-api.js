@@ -521,8 +521,14 @@
     // One queued job, for "Open and fill": { item: { id, url, company, title, answers } }.
     item: async (id) => autoApplyRequest('GET', itemPath(id)),
     summary: async (id, summary) => autoApplyRequest('PUT', itemPath(id) + '/summary', { summary }),
-    result: async (id, outcome, reason = '') =>
-      autoApplyRequest('POST', itemPath(id) + '/result', { outcome, reason: String(reason).slice(0, 400) }),
+    // `problems`: [{ label, type, n, error, value }], the fields the job
+    // board should ask you about.
+    result: async (id, outcome, reason = '', problems = []) =>
+      autoApplyRequest('POST', itemPath(id) + '/result', {
+        outcome,
+        reason: String(reason).slice(0, 400),
+        ...(Array.isArray(problems) && problems.length ? { problems: problems.slice(0, 30) } : {}),
+      }),
   };
 
   // Before 1.21 the Workday password was kept here; it now lives on the job

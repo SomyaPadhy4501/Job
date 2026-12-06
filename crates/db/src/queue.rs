@@ -373,6 +373,27 @@ pub async fn approve(
 
 /// Summaries of applications finished more than `days` ago are deleted (the
 /// row stays, without the answers).
+/// Replaces the stored summary (encrypted) and its hash, the status as it is.
+pub async fn update_summary(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+    summary: &[u8],
+    sha: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE apply_queue SET summary = $3, summary_sha = $4, updated_at = now()
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(summary)
+    .bind(sha)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// The resume picked for auto-apply (`None`: the best match). The caller
 /// checks it is one of the user's.
 pub async fn set_resume(

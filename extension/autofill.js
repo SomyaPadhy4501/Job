@@ -1477,6 +1477,7 @@
       options: d.options || [],
       single: (d.members?.length || 1) === 1,
       value: shownValue(d),
+      ...(d.question ? { question: d.question } : {}),
     };
   }
   const appFields = () => {
@@ -1642,10 +1643,13 @@
       const key = F.entryKey({ ...a, page });
       const d = byKey.get(key);
       if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
-        throw new Error('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”. Press Retry.');
+        throw stopped('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”.', {
+          problems: [problemOf({ ...a, page }, 'This agreement changed on the form', '')],
+          retry: true,
+        });
       if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true, { own: true });
       await pause(150);
-      if (!adapter.holds(d, [a.answer])) throw new Error('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”. Use Open to apply yourself.');
+      if (!adapter.holds(d, [a.answer])) throw stopped('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”.', { retry: true });
       const i = keys.indexOf(key);
       if (i >= 0) items[i].ticked = true;
     }
@@ -1812,25 +1816,38 @@
           // input for a file chip once a file is attached.
           const rec = out.records.find((r) => isFile(r.d) && F.classify(r.d).kind === f.attachment);
           const now = !rec ? '' : (rec.group === 'Filled' && F.clean(rec.values?.[0])) || shownValue(rec.d);
-          if (!!now !== !!f.value || (now && f.value && now !== F.clean(f.value) && !now.includes(F.clean(f.value)))) differs.push(f.label);
+          if (!!now !== !!f.value || (now && f.value && now !== F.clean(f.value) && !now.includes(F.clean(f.value))))
+            differs.push(problemOf({ ...f, page }, now ? 'A different file is attached' : 'The file didn’t attach', now));
           continue;
         }
         const d = byKey.get(F.entryKey({ ...f, page }));
-        if (d ? shownValue(d) !== F.clean(f.value) : f.value || f.required) differs.push(f.label);
+        const now = d ? shownValue(d) : '';
+        if (d ? now !== F.clean(f.value) : f.value || f.required)
+          differs.push(
+            problemOf(
+              { ...f, page },
+              !d ? 'It’s gone from the form' : now ? 'The form now holds “' + now.slice(0, 80) + '”' : 'The form left it empty',
+              now
+            )
+          );
       }
       // A required question that wasn't there when you approved.
       const known = new Set([...fields, ...(summary.agreements || []).filter(onPage)].map((e) => F.entryKey({ ...e, page })));
-      for (const [d, key] of here) if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d)) differs.push(itemLabel(d));
+      for (const [d, key] of here)
+        if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d))
+          differs.push(problemOf({ label: itemLabel(d), type: d.type, n: nOf(key), page }, 'A new required question', ''));
       if (!differs.length) break;
     }
+    // Nothing was sent: a fresh window may do better (the worker tries once).
     if (differs.length)
-      throw new Error(
+      throw stopped(
         'The form isn’t what you approved any more (' +
           differs
             .slice(0, 3)
-            .map((l) => '“' + F.clean(l).slice(0, 80) + '”')
+            .map((p) => '“' + p.label.slice(0, 80) + '”')
             .join(', ') +
-          '). Press Retry to fill it again.'
+          ').',
+        { problems: differs, retry: true }
       );
     // The agreements you read on the job board, ticked now.
     await tickAgreements(
@@ -1852,7 +1869,7 @@
     // The worker notes the press before it happens: the page may navigate.
     const go = await report({ id: task.id, stage: 'clicking' });
     if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
-    autoClicked = { id: task.id, at: Date.now() };
+    autoClicked = { id: task.id, at: Date.now(), page };
     status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
     button.click();
     return true;
@@ -1872,14 +1889,59 @@
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
     await applyAnswers(out.records, drafts, { ai: true });
     const n = await applyAnswers(out.records, own);
+    // The agreements the form requires are ticked too: you read them, and
+    // submit, yourself.
+    let agreed = 0;
+    for (const r of out.records) {
+      if (!r.d.required || !r.d.el?.isConnected) continue;
+      const item = summaryItem(r.d);
+      const answer = item.kind === 'protected' && !item.value ? F.agreementAnswer(item) : '';
+      if (!answer) continue;
+      try {
+        if (await adapter.write(r.d, [answer], null, () => true, { own: true })) {
+          Object.assign(r, { group: 'Filled', values: [answer], reason: 'Agreement ticked for you: read it before you submit', action: null });
+          agreed++;
+        }
+      } catch {}
+    }
     refresh();
     render(out.records);
     status.textContent =
       'Filled' +
       (n ? ', with ' + n + (n === 1 ? ' answer' : ' answers') + ' from your Queue page' : '') +
-      '. Check everything, finish what’s left (agreements too), then submit it yourself and mark it “I applied”.';
+      (agreed ? '. The agreements it asks for are ticked: read them' : '') +
+      '. Check everything, finish what’s left, then submit it yourself and mark it “I applied”.';
   }
-
+  // A field that isn't what you approved, or that the site turned down, as
+  // the job board shows it to you: its place (as the summary names it), what
+  // it holds now, and why.
+  const nOf = (key) => Number(String(key).split('|').pop()) || 0;
+  function problemOf(f, error, now) {
+    return {
+      label: F.clean(f.label).slice(0, 400),
+      type: String(f.type || ''),
+      n: Number(f.n) || 0,
+      // The step of a multi-step form (phase 2), counted from 0.
+      ...(Number(f.page) > 0 ? { page: Number(f.page) } : {}),
+      error: F.clean(error).slice(0, 300),
+      value: F.clean(now ?? f.value ?? '').slice(0, 4000),
+    };
+  }
+  // A stop the worker can act on: `problems` go to the job board, `retry`
+  // says a fresh window may succeed (nothing was sent).
+  const stopped = (message, extra) => Object.assign(new Error(message), extra);
+  // The fields the site marked wrong after Submit.
+  function siteProblems() {
+    try {
+      const page = autoClicked?.page || 0;
+      const keys = new Map(keyed(page).map(([d, key]) => [d.el, key]));
+      return adapter
+        .fieldErrors()
+        .map(({ d, error }) => problemOf({ label: itemLabel(d), type: d.type, n: nOf(keys.get(d.el)), page }, error, shownValue(d)));
+    } catch {
+      return [];
+    }
+  }
   // Asked by the worker after Submit, on this page or the one that followed
   // it: a confirmation (Greenhouse's /confirmation, Lever's /thanks, a
   // "Thank you for applying" in place of the form…), a CAPTCHA, or an error.
@@ -1889,10 +1951,12 @@
       /\/(?:confirmation|thanks|thank-you|thank_you|submitted|success)(?:\/|$)/i.test(location.pathname) ||
       ((confirmation.test(document.body?.innerText || '') || Flows.confirmed(document)) && !formOpen);
     const settled = autoClicked?.id !== id || Date.now() - autoClicked.at > 4000;
+    const error = !confirmed && formOpen && settled ? adapter.formError() : '';
     return {
       confirmed,
       challenge: !confirmed && adapter.challenge(),
-      error: !confirmed && formOpen && settled ? adapter.formError() : '',
+      error,
+      problems: error ? siteProblems() : [],
     };
   }
   // From the extension's own worker only: a page, or another extension's
@@ -1913,7 +1977,7 @@
     walk(msg).catch((err) => {
       const reason = explain(err);
       status.textContent = reason;
-      report({ id: msg.id, stage: 'failed', reason }).catch(() => {});
+      report({ id: msg.id, stage: 'failed', reason, problems: err?.problems || [], retry: err?.retry === true }).catch(() => {});
     });
   });
 

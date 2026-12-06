@@ -1213,6 +1213,81 @@ pub struct ResultBody {
     outcome: String,
     #[serde(default)]
     reason: String,
+    /// With "needs_you": the fields to ask the user about (the site turned
+    /// them down, or they weren't what was approved).
+    #[serde(default)]
+    problems: Vec<ProblemIn>,
+}
+
+#[derive(Deserialize)]
+pub struct ProblemIn {
+    #[serde(default)]
+    label: String,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    n: u32,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    value: String,
+    /// The step of a multi-step form, counted from 0.
+    #[serde(default)]
+    page: u32,
+}
+
+pub const MAX_PROBLEMS: usize = 30;
+
+/// The fields a failed submit reported, kept in the job's summary as
+/// `problems`, so the Queue page asks the user about each one.
+async fn attach_problems(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    problems: &[ProblemIn],
+) -> ApiResult<()> {
+    let list: Vec<Value> = problems
+        .iter()
+        .take(MAX_PROBLEMS)
+        .filter_map(|p| {
+            let label = accounts::clean_line(accounts::truncate_chars(&p.label, 400));
+            (!label.is_empty()).then(|| {
+                let kind: String = p
+                    .kind
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(20)
+                    .collect();
+                let mut problem = json!({
+                    "label": label,
+                    "type": kind,
+                    "n": p.n,
+                    "error": accounts::clean_line(accounts::truncate_chars(&p.error, 300)),
+                    "value": accounts::truncate_chars(p.value.trim(), MAX_ANSWER_CHARS),
+                });
+                if p.page > 0 {
+                    problem["page"] = json!(p.page);
+                }
+                problem
+            })
+        })
+        .collect();
+    if list.is_empty() {
+        return Ok(());
+    }
+    let pool = state.pool()?;
+    let Some((enc, _)) = db::queue::summary_of(pool, user_id, id).await? else {
+        return Ok(());
+    };
+    let mut summary = decrypt_summary(state, user_id, &enc)?;
+    summary["problems"] = Value::Array(list);
+    let bytes = check_summary(&summary)?;
+    let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let enc = state
+        .keyring()?
+        .encrypt(Field::ApplySummary, &user_id, &bytes);
+    db::queue::update_summary(pool, user_id, id, &enc, &sha).await?;
+    Ok(())
 }
 
 /// `POST /api/autofill/autoapply/{id}/result`: how it went. `submitted`
@@ -1268,6 +1343,9 @@ pub async fn auto_result(
             ApiError::Forbidden(m) => ApiError::Conflict(m),
             other => other,
         })?;
+    if to == "needs_you" && !body.problems.is_empty() {
+        attach_problems(&state, user_id, id, &body.problems).await?;
+    }
     Ok(Json(item_json(&state, user_id, &row)?))
 }
 

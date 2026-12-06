@@ -210,7 +210,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       calls.summaries.push({ id, summary });
       return { status: summary.missing?.length ? 'needs_you' : 'prepared' };
     },
-    result: async (id, outcome, reason) => calls.results.push({ id, outcome, reason }),
+    result: async (id, outcome, reason, problems) => calls.results.push({ id, outcome, reason, ...(problems?.length ? { problems: JSON.parse(JSON.stringify(problems)) } : {}) }),
     item: async (id) => ({
       item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', resumeId: 'r-2', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
     }),
@@ -448,4 +448,109 @@ test('worker: "Let auto-apply sign in and create accounts" goes with each run', 
   await w.settle();
   assert.equal(w.calls.opened[0].url, 'https://careers.example.com/jobs/42', 'an unknown site, as it is');
   assert.equal(w.calls.sent[0].msg.accounts, false);
+});
+
+// OpenAI's two agreements on Ashby, as the live page builds them
+// (2026-12-06): a question title (marked required) over one checkbox.
+const OPENAI_AGREEMENTS = "<div data-field-path=\"a90e16d2-baaf-4c31-b3e5-70b53f261040\" data-field-entry-id=\"x_a90e16d2\"><fieldset class=\"_container_1258i_28 _fieldEntry_1jxsh_28 ashby-application-form-input-checkbox-group\"><label class=\"_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title\" for=\"a90e16d2-baaf-4c31-b3e5-70b53f261040\">Applicant Arbitration Agreement Acknowledgement</label><div class=\"_description_1jxsh_48 ashby-application-form-question-description\"><p><a target=\"_blank\" href=\"https://cdn.openai.com/pdf/applicant-arbitration-agreement.pdf\">Applicant Arbitration Agreement</a></p></div><div class=\"_option_1258i_34 ashby-application-form-input-checkbox-group-option\"><span class=\"ashby-application-form-input-checkbox-group-option-checkbox\"><input type=\"checkbox\" id=\"x_a90e16d2-labeled-checkbox-0\" name=\"I acknowledge that I have opened, read, and understood the Arbitration Agreement. I understand that by submitting my application, I am agreeing to be bound by the terms of the Arbitration Agreement.\"></span><label for=\"x_a90e16d2-labeled-checkbox-0\" class=\"_label_1258i_42 ashby-application-form-input-checkbox-group-option-label\">I acknowledge that I have opened, read, and understood the Arbitration Agreement. I understand that by submitting my application, I am agreeing to be bound by the terms of the Arbitration Agreement.</label></div></fieldset></div>\n<div data-field-path=\"7fe82de7-a1d7-4d8a-95a5-e5cc9adc84ea\" data-field-entry-id=\"x_7fe82de7\"><fieldset class=\"_container_1258i_28 _fieldEntry_1jxsh_28 ashby-application-form-input-checkbox-group\"><label class=\"_heading_f7cvd_52 _required_f7cvd_91 _label_1jxsh_42 ashby-application-form-question-title\" for=\"7fe82de7-a1d7-4d8a-95a5-e5cc9adc84ea\">I hereby certify that I have not knowingly withheld any information that might adversely affect my chances for employment and that the answers given by me are true and correct to the best of my knowledge. I further certify that I, the undersigned applicant, have personally completed this application. I understand that, to the extent permitted by applicable law, any omission or misstatement of material fact on this application or on any document used to secure employment shall be grounds for rejection of this application or for immediate discharge if I am employed, regardless of the time elapsed before discovery.&nbsp;</label><div class=\"_description_1jxsh_48 ashby-application-form-question-description\"><p><strong>OpenAI is not seeking, nor should you disclose, any information that may be subject to confidentiality obligations to third parties, including but not limited to, your current employer.</strong></p></div><div class=\"_option_1258i_34 ashby-application-form-input-checkbox-group-option\"><span class=\"ashby-application-form-input-checkbox-group-option-checkbox\"><input type=\"checkbox\" id=\"x_7fe82de7-labeled-checkbox-0\" name=\"I confirm I have read the above.\"></span><label for=\"x_7fe82de7-labeled-checkbox-0\" class=\"_label_1258i_42 ashby-application-form-input-checkbox-group-option-label\">I confirm I have read the above.</label></div></fieldset></div>";
+
+test('an agreement asked with one checkbox is required when its question is, and keeps its question', () => {
+  const { adapter } = fixture('ashby', OPENAI_AGREEMENTS);
+  const fields = adapter.collect();
+  assert.equal(fields.length, 2);
+  const items = fields.map((d) => ({
+    label: d.label,
+    question: d.question,
+    type: d.type,
+    kind: F.classify(d).kind,
+    required: d.required,
+    single: (d.members?.length || 1) === 1,
+    options: d.options || [],
+    value: '',
+    group: 'Needs you',
+  }));
+  const s = F.autoSummary(items);
+  assert.deepEqual(
+    s.agreements.map((a) => [a.required, a.answer, a.question.slice(0, 32), a.label.slice(0, 32)]),
+    [
+      [true, 'Checked', 'Applicant Arbitration Agreement ', 'I acknowledge that I have opened'],
+      [true, 'Checked', 'I hereby certify that I have not', 'I confirm I have read the above.'],
+    ],
+    'ticked when you press Submit, shown with the question they answer'
+  );
+  assert.deepEqual(s.missing, []);
+
+  // A group of several boxes ("Select all that apply") isn't one required
+  // agreement per box.
+  const many = fixture(
+    'ashby',
+    '<div data-field-path="x"><fieldset class="ashby-application-form-input-checkbox-group"><label class="_required_1 ashby-application-form-question-title">I agree to be contacted by</label>' +
+      '<div><input type="checkbox" id="a" name="Email"><label for="a">Email</label></div><div><input type="checkbox" id="b" name="Phone"><label for="b">Phone</label></div></fieldset></div>'
+  );
+  assert.deepEqual(many.adapter.collect().map((d) => [d.label, d.required, d.question || '']), [['Email', false, ''], ['Phone', false, '']]);
+});
+
+test('after Submit, each field the site turned down is read with its own message', () => {
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form">' +
+      '<div class="field-wrapper"><label for="email">Email</label><input id="email" aria-invalid="true" aria-describedby="email-error"><p id="email-error" class="helper-text--error">Enter a valid email address</p></div>' +
+      '<div class="field-wrapper"><label for="city">City</label><input id="city" aria-invalid="true"></div>' +
+      '<div class="field-wrapper"><label for="name">Name</label><input id="name" aria-describedby="name-help"><p id="name-help">As on your ID</p></div>' +
+      '</form>'
+  );
+  void document;
+  assert.deepEqual(
+    adapter.fieldErrors().map(({ d, error }) => [d.label, error]),
+    [
+      ['Email', 'Enter a valid email address'],
+      ['City', 'The site marked this answer as wrong.'],
+    ]
+  );
+});
+
+test('worker: a submit that stopped before sending is tried once more, then the problems go to the board', async () => {
+  const problems = [{ label: 'Location', type: 'text', n: 0, error: 'The form now holds “Boston”', value: 'Boston' }];
+  const w = worker({
+    items: [{ id: ID, task: 'submit', url: 'https://jobs.lever.co/acme/1', summary: { fields: [] } }],
+  });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'failed', reason: 'The form isn’t what you approved any more.', problems, retry: true }, { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  await w.settle();
+  assert.deepEqual(w.calls.closed, [10], 'the first window closes');
+  assert.equal(w.calls.opened.length, 2, 'a fresh window for one more try');
+  assert.equal(w.calls.results.length, 0, 'nothing reported yet');
+  assert.equal(w.calls.sent.filter((s) => s.msg.type === 'autoapply:submit').length, 2);
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'failed', reason: 'The form isn’t what you approved any more.', problems, retry: true }, { id: 'ext', tab: { id: 110 }, frameId: 0 });
+  await w.settle();
+  assert.equal(w.calls.opened.length, 2, 'no third try');
+  assert.equal(w.calls.results[0].outcome, 'needs_you');
+  assert.match(w.calls.results[0].reason, /tried twice/);
+  assert.deepEqual(w.calls.results[0].problems, problems, 'the board asks you about them');
+});
+
+test('worker: no retry for a stop a new window wouldn\'t fix, nor after Submit was pressed', async () => {
+  const w = worker({ items: [{ id: ID, task: 'submit', url: 'https://jobs.lever.co/acme/1', summary: { fields: [] } }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'failed', reason: 'This application has an “I’m not a robot” check' }, { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  await w.settle();
+  assert.equal(w.calls.opened.length, 1);
+  assert.equal(w.calls.results[0].outcome, 'needs_you');
+
+  // The site turned the application down after Submit: its errors, per field.
+  const site = [{ label: 'Email', type: 'email', n: 0, error: 'Enter a valid email address', value: 'x' }];
+  const after = worker({
+    items: [{ id: ID, task: 'submit', url: 'https://jobs.lever.co/acme/1', summary: { fields: [] } }],
+    pageAnswers: (msg) => (msg.type === 'autoapply:check' ? { error: 'Enter a valid email address', problems: site } : { accepted: true }),
+  });
+  await after.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await after.settle();
+  await after.message({ type: 'autoapply:report', id: ID, stage: 'clicking' }, { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  await after.settle();
+  await after.settle();
+  assert.equal(after.calls.opened.length, 1, 'never sent twice');
+  assert.match(after.calls.results[0].reason, /didn’t take the application/);
+  assert.deepEqual(after.calls.results[0].problems, site);
 });
