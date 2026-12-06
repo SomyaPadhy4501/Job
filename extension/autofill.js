@@ -1031,7 +1031,7 @@
       // Auto-apply: answers you gave for this job on the Queue page (an
       // edit, or a question an earlier fill couldn't answer) come first.
       const mine = opts.answers?.length ? answerFinder(opts.answers) : null;
-      const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type }))) : [];
+      const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page: opts.page || 0 }))) : [];
       async function fillOne(d, key) {
         const own = mine?.(d, key);
         if (own && d.el.isConnected && adapter.blank(d)) {
@@ -1430,31 +1430,32 @@
   }
 
   // ─── Auto-apply (autoapply.js) ──────────────────────────────────────────
-  // In a background window the extension's worker opened for a job you
-  // queued with Auto-apply on the job board. Two runs, each started only by
-  // the worker (never by a page):
-  //  · fill: fills the form as "Fill this page" does (AI drafts included),
-  //    then sends a summary of everything on it to the job board, where it
-  //    waits for your approval. Agreements stay unticked; nothing is
-  //    submitted.
-  //  · submit: once you approved that summary on the job board, fills the
-  //    form again, types your approved answers, checks every field holds
-  //    what you approved, ticks the required agreements you read, and
-  //    presses the one Submit button. Anything different, a CAPTCHA, or a
-  //    missing button, and it stops and leaves the application to you.
-  const AUTO_ATS = ['greenhouse', 'lever', 'ashby'];
+  // In a window the extension's worker opened for a job you queued with
+  // Auto-apply on the job board. Runs are started only by the worker (never
+  // by a page), on any site: apply-flows.js knows the systems it can do
+  // precisely; elsewhere it is careful, and stops when it isn't sure.
+  //  · fill: walks the application step by step. When the site asks, it
+  //    signs in, or creates the account, with your job-site login
+  //    (autofill-login.js, autofill-account.js) and lets Gmail fill an
+  //    emailed code (autofill-codes.js). It fills each step as "Fill this
+  //    page" does (AI drafts included) and presses Next, up to the last
+  //    step, which it never sends. A step that won't go on without an
+  //    agreement gets it ticked (nothing is sent), and it's listed. Then a
+  //    summary of every step goes to the job board, to wait for your
+  //    approval.
+  //  · submit: once you approved it, walks the same steps again, types
+  //    your approved answers, checks every field holds what you approved,
+  //    ticks the agreements you read, and presses the last step's Submit.
+  //    Anything different, a CAPTCHA, or no clear button, and it stops and
+  //    leaves the application to you.
+  const Flows = globalThis.ApplyFlows;
   const CAPTCHA_STOP = 'This application has an “I’m not a robot” check, so auto-apply leaves it to you. Use Open to apply yourself.';
+  const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
+  const APPROVED_GONE = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.';
   let autoTask = '', // the queue item this page works on
-    autoClicked = null; // { id, at } once Submit was pressed on this page
+    autoClicked = null, // { id, at } once Submit was pressed on this page
+    autoResume; // the resume this page attaches, once chosen
   const report = (msg) => send({ type: 'autoapply:report', ...msg });
-  async function waitForForm(ms = 30000) {
-    for (const start = Date.now(); Date.now() - start < ms; await pause(500)) {
-      try {
-        if (adapter.collect().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type))) return true;
-      } catch {}
-    }
-    return false;
-  }
   const isFile = (d) => d.type === 'file' || d.type === 'drop';
   // What the summary calls a control, and what it holds as the page shows it.
   function itemLabel(d) {
@@ -1478,50 +1479,59 @@
       value: shownValue(d),
     };
   }
-  // The page's controls, each with its summary key.
-  function keyed() {
-    const fields = adapter.collect();
-    const keys = F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type })));
+  const appFields = () => {
+    try {
+      return adapter.collect();
+    } catch {
+      return [];
+    }
+  };
+  // The page's controls, each with its summary key (`page`: the step).
+  function keyed(page = 0) {
+    const fields = appFields();
+    const keys = F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page })));
     return fields.map((d, i) => [d, keys[i]]);
   }
-  function autoSummaryOf(records, resume) {
-    const items = records.map((r) => {
+  function itemsOf(records, page, step) {
+    return records.map((r) => {
       const d = freshField(r);
       const item = summaryItem(d);
       if (isFile(d)) {
         item.attachment = F.classify(d).kind;
         if (!item.value && r.group === 'Filled') item.value = F.clean(r.values?.[0]);
       }
-      return { ...item, group: r.group, reason: r.reason || '' };
+      return { ...item, group: r.group, reason: r.reason || '', page, step };
     });
-    return F.autoSummary(items, {
+  }
+  function summaryOf(items, resume, steps) {
+    const summary = F.autoSummary(items, {
       url: location.href,
       title: F.clean(document.querySelector('h1')?.textContent || document.title),
       company: F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName(),
       resume: resume ? { id: resume.id, name: resume.title || resume.fileName } : null,
       filledAt: new Date().toISOString(),
     });
+    summary.steps = steps.slice(0, 20);
+    const signIn = globalThis.__jobSignIn;
+    if (signIn?.state === 'created' || signIn?.triedCreate)
+      summary.account = { site: signIn.site || location.hostname, created: true, terms: (signIn.terms || []).slice(0, 10) };
+    return summary;
   }
   // Opens the panel (it shows what's happening, should you look at the
-  // window) and loads your profile and resumes.
-  // `resumeId`: the resume to attach (undefined: the best match for this
-  // job). `gone`: what to say when it's no longer among your resumes.
-  async function autoStart(
-    resumeId,
-    { captcha = true, gone = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.' } = {}
-  ) {
-    if (!(await waitForForm())) throw new Error('No application form showed up on this page. Use Open to apply yourself.');
+  // window) and loads your profile and resumes, once per page. `picked`:
+  // the resume to attach (undefined: the best match for this job; '': none).
+  async function ready(picked, gone) {
     activate();
-    await show();
+    if (!account) await show();
     if (!account) throw new Error(status.textContent || 'Couldn’t load your profile.');
-    if (captcha && adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    if (autoResume !== undefined) return autoResume;
+    let resumeId = picked;
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
     else if (resumeId && !rankedIds.includes(resumeId)) throw new Error(gone);
     picker.value = resumeId;
-    return resumeId;
+    return (autoResume = resumeId);
   }
   const labelKey = (d) => F.clean(itemLabel(d)).slice(0, 400).toLowerCase();
-  const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
   // The answers kept with a job: yours (typed on the Queue page) and the AI
   // drafts kept from its last fill (`ai: true`).
   function splitAnswers(answers) {
@@ -1532,13 +1542,13 @@
     return { own: list.filter((a) => a.ai !== true), drafts, keep: new Set(drafts.map((a) => F.clean(a.label).slice(0, 400).toLowerCase())) };
   }
   // Finds an answer kept with the job for a control: by its exact place
-  // (its label, type and which of the same label it is, as the summary
-  // names it) when the answer carries one, else by its question alone.
+  // (its step, label, type and which of the same label it is, as the
+  // summary names it) when the answer carries one, else by its question.
   function answerFinder(answers) {
     const exact = new Map(),
       loose = new Map();
     for (const a of answers || []) {
-      if (a.type) exact.set(F.entryKey({ label: a.label, type: a.type, n: Number(a.n) || 0 }), a.value);
+      if (a.type) exact.set(F.entryKey({ label: a.label, type: a.type, n: Number(a.n) || 0, page: Number(a.page) || 0 }), a.value);
       else loose.set(F.clean(a.label).slice(0, 400).toLowerCase(), a.value);
     }
     return (d, key) => (key && exact.get(key)) || loose.get(labelKey(d));
@@ -1548,10 +1558,10 @@
   // is (your own answer, never a guess). An AI draft there gives way.
   // `ai`: AI drafts kept from the job's last fill, typed again (still
   // listed as AI drafts) into the same questions, only where they're empty.
-  async function applyAnswers(records, answers, { ai = false } = {}) {
+  async function applyAnswers(records, answers, { ai = false, page = 0 } = {}) {
     if (!answers?.length) return 0;
     const find = answerFinder(answers);
-    const keys = F.summaryKeys(records.map((r) => ({ label: itemLabel(freshField(r)), type: r.d.type })));
+    const keys = F.summaryKeys(records.map((r) => ({ label: itemLabel(freshField(r)), type: r.d.type, page })));
     let n = 0;
     for (const [i, r] of records.entries()) {
       const d = r.d;
@@ -1574,27 +1584,288 @@
     }
     return n;
   }
-  async function autoFill(id, answers, picked) {
-    const { own, drafts, keep } = splitAnswers(answers);
-    const resumeId = await autoStart(picked || undefined, { gone: PICKED_GONE });
-    status.textContent = 'Auto-apply is filling this application. Nothing is submitted until you approve it on the job board.';
-    const out = await runFill({ auto: true, resumeId, keepDrafts: keep, answers: own });
+
+  // ─── The walk ────────────────────────────────────────────────────────
+  async function waitFor(test, ms, every = 500) {
+    for (const start = Date.now(); Date.now() - start < ms; await pause(every)) {
+      try {
+        if (test()) return true;
+      } catch {}
+    }
+    try {
+      return !!test();
+    } catch {
+      return false;
+    }
+  }
+  const SIGN_IN_STOPS = ['failed', 'captcha', 'no-login', 'needs-account'];
+  function signInStop() {
+    const s = globalThis.__jobSignIn;
+    if (s && SIGN_IN_STOPS.includes(s.state)) throw new Error(s.message || 'Couldn’t sign in here. Use Open to do it yourself.');
+  }
+  const shows = (el) => !!el && el.isConnected && !!(el.offsetWidth || el.offsetHeight || el.getClientRects?.().length);
+  const passwordForm = () => [...document.querySelectorAll('input[type="password"]')].some(shows);
+  // Where the page is: its address, step title and first fields.
+  const signature = () =>
+    [location.href, Flows.stepTitle(document), appFields().slice(0, 3).map((d) => d.el?.id || d.label).join(',')].join('|');
+  // Presses a step's button and waits for the next step (on this page; a
+  // new page ends this script, and the worker sends the run on to it).
+  async function goOn(button, step) {
+    const before = signature();
+    button.click();
+    const moved = await waitFor(() => signature() !== before, 20000, 400);
+    if (!moved) {
+      const why = adapter.formError();
+      throw new Error(
+        why ? `The site didn’t accept “${step}”: ${why}` : `Pressing Next on “${step}” didn’t move on. Use Open to finish it yourself.`
+      );
+    }
+    await pause(1200);
+  }
+  // Workday opens a saved application where you left it: back to its
+  // first step, so every step is filled and checked.
+  async function toFirstStep() {
+    if (Flows.system(location.href) !== 'workday') return;
+    for (let i = 0; i < 8; i++) {
+      const back = document.querySelector('[data-automation-id="bottom-navigation-previous-button"]');
+      if (!shows(back) || back.disabled) return;
+      await goOn(back, Flows.stepTitle(document) || 'this step');
+    }
+  }
+  // Agreements a step lists: ticked with the answer that agrees, checked,
+  // and marked on the summary's items (`ticked`) when given.
+  async function tickAgreements(list, page, items) {
+    if (!list.length) return;
+    const byKey = new Map(keyed(page).map(([d, key]) => [key, d]));
+    const keys = items ? F.summaryKeys(items) : [];
+    for (const a of list) {
+      const key = F.entryKey({ ...a, page });
+      const d = byKey.get(key);
+      if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
+        throw new Error('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”. Press Retry.');
+      if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true, { own: true });
+      await pause(150);
+      if (!adapter.holds(d, [a.answer])) throw new Error('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”. Use Open to apply yourself.');
+      const i = keys.indexOf(key);
+      if (i >= 0) items[i].ticked = true;
+    }
+  }
+
+  async function walk(task) {
+    const submit = task.type === 'autoapply:submit';
+    if (submit && (!task.summary || !Array.isArray(task.summary.fields)))
+      throw new Error('The approved application is missing. Press Retry.');
+    // The sign-in helpers act for this run from now on.
+    globalThis.__jobAutoRun = { id: task.id, accounts: task.accounts !== false };
+    globalThis.__jobAccountStep?.();
+    globalThis.__jobWorkdayStep?.();
+    let page = Number(task.page) || 0;
+    const items = submit ? [] : Array.isArray(task.sections) ? [...task.sections] : [];
+    const steps = Array.isArray(task.steps) ? [...task.steps] : [];
+    const answers = splitAnswers(task.answers);
+    const started = Date.now();
+    let first = true;
+    for (let turn = 0; turn < 80; turn++) {
+      await settle(() => true);
+      signInStop();
+      // A sign-in or sign-up form: the sign-in helpers handle it.
+      if (passwordForm()) {
+        status.textContent = 'Signing in with your job-site login…';
+        globalThis.__jobAccountStep?.();
+        globalThis.__jobWorkdayStep?.();
+        await waitFor(() => !passwordForm() || SIGN_IN_STOPS.includes(globalThis.__jobSignIn?.state), 45000);
+        signInStop();
+        if (passwordForm()) throw new Error('Signing in didn’t finish here. Use Open to sign in yourself.');
+        await pause(1500);
+        continue;
+      }
+      if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+      // An emailed code: Gmail fills it (autofill-codes.js), then its button.
+      const code = Flows.codeBox(document);
+      if (code && appFields().length < 4) {
+        status.textContent = 'Waiting for the code the site emailed (read from Gmail)…';
+        const got = await waitFor(() => !code.isConnected || !!code.value, 180000, 1000);
+        if (!got)
+          throw new Error('The site emailed a code that didn’t come through. Is Gmail connected on the job board (Alerts & Connectors)? Use Open to finish it.');
+        if (code.isConnected) {
+          await pause(800);
+          Flows.codeButton(document)?.click();
+        }
+        await pause(3000);
+        continue;
+      }
+      const fields = appFields();
+      const final = Flows.isFinal(document);
+      if (!fields.length && !final) {
+        if (Flows.waitingForEmail(document)) {
+          // The site's verify link is opened from Gmail (autofill-codes.js);
+          // then the application starts over, signed in.
+          status.textContent = 'Waiting for the verification email (opened from Gmail)…';
+          await pause(45000);
+          if (task.entry) return void location.assign(task.entry);
+          continue;
+        }
+        const start = Flows.startButton(document);
+        if (start) {
+          start.click();
+          await pause(3000);
+          continue;
+        }
+        if (Date.now() - started < 25000) {
+          await pause(1500);
+          continue;
+        }
+        throw new Error('Couldn’t find the application form on this page. Use Open to apply yourself.');
+      }
+      if (first && page === 0) await toFirstStep();
+      first = false;
+      const title = Flows.stepTitle(document) || `Step ${page + 1}`;
+      if (submit) {
+        // A step found by its title (Workday reopens where you left off).
+        const at = (task.summary.steps || []).indexOf(title);
+        if (at >= 0) page = at;
+        if (await submitStep(task, page, Flows.isFinal(document), title)) return;
+      } else {
+        steps[page] = title;
+        if (await fillStep(task, page, Flows.isFinal(document), title, items, steps, answers)) return;
+      }
+      page++;
+    }
+    throw new Error('This application has more steps than auto-apply goes through. Use Open to finish it.');
+  }
+
+  async function fillStep(task, page, final, title, items, steps, answers) {
+    const resumeId = await ready(task.resumeId || undefined, PICKED_GONE);
+    status.textContent = final ? 'Filling the last step…' : `Filling “${title}”…`;
+    const own = answers.own.filter((a) => a.page === undefined || (Number(a.page) || 0) === page);
+    const out = await runFill({ auto: true, resumeId, keepDrafts: answers.keep, answers: own, page });
     if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
     // The AI drafts, at most 2½ minutes.
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
-    await applyAnswers(out.records, drafts, { ai: true });
-    await applyAnswers(out.records, own);
+    await applyAnswers(out.records, answers.drafts, { ai: true, page });
+    await applyAnswers(out.records, own, { page });
     await pause(800);
-    const summary = autoSummaryOf(out.records, out.resume);
-    status.textContent = 'Filled. Read it and press Submit on the job board’s Queue page to send it.';
-    await report({ id, stage: 'filled', summary });
+    const mine = itemsOf(out.records, page, title);
+    const check = F.autoSummary(mine);
+    if (final || check.missing.length) {
+      // The last step (never sent), or a required question nothing
+      // answered: the summary goes to the job board.
+      const summary = summaryOf([...items, ...mine], out.resume, steps);
+      summary.pages = page + 1;
+      await report({ id: task.id, stage: 'filled', summary });
+      status.textContent = final
+        ? 'Filled. Read it and press Submit on the job board’s Queue page to send it.'
+        : 'Stopped: a required question needs your answer on the Queue page.';
+      return true;
+    }
+    // Agreements this step won't go on without: ticked (nothing is sent).
+    await tickAgreements(
+      check.agreements.filter((a) => a.required && a.answer),
+      page,
+      mine
+    );
+    const next = Flows.nextButton(document);
+    if (!next) throw new Error(`Couldn’t find how to go on from “${title}”. Use Open to finish it yourself.`);
+    const go = await report({ id: task.id, stage: 'step', page, items: mine, title });
+    if (!go?.ok) throw new Error('Auto-apply stopped. Press Retry.');
+    items.push(...mine);
+    await goOn(next, title);
+    return false;
   }
+
+  async function submitStep(task, page, final, title) {
+    const summary = task.summary;
+    const onPage = (e) => (Number(e.page) || 0) === page;
+    const pages = Number(summary.pages) || 1;
+    if (final !== (page === pages - 1))
+      throw new Error('The form isn’t what you approved any more (its steps changed). Press Retry to fill it again.');
+    const resumeId = await ready(summary.resume?.id || '', APPROVED_GONE);
+    status.textContent = final ? 'Auto-apply is sending the application you approved…' : `Checking “${title}”…`;
+    const fields = summary.fields.filter(onPage);
+    // Every approved answer goes into its own field first (an answer you
+    // edited on the Queue page included), before anything from the
+    // profile; then the check below.
+    const approved = fields.filter((f) => !isFile(f) && f.value).map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page, value: f.value }));
+    const out = await runFill({ auto: true, drafts: false, resumeId, answers: approved, page });
+    if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
+    await pause(600);
+    // Your approved answers where the fill still left a box empty.
+    // Something else already in a box is never replaced: the check stops.
+    const wanted = new Map(approved.map((f) => [F.entryKey(f), f]));
+    for (const [d, key] of keyed(page)) {
+      const f = wanted.get(key);
+      if (!f || shownValue(d) === F.clean(f.value) || !adapter.blank(d)) continue;
+      try {
+        await adapter.write(d, [f.value], null, () => true, { own: true });
+      } catch {}
+    }
+    // Every field as you approved it (uploads can take a moment to show).
+    let differs = [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await pause(attempt ? 1200 : 600);
+      const here = keyed(page);
+      const byKey = new Map(here.map(([d, key]) => [key, d]));
+      differs = [];
+      for (const f of fields) {
+        if (isFile(f)) {
+          // From this run's own fill, whose check knows Greenhouse swaps the
+          // input for a file chip once a file is attached.
+          const rec = out.records.find((r) => isFile(r.d) && F.classify(r.d).kind === f.attachment);
+          const now = !rec ? '' : (rec.group === 'Filled' && F.clean(rec.values?.[0])) || shownValue(rec.d);
+          if (!!now !== !!f.value || (now && f.value && now !== F.clean(f.value) && !now.includes(F.clean(f.value)))) differs.push(f.label);
+          continue;
+        }
+        const d = byKey.get(F.entryKey({ ...f, page }));
+        if (d ? shownValue(d) !== F.clean(f.value) : f.value || f.required) differs.push(f.label);
+      }
+      // A required question that wasn't there when you approved.
+      const known = new Set([...fields, ...(summary.agreements || []).filter(onPage)].map((e) => F.entryKey({ ...e, page })));
+      for (const [d, key] of here) if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d)) differs.push(itemLabel(d));
+      if (!differs.length) break;
+    }
+    if (differs.length)
+      throw new Error(
+        'The form isn’t what you approved any more (' +
+          differs
+            .slice(0, 3)
+            .map((l) => '“' + F.clean(l).slice(0, 80) + '”')
+            .join(', ') +
+          '). Press Retry to fill it again.'
+      );
+    // The agreements you read on the job board, ticked now.
+    await tickAgreements(
+      (summary.agreements || []).filter((a) => onPage(a) && a.required && a.answer),
+      page,
+      null
+    );
+    if (!final) {
+      const next = Flows.nextButton(document);
+      if (!next) throw new Error(`Couldn’t find how to go on from “${title}”. Use Open to finish it yourself.`);
+      const go = await report({ id: task.id, stage: 'advance', page });
+      if (!go?.ok) throw new Error('Auto-apply stopped. Press Retry.');
+      await goOn(next, title);
+      return false;
+    }
+    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    const button = Flows.submitButton(document) || adapter.submitButton().el;
+    if (!button) throw new Error('Couldn’t find the Submit button on this page. Use Open to apply yourself.');
+    // The worker notes the press before it happens: the page may navigate.
+    const go = await report({ id: task.id, stage: 'clicking' });
+    if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
+    autoClicked = { id: task.id, at: Date.now() };
+    status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
+    button.click();
+    return true;
+  }
+
   // "Open and fill" from the Queue page: this tab, in front of you, filled
   // like a background fill, with your Queue-page answers. Agreements and
   // Submit are yours; nothing is reported back.
   async function autoPrefill(answers, picked) {
     const { own, drafts, keep } = splitAnswers(answers);
-    const resumeId = await autoStart(picked || undefined, { captcha: false, gone: PICKED_GONE });
+    if (!(await waitFor(() => appFields().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type)), 30000)))
+      throw new Error('No application form showed up on this page.');
+    const resumeId = await ready(picked || undefined, PICKED_GONE);
     status.textContent = 'Filling this application from your profile…';
     const out = await runFill({ auto: true, resumeId, keepDrafts: keep, answers: own });
     if (!out) throw new Error('The page changed while it was being filled. Fill it again from this panel.');
@@ -1608,98 +1879,15 @@
       (n ? ', with ' + n + (n === 1 ? ' answer' : ' answers') + ' from your Queue page' : '') +
       '. Check everything, finish what’s left (agreements too), then submit it yourself and mark it “I applied”.';
   }
-  async function autoSubmit(id, summary) {
-    if (!summary || !Array.isArray(summary.fields)) throw new Error('The approved application is missing. Press Retry.');
-    const resumeId = await autoStart(summary.resume?.id || '');
-    status.textContent = 'Auto-apply is sending the application you approved…';
-    // Every approved answer goes into its own field first (an answer you
-    // edited on the Queue page included), before anything from the profile:
-    // otherwise the profile's value would sit in a box you changed, and the
-    // check below would stop every time.
-    const approved = summary.fields
-      .filter((f) => !isFile(f) && f.value)
-      .map((f) => ({ label: f.label, type: f.type, n: f.n || 0, value: f.value }));
-    const out = await runFill({ auto: true, drafts: false, resumeId, answers: approved });
-    if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
-    await pause(600);
-    // Your approved answers where the fill still left a box empty.
-    // Something else already in a box is never replaced: the check below
-    // stops for it instead.
-    const wanted = new Map(summary.fields.filter((f) => !isFile(f) && f.value).map((f) => [F.entryKey(f), f]));
-    for (const [d, key] of keyed()) {
-      const f = wanted.get(key);
-      if (!f || shownValue(d) === F.clean(f.value) || !adapter.blank(d)) continue;
-      try {
-        await adapter.write(d, [f.value], null, () => true, { own: true });
-      } catch {}
-    }
-    // Every field as you approved it (uploads can take a moment to show).
-    let differs = [],
-      byKey = new Map();
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await pause(attempt ? 1200 : 600);
-      const page = keyed();
-      byKey = new Map(page.map(([d, key]) => [key, d]));
-      differs = [];
-      for (const f of summary.fields) {
-        if (isFile(f)) {
-          // From this run's own fill, whose check knows Greenhouse swaps the
-          // input for a file chip once a file is attached.
-          const rec = out.records.find((r) => isFile(r.d) && F.classify(r.d).kind === f.attachment);
-          const now = !rec ? '' : (rec.group === 'Filled' && F.clean(rec.values?.[0])) || shownValue(rec.d);
-          if (!!now !== !!f.value || (now && f.value && now !== F.clean(f.value) && !now.includes(F.clean(f.value)))) differs.push(f.label);
-          continue;
-        }
-        const d = byKey.get(F.entryKey(f));
-        if (d ? shownValue(d) !== F.clean(f.value) : f.value || f.required) differs.push(f.label);
-      }
-      // A required question that wasn't there when you approved.
-      const known = new Set([...summary.fields, ...(summary.agreements || [])].map(F.entryKey));
-      for (const [d, key] of page)
-        if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d)) differs.push(itemLabel(d));
-      if (!differs.length) break;
-    }
-    if (differs.length)
-      throw new Error(
-        'The form isn’t what you approved any more (' +
-          differs
-            .slice(0, 3)
-            .map((l) => '“' + F.clean(l).slice(0, 80) + '”')
-            .join(', ') +
-          '). Press Retry to fill it again.'
-      );
-    // The required agreements you read on the job board, ticked now.
-    for (const a of summary.agreements || []) {
-      if (!a.required || !a.answer) continue;
-      const d = byKey.get(F.entryKey(a));
-      if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
-        throw new Error('An agreement you read changed on the form: “' + F.clean(a.label).slice(0, 80) + '”. Press Retry.');
-      if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true, { own: true });
-      await pause(150);
-      if (!adapter.holds(d, [a.answer]))
-        throw new Error('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”. Use Open to apply yourself.');
-    }
-    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
-    const button = adapter.submitButton();
-    if (!button.el) throw new Error(button.why + ' Use Open to apply yourself.');
-    // The worker notes the press before it happens: the page may navigate.
-    const go = await report({ id, stage: 'clicking' });
-    if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
-    autoClicked = { id, at: Date.now() };
-    status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
-    button.el.click();
-  }
+
   // Asked by the worker after Submit, on this page or the one that followed
-  // it: a confirmation (Greenhouse's /confirmation, Lever's /thanks, Ashby's
-  // "Thank you for applying" in place of the form), a CAPTCHA, or an error.
+  // it: a confirmation (Greenhouse's /confirmation, Lever's /thanks, a
+  // "Thank you for applying" in place of the form…), a CAPTCHA, or an error.
   function submittedState(id) {
-    let formOpen = false;
-    try {
-      formOpen = adapter.collect().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type));
-    } catch {}
+    const formOpen = appFields().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type));
     const confirmed =
       /\/(?:confirmation|thanks|thank-you|thank_you|submitted|success)(?:\/|$)/i.test(location.pathname) ||
-      (confirmation.test(document.body?.innerText || '') && !formOpen);
+      ((confirmation.test(document.body?.innerText || '') || Flows.confirmed(document)) && !formOpen);
     const settled = autoClicked?.id !== id || Date.now() - autoClicked.at > 4000;
     return {
       confirmed,
@@ -1710,7 +1898,7 @@
   // From the extension's own worker only: a page, or another extension's
   // script, can't send these.
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-    if (sender.id !== chrome.runtime.id || sender.tab || window !== window.top || !AUTO_ATS.includes(ats)) return;
+    if (sender.id !== chrome.runtime.id || sender.tab || window !== window.top) return;
     if (msg?.type === 'autoapply:check') return void reply(submittedState(msg.id));
     if (!['autoapply:fill', 'autoapply:submit', 'autoapply:prefill'].includes(msg?.type)) return;
     if (typeof msg.id !== 'string' || !msg.id) return;
@@ -1722,8 +1910,7 @@
       autoPrefill(msg.answers, msg.resumeId).catch((err) => (status.textContent = explain(err)));
       return;
     }
-    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id, msg.answers, msg.resumeId) : autoSubmit(msg.id, msg.summary);
-    run.catch((err) => {
+    walk(msg).catch((err) => {
       const reason = explain(err);
       status.textContent = reason;
       report({ id: msg.id, stage: 'failed', reason }).catch(() => {});

@@ -96,6 +96,10 @@
         ? JobApplicationPages.workdayTenant(sender.url)
         : JobApplicationPages.siteDomain(url.hostname) && 'site:' + JobApplicationPages.siteDomain(url.hostname);
       const known = isWorkday || !!JobApplicationPages.applySystem(url.hostname);
+      // An auto-apply run's own window (autoapply.js), on any site: the run
+      // stands in for your click on the sign-in notice.
+      const run = (await chrome.storage.session.get('autoApplyRun')).autoApplyRun;
+      const autoRun = msg.autoRun === true && !!sender.tab && run?.tabId === sender.tab.id;
       if (
         isPopup ||
         url.protocol !== 'https:' ||
@@ -103,7 +107,7 @@
         !tenant ||
         sender.frameId !== 0 ||
         (sender.documentLifecycle && sender.documentLifecycle !== 'active') ||
-        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true)
+        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true && !autoRun)
       )
         throw new Error('Your job-site password is only for sign-in and sign-up pages of job sites.');
       const ledger = (await chrome.storage.session.get(LEDGER))[LEDGER] || {};

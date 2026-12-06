@@ -618,3 +618,21 @@ test('auto-apply: next, summary and result go to /api/autofill/autoapply with th
   await assert.rejects(api.auto().item('../me'), /Invalid queue item/);
   await assert.rejects(api.auto().summary('../../admin', {}), /Invalid queue item/);
 });
+
+test('auto-apply: the job-site login goes to the auto-apply window\'s own tab on any site, and to no other tab', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const site = (tabId, extra = {}) => ({ id: 'ext', url: 'https://careers.example-corp.com/apply/42', tab: { id: tabId }, frameId: 0, ...extra });
+  // No run: an unknown site's page can't have it by asking.
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, site(5))).ok, false);
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 5 } });
+  const ok = await api.send({ type: 'autofill:sitePassword', autoRun: true }, site(5));
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ok.data.password, 'Str0ng!Password');
+  for (const sender of [site(6), site(5, { frameId: 3 }), { ...site(5), url: 'http://careers.example-corp.com/apply' }]) {
+    const r = await api.send({ type: 'autofill:sitePassword', autoRun: true }, sender);
+    assert.equal(r.ok, false, JSON.stringify(sender));
+  }
+  // Without saying it's the run, the run's own tab is treated like any page.
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, site(5))).ok, false);
+});

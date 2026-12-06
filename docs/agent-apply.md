@@ -76,9 +76,15 @@ must stop before the submit button and set `prepared`. (Auto-apply, above,
 is the one path where the extension presses Submit, after the user's
 approval on the Queue page.)
 
-## Auto-apply (phase 1)
+## Auto-apply (phase 1, extended in phase 2)
 
-Greenhouse, Lever and Ashby application pages only (no sign-ins). Started
+Any https job link except LinkedIn, Indeed, Glassdoor, ZipRecruiter and
+Monster. Precise rules for Workday, Oracle, Greenhouse, Lever, Ashby,
+Workable, Rippling, Recruitee, Pinpoint, Gem and SmartRecruiters
+(`extension/apply-flows.js`); careful general rules elsewhere. Phase 2 signs
+in or creates the account with the user's job-site login (when they allow
+it), reads emailed codes from Gmail, and walks multi-step forms up to the
+last step, which is never pressed before the approval. Started
 from "Auto-apply" on the board or the Queue page (`POST /api/me/queue`
 `{jobId, auto: true}`, or `POST /api/me/queue/{id}/auto`), at most
 `AUTOAPPLY_PER_DAY` (default 20) starts a day per user.

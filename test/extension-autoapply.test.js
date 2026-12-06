@@ -17,7 +17,7 @@ function fixture(ats, html) {
   return { document, adapter: A.create(document, ats) };
 }
 
-test('the application page: Lever /apply, Ashby /application, Greenhouse as is; nothing else', () => {
+test('the application page: a known system’s apply page, any other site as it is, never LinkedIn or plain http', () => {
   const u = AutoApply.applicationUrl;
   assert.equal(u('https://jobs.lever.co/acme/1111-2222'), 'https://jobs.lever.co/acme/1111-2222/apply');
   assert.equal(u('https://jobs.lever.co/acme/1111-2222/apply'), 'https://jobs.lever.co/acme/1111-2222/apply');
@@ -26,14 +26,9 @@ test('the application page: Lever /apply, Ashby /application, Greenhouse as is; 
   assert.equal(u('https://jobs.ashbyhq.com/acme/3333-4444/application'), 'https://jobs.ashbyhq.com/acme/3333-4444/application');
   assert.equal(u('https://job-boards.greenhouse.io/acme/jobs/123#app'), 'https://job-boards.greenhouse.io/acme/jobs/123');
   assert.equal(u('https://boards.greenhouse.io/embed/job_app?for=acme&token=1'), 'https://boards.greenhouse.io/embed/job_app?for=acme&token=1');
-  for (const bad of [
-    'http://jobs.lever.co/acme/1',
-    'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1',
-    'https://greenhouse.io.evil.example/acme/jobs/1',
-    'https://evil-lever.co/acme/1',
-    'javascript:alert(1)',
-    'not a url',
-  ])
+  assert.equal(u('https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1'), 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1/apply/applyManually');
+  assert.equal(u('https://greenhouse.io.evil.example/acme/jobs/1'), 'https://greenhouse.io.evil.example/acme/jobs/1', 'an unknown site, as it is');
+  for (const bad of ['http://jobs.lever.co/acme/1', 'https://www.linkedin.com/jobs/view/1', 'javascript:alert(1)', 'not a url'])
     assert.equal(u(bad), '', bad);
 });
 
@@ -180,7 +175,7 @@ function area(initial = {}) {
 }
 function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true } = {}) {
   const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [] };
-  const listeners = { message: null, removed: null, alarm: null };
+  const listeners = { message: null, removed: null, alarm: null, updated: null };
   let nextWindow = 10;
   const chrome = {
     runtime: { id: 'ext', onMessage: { addListener: (fn) => (listeners.message = fn) } },
@@ -204,6 +199,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
         calls.tabs.push(props);
         return { id: 777 };
       },
+      onUpdated: { addListener: (fn) => (listeners.updated = fn) },
     },
     notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener() {} } },
     alarms: { get: async () => null, create() {}, onAlarm: { addListener: (fn) => (listeners.alarm = fn) } },
@@ -219,7 +215,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', resumeId: 'r-2', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
     }),
   };
-  const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone };
+  const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone, ApplyFlows: require('../extension/apply-flows') };
   // Waits are instant here.
   sandbox.setTimeout = (fn) => setImmediate(fn);
   sandbox.globalThis = sandbox;
@@ -244,7 +240,11 @@ test('worker: a wake from the board opens the job in a background window and sta
   await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await w.settle();
   assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
-  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID, answers: [], resumeId: '' }, opts: { frameId: 0 } });
+  assert.deepEqual(w.calls.sent[0], {
+    tabId: 100,
+    msg: { type: 'autoapply:fill', id: ID, entry: 'https://jobs.lever.co/acme/1111/apply', page: 0, accounts: true, answers: [], resumeId: '', sections: [], steps: [] },
+    opts: { frameId: 0 },
+  });
   assert.equal((await w.run()).stage, 'working');
 
   // Only that tab's top frame reports for that job.
@@ -345,7 +345,8 @@ test('worker: the fill gets the answers typed on the Queue page', async () => {
   const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1', answers, resumeId: 'r-9' }] });
   await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await w.settle();
-  assert.deepEqual(w.calls.sent[0].msg, { type: 'autoapply:fill', id: ID, answers, resumeId: 'r-9' }, 'with the picked resume');
+  const { type, answers: got, resumeId } = w.calls.sent[0].msg;
+  assert.deepEqual({ type, answers: got, resumeId }, { type: 'autoapply:fill', answers, resumeId: 'r-9' }, 'with the picked resume');
 });
 
 test('worker: "Open and fill" opens the job beside the Queue page and fills it, only from the board', async () => {
@@ -409,4 +410,42 @@ test('your own answer goes into a question autofill never answers by itself; tra
   assert.equal(boxes[0].el.checked, true);
   const robot = { ...boxes[0], el: form.document.getElementById('robot'), anchor: form.document.getElementById('robot') };
   assert.equal(await form.adapter.write(robot, ['Checked'], null, () => true, { own: true }), false);
+});
+
+test('worker: a multi-step fill keeps each step and hands the run, where it is, to the next page', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://acme.wd1.myworkdayjobs.com/en-US/C/job/X_R1' }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal(w.calls.opened[0].url, 'https://acme.wd1.myworkdayjobs.com/en-US/C/job/X_R1/apply/applyManually');
+  const page = { id: 'ext', tab: { id: 100 }, frameId: 0 };
+  const step0 = [{ label: 'First Name', type: 'text', value: 'Pat', group: 'Filled', page: 0, step: 'My Information' }];
+  assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'step', page: 0, title: 'My Information', items: step0 }, page), { ok: true });
+  // The same step reported twice (a page reloaded) isn't counted again.
+  assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'step', page: 0, title: 'My Information', items: step0 }, page), {});
+  const run = await w.run();
+  assert.equal(run.page, 1);
+  assert.deepEqual(run.steps, ['My Information']);
+  assert.equal(run.sections.length, 1);
+  // Next loaded a new page: the run goes on there, at step 1.
+  w.calls.sent.length = 0;
+  await w.listeners.updated(100, { status: 'complete' });
+  await w.settle();
+  const msg = w.calls.sent.find((s) => s.msg.type === 'autoapply:fill')?.msg;
+  assert.equal(msg.page, 1);
+  assert.deepEqual(msg.steps, ['My Information']);
+  assert.equal(msg.sections[0].value, 'Pat');
+  // Another tab loading changes nothing.
+  w.calls.sent.length = 0;
+  await w.listeners.updated(555, { status: 'complete' });
+  await w.settle();
+  assert.equal(w.calls.sent.length, 0);
+});
+
+test('worker: "Let auto-apply sign in and create accounts" goes with each run', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://careers.example.com/jobs/42' }] });
+  await w.chrome.storage.local.set({ autoApplyAccounts: false });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal(w.calls.opened[0].url, 'https://careers.example.com/jobs/42', 'an unknown site, as it is');
+  assert.equal(w.calls.sent[0].msg.accounts, false);
 });

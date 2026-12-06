@@ -1,0 +1,295 @@
+'use strict';
+
+// Auto-apply's knowledge of application systems (phase 2). For the systems
+// below it knows where the application starts, which button moves to the
+// next step, which one sends the application, and how the site says it was
+// sent; their markup was read from live postings on 2026-12-06. On any
+// other site it uses careful general rules instead and stops ("Needs you")
+// whenever it isn't sure: it presses only buttons that plainly say "Next" or
+// "Continue", and treats a page with a submit-type button and no such
+// button as the last one, which is never pressed before you approve.
+//
+// Loaded by the worker (autoapply.js: where to start) and by the page
+// (autofill.js: what to press). Pure functions over a document; no state.
+(function (root) {
+  const P =
+    typeof module !== 'undefined' && module.exports ? require('./application-pages') : root.JobApplicationPages;
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const within = (host, d) => host === d || host.endsWith('.' + d);
+  const hostOf = (url) => {
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' ? u.hostname.toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  };
+
+  // Job boards that aren't the employer's application: their own rules
+  // forbid automated applying, and the job board never sends you there.
+  const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
+  const blocked = (url) => {
+    const h = hostOf(url);
+    return !h || BLOCKED.some((d) => within(h, d));
+  };
+
+  // A step button, in the words sites use. Anything that could send the
+  // application, leave it, or sign you in elsewhere is never a step.
+  const NEXT = /^(?:next|continue|save (?:and|&) continue|save (?:and|&) next|next step|next page|proceed|continue to (?:the )?next (?:step|page)|weiter)$/i;
+  const FINAL = /\b(?:submit|send|apply|finish|complete|absenden|senden|bewerben)\b/i;
+  const NEVER =
+    /indeed|linkedin|google|facebook|apple|microsoft|github|seek|xing|dropbox|save (?:(?:my |the )?application )?for later|save (?:and|&) (?:exit|close)|save draft|withdraw|cancel|back|previous|refer|share|log ?out|sign ?out|delete|remove|clear|discard|end session|cookie|accept all|decline all|reject all|write (?:it )?here instead|stattdessen/i;
+  // The one final button, as most sites word it (English, and German for
+  // the board's jobs in Germany).
+  const SUBMIT = /^(?:submit|submit (?:my |your |the )?application|send (?:my |your |the )?application|apply|apply now|apply for (?:this|the) (?:job|position|role)|complete (?:my |your )?application|finish|senden|absenden|bewerbung (?:absenden|senden)|jetzt bewerben)$/i;
+  const CONFIRMED =
+    /thank you for (?:applying|your application|your interest in (?:joining|working))|application (?:has been |was |is )?(?:submitted|received|sent|complete)|(?:we(?:'ve| have)|we) received your application|successfully (?:submitted|applied)|you(?:'ve| have) (?:successfully )?applied|your application is (?:in|on its way)|vielen dank für ihre bewerbung/i;
+
+  // Every element under `root`, open shadow roots included (SmartRecruiters
+  // draws its buttons in web components).
+  function deep(rootNode, selector, out = []) {
+    for (const el of rootNode.querySelectorAll(selector)) out.push(el);
+    for (const el of rootNode.querySelectorAll('*')) if (el.shadowRoot) deep(el.shadowRoot, selector, out);
+    return out;
+  }
+  function visible(el) {
+    if (!el?.isConnected) return false;
+    for (let node = el; node; node = node.parentElement || node.getRootNode?.()?.host) {
+      if (node.nodeType !== 1) continue;
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('inert')) return false;
+      const win = node.ownerDocument?.defaultView;
+      if (win?.getComputedStyle) {
+        const css = win.getComputedStyle(node);
+        if (css.display === 'none' || css.visibility === 'hidden') return false;
+      }
+    }
+    return true;
+  }
+  const words = (b) => clean(b.textContent || b.value || b.getAttribute?.('aria-label') || '');
+  const usable = (b) =>
+    visible(b) &&
+    !b.disabled &&
+    b.getAttribute('aria-disabled') !== 'true' &&
+    !b.closest('header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"],[role="dialog"][aria-label*="cookie" i]');
+  function buttons(doc) {
+    return deep(doc, 'button,input[type="submit"],input[type="button"],[role="button"],spl-button').filter(usable);
+  }
+  const one = (list) => (list.length === 1 ? list[0] : null);
+
+  // Workday: "current step 3 of 6 My Experience" on the progress bar.
+  function workdayStep(doc) {
+    const active = doc.querySelector('[data-automation-id="progressBarActiveStep"]');
+    const m = /step (\d+) of (\d+)\s*(.*)$/i.exec(clean(active?.textContent));
+    return m ? { at: Number(m[1]), of: Number(m[2]), title: clean(m[3]) } : null;
+  }
+
+  const SYSTEMS = {
+    workday: {
+      label: 'Workday',
+      account: 'password',
+      steps: true,
+      // A posting's own page: straight to "Apply Manually".
+      entry: (u) => (/\/apply(?:\/|$)/i.test(u.pathname) ? u : ((u.pathname = u.pathname.replace(/\/+$/, '') + '/apply/applyManually'), u)),
+      next(doc) {
+        const b = doc.querySelector('[data-automation-id="bottom-navigation-next-button"]');
+        return b && usable(b) && !FINAL.test(words(b)) ? b : null;
+      },
+      submit(doc) {
+        const b = doc.querySelector('[data-automation-id="bottom-navigation-next-button"]');
+        return b && usable(b) && /^submit$/i.test(words(b)) ? b : null;
+      },
+      title: (doc) => workdayStep(doc)?.title || '',
+      confirmed: /application submitted|you(?:'ve| have) applied|congratulations|thank you for applying/i,
+    },
+    oracle: {
+      label: 'Oracle',
+      account: 'email',
+      steps: true,
+      entry: (u) => {
+        if (/\/job\/[^/]+$/.test(u.pathname)) u.pathname += '/apply/email';
+        return u;
+      },
+      next(doc) {
+        return one(deep(doc, 'button.apply-flow-pagination__button').filter((b) => usable(b) && /^next$/i.test(words(b))));
+      },
+      submit(doc) {
+        return one(deep(doc, 'button.apply-flow-pagination__button').filter((b) => usable(b) && /^submit$/i.test(words(b))));
+      },
+      title: (doc) => clean(doc.querySelector('.apply-flow-block__title, .apply-flow-header__title, h1')?.textContent),
+    },
+    greenhouse: { label: 'Greenhouse', entry: (u) => u },
+    lever: {
+      label: 'Lever',
+      entry: (u) => {
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (parts.length === 2) u.pathname = '/' + parts.join('/') + '/apply';
+        return u;
+      },
+    },
+    ashby: {
+      label: 'Ashby',
+      entry: (u) => {
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (parts.length === 2) u.pathname = '/' + parts.join('/') + '/application';
+        return u;
+      },
+    },
+    workable: {
+      label: 'Workable',
+      entry: (u) => {
+        if (!/\/apply\/?$/.test(u.pathname)) u.pathname = u.pathname.replace(/\/+$/, '') + '/apply/';
+        return u;
+      },
+      submit: (doc) => one(deep(doc, 'button[data-ui="apply-button"]').filter(usable)),
+    },
+    rippling: {
+      label: 'Rippling',
+      entry: (u) => {
+        if (!/\/apply$/.test(u.pathname)) u.pathname = u.pathname.replace(/\/+$/, '') + '/apply';
+        if (!u.searchParams.get('step')) u.searchParams.set('step', 'application');
+        return u;
+      },
+    },
+    recruitee: {
+      label: 'Recruitee',
+      entry: (u) => {
+        if (/\/o\/[^/]+\/?$/.test(u.pathname)) u.pathname = u.pathname.replace(/\/+$/, '') + '/c/new';
+        return u;
+      },
+    },
+    pinpoint: {
+      label: 'Pinpoint',
+      entry: (u) => {
+        if (/\/postings\/[^/]+\/?$/.test(u.pathname)) u.pathname = u.pathname.replace(/\/+$/, '') + '/applications/new';
+        return u;
+      },
+    },
+    gem: {
+      label: 'Gem',
+      entry: (u) => u,
+      // "Apply without saving": no Gem profile is kept for you.
+      submit: (doc) => one(buttons(doc).filter((b) => /^apply without saving$/i.test(words(b)))),
+    },
+    smartrecruiters: {
+      label: 'SmartRecruiters',
+      steps: true,
+      entry: (u) => u,
+    },
+  };
+
+  // The system a link is on, when auto-apply knows it precisely ('' else).
+  function system(url) {
+    const h = hostOf(url);
+    const name = h && P?.applySystem?.(h);
+    return name && SYSTEMS[name] ? name : '';
+  }
+  const label = (url) => SYSTEMS[system(url)]?.label || '';
+  // Where the application starts: the posting's apply page on a known
+  // system, the link itself anywhere else ('' for a link it won't open).
+  function entryUrl(url) {
+    if (blocked(url)) return '';
+    const u = new URL(url);
+    u.hash = '';
+    const sys = SYSTEMS[system(url)];
+    return (sys?.entry ? sys.entry(u) : u).href;
+  }
+
+  // ─── On the page ────────────────────────────────────────────────────────
+  const sysFor = (doc) => SYSTEMS[system(doc.location?.href || '')] || null;
+  // The button that moves to the next step: the system's own, else the one
+  // button that plainly says so. None when unsure.
+  function nextButton(doc) {
+    const sys = sysFor(doc);
+    if (sys?.next) return sys.next(doc);
+    return one(buttons(doc).filter((b) => NEXT.test(words(b)) && !NEVER.test(words(b)) && !FINAL.test(words(b))));
+  }
+  // The button that sends the application: the system's own, else the one
+  // button worded as a final submit. None when unsure.
+  function submitButton(doc) {
+    const sys = sysFor(doc);
+    if (sys?.submit) return sys.submit(doc);
+    const list = buttons(doc).filter((b) => SUBMIT.test(words(b)) && !NEVER.test(words(b)));
+    const strong = list.filter((b) => /\b(?:submit|send|senden|absenden)\b/i.test(words(b)));
+    return one(strong.length ? strong : list);
+  }
+  // The last page: a final button and no step button. On Workday, its
+  // Review step.
+  function isFinal(doc) {
+    const wd = system(doc.location?.href || '') === 'workday' ? workdayStep(doc) : null;
+    if (wd) return wd.at === wd.of && !!submitButton(doc);
+    return !nextButton(doc) && !!submitButton(doc);
+  }
+  function stepTitle(doc) {
+    const sys = sysFor(doc);
+    const own = sys?.title?.(doc);
+    if (own) return own.slice(0, 120);
+    const current = doc.querySelector('[aria-current="step"],[aria-current="page"][role="tab"],.step.active,.is-active[role="tab"]');
+    return clean(current?.textContent || doc.querySelector('main h1, main h2, h1')?.textContent).slice(0, 120);
+  }
+  function confirmed(doc) {
+    const text = doc.body?.innerText || doc.body?.textContent || '';
+    const sys = sysFor(doc);
+    return CONFIRMED.test(text) || !!(sys?.confirmed && sys.confirmed.test(text));
+  }
+  // A posting page with an Apply button and no form yet: the button that
+  // opens the application (never "Apply with LinkedIn/Indeed").
+  function startButton(doc) {
+    const list = deep(doc, 'a,button,[role="button"]').filter(
+      (b) =>
+        usable(b) &&
+        /^(?:apply|apply now|apply for (?:this|the) (?:job|position|role)|apply to (?:this )?job|i'm interested|start (?:your )?application|jetzt bewerben)$/i.test(words(b)) &&
+        !NEVER.test(words(b))
+    );
+    return list[0] || null;
+  }
+  const labelOf = (el) =>
+    clean((el.id && el.ownerDocument.querySelector(`label[for="${el.id}"]`)?.textContent) || el.closest('label')?.textContent);
+  // A page asking for an emailed code: a code box, and little else.
+  function codeBox(doc) {
+    const boxes = [...doc.querySelectorAll('input')].filter(
+      (el) =>
+        visible(el) &&
+        !el.disabled &&
+        (el.getAttribute('autocomplete') === 'one-time-code' ||
+          /verification|security|one[- ]time|otp|passcode|pin|confirmation/i.test(
+            [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), labelOf(el)].join(' ')
+          ) ||
+          (el.getAttribute('maxlength') === '1' && /^(?:tel|text|number)$/.test(el.getAttribute('type') || 'text')))
+    );
+    return boxes[0] || null;
+  }
+  function codeButton(doc) {
+    return one(
+      buttons(doc).filter((b) => /^(?:verify|verify code|continue|submit|submit code|next|confirm|sign in|log in)$/i.test(words(b)) && !NEVER.test(words(b)))
+    );
+  }
+  const VERIFY_EMAIL =
+    /verify (?:your )?(?:email|e-mail|account)(?: address)?|verification (?:email|link)|(?:activate|confirm) your (?:account|email|e-mail)|check your (?:email|inbox)/i;
+  const waitingForEmail = (doc) => VERIFY_EMAIL.test(doc.body?.innerText || doc.body?.textContent || '') && !codeBox(doc);
+
+  const api = {
+    BLOCKED,
+    NEXT,
+    SUBMIT,
+    NEVER,
+    blocked,
+    system,
+    label,
+    entryUrl,
+    known: (url) => !!system(url),
+    steps: (url) => !!SYSTEMS[system(url)]?.steps,
+    account: (url) => SYSTEMS[system(url)]?.account || '',
+    nextButton,
+    submitButton,
+    isFinal,
+    stepTitle,
+    confirmed,
+    startButton,
+    codeBox,
+    codeButton,
+    waitingForEmail,
+    workdayStep,
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.ApplyFlows = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

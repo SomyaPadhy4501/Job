@@ -71,12 +71,40 @@ pub const EXTENSION_MOVES: &[(&str, &str)] = &[
     ("submitting", "submitted"),
     ("submitting", "needs_you"),
 ];
-/// Auto-apply's first sites: one-page forms with no sign-in.
-pub const AUTO_APPLY_HOSTS: &[&str] = &["greenhouse.io", "lever.co", "ashbyhq.com"];
+/// Job boards auto-apply never applies through: their own rules forbid
+/// automated applying (the extension refuses them too: apply-flows.js).
+pub const AUTO_APPLY_BLOCKED: &[&str] = &[
+    "linkedin.com",
+    "indeed.com",
+    "glassdoor.com",
+    "ziprecruiter.com",
+    "monster.com",
+];
+pub const AUTO_APPLY_REFUSED: &str = "Auto-apply can't apply through LinkedIn, Indeed, Glassdoor, ZipRecruiter or Monster. Use the employer's own application link.";
+/// Application systems the extension knows precisely (apply-flows.js),
+/// by host, with the name the Queue page shows. Any other site is auto-
+/// applied with careful general rules, and needs you more often.
+pub const AUTO_APPLY_KNOWN: &[(&str, &str)] = &[
+    ("myworkdayjobs.com", "Workday"),
+    ("myworkdaysite.com", "Workday"),
+    ("myworkday.com", "Workday"),
+    ("oraclecloud.com", "Oracle"),
+    ("greenhouse.io", "Greenhouse"),
+    ("lever.co", "Lever"),
+    ("ashbyhq.com", "Ashby"),
+    ("workable.com", "Workable"),
+    ("rippling.com", "Rippling"),
+    ("rippling-ats.com", "Rippling"),
+    ("recruitee.com", "Recruitee"),
+    ("pinpointhq.com", "Pinpoint"),
+    ("gem.com", "Gem"),
+    ("smartrecruiters.com", "SmartRecruiters"),
+];
 /// The longest a summary may be, as stored.
 pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
-/// A browser that took an item this long ago and never finished has stopped.
-pub const STALE_MINUTES: i32 = 15;
+/// A browser that took an item this long ago and never finished has stopped
+/// (a multi-step form with a sign-in and an emailed code can take a while).
+pub const STALE_MINUTES: i32 = 30;
 /// Statuses an agent may set.
 pub const AGENT_TARGETS: &[&str] = &["prepared", "needs_you"];
 /// Statuses an agent may still work on.
@@ -152,27 +180,39 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "createdAt": rfc(row.created_at),
         "updatedAt": rfc(row.updated_at),
         "autoApply": row.auto_apply,
+        "autoSystem": auto_apply_system(&row.apply_url),
         "resumeId": row.resume_id,
         "hasSummary": row.summary_sha.is_some(),
         "approved": row.approved_sha.is_some(),
     }))
 }
 
-/// Whether auto-apply can fill and submit this application page (https, a
-/// supported job-board host).
-pub fn auto_apply_supported(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
+fn https_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
     let host = rest
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    !host.contains(['@', ':'])
-        && AUTO_APPLY_HOSTS
-            .iter()
-            .any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    (!host.is_empty() && host.contains('.') && !host.contains(['@', ':', ' '])).then_some(host)
+}
+fn on_host(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// Whether auto-apply may fill and submit this application: any https job
+/// link, but not through the job boards that forbid it.
+pub fn auto_apply_supported(url: &str) -> bool {
+    https_host(url).is_some_and(|host| !AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&host, d)))
+}
+
+/// The application system auto-apply knows precisely for this link, if any.
+pub fn auto_apply_system(url: &str) -> Option<&'static str> {
+    let host = https_host(url)?;
+    AUTO_APPLY_KNOWN
+        .iter()
+        .find(|(d, _)| on_host(&host, d))
+        .map(|(_, name)| *name)
 }
 
 pub fn items_json(state: &AppState, user_id: Uuid, rows: &[QueueRow]) -> ApiResult<Vec<Value>> {
@@ -442,9 +482,7 @@ pub async fn add_web(
         .as_ref()
         .map_or(body.url.trim(), |j| j.apply_url.as_str());
     if body.auto && !auto_apply_supported(apply_url) {
-        return Err(ApiError::bad(
-            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
-        ));
+        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
     }
     // Over the daily limit, or a resume that isn't theirs: refused before
     // anything is added.
@@ -565,6 +603,9 @@ pub struct AnswerIn {
     kind: String,
     #[serde(default)]
     n: u32,
+    /// The step of a multi-step form, counted from 0.
+    #[serde(default)]
+    page: u32,
 }
 
 #[derive(Deserialize, Default)]
@@ -685,12 +726,15 @@ pub fn merge_answers(kept: Vec<Value>, new: &[AnswerIn]) -> ApiResult<Vec<Value>
                 .is_none_or(|t| kind.is_empty() || t == kind)
                 && (kind.is_empty()
                     || x["type"].is_null()
-                    || x["n"].as_u64() == Some(u64::from(a.n)));
+                    || (x["n"].as_u64() == Some(u64::from(a.n))
+                        && x["page"].as_u64().unwrap_or(0) == u64::from(a.page)));
             !(key(x["label"].as_str().unwrap_or("")) == key(&label) && same_place)
         });
         if !value.is_empty() {
             out.push(if kind.is_empty() {
                 json!({ "label": label, "value": value })
+            } else if a.page > 0 {
+                json!({ "label": label, "value": value, "type": kind, "n": a.n, "page": a.page })
             } else {
                 json!({ "label": label, "value": value, "type": kind, "n": a.n })
             });
@@ -720,9 +764,7 @@ pub async fn auto_web(
         .find(|r| r.id == id)
         .ok_or(ApiError::NotFound)?;
     if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(
-            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
-        ));
+        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
     }
     let resume = picked_resume(&state, user_id, body.resume_id.as_deref()).await?;
     if !body.answers.is_empty() {
@@ -1153,9 +1195,7 @@ pub async fn auto_item(
         .find(|r| r.id == id)
         .ok_or(ApiError::NotFound)?;
     if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(
-            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
-        ));
+        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
     }
     Ok(Json(json!({ "item": {
         "id": row.id,
@@ -1375,23 +1415,45 @@ mod tests {
     }
 
     #[test]
-    fn auto_apply_runs_on_supported_application_pages_only() {
+    fn auto_apply_runs_on_any_https_link_but_the_boards_that_forbid_it() {
         for ok in [
             "https://job-boards.greenhouse.io/anthropic/jobs/123",
-            "https://boards.greenhouse.io/acme/jobs/1",
             "https://jobs.lever.co/acme/abc-123",
-            "https://jobs.ashbyhq.com/acme/abc",
+            "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/X_R1",
+            "https://stripe.com/jobs/listing/123?gh_jid=1",
+            "https://careers.example.com/jobs/42",
         ] {
             assert!(auto_apply_supported(ok), "{ok}");
         }
         for no in [
             "http://jobs.lever.co/acme/abc",
-            "https://stripe.com/jobs/listing/123?gh_jid=1",
-            "https://acme.myworkdayjobs.com/x",
-            "https://greenhouse.io.evil.example/x",
+            "https://www.linkedin.com/jobs/view/1",
+            "https://www.indeed.com/viewjob?jk=1",
             "https://user@jobs.lever.co/x",
+            "https://localhost/x",
+            "javascript:alert(1)",
         ] {
             assert!(!auto_apply_supported(no), "{no}");
         }
+        assert_eq!(
+            auto_apply_system("https://acme.wd5.myworkdayjobs.com/x"),
+            Some("Workday")
+        );
+        assert_eq!(
+            auto_apply_system("https://x.fa.ocs.oraclecloud.com/hcmUI/x"),
+            Some("Oracle")
+        );
+        assert_eq!(
+            auto_apply_system("https://jobs.ashbyhq.com/a/b"),
+            Some("Ashby")
+        );
+        assert_eq!(
+            auto_apply_system("https://greenhouse.io.evil.example/x"),
+            None
+        );
+        assert_eq!(
+            auto_apply_system("https://careers.example.com/jobs/42"),
+            None
+        );
     }
 }

@@ -5039,8 +5039,17 @@ async fn auto_apply_stops_for_missing_answers_a_stopped_browser_and_the_daily_li
     };
     let (mut web, mut ext) = auto_user(&app).await;
 
-    // Only supported application pages.
+    // Never through the job boards that forbid it.
     let plain = insert_job(&app.pool, &unique("Plain"), "Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(plain)
+        .bind(format!(
+            "https://www.linkedin.com/jobs/view/{}",
+            unique("li")
+        ))
+        .execute(&app.pool)
+        .await
+        .unwrap();
     let refused = web
         .json(
             Method::POST,
@@ -5053,7 +5062,7 @@ async fn auto_apply_stops_for_missing_answers_a_stopped_browser_and_the_daily_li
         refused.json()["error"]
             .as_str()
             .unwrap()
-            .contains("Greenhouse")
+            .contains("LinkedIn")
     );
 
     // A required question it couldn't answer: needs you, with the question.
@@ -5137,7 +5146,7 @@ async fn auto_apply_stops_for_missing_answers_a_stopped_browser_and_the_daily_li
 
     // A browser that took it and stopped: needs you after a while.
     sqlx::query(
-        "UPDATE apply_queue SET claimed_at = now() - interval '20 minutes' WHERE id = $1::uuid",
+        "UPDATE apply_queue SET claimed_at = now() - interval '40 minutes' WHERE id = $1::uuid",
     )
     .bind(&item)
     .execute(&app.pool)
@@ -5609,7 +5618,7 @@ async fn a_link_from_anywhere_joins_the_queue_and_greenhouse_lever_ashby_links_a
         .json(
             Method::POST,
             "/api/me/queue",
-            json!({ "url": "https://careers.example-corp.com/jobs/43", "auto": true }),
+            json!({ "url": "https://www.linkedin.com/jobs/view/43", "auto": true }),
         )
         .await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);

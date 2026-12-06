@@ -10,13 +10,18 @@ import { toast } from './Toasts.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.26.4';
-const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
+export const AUTO_APPLY_VERSION = '1.27.0';
+// Job boards whose own rules forbid automated applying (the extension and
+// the server refuse them too).
+const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
 
+// Any https job link but those boards. On the systems the extension knows
+// (Workday, Oracle, Greenhouse, Lever, Ashby, Workable, …: the item's
+// `autoSystem`) it works precisely; elsewhere carefully, asking you more.
 export function autoApplySupported(url) {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
+    return u.protocol === 'https:' && u.hostname.includes('.') && !BLOCKED.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
   } catch {
     return false;
   }
@@ -120,7 +125,7 @@ export function AutoApplyButton({ job, item }) {
   const busy = isAuto(item) && [...AUTO_ACTIVE, 'prepared', 'submitted'].includes(item.status);
   if (busy || ['submitted', 'submitted_by_you'].includes(item?.status)) return null;
   const title = ready
-    ? 'Your browser fills this application in the background. It waits on your Queue page until you read it and press Submit.'
+    ? 'Your browser fills this application in the background (signing in or making an account there when it asks). It waits on your Queue page until you read it and press Submit.'
     : installed
       ? `Auto-apply needs extension ${AUTO_APPLY_VERSION} or later in this browser. Update it from the Autofill page.`
       : 'Auto-apply runs in the autofill extension. Install it from the Autofill page first.';
@@ -220,7 +225,14 @@ export function MissingAnswers({ item }) {
       className="auto-answers"
       onSubmit={(e) => {
         e.preventDefault();
-        start.mutate({ id: item.id, answers: questions.map((q) => ({ label: q.label, value: String(valueOf(q)).trim() })) });
+        start.mutate({
+          id: item.id,
+          answers: questions.map((q) => ({
+            label: q.label,
+            ...(q.type && q.n !== undefined ? { type: q.type, n: q.n || 0, page: q.page || 0 } : {}),
+            value: String(valueOf(q)).trim(),
+          })),
+        });
       }}
     >
       <h4>Answer {questions.length === 1 ? 'this' : 'these'} here</h4>
@@ -279,7 +291,7 @@ function AnswerInput({ f, value, onChange }) {
 }
 
 const editable = (f) => f.type !== 'file' && f.type !== 'drop' && f.type !== 'checkbox';
-const fieldKey = (f) => `${f.label}|${f.type}|${f.n || 0}`;
+const fieldKey = (f) => `${f.page || 0}|${f.label}|${f.type}|${f.n || 0}`;
 
 export function AutoSummary({ item }) {
   const qc = useQueryClient();
@@ -303,15 +315,19 @@ export function AutoSummary({ item }) {
   const fields = Array.isArray(s.fields) ? s.fields : [];
   const agreements = Array.isArray(s.agreements) ? s.agreements : [];
   const missing = Array.isArray(s.missing) ? s.missing : [];
-  const ticked = agreements.filter((a) => a.required && a.answer);
+  const continued = agreements.filter((a) => a.continued);
+  const ticked = agreements.filter((a) => a.required && a.answer && !a.continued);
   const left = agreements.filter((a) => !(a.required && a.answer));
+  // A multi-step form: the summary is shown step by step.
+  const pages = [...new Set([...fields, ...agreements].map((e) => e.page || 0))].sort((a, b) => a - b);
+  const stepName = (p) => s.steps?.[p] || fields.find((f) => (f.page || 0) === p && f.step)?.step || `Step ${p + 1}`;
   const waiting = item.status === 'prepared' && !missing.length;
   const canEdit = ['prepared', 'needs_you'].includes(item.status);
   const valueOf = (f) => edits[fieldKey(f)] ?? f.value ?? '';
   const changed = fields.filter((f) => editable(f) && edits[fieldKey(f)] !== undefined && edits[fieldKey(f)].trim() !== (f.value || ''));
   const saveEdits = () =>
     refill.mutate(
-      { id: item.id, answers: changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, value: valueOf(f).trim() })) },
+      { id: item.id, answers: changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page: f.page || 0, value: valueOf(f).trim() })) },
       {
         onSuccess: () => {
           setEditing(false);
@@ -350,10 +366,33 @@ export function AutoSummary({ item }) {
           </ul>
         </div>
       )}
-      {GROUPS.map(([group, title, note]) => {
+      {s.account?.created && (
+        <div className="auto-group auto-agreements">
+          <h4>Account created</h4>
+          <p className="small">
+            Your browser made an account on {s.account.site} with your job-site email and password
+            {s.account.terms?.length ? ', agreeing to:' : '.'}
+          </p>
+          {s.account.terms?.length > 0 && (
+            <ul>
+              {s.account.terms.map((t, i) => (
+                <li key={i}>{t}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {pages.map((p) => (
+        <div key={p} className={pages.length > 1 ? 'auto-step' : undefined}>
+          {pages.length > 1 && <h4 className="auto-step-title">{stepName(p)}</h4>}
+          {GROUPS.map(([group, title, note]) => {
         // Required ones still empty are listed above instead.
         const rows = fields.filter(
-          (f) => f.group === group && (group !== 'skipped' || f.value || (editing && editable(f))) && !(f.required && !f.value && !editing)
+          (f) =>
+            (f.page || 0) === p &&
+            f.group === group &&
+            (group !== 'skipped' || f.value || (editing && editable(f))) &&
+            !(f.required && !f.value && !editing)
         );
         if (!rows.length) return null;
         return (
@@ -382,9 +421,24 @@ export function AutoSummary({ item }) {
           </div>
         );
       })}
+        </div>
+      ))}
       {agreements.length > 0 && (
         <div className="auto-group auto-agreements">
           <h4>Agreements</h4>
+          {continued.length > 0 && (
+            <>
+              <p className="small">Ticked so the form would go on to its next step (nothing has been sent):</p>
+              <ul>
+                {continued.map((a, i) => (
+                  <li key={i}>
+                    {a.label}
+                    {a.step ? <span className="muted"> · {a.step}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {ticked.length > 0 && (
             <>
               <p className="small">Pressing Submit agrees to each of these for you:</p>

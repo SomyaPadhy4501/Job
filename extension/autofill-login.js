@@ -27,6 +27,18 @@
   let userTyped = false;
   let busy = false;
 
+  // ─── Auto-apply (autofill.js) ─────────────────────────────────────────
+  // In a window auto-apply opened for a job you queued, `__jobAutoRun` is set
+  // by autofill.js (only on the worker's word; a page can't reach this
+  // script's globals). Then sign-in is pressed, and with `accounts` an
+  // account is created, without waiting for a click, and what happened is
+  // left in `__jobSignIn` for the auto-apply run to read.
+  const auto = () => globalThis.__jobAutoRun || null;
+  function report(state, extra = {}) {
+    globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
+  }
+  const handledAuto = new WeakSet();
+
   async function ask(type, params = {}) {
     const r = await chrome.runtime.sendMessage({ type: 'autofill:' + type, ...params });
     if (!r?.ok) throw new Error(r?.error || 'The extension could not answer.');
@@ -113,13 +125,15 @@
     }
     let secret;
     try {
-      secret = await ask('sitePassword');
+      secret = await ask('sitePassword', auto() ? { autoRun: true } : {});
     } catch (err) {
       say(err.message);
+      if (auto()) report('failed', { message: err.message });
       return null;
     }
     if (!secret?.password) {
       say('Set your Workday email and password on the job board (Autofill page → Workday accounts) to sign in to Workday automatically.');
+      if (auto()) report('no-login', { message: 'Save your job-site email and password on the Autofill page, then press Retry.' });
       return null;
     }
     const email = secret.email || account.profile?.contact?.email || account.user?.email;
@@ -137,8 +151,11 @@
     set(password, creds.password);
     const button = $(panel, 'signInSubmitButton');
     const mayPress =
-      creds.auto && !userTyped && document.visibilityState === 'visible' && navigator.userActivation?.hasBeenActive;
+      (auto() && creds.auto) ||
+      (creds.auto && !userTyped && document.visibilityState === 'visible' && navigator.userActivation?.hasBeenActive);
     if (!button) return;
+    if (auto() && !creds.auto)
+      return report('failed', { message: 'Signing in to Workday failed here before. Check your job-site password on the Autofill page, then press Retry.' });
     if (!mayPress) {
       outline(button);
       say(creds.auto ? 'Email and password are filled in. Click Sign In.' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then click Sign In.', [
@@ -146,6 +163,7 @@
       ]);
       return;
     }
+    if (auto()) report('working', { action: 'sign-in' });
     press(button, panel);
     watch(panel);
   }
@@ -160,12 +178,28 @@
         clearInterval(timer);
         hide();
         await ask('loginResult', { result: 'ok' }).catch(() => {});
+        if (auto()) report('signed-in');
         return;
       }
       if (Date.now() - started < 8000) return;
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
       const create = $(panel, 'createAccountLink');
+      // Auto-apply: no account at this company yet, so one is made (when
+      // you allowed it), with the same email and password.
+      if (auto()) {
+        if (create && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate) {
+          report('working', { action: 'create', triedCreate: true });
+          create.click();
+          return;
+        }
+        return report(auto().accounts === false ? 'needs-account' : 'failed', {
+          message:
+            auto().accounts === false
+              ? 'This company needs a Workday account. Turn on account creation in the extension, or sign in yourself with Open.'
+              : 'Couldn’t sign in to Workday here, or create an account. Check your job-site password, or use Open.',
+        });
+      }
       say('Signing in didn’t work. No account at this company yet, or a different password?', [
         ...(create ? [['Create account', () => { hide(); create.click(); }, true]] : []),
         ['Forgot password', () => { hide(); $(panel, 'forgotPasswordLink')?.click(); }],
@@ -188,7 +222,15 @@
     set(verify, creds.password);
     const agree = $(panel, 'createAccountCheckbox');
     const button = $(panel, 'createAccountSubmitButton');
+    // Workday's account terms you agree to, as the page words them.
+    const terms = [
+      ...[...panel.querySelectorAll('[data-automation-id="richText"]')].map((n) => n.textContent.replace(/\s+/g, ' ').trim()).filter((t) => /privacy|terms|agree|consent/i.test(t)),
+      agree ? (agree.closest('[data-automation-id^="formField"]')?.textContent || 'I Agree').replace(/\s+/g, ' ').trim() : '',
+    ]
+      .filter(Boolean)
+      .map((t) => t.slice(0, 400));
     const create = () => {
+      if (auto()) report('working', { action: 'create', terms });
       // Workday's own terms box only, inside this panel.
       if (agree && !agree.checked) press(agree, panel);
       if (agree && !agree.checked) agree.click();
@@ -200,13 +242,21 @@
       press(button, panel);
       watchCreate(panel);
     };
+    if (auto()) {
+      if (auto().accounts === false)
+        return report('needs-account', { message: 'This company needs a Workday account. Turn on account creation in the extension, or use Open.' });
+      if (captcha(panel)) return report('captcha', { message: 'Workday asks to prove you’re a person before making an account here. Use Open to do it yourself.' });
+      // (A failed sign-in just before is why it's here: that doesn't stop it.)
+      if (!button) return report('failed', { message: 'Couldn’t create a Workday account here. Use Open to do it yourself.' });
+    }
     const mayPress =
-      creds.auto &&
-      !userTyped &&
-      !!button &&
-      !captcha(panel) &&
-      document.visibilityState === 'visible' &&
-      navigator.userActivation?.hasBeenActive;
+      (auto() && auto().accounts !== false && !!button && !captcha(panel)) ||
+      (creds.auto &&
+        !userTyped &&
+        !!button &&
+        !captcha(panel) &&
+        document.visibilityState === 'visible' &&
+        navigator.userActivation?.hasBeenActive);
     if (!mayPress) {
       outline(button);
       say(
@@ -231,11 +281,16 @@
       if (!visible(panel) || !document.contains(panel) || !visible(verify)) {
         clearInterval(timer);
         say('Account created with your Workday password. If Workday asks you to verify your email, the link is opened from Gmail for you.');
+        // The password works here now: sign-in may be tried again.
+        await ask('loginResult', { result: 'ok' }).catch(() => {});
+        if (auto()) report('created', { site: location.hostname });
         return;
       }
       if (Date.now() - started < 10000) return;
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
+      if (auto())
+        report('failed', { message: 'Workday didn’t create the account. You may already have one here, or your password doesn’t fit its rules.' });
       const signInLink = $(panel, 'signInLink');
       say('Workday didn’t create the account. You may already have one here, or the password doesn’t fit its rules.', [
         ...(signInLink ? [['Sign in instead', () => { hide(); signInLink.click(); }, true]] : []),
@@ -251,15 +306,17 @@
     const password = panel.querySelector('input[type="password"][data-automation-id="password"]');
     const verify = panel.querySelector('input[type="password"][data-automation-id="verifyPassword"]');
     const byEmail = $(panel, 'SignInWithEmailButton');
-    if (!email && visible(byEmail) && !handled.has(byEmail)) {
-      handled.add(byEmail);
-      if (navigator.userActivation?.hasBeenActive) byEmail.click();
+    // An auto-apply run takes over a form handled before it started.
+    const seen = auto() ? handledAuto : handled;
+    if (!email && visible(byEmail) && !seen.has(byEmail)) {
+      seen.add(byEmail);
+      if (navigator.userActivation?.hasBeenActive || auto()) byEmail.click();
       else say('Sign in with email to continue.', [['Sign in with email', () => { hide(); byEmail.click(); }, true]]);
       return;
     }
-    if (!email || !password || handled.has(password)) return;
-    handled.add(password);
-    if (password.value || email.value) return; // The user (or the browser) already filled it.
+    if (!email || !password || seen.has(password)) return;
+    seen.add(password);
+    if (!auto() && (password.value || email.value)) return; // The user (or the browser) already filled it.
     password.addEventListener('input', (e) => e.isTrusted && (userTyped = true));
     busy = true;
     (verify ? createAccount(panel, email, password, verify) : signIn(panel, email, password)).finally(() => {
@@ -273,4 +330,5 @@
     pending = setTimeout(step, 300);
   }).observe(document.documentElement, { childList: true, subtree: true });
   setTimeout(step, 500);
+  globalThis.__jobWorkdayStep = () => step();
 })();

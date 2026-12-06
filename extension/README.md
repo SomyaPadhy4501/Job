@@ -266,9 +266,23 @@ found again by its question before the draft is typed.
   everyone (`DRAFTS_PER_DAY`, default 200, kept under the key's own Gemini
   limit).
 
-### Auto-apply (1.26)
+### Auto-apply (1.26, any site since 1.27)
 
-Greenhouse, Lever and Ashby application pages only; no sign-ins.
+Any job link but LinkedIn, Indeed, Glassdoor, ZipRecruiter and Monster.
+Precisely on Workday, Oracle, Greenhouse, Lever, Ashby, Workable, Rippling,
+Recruitee, Pinpoint, Gem and SmartRecruiters (`apply-flows.js`); carefully
+anywhere else: it presses only a button that plainly says Next or Continue,
+stops at the page whose only way on is a submit-type button, and leaves the
+job to you (Needs you) whenever it isn't sure.
+
+When a site asks you to sign in, it signs in with your job-site email and
+password (Autofill page); with no account there yet it creates one with the
+same login (accepting that site's account terms, which the summary lists),
+and an emailed code or verification link is read from Gmail. Off with **Let
+auto-apply sign in and create accounts** in Settings. It never signs in with
+Google or LinkedIn and never solves a CAPTCHA. Multi-step forms are walked
+step by step, up to the last step, which waits for your approval; a step that
+won't go on without an agreement gets it ticked (nothing is sent) and listed.
 
 1. Press **Auto-apply** on a job (the board's job pane, a queued job on the
    Queue page, or a Greenhouse, Lever or Ashby link pasted there, even one

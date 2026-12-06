@@ -320,6 +320,14 @@ $('autoApply').onchange = async () => {
   await chrome.storage.local.set({ autoApply: $('autoApply').checked });
 };
 
+// "Let auto-apply sign in and create accounts" (on until you turn it off).
+chrome.storage.local.get({ autoApplyAccounts: true }).then(({ autoApplyAccounts }) => {
+  $('autoApplyAccounts').checked = autoApplyAccounts !== false;
+});
+$('autoApplyAccounts').onchange = async () => {
+  await chrome.storage.local.set({ autoApplyAccounts: $('autoApplyAccounts').checked });
+};
+
 // "Share job listings I browse" (off until you turn it on).
 chrome.storage.local.get({ shareListings: false }).then(({ shareListings }) => {
   $('shareListings').checked = shareListings;

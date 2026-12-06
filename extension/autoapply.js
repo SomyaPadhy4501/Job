@@ -1,7 +1,9 @@
 'use strict';
 
-// Auto-apply, phase 1: Greenhouse, Lever and Ashby application pages (no
-// sign-ins). Imported by the MV3 worker; the page half is in autofill.js.
+// Auto-apply: Greenhouse, Lever, Ashby, Workday, Oracle and the other
+// systems apply-flows.js knows precisely, and any other site with careful
+// general rules (phase 2: sign-in, accounts, emailed codes, multi-step
+// forms). Imported by the MV3 worker; the page half is in autofill.js.
 //
 // A job you queue with Auto-apply on the job board is opened here in an
 // ordinary background window, one at a time, and filled. What was filled
@@ -12,30 +14,21 @@
 // read are ticked, and its Submit button is pressed. The job board refuses
 // a submission nobody approved (crates/api/src/queue.rs).
 //
-// It never signs in, creates accounts, solves a CAPTCHA, or submits anything
+// When a site asks, it signs in or creates the account with your job-site
+// login (only with "Let auto-apply sign in and create accounts" on in the
+// extension's settings) and lets Gmail fill an emailed code. It never
+// solves a CAPTCHA, signs in with Google or LinkedIn, or submits anything
 // that differs from what you approved: any of that, and the job is left to
 // you ("Needs you").
 (function (root) {
-  const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
-  function supported(url) {
-    try {
-      const u = new URL(url);
-      return u.protocol === 'https:' && HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
-    } catch {
-      return false;
-    }
-  }
-  // The page that holds the form: a Lever or Ashby posting keeps it one
-  // step further (/apply, /application); a Greenhouse posting holds it.
-  function applicationUrl(url) {
-    if (!supported(url)) return '';
-    const u = new URL(url);
-    u.hash = '';
-    const parts = u.pathname.split('/').filter(Boolean);
-    if (u.hostname.endsWith('lever.co') && parts.length === 2) u.pathname = '/' + parts.join('/') + '/apply';
-    else if (u.hostname.endsWith('ashbyhq.com') && parts.length === 2) u.pathname = '/' + parts.join('/') + '/application';
-    return u.href;
-  }
+  const Flows =
+    typeof module !== 'undefined' && module.exports ? require('./apply-flows') : root.ApplyFlows;
+  // Any https job link but the job boards that forbid it (LinkedIn,
+  // Indeed, …).
+  const supported = (url) => !Flows.blocked(url);
+  // Where the application starts: a known system's apply page, the link
+  // itself elsewhere.
+  const applicationUrl = (url) => Flows.entryUrl(url);
   const api = { applicationUrl, supported };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
@@ -47,7 +40,7 @@
   const RUN = 'autoApplyRun'; // session storage: the job in progress
   const ALARM = 'autoApply';
   const PORTAL = 'https://job-two-xi.vercel.app';
-  const WORK_MINUTES = 8; // a fill (AI drafts included) or a submit, at most
+  const WORK_MINUTES = 20; // a fill or a submit (sign-in, codes, every step), at most
   const CONFIRM_MS = 45_000; // after Submit, for the site to confirm
   const IDLE_POLL_MINUTES = 30; // with nothing to do: a look now and then
   const AWAKE_HOURS = 6; // after the job board says there's work
@@ -137,6 +130,31 @@
       await finish(run, 'needs_you', 'Auto-apply took too long on this page. Press Retry to try again.');
   }
 
+  // The run as a page gets it: the task, where it is (`page`: the step,
+  // `sections`/`steps`: what the steps before held), and the settings.
+  async function taskFor(run) {
+    const { autoApplyAccounts } = await chrome.storage.local.get({ autoApplyAccounts: true });
+    const base = { id: run.id, entry: run.entry, page: run.page || 0, accounts: autoApplyAccounts !== false };
+    return run.task === 'submit'
+      ? { ...base, type: 'autoapply:submit', summary: run.summary }
+      : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', sections: run.sections || [], steps: run.steps || [] };
+  }
+  // Sends the run to the window's page once its script answers (a minute
+  // at most); again on every new page the run moves to.
+  async function hand(run) {
+    for (let i = 0; i < 40; i++) {
+      await pause(1500);
+      const now = await current();
+      if (now?.id !== run.id || now.stage === 'clicked') return true;
+      const r = await chrome.tabs.sendMessage(now.tabId, await taskFor(now), { frameId: 0 }).catch(() => null);
+      if (r?.accepted) {
+        // Unless the page already reported back (a quick stop).
+        if ((await current())?.stage === 'opening') await save({ ...now, stage: 'working' });
+        return true;
+      }
+    }
+    return false;
+  }
   async function start(item) {
     const url = applicationUrl((item.task === 'submit' && item.summary?.url) || item.url) || applicationUrl(item.url);
     if (!url) {
@@ -150,29 +168,27 @@
       task: item.task,
       windowId: win.id,
       tabId,
+      entry: url,
       started: Date.now(),
       stage: 'opening',
       company: item.company || '',
       title: item.title || '',
+      page: 0,
+      ...(item.task === 'submit'
+        ? { summary: item.summary }
+        : { answers: item.answers || [], resumeId: item.resumeId || '', sections: [], steps: [] }),
     };
     await save(run);
-    const msg =
-      item.task === 'submit'
-        ? { type: 'autoapply:submit', id: item.id, summary: item.summary }
-        : { type: 'autoapply:fill', id: item.id, answers: item.answers || [], resumeId: item.resumeId || '' };
-    // The page's script answers once it has loaded (a minute at most).
-    for (let i = 0; i < 40; i++) {
-      await pause(1500);
-      if ((await current())?.id !== item.id) return;
-      const r = await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }).catch(() => null);
-      if (r?.accepted) {
-        // Unless the page already reported back (a quick stop).
-        if ((await current())?.stage === 'opening') await save({ ...run, stage: 'working' });
-        return;
-      }
-    }
-    await finish(run, 'needs_you', 'The application page didn’t load. Press Retry to try again.');
+    if (!(await hand(run))) await finish(run, 'needs_you', 'The application page didn’t load. Press Retry to try again.');
   }
+  // A new page in the run's window (the site moved on after Next, or after
+  // signing in): the run goes on there.
+  chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+    if (change.status !== 'complete') return;
+    const run = await current();
+    if (!run || run.tabId !== tabId || run.stage === 'opening' || run.stage === 'clicked') return;
+    hand(run).catch(() => {});
+  });
 
   // After Submit: the page (or the one after it) says how it went.
   async function confirm(run) {
@@ -212,6 +228,17 @@
         notify(run.id, 'Ready for your approval', jobName(run) + ' is filled. Read it on the Queue page and press Submit to send it.');
       tick().catch(() => {});
       return {};
+    }
+    // A step done: what it held is kept, and the run goes on to the next.
+    if (msg.stage === 'step' && run.task === 'fill' && Number(msg.page) === (run.page || 0) && Array.isArray(msg.items)) {
+      const steps = [...(run.steps || [])];
+      steps[run.page || 0] = String(msg.title || '').slice(0, 120);
+      await save({ ...run, page: (run.page || 0) + 1, sections: [...(run.sections || []), ...msg.items].slice(0, 400), steps });
+      return { ok: true };
+    }
+    if (msg.stage === 'advance' && run.task === 'submit' && Number(msg.page) >= (run.page || 0)) {
+      await save({ ...run, page: Number(msg.page) + 1 });
+      return { ok: true };
     }
     if (msg.stage === 'clicking' && run.task === 'submit' && run.stage !== 'clicked') {
       const clicked = { ...run, stage: 'clicked', clicked: Date.now() };

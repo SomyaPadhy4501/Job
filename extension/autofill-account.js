@@ -22,7 +22,8 @@
   const host = location.hostname;
   const known = !!P?.applySystem?.(host);
   const JOBS = /career|\bjobs?\b|apply|application|candidate|talent|recruit|hiring|requisition|vacanc|opportunit/i;
-  if (!known && !JOBS.test(host + ' ' + location.pathname + ' ' + document.title)) return;
+  // Elsewhere it sleeps until an auto-apply run wakes it (`__jobAccountStep`).
+  const jobsPage = known || JOBS.test(host + ' ' + location.pathname + ' ' + document.title);
 
   const visible = (el) => !!el && el.isConnected && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
   const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -30,6 +31,18 @@
   let note = null;
   let busy = false;
   let typed = false;
+  // ─── Auto-apply (autofill.js) ─────────────────────────────────────────
+  // In a window auto-apply opened for a job you queued, `__jobAutoRun` is set
+  // by autofill.js (only on the worker's word; a page can't reach this
+  // script's globals). Then sign-in is pressed, and with `accounts` an
+  // account is created, without waiting for a click, and what happened is
+  // left in `__jobSignIn` for the auto-apply run to read.
+  const auto = () => globalThis.__jobAutoRun || null;
+  function report(state, extra = {}) {
+    globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
+  }
+  const handledAuto = new WeakSet();
+
   document.addEventListener('input', (e) => e.isTrusted && e.target?.matches?.('input') && (typed = true), true);
 
   async function ask(type, params = {}) {
@@ -38,8 +51,8 @@
     return r.data;
   }
 
-  function set(el, value) {
-    if (!value || el.value) return false;
+  function set(el, value, force = false) {
+    if (!value || (el.value && !force)) return false;
     el.focus();
     let proto = Object.getPrototypeOf(el);
     while (proto) {
@@ -148,13 +161,15 @@
   async function credentials(confirmed) {
     let secret;
     try {
-      secret = await ask('sitePassword', confirmed ? { confirmed: true } : {});
+      secret = await ask('sitePassword', auto() ? { confirmed: true, autoRun: true } : confirmed ? { confirmed: true } : {});
     } catch (err) {
       say(err.message);
+      if (auto()) report('failed', { message: err.message });
       return null;
     }
     if (!secret?.password) {
       say('Set your job-site email and password on the job board (Autofill page → Workday accounts) to sign in and create accounts automatically.');
+      if (auto()) report('no-login', { message: 'Save your job-site email and password on the Autofill page, then press Retry.' });
       return null;
     }
     let profile = null;
@@ -165,9 +180,47 @@
     return { email, password: secret.password, auto: secret.autoSignIn, identity: profile?.profile?.identity || {} };
   }
 
+  // Auto-apply: sign in, or make the account (when you allowed it), with
+  // no click; the terms box of a sign-up form is ticked and its words kept
+  // for your summary. A CAPTCHA, or no clear button, stops it.
+  async function autoFill(form, creds) {
+    const run = auto();
+    for (const el of form.emails) set(el, creds.email, true);
+    for (const el of form.passwords) set(el, creds.password, true);
+    if (form.signUp) {
+      if (run.accounts === false)
+        return report('needs-account', { message: 'This site needs an account. Turn on account creation in the extension, or use Open.' });
+      if (form.captcha) return report('captcha', { message: 'The site asks to prove you’re a person before making an account. Use Open to do it yourself.' });
+      if (!form.submit) return report('failed', { message: 'Couldn’t find the Create account button here. Use Open to do it yourself.' });
+      set(form.first, creds.identity.firstName, true);
+      set(form.last, creds.identity.lastName, true);
+      const terms = [];
+      for (const box of form.scope.querySelectorAll('input[type="checkbox"]')) {
+        const words = text(box.labels?.[0] || box.closest('label') || box.parentElement).slice(0, 400);
+        const required = box.required || box.getAttribute('aria-required') === 'true';
+        if (!visible(box) || box.checked || !(required || /terms|privacy|agree|consent|policy/i.test(words))) continue;
+        if (/newsletter|marketing|promotion|job alerts?|updates? about|text messages?|sms/i.test(words)) continue;
+        box.click();
+        if (box.checked) terms.push(words || 'Terms');
+      }
+      report('working', { action: 'create', terms });
+      await new Promise((r) => setTimeout(r, 400));
+      press(form.submit);
+      return watch(form, true);
+    }
+    if (form.captcha) return report('captcha', { message: 'The site asks to prove you’re a person before signing in. Use Open to do it yourself.' });
+    if (!form.submit) return report('failed', { message: 'Couldn’t find the Sign in button here. Use Open to do it yourself.' });
+    if (!creds.auto) return report('failed', { message: 'Signing in failed here before. Check your job-site password on the Autofill page, then press Retry.' });
+    report('working', { action: 'sign-in' });
+    await new Promise((r) => setTimeout(r, 300));
+    press(form.submit);
+    watch(form, false);
+  }
+
   async function fill(form, confirmed) {
     const creds = await credentials(confirmed);
     if (!creds || !form.scope.isConnected) return;
+    if (auto()) return autoFill(form, creds);
     if (form.emails.some((el) => el.value) || form.passwords.some((el) => el.value)) return; // You (or the browser) filled it.
     for (const el of form.emails) set(el, creds.email);
     for (const el of form.passwords) set(el, creds.password);
@@ -228,13 +281,33 @@
       if (gone) {
         clearInterval(timer);
         hide();
-        if (!created) await ask('loginResult', { result: 'ok' }).catch(() => {});
-        else say('Account created with your job-site login. If the site emails a code or a link, it is filled or opened from Gmail for you.');
+        // Signed in, or an account made with this password: sign-in may be tried again.
+        await ask('loginResult', { result: 'ok' }).catch(() => {});
+        if (created) say('Account created with your job-site login. If the site emails a code or a link, it is filled or opened from Gmail for you.');
+        if (auto()) report(created ? 'created' : 'signed-in', created ? { site: location.hostname } : {});
         return;
       }
       if (Date.now() - started < 10000) return;
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
+      if (auto()) {
+        // No account here yet: the sign-up form, once, when you allowed it.
+        const signUp = !created && auto().accounts !== false && !globalThis.__jobSignIn?.triedCreate
+          ? [...document.querySelectorAll('a,button,[role="button"]')].find(
+              (b) => visible(b) && SIGN_UP.test(text(b)) && !/google|linkedin|apple|facebook|microsoft|indeed/i.test(text(b))
+            )
+          : null;
+        if (signUp) {
+          report('working', { action: 'create', triedCreate: true });
+          signUp.click();
+          return;
+        }
+        return report('failed', {
+          message: created
+            ? 'The site didn’t create the account. You may already have one here, or your password doesn’t fit its rules.'
+            : 'Couldn’t sign in here. Check your job-site password, or use Open.',
+        });
+      }
       say(
         created
           ? 'The site didn’t create the account. You may already have one here, or the password doesn’t fit its rules.'
@@ -246,10 +319,12 @@
   function step() {
     if (busy) return;
     const form = findForm();
-    if (!form || handled.has(form.passwords[0])) return;
-    handled.add(form.passwords[0]);
-    if (form.passwords.some((el) => el.value) || form.emails.some((el) => el.value)) return;
-    if (known) {
+    // An auto-apply run takes over a form handled before it started.
+    const seen = auto() ? handledAuto : handled;
+    if (!form || seen.has(form.passwords[0])) return;
+    seen.add(form.passwords[0]);
+    if (!auto() && (form.passwords.some((el) => el.value) || form.emails.some((el) => el.value))) return;
+    if (known || auto()) {
       busy = true;
       fill(form, false).finally(() => (busy = false));
       return;
@@ -272,10 +347,20 @@
     );
   }
 
-  let pending = 0;
-  new MutationObserver(() => {
-    clearTimeout(pending);
-    pending = setTimeout(step, 400);
-  }).observe(document.documentElement, { childList: true, subtree: true });
-  setTimeout(step, 600);
+  let pending = 0,
+    watching = false;
+  function watchPage() {
+    if (watching) return;
+    watching = true;
+    new MutationObserver(() => {
+      clearTimeout(pending);
+      pending = setTimeout(step, 400);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(step, 600);
+  }
+  if (jobsPage) watchPage();
+  globalThis.__jobAccountStep = () => {
+    watchPage();
+    step();
+  };
 })();

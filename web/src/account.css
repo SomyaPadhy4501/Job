@@ -335,6 +335,8 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .auto-missing { border-left: 3px solid var(--unknown-fg); padding-left: 10px; }
 .auto-agreements { border-left: 3px solid var(--border-strong); padding-left: 10px; }
 .auto-agreements ul, .auto-missing ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.auto-step { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.auto-step-title { margin: 0; font-size: 14px; }
 .auto-answers { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--unknown-fg); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .auto-answers h4 { margin: 0; font-size: 13px; }
 .auto-answers .field { width: 100%; max-width: 520px; }

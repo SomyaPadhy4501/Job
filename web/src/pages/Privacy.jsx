@@ -51,13 +51,16 @@ export default function Privacy() {
           extension's settings, and delete "Your story" any time by emptying it on Profile.
         </li>
         <li>
-          <strong>Auto-apply (Greenhouse, Lever and Ashby).</strong> When you press Auto-apply, the extension in your
+          <strong>Auto-apply.</strong> When you press Auto-apply, the extension in your
           browser opens the application in a background window and fills it like Fill this page (AI drafts included).
           What it filled is stored here encrypted, as a summary for you to read on the Queue page, and deleted 30 days after
           the job is finished (or with your account). Only when you press Submit there does your browser send the
           application, exactly as you read it, ticking only the required agreements the summary listed. If the form changed,
-          asks for a CAPTCHA or shows an error, it stops and leaves it to you. It never signs in or creates accounts. Turn it
-          off with "Run auto-apply in this browser" in the extension's settings.
+          asks for a CAPTCHA or shows an error, it stops and leaves it to you. When a site asks you to sign in, it uses your
+          job-site email and password (below) and, with no account there yet, creates one with them, accepting that site's
+          account terms (listed in the summary); codes the site emails are read from Gmail. Never with Google or LinkedIn. Turn
+          that off with "Let auto-apply sign in and create accounts", or all of it with "Run auto-apply in this browser", in the
+          extension's settings.
         </li>
         <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored

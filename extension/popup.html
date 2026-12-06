@@ -267,6 +267,9 @@
       <label class="check" title="Jobs you queue with Auto-apply on the job board are opened here in a background window and filled, one at a time. Each one waits on the job board's Queue page until you read it and press Submit; only then is it submitted, exactly as you approved it. Greenhouse, Lever and Ashby only; never sign-ins or CAPTCHAs.">
         <input type="checkbox" id="autoApply"> Run auto-apply in this browser
       </label>
+      <label class="check" title="When an application asks you to sign in, auto-apply signs in with your job-site email and password (Autofill page). With no account there yet, it creates one with the same email and password, which accepts that site's account terms for you, and opens the verification email from Gmail. Never with Google or LinkedIn, never past a CAPTCHA.">
+        <input type="checkbox" id="autoApplyAccounts"> Let auto-apply sign in and create accounts with my job-site login
+      </label>
       <div id="sitesBox" hidden>
         <label>Sites you allowed autofill on</label>
         <div id="sites"></div>

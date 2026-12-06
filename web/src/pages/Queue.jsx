@@ -185,7 +185,10 @@ function AddForm() {
           }
         />
       )}
-      <p className="small muted">Greenhouse, Lever and Ashby links can be auto-applied; any other link is kept for you to apply yourself.</p>
+      <p className="small muted">
+        Any job link can be auto-applied: precisely on Workday, Oracle, Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Rippling and a few
+        more; carefully elsewhere, asking you more often. Never through LinkedIn, Indeed or Glassdoor.
+      </p>
       {(add.error || auto.error) && <p className="error">{(add.error || auto.error).message}</p>}
     </section>
   );
@@ -233,7 +236,12 @@ function Item({ item }) {
       <div className="alert-main">
         <strong>{item.title}</strong> <span className="muted">· {item.company}</span>{' '}
         <span className={`pill queue-${item.status}${autoItem ? ' queue-auto' : ''}`}>{label(item)}</span>
-        {autoItem && <span className="muted small"> · auto-apply</span>}
+        {autoItem && (
+          <span className="muted small" title={item.autoSystem ? undefined : 'A site auto-apply doesn’t know: it goes carefully, and asks you more often.'}>
+            {' · auto-apply · '}
+            {item.autoSystem || 'unknown site'}
+          </span>
+        )}
         {working && (
           <p className="small muted">
             {item.status === 'queued'

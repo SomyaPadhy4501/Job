@@ -2224,18 +2224,24 @@ ZW|Zimbabwe|ZWE|263`;
     const seen = new Map();
     for (const it of items) {
       const label = clean(it.label).slice(0, 400) || 'Unlabelled field';
-      const key = summaryKey(label, it.type);
+      // Multi-step forms (phase 2): `page` is the step, counted from 0, and
+      // `step` its title ("My Information"); `n` counts within the step.
+      const page = Number(it.page) || 0;
+      const key = page + '|' + summaryKey(label, it.type);
       const n = seen.get(key) || 0;
       seen.set(key, n + 1);
       const value = clean(it.value).slice(0, 4000);
       const required = !!it.required;
+      const where = { ...(page ? { page } : {}), ...(it.step ? { step: clean(it.step).slice(0, 120) } : {}) };
       const answer = it.kind === 'protected' && !value ? agreementAnswer(it) : '';
       if (answer) {
-        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '' });
+        // `continued`: a step that wouldn't go on without it, so it was
+        // ticked during the fill (nothing was sent).
+        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '', ...where, ...(it.ticked ? { continued: true } : {}) });
         continue;
       }
       const group = value && it.group === 'Needs you' ? 'filled' : SUMMARY_GROUPS[it.group] || 'needs';
-      const entry = { label, type: it.type, n, value, group, required };
+      const entry = { label, type: it.type, n, value, group, required, ...where };
       if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
       if (it.attachment) entry.attachment = it.attachment;
       // A choice question's options, so you can answer or change it on the
@@ -2263,13 +2269,13 @@ ZW|Zimbabwe|ZWE|263`;
   function summaryKeys(items) {
     const seen = new Map();
     return items.map((it) => {
-      const key = summaryKey(clean(it.label).slice(0, 400) || 'Unlabelled field', it.type);
+      const key = (Number(it.page) || 0) + '|' + summaryKey(clean(it.label).slice(0, 400) || 'Unlabelled field', it.type);
       const n = seen.get(key) || 0;
       seen.set(key, n + 1);
       return key + '|' + n;
     });
   }
-  const entryKey = (e) => summaryKey(e.label, e.type) + '|' + (e.n || 0);
+  const entryKey = (e) => (Number(e.page) || 0) + '|' + summaryKey(e.label, e.type) + '|' + (e.n || 0);
   // The one final Submit button's wording on Greenhouse, Lever and Ashby.
   const SUBMIT_WORDS = /^(?:submit|submit (?:my |your )?application|send (?:my |your )?application|apply|apply now)$/i;
 
