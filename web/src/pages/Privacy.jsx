@@ -60,6 +60,13 @@ export default function Privacy() {
           off with "Run auto-apply in this browser" in the extension's settings.
         </li>
         <li>
+          <strong>AI resume scores (Groq, then Google Gemini).</strong> When you open a job on the board, the job (title,
+          company and description) and the text of each of your resumes, with your email, phone, links, address and name
+          removed, are sent in one request to score each resume against the job. The scores and what the AI said about them
+          are stored encrypted, shown only to you, and deleted after 30 days; a job is scored again only when your resumes
+          change or you press Score again.
+        </li>
+        <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored
           encrypted on this site and sent only to your connected extension, which uses them on Workday sign-in and
           create-account pages. This site's pages never show the password again; Remove (or deleting your account)

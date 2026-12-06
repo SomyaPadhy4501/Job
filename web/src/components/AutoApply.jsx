@@ -4,6 +4,7 @@ import { api, formatDate, usePrivateQuery } from '../account.js';
 import { navigate } from '../router.jsx';
 import { newerVersion, useInstalledExtension } from '../extension.js';
 import { toast } from './Toasts.jsx';
+import { scoresById, useAiScores } from './AiScores.jsx';
 
 // Auto-apply, phase 1 (migrations/015_auto_apply.sql, extension 1.26.0):
 // the extension fills a Greenhouse, Lever or Ashby application in a
@@ -81,27 +82,44 @@ export const resumeName = (resumes, id) => {
   const r = resumes.find((x) => x.id === id);
   return r ? r.title || r.fileName : id ? 'a resume you deleted' : 'best match for the job';
 };
-export function ResumeSelect({ value, onChange, resumes }) {
+// `scores`: resumeId -> the AI's score for this job, shown beside each.
+export function ResumeSelect({ value, onChange, resumes, scores }) {
   return (
     <select className="resume-select" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Resume to attach">
       <option value="">Best match for this job</option>
       {resumes.map((r) => (
         <option key={r.id} value={r.id}>
-          {(r.title || r.fileName) + (r.isDefault ? ' (default)' : '')}
+          {(r.title || r.fileName) + (r.isDefault ? ' (default)' : '') + (scores?.has(r.id) ? ` · AI score ${scores.get(r.id)}` : '')}
         </option>
       ))}
     </select>
   );
 }
 
-// Starting auto-apply: pick the resume first.
-export function AutoApplyStart({ onStart, onCancel, pending, label = 'Start auto-apply', initial = '' }) {
+// Starting auto-apply: pick the resume first. For a board job (`jobId`),
+// each resume shows its AI score, and the best one is picked for you until
+// you choose.
+export function AutoApplyStart({ onStart, onCancel, pending, label = 'Start auto-apply', initial = '', jobId = null }) {
   const resumes = useResumes();
   const [resumeId, setResumeId] = useState(initial);
+  const [chosen, setChosen] = useState(false);
+  const ai = useAiScores(jobId);
+  const scores = scoresById(ai.data);
+  const top = ai.data?.scores?.find((s) => s.score != null)?.resumeId;
+  const picked = !chosen && !initial && top && resumes.some((r) => r.id === top) ? top : resumeId;
   return (
     <span className="auto-start">
-      <ResumeSelect value={resumeId} onChange={setResumeId} resumes={resumes} />
-      <button type="button" className="btn btn-primary btn-small" disabled={pending} onClick={() => onStart(resumeId)}>
+      <ResumeSelect
+        value={picked}
+        onChange={(v) => {
+          setChosen(true);
+          setResumeId(v);
+        }}
+        resumes={resumes}
+        scores={scores}
+      />
+      {jobId && ai.isLoading && <span className="muted small">Scoring your resumes…</span>}
+      <button type="button" className="btn btn-primary btn-small" disabled={pending} onClick={() => onStart(picked)}>
         {label}
       </button>
       <button type="button" className="btn btn-ghost btn-small" onClick={onCancel}>
@@ -127,6 +145,7 @@ export function AutoApplyButton({ job, item }) {
   if (picking)
     return (
       <AutoApplyStart
+        jobId={job.id}
         pending={start.isPending}
         onCancel={() => setPicking(false)}
         onStart={(resumeId) =>
@@ -176,6 +195,7 @@ export function ResumeChoice({ item, editable }) {
       )}
       {changing && (
         <AutoApplyStart
+          jobId={item.jobId}
           initial={current}
           label="Fill again with it"
           pending={start.isPending}

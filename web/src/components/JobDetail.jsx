@@ -25,6 +25,7 @@ import {
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
 import { AutoApplyButton } from './AutoApply.jsx';
+import AiScores from './AiScores.jsx';
 
 // The board's right pane: one job in full, what the user has done with it,
 // how their resumes match it (our own rule-based matcher, no AI), and the
@@ -385,6 +386,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
         <div className="detail-side">
           {job.lang && <Translation job={job} />}
           <ResumeMatch job={job} />
+          <AiScores job={job} />
           <FindPeople job={job} />
           <MoreAtCompany job={job} filters={filters} onSelect={onSelect} statusFor={tracking.signedIn ? tracking.statusFor : () => 'new'} />
         </div>

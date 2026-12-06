@@ -43,6 +43,8 @@ function siglumWorker() {
 //   BOARD_API=https://job-two-xi.vercel.app npm run dev
 // /admin always stays on the local backend.
 const BOARD = process.env.BOARD_API || 'http://localhost:4000';
+// API_TARGET points /api at another dev API (a second checkout's, say).
+const API = process.env.API_TARGET || 'http://localhost:4100';
 
 // `vite preview` sends the same headers as production (vercel.json), so a
 // CSP problem shows up locally instead of only after a deploy. Header rule
@@ -76,11 +78,11 @@ export default defineConfig({
   },
   optimizeDeps: { esbuildOptions: { target: 'esnext' } },
   // Same /api proxy for `vite preview` (production build + production CSP).
-  preview: { port: 4173, proxy: { '/api': { target: 'http://localhost:4100', changeOrigin: false } } },
+  preview: { port: 4173, proxy: { '/api': { target: API, changeOrigin: false } } },
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: 'http://localhost:4100', changeOrigin: false },
+      '/api': { target: API, changeOrigin: false },
       '/jobs': { target: BOARD, changeOrigin: true },
       '/stats': { target: BOARD, changeOrigin: true },
       '/companies': { target: BOARD, changeOrigin: true },

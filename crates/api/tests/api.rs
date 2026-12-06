@@ -5856,3 +5856,166 @@ async fn a_failed_submit_keeps_what_went_wrong_per_field_for_the_queue_page() {
             .any(|a| a["value"] == "jane@example.com")
     );
 }
+
+/// A Groq chat completion holding these AI resume scores.
+fn groq_scores(list: Value) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": json!({ "scores": list }).to_string() },
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+        }),
+    )
+}
+
+#[tokio::test]
+async fn ai_scores_score_every_resume_once_per_job_and_again_when_resumes_change() {
+    let (groq_url, groq_seen, groq_reply) = fake_groq().await;
+    let Some(app) = app_with(move |c| {
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+        c.drafts.research = false;
+        c.drafts.board_pages = false;
+        c.drafts.per_day = i64::MAX / 2;
+    }) else {
+        return;
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let job = insert_job(&app.pool, &unique("Scored"), "Backend Engineer").await;
+
+    // No resumes yet: nothing to score, and the AI isn't asked.
+    let none = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(none.status, StatusCode::OK);
+    assert_eq!(none.json()["noResumes"], true);
+
+    let file = docx_resume(RESUME);
+    let backend = web
+        .upload("backend.docx", &file, "Backend", "")
+        .await
+        .json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ml = web.upload("ml.pdf", &pdf_v("ml"), "ML", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A job with no description: nothing to score against.
+    let bare = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(bare.status, StatusCode::BAD_REQUEST);
+    assert!(groq_seen.lock().unwrap().is_empty());
+    sqlx::query("UPDATE jobs SET description = $2 WHERE id = $1")
+        .bind(job)
+        .bind("We build payment services in Rust and Postgres. You have 2+ years of backend experience, care about reliability, and like owning services end to end. ".repeat(3))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    *groq_reply.lock().unwrap() = groq_scores(json!([
+        { "id": ml, "score": 61, "verdict": "Some backend work, mostly ML.", "strengths": ["Python"], "gaps": ["Little Rust"] },
+        { "id": backend, "score": 86, "verdict": "Strong Rust and Postgres fit.", "strengths": ["Rust", "Postgres"], "gaps": [] },
+        { "id": "someone-else", "score": 99, "verdict": "not asked", "strengths": [], "gaps": [] },
+    ]));
+    let first = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(
+        first.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    let got = first.json();
+    assert_eq!(got["cached"], false);
+    assert_eq!(got["provider"], "groq");
+    let rows = got["scores"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "only the user's own resumes");
+    assert_eq!(
+        (
+            rows[0]["resumeId"].as_str().unwrap(),
+            rows[0]["score"].as_i64().unwrap()
+        ),
+        (backend.as_str(), 86),
+        "best first"
+    );
+    assert_eq!(rows[0]["strengths"], json!(["Rust", "Postgres"]));
+    assert_eq!(rows[1]["verdict"], "Some backend work, mostly ML.");
+    {
+        let seen = groq_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one request for all the resumes");
+        let sent = seen[0].2["messages"][1]["content"].as_str().unwrap();
+        assert!(sent.contains("payment services in Rust"));
+        assert!(
+            !sent.contains("jane.doe@example.com") && !sent.contains("@example."),
+            "no email in what's sent"
+        );
+    }
+    // Stored encrypted.
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT scores FROM resume_ai_scores WHERE job_id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("Postgres fit"));
+
+    // Opened again: the same scores, the AI not asked.
+    let again = web
+        .get(&format!("/api/me/jobs/{job}/ai-scores"))
+        .await
+        .json();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["scores"], got["scores"]);
+    assert_eq!(groq_seen.lock().unwrap().len(), 1);
+
+    // "Score again", and a new resume: asked again.
+    assert_eq!(
+        web.json(
+            Method::POST,
+            &format!("/api/me/jobs/{job}/ai-scores"),
+            json!({})
+        )
+        .await
+        .json()["cached"],
+        false
+    );
+    assert_eq!(groq_seen.lock().unwrap().len(), 2);
+    let third = web.upload("pm.docx", &pdf_v("v3"), "PM", "").await;
+    assert_eq!(
+        third.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&third.body)
+    );
+    let changed = web
+        .get(&format!("/api/me/jobs/{job}/ai-scores"))
+        .await
+        .json();
+    assert_eq!(changed["cached"], false);
+    assert_eq!(changed["scores"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        changed["scores"][2]["score"],
+        Value::Null,
+        "a resume the AI left out has no score"
+    );
+
+    // Someone else gets their own (none), never these.
+    let mut bob = Browser::new(&app);
+    bob.sign_in().await;
+    assert_eq!(
+        bob.get(&format!("/api/me/jobs/{job}/ai-scores"))
+            .await
+            .json()["noResumes"],
+        true
+    );
+    // Signed out: no scores.
+    assert_eq!(
+        Browser::new(&app)
+            .get(&format!("/api/me/jobs/{job}/ai-scores"))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}

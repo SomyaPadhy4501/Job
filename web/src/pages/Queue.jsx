@@ -251,6 +251,7 @@ function Item({ item }) {
         {autoItem && !DONE.includes(item.status) && <ResumeChoice item={item} editable={!working} />}
         {picking && (
           <AutoApplyStart
+            jobId={item.jobId}
             pending={auto.isPending}
             onCancel={() => setPicking(false)}
             onStart={(resumeId) => auto.mutate({ id: item.id, resumeId }, { onSuccess: () => setPicking(false) })}

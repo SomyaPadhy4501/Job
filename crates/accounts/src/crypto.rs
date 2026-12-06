@@ -66,6 +66,7 @@ pub enum Field {
     /// extension filled in, for the user to approve.
     ApplySummary,
     ApplyAnswers,
+    AiScores,
 }
 
 impl Field {
@@ -86,6 +87,7 @@ impl Field {
             Field::UserStory => "user_stories.story_data",
             Field::ApplySummary => "apply_queue.summary",
             Field::ApplyAnswers => "apply_queue.answers",
+            Field::AiScores => "resume_ai_scores.scores",
         }
     }
 }
