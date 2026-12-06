@@ -53,7 +53,9 @@ export function useStartAutoApply() {
     // with answers typed for it on the Queue page, a picked resume ('' for
     // the best match; undefined keeps the one it has), and `redraft` to
     // ask the AI again instead of reusing the last fill's drafts.
-    mutationFn: ({ jobId, id, answers, resumeId, redraft }) => {
+    // `link`: a job's { url, title, company }, for a pasted link or a board
+    // job this deploy's database doesn't have.
+    mutationFn: ({ jobId, id, answers, resumeId, redraft, link }) => {
       const body = {
         ...(answers?.length ? { answers } : {}),
         ...(resumeId !== undefined ? { resumeId } : {}),
@@ -61,7 +63,7 @@ export function useStartAutoApply() {
       };
       return id
         ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body })
-        : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true, ...body } });
+        : api('/api/me/queue', { method: 'POST', body: { ...(jobId ? { jobId } : {}), ...(link || {}), auto: true, ...body } });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['queue'] });
@@ -129,7 +131,7 @@ export function AutoApplyButton({ job, item }) {
         onCancel={() => setPicking(false)}
         onStart={(resumeId) =>
           start.mutate(
-            { jobId: job.id, resumeId },
+            { jobId: job.id, resumeId, link: { url: job.apply_url, title: job.job_title, company: job.company_name } },
             {
               onSuccess: () => {
                 setPicking(false);

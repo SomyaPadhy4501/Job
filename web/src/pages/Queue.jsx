@@ -126,9 +126,12 @@ function AddFromLink() {
   );
 }
 
+// Any job's link: from the board or from anywhere else. Greenhouse, Lever
+// and Ashby links can go straight to auto-apply.
 function AddForm() {
   const qc = useQueryClient();
   const [url, setUrl] = useState('');
+  const [picking, setPicking] = useState(false);
   const add = useMutation({
     mutationFn: () => api('/api/me/queue', { method: 'POST', body: { url: url.trim() } }),
     onSuccess: () => {
@@ -136,6 +139,8 @@ function AddForm() {
       qc.invalidateQueries({ queryKey: ['queue'] });
     },
   });
+  const auto = useStartAutoApply();
+  const canAuto = autoApplySupported(url.trim());
   return (
     <section className="card section">
       <h3>Add a job</h3>
@@ -149,13 +154,39 @@ function AddForm() {
         <input
           value={url}
           required
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="Paste the job’s apply link from the board"
+          onChange={(e) => {
+            setUrl(e.target.value);
+            setPicking(false);
+          }}
+          placeholder="Paste any job’s link"
           aria-label="Job link"
         />
         <button className="btn btn-small" disabled={add.isPending}>Add</button>
+        {canAuto && !picking && (
+          <button type="button" className="btn btn-small btn-primary" onClick={() => setPicking(true)}>
+            Auto-apply
+          </button>
+        )}
       </form>
-      {add.error && <p className="error">{add.error.message}</p>}
+      {picking && canAuto && (
+        <AutoApplyStart
+          pending={auto.isPending}
+          onCancel={() => setPicking(false)}
+          onStart={(resumeId) =>
+            auto.mutate(
+              { resumeId, link: { url: url.trim() } },
+              {
+                onSuccess: () => {
+                  setUrl('');
+                  setPicking(false);
+                },
+              }
+            )
+          }
+        />
+      )}
+      <p className="small muted">Greenhouse, Lever and Ashby links can be auto-applied; any other link is kept for you to apply yourself.</p>
+      {(add.error || auto.error) && <p className="error">{(add.error || auto.error).message}</p>}
     </section>
   );
 }

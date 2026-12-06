@@ -270,8 +270,10 @@ found again by its question before the draft is typed.
 
 Greenhouse, Lever and Ashby application pages only; no sign-ins.
 
-1. Press **Auto-apply** on a job (the board's job pane, or a queued job on the
-   Queue page) and pick the resume to attach (or "Best match for this job").
+1. Press **Auto-apply** on a job (the board's job pane, a queued job on the
+   Queue page, or a Greenhouse, Lever or Ashby link pasted there, even one
+   that isn't on the board) and pick the resume to attach (or "Best match for
+   this job").
    The job shows as **Pending**.
 2. The extension opens the application in a background window of this
    browser and fills it like **Fill this page** (AI drafts included, the

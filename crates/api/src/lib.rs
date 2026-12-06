@@ -33,6 +33,7 @@ pub mod error;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
+pub mod links;
 pub mod matching;
 pub mod notify;
 pub mod profile;
@@ -113,6 +114,9 @@ pub struct Config {
     pub drafts: drafts::Settings,
     /// Jobs a user may start auto-applying to per day (owners aren't counted).
     pub auto_apply_per_day: i64,
+    /// Name a pasted job link from its posting's public API (Greenhouse,
+    /// Lever, Ashby). Off: from the link alone (tests).
+    pub look_up_links: bool,
 }
 
 impl Default for Config {
@@ -141,6 +145,7 @@ impl Default for Config {
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
             auto_apply_per_day: 20,
+            look_up_links: true,
         }
     }
 }
@@ -209,6 +214,7 @@ impl Config {
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
             auto_apply_per_day: env_int("AUTOAPPLY_PER_DAY", d.auto_apply_per_day),
+            look_up_links: d.look_up_links,
         }
     }
 

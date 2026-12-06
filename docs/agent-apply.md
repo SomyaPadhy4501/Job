@@ -22,7 +22,8 @@ is the owner's call: check it with the repository owner before merging.
 ## The queue
 
 `apply_queue` (migrations/007_alerts.sql) holds one row per job the user
-wants to apply to. Statuses:
+wants to apply to: a board job, or (migration 015) a link pasted from
+anywhere, with no job id. Statuses:
 
 | Status | Meaning | Who sets it |
 |---|---|---|

@@ -16,6 +16,9 @@
 --
 -- Additive and idempotent, one transaction. Safe to re-run.
 --
+-- Jobs pasted as a link that aren't on the board get queue items too: their
+-- job_id is NULL, and their link keeps them unique per user.
+--
 -- Stored in the clear: whether an item is auto-applied, the summary's hash,
 -- the hash the user approved, when the extension took the item, and which of
 -- the user's resumes they picked for it (cleared if that resume is deleted).
@@ -39,6 +42,11 @@ ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS approved_sha TEXT;         -- t
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS claimed_at   TIMESTAMPTZ;  -- when the extension took it
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS answers      BYTEA;        -- encrypted: the user's answers for this job, and AI drafts kept from the last fill
 ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS resume_id    UUID REFERENCES resumes(id) ON DELETE SET NULL;  -- picked for auto-apply; NULL = best match
+
+-- A pasted link that isn't on the board: no job id, one item per link.
+ALTER TABLE apply_queue ALTER COLUMN job_id DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_apply_queue_user_link
+  ON apply_queue (user_id, apply_url) WHERE job_id IS NULL;
 
 -- The extension's next piece of work: one user's auto-apply items by status.
 CREATE INDEX IF NOT EXISTS idx_apply_queue_auto

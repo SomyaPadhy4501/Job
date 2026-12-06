@@ -67,6 +67,8 @@ fn app_built(
     // Every test signs up new users and the database outlives a run (the
     // local compose volume), so the default cap of 500 would fill up.
     config.max_users = None;
+    // Pasted links are named from the link alone: no calls to job boards.
+    config.look_up_links = false;
     tweak(&mut config);
     let state = AppState::new(
         Some(pool.clone()),
@@ -5537,4 +5539,136 @@ async fn auto_apply_uses_the_picked_resume_and_keeps_ai_drafts_across_refills() 
         next["item"]["answers"],
         json!([{ "label": "Notice period", "value": "Two weeks" }])
     );
+}
+
+#[tokio::test]
+async fn a_link_from_anywhere_joins_the_queue_and_greenhouse_lever_ashby_links_auto_apply() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let link = format!(
+        "https://job-boards.greenhouse.io/{}/jobs/8968702002",
+        unique("flagship-labs")
+    );
+
+    // Not on the board: added as it is, named from the link, and auto-applied.
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": link, "auto": true }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let item = added.json()["item"].clone();
+    assert_eq!(item["jobId"], Value::Null);
+    assert_eq!(item["applyUrl"], link.as_str());
+    assert_eq!(item["title"], "Job application");
+    assert!(
+        item["company"]
+            .as_str()
+            .unwrap()
+            .starts_with("Flagship Labs"),
+        "{}",
+        item["company"]
+    );
+    assert_eq!(item["status"], "queued");
+    assert_eq!(item["autoApply"], true);
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["url"], link.as_str());
+
+    // The same link again is the same item.
+    let again = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": format!(" {link} ") }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["item"]["id"], item["id"]);
+
+    // Any other site's link joins the queue, but can't be auto-applied.
+    let other = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": "https://careers.example-corp.com/jobs/42" }),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::CREATED);
+    assert_eq!(other.json()["item"]["company"], "Example Corp");
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": "https://careers.example-corp.com/jobs/43", "auto": true }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    for bad in [
+        "http://jobs.lever.co/acme/1",
+        "javascript:alert(1)",
+        "not a link",
+        "",
+    ] {
+        let res = web
+            .json(Method::POST, "/api/me/queue", json!({ "url": bad }))
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // The board's own button, for a job this database doesn't have: its
+    // link, title and company come along.
+    let from_board = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({
+                "jobId": 2_000_000_000,
+                "url": format!("https://jobs.ashbyhq.com/{}/450adff0", unique("clera")),
+                "title": "Software Engineer, Video Pipeline",
+                "company": "Clera",
+                "auto": true,
+            }),
+        )
+        .await;
+    assert_eq!(
+        from_board.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&from_board.body)
+    );
+    assert_eq!(
+        from_board.json()["item"]["title"],
+        "Software Engineer, Video Pipeline"
+    );
+    assert_eq!(from_board.json()["item"]["company"], "Clera");
+    let missing = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": 2_000_000_001 }),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+
+    // A board job pasted by its link is still that job.
+    let job = insert_greenhouse_job(&app.pool, &unique("Board")).await;
+    let url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let board = web
+        .json(Method::POST, "/api/me/queue", json!({ "url": url }))
+        .await;
+    assert_eq!(board.json()["item"]["jobId"], job);
 }

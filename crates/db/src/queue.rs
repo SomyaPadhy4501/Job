@@ -10,12 +10,12 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::Result;
-use crate::alerts::JobRow;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct QueueRow {
     pub id: Uuid,
-    pub job_id: i32,
+    /// The board's job, or none for a link pasted from elsewhere.
+    pub job_id: Option<i32>,
     pub company: String,
     pub title: String,
     pub apply_url: String,
@@ -70,11 +70,16 @@ pub async fn count_queue(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<i64> 
     )
 }
 
-/// Adds the job, or returns the item already there. The bool says it's new.
+/// Adds a board job (`job_id`), or a link pasted from elsewhere (`None`,
+/// one item per link), or finds it already there. The bool says it's new.
+#[allow(clippy::too_many_arguments)]
 pub async fn add_to_queue(
     db: impl PgExecutor<'_>,
     user_id: Uuid,
-    job: &JobRow,
+    job_id: Option<i32>,
+    company: &str,
+    title: &str,
+    apply_url: &str,
     via: &str,
 ) -> Result<(QueueRow, bool)> {
     #[derive(FromRow)]
@@ -83,17 +88,22 @@ pub async fn add_to_queue(
         item: QueueRow,
         inserted: bool,
     }
+    let conflict = if job_id.is_some() {
+        "(user_id, job_id)"
+    } else {
+        "(user_id, apply_url) WHERE job_id IS NULL"
+    };
     let row: Row = sqlx::query_as(&format!(
         "INSERT INTO apply_queue (user_id, job_id, company, title, apply_url, added_via)
          VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (user_id, job_id) DO UPDATE SET user_id = EXCLUDED.user_id
+         ON CONFLICT {conflict} DO UPDATE SET user_id = EXCLUDED.user_id
          RETURNING {QUEUE_COLUMNS}, (xmax = 0) AS inserted"
     ))
     .bind(user_id)
-    .bind(job.id)
-    .bind(&job.company_name)
-    .bind(&job.job_title)
-    .bind(&job.apply_url)
+    .bind(job_id)
+    .bind(company)
+    .bind(title)
+    .bind(apply_url)
     .bind(via)
     .fetch_one(db)
     .await?;

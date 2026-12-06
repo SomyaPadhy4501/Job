@@ -229,7 +229,16 @@ pub async fn add(
             "Your queue holds {MAX_ITEMS} jobs. Remove some first."
         )));
     }
-    let (row, added) = db::queue::add_to_queue(pool, user_id, job, actor.as_str()).await?;
+    let (row, added) = db::queue::add_to_queue(
+        pool,
+        user_id,
+        Some(job.id),
+        &job.company_name,
+        &job.job_title,
+        &job.apply_url,
+        actor.as_str(),
+    )
+    .await?;
     if added {
         log(state, user_id, row.id, actor, "add", None, Some("queued")).await?;
     }
@@ -338,6 +347,60 @@ pub struct AddBody {
     /// The resume to attach ("" for the best match; absent: as it was).
     #[serde(default)]
     resume_id: Option<String>,
+    /// For a link that isn't on the board: its title and company as the
+    /// page that sent it shows them (else they're looked up).
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    company: String,
+}
+
+/// A pasted link that isn't on the board: added as it is, once per link.
+async fn add_link(state: &AppState, user_id: Uuid, body: &AddBody) -> ApiResult<(QueueRow, bool)> {
+    let url = crate::links::clean_link(&body.url)?;
+    let pool = state.pool()?;
+    if db::queue::count_queue(pool, user_id).await? >= MAX_ITEMS {
+        return Err(ApiError::Forbidden(format!(
+            "Your queue holds {MAX_ITEMS} jobs. Remove some first."
+        )));
+    }
+    let hint = |s: &str| accounts::truncate_chars(&accounts::clean_line(s), 200).to_owned();
+    let (company, title) = if body.title.trim().is_empty() || body.company.trim().is_empty() {
+        let (company, title) = crate::links::names_for(&url, state.config.look_up_links).await;
+        (
+            Some(hint(&body.company))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(company),
+            Some(hint(&body.title))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(title),
+        )
+    } else {
+        (hint(&body.company), hint(&body.title))
+    };
+    let (row, added) = db::queue::add_to_queue(
+        pool,
+        user_id,
+        None,
+        &company,
+        &title,
+        &url,
+        Actor::You.as_str(),
+    )
+    .await?;
+    if added {
+        log(
+            state,
+            user_id,
+            row.id,
+            Actor::You,
+            "add",
+            None,
+            Some("queued"),
+        )
+        .await?;
+    }
+    Ok((row, added))
 }
 
 /// A resume picked for auto-apply: absent (keep), "" (the best match), or
@@ -365,14 +428,20 @@ pub async fn add_web(
     signed: Signed,
     JsonBody(body): JsonBody<AddBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let wanted = match body.job_id {
-        Some(id) => id.to_string(),
-        None => body.url,
+    // The board's job (by id, or by its link); else a link from anywhere.
+    let job = match body.job_id {
+        Some(id) => find_job(&state, &id.to_string()).await?,
+        None => None,
     };
-    let job = find_job(&state, &wanted).await?.ok_or_else(|| {
-        ApiError::bad("That job isn’t on the board. Paste its link from the board.")
-    })?;
-    if body.auto && !auto_apply_supported(&job.apply_url) {
+    let job = match job {
+        Some(job) => Some(job),
+        None if !body.url.trim().is_empty() => find_job(&state, &body.url).await?,
+        None => return Err(ApiError::bad("That job isn’t on the board.")),
+    };
+    let apply_url = job
+        .as_ref()
+        .map_or(body.url.trim(), |j| j.apply_url.as_str());
+    if body.auto && !auto_apply_supported(apply_url) {
         return Err(ApiError::bad(
             "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
         ));
@@ -383,7 +452,10 @@ pub async fn add_web(
     if body.auto {
         check_auto_limit(&state, &signed).await?;
     }
-    let (row, added) = add(&state, signed.user.id, &job, Actor::You).await?;
+    let (row, added) = match &job {
+        Some(job) => add(&state, signed.user.id, job, Actor::You).await?,
+        None => add_link(&state, signed.user.id, &body).await?,
+    };
     let row = if body.auto {
         start_auto(&state, &signed, row, false, resume).await?
     } else {
