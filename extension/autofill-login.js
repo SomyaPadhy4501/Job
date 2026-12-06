@@ -38,6 +38,74 @@
     globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
   }
   const handledAuto = new WeakSet();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // The site's own words about a failed sign-in ("Verify your account
+  // before you sign in or request a verification email.", "Wrong email
+  // address or password"), shown to you as they are.
+  const UNVERIFIED =
+    /verify (?:your )?(?:account|email|e-mail)|not (?:yet )?verified|verification (?:email|link)|activate your account|confirm your (?:email|account)/i;
+  function siteError(scope) {
+    const boxes = [
+      ...(scope || document).querySelectorAll('[data-automation-id="errorMessage"],[role="alert"],[aria-live="assertive"],[class*="error" i]'),
+    ];
+    for (const el of boxes) {
+      const words = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (words && words.length <= 300 && visible(el)) return words;
+    }
+    return '';
+  }
+  // Auto-apply: waits for the verification link to be opened from Gmail
+  // (autofill-codes.js), pressing the page's "Resend verification" once
+  // if nothing came. True once it was opened.
+  async function awaitVerification(scope) {
+    report('verifying', { message: 'Waiting for the verification email (opened from Gmail)…' });
+    globalThis.__jobVerifyAgain?.();
+    let resent = false;
+    for (const until = Date.now() + 400_000; Date.now() < until; await sleep(1000)) {
+      const v = globalThis.__jobVerify;
+      if (v?.state === 'opened') {
+        await sleep(9000); // the link's page, in a background tab, verifies the account
+        report('working', { verified: true });
+        return true;
+      }
+      if (v?.state === 'unavailable') return false;
+      if (v?.state === 'none') {
+        if (resent) return false;
+        const again = [...(scope || document).querySelectorAll('a,button,[role="button"]')].find((b) =>
+          /resend|send (?:it |the email |a new (?:link|email) )?again|request (?:a )?(?:new )?verification/i.test(b.textContent || '')
+        );
+        if (!again) return false;
+        resent = true;
+        again.click();
+        await sleep(3000);
+        globalThis.__jobVerifyAgain?.();
+      }
+    }
+    return false;
+  }
+  function unverified(site, said) {
+    const gmail = globalThis.__jobVerify?.state === 'unavailable';
+    report('needs-verify', {
+      message:
+        (said ? `The site says: “${said}” ` : '') +
+        `Your account at ${site} needs its email verified` +
+        (gmail ? ', and Gmail isn’t connected on the job board to open the link' : '') +
+        '. Open the verification email in your inbox (check spam too), then press Retry.',
+    });
+  }
+  // Just after making the account here: most sites ask you to verify your
+  // email first. Sign-in waits for that, once, instead of failing (and
+  // using up attempts) before the account is verified.
+  async function verifiedFirst(scope) {
+    const s = globalThis.__jobSignIn;
+    if (!auto() || !s?.created || s.verified) return true;
+    const asks = () => UNVERIFIED.test((scope?.innerText || document.body?.innerText || '').slice(0, 20000));
+    for (let i = 0; i < 6 && !asks() && !globalThis.__jobVerify; i++) await sleep(500);
+    if (!asks() && !globalThis.__jobVerify) return true;
+    if (await awaitVerification(scope)) return true;
+    unverified(s.site || location.hostname, siteError(scope));
+    return false;
+  }
 
   async function ask(type, params = {}) {
     const r = await chrome.runtime.sendMessage({ type: 'autofill:' + type, ...params });
@@ -145,6 +213,7 @@
   }
 
   async function signIn(panel, email, password) {
+    if (!(await verifiedFirst(panel))) return;
     const creds = await credentials();
     if (!creds || !panel.isConnected) return;
     set(email, creds.email || '');
@@ -183,7 +252,22 @@
       }
       if (Date.now() - started < 8000) return;
       clearInterval(timer);
-      await ask('loginResult', { result: 'failed' }).catch(() => {});
+      // What Workday said ("Verify your account before you sign in…").
+      const said = siteError(panel);
+      const needsVerify = UNVERIFIED.test(said);
+      // Not verified yet: the password is fine, so it isn't marked failed.
+      await ask('loginResult', { result: needsVerify ? 'verify' : 'failed', error: said }).catch(() => {});
+      if (auto() && needsVerify) {
+        if (!globalThis.__jobSignIn?.verifyRetried && (await awaitVerification(panel))) {
+          report('working', { action: 'sign-in', verifyRetried: true });
+          const again = $(panel, 'signInSubmitButton');
+          if (again && panel.isConnected) {
+            press(again, panel);
+            return watch(panel);
+          }
+        }
+        return unverified(globalThis.__jobSignIn?.site || location.hostname, said);
+      }
       const create = $(panel, 'createAccountLink');
       // Auto-apply: no account at this company yet, so one is made (when
       // you allowed it), with the same email and password.
@@ -197,10 +281,12 @@
           message:
             auto().accounts === false
               ? 'This company needs a Workday account. Turn on account creation in the extension, or sign in yourself with Open.'
-              : 'Couldn’t sign in to Workday here, or create an account. Check your job-site password, or use Open.',
+              : (said ? `Workday says: “${said}” ` : '') + 'Couldn’t sign in here, or create an account. Check your job-site password, or use Open.',
         });
       }
-      say('Signing in didn’t work. No account at this company yet, or a different password?', [
+      if (needsVerify)
+        return say(`Workday says: “${said}” Open the verification email (check spam too), then sign in.`);
+      say((said ? `Workday says: “${said}” ` : 'Signing in didn’t work. ') + 'No account at this company yet, or a different password?', [
         ...(create ? [['Create account', () => { hide(); create.click(); }, true]] : []),
         ['Forgot password', () => { hide(); $(panel, 'forgotPasswordLink')?.click(); }],
       ]);
@@ -283,14 +369,19 @@
         say('Account created with your Workday password. If Workday asks you to verify your email, the link is opened from Gmail for you.');
         // The password works here now: sign-in may be tried again.
         await ask('loginResult', { result: 'ok' }).catch(() => {});
-        if (auto()) report('created', { site: location.hostname });
+        if (auto()) report('created', { site: location.hostname, created: true });
         return;
       }
       if (Date.now() - started < 10000) return;
       clearInterval(timer);
-      await ask('loginResult', { result: 'failed' }).catch(() => {});
+      const said = siteError(panel);
+      await ask('loginResult', { result: 'failed', error: said }).catch(() => {});
       if (auto())
-        report('failed', { message: 'Workday didn’t create the account. You may already have one here, or your password doesn’t fit its rules.' });
+        report('failed', {
+          message: said
+            ? `Workday didn’t create the account. It says: “${said}”`
+            : 'Workday didn’t create the account. You may already have one here, or your password doesn’t fit its rules.',
+        });
       const signInLink = $(panel, 'signInLink');
       say('Workday didn’t create the account. You may already have one here, or the password doesn’t fit its rules.', [
         ...(signInLink ? [['Sign in instead', () => { hide(); signInLink.click(); }, true]] : []),

@@ -242,7 +242,7 @@ test('worker: a wake from the board opens the job in a background window and sta
   assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
   assert.deepEqual(w.calls.sent[0], {
     tabId: 100,
-    msg: { type: 'autoapply:fill', id: ID, entry: 'https://jobs.lever.co/acme/1111/apply', page: 0, accounts: true, answers: [], resumeId: '', sections: [], steps: [] },
+    msg: { type: 'autoapply:fill', id: ID, entry: 'https://jobs.lever.co/acme/1111/apply', page: 0, accounts: true, account: null, answers: [], resumeId: '', sections: [], steps: [] },
     opts: { frameId: 0 },
   });
   assert.equal((await w.run()).stage, 'working');
@@ -553,4 +553,24 @@ test('worker: no retry for a stop a new window wouldn\'t fix, nor after Submit w
   assert.equal(after.calls.opened.length, 1, 'never sent twice');
   assert.match(after.calls.results[0].reason, /didn’t take the application/);
   assert.deepEqual(after.calls.results[0].problems, site);
+});
+
+test('worker: an account made for a job is kept for its next pages and its summary', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://acme.wd1.myworkdayjobs.com/en-US/C/job/X_R1' }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  const page = { id: 'ext', tab: { id: 100 }, frameId: 0 };
+  assert.deepEqual(
+    await w.message({ type: 'autoapply:report', id: ID, stage: 'account', site: 'acme.wd1.myworkdayjobs.com', terms: ['I Agree'] }, page),
+    { ok: true }
+  );
+  assert.deepEqual((await w.run()).account, { site: 'acme.wd1.myworkdayjobs.com', created: true, terms: ['I Agree'] });
+  // The page after the verification email: the run still knows.
+  w.calls.sent.length = 0;
+  await w.listeners.updated(100, { status: 'complete' });
+  await w.settle();
+  const msg = w.calls.sent.find((s) => s.msg.type === 'autoapply:fill')?.msg;
+  assert.deepEqual(msg.account, { site: 'acme.wd1.myworkdayjobs.com', created: true, terms: ['I Agree'] });
+  // Only the run's own tab can say so.
+  assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'account', site: 'evil.example' }, { ...page, tab: { id: 5 } }), {});
 });

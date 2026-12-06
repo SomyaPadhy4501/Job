@@ -636,3 +636,29 @@ test('auto-apply: the job-site login goes to the auto-apply window\'s own tab on
   // Without saying it's the run, the run's own tab is treated like any page.
   assert.equal((await api.send({ type: 'autofill:sitePassword' }, site(5))).ok, false);
 });
+
+test('sign-in: "verify your account" isn\'t a wrong password, and the limit says what the site said', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const said = 'Verify your account before you sign in or request a verification email.';
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data.autoSignIn, true);
+  await api.send({ type: 'autofill:loginResult', result: 'verify', error: said }, WORKDAY());
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data.autoSignIn, true, 'the password is fine');
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).ok, true);
+  const limit = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
+  assert.match(limit.error, /Too many sign-in attempts here/);
+  assert.ok(limit.error.includes(said), limit.error);
+});
+
+test('sign-in: an auto-apply window gets five tries per company in 10 minutes, and its message says what to do', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9 } });
+  const tab = WORKDAY({ tab: { id: 9 } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true, 'try ' + (i + 1));
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, tab);
+  const limit = await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab);
+  assert.match(limit.error, /Auto-apply stopped signing in here/);
+  assert.match(limit.error, /Wrong email address or password/);
+  assert.match(limit.error, /Wait 10 minutes and press Retry/);
+});

@@ -135,7 +135,7 @@
   // `sections`/`steps`: what the steps before held), and the settings.
   async function taskFor(run) {
     const { autoApplyAccounts } = await chrome.storage.local.get({ autoApplyAccounts: true });
-    const base = { id: run.id, entry: run.entry, page: run.page || 0, accounts: autoApplyAccounts !== false };
+    const base = { id: run.id, entry: run.entry, page: run.page || 0, accounts: autoApplyAccounts !== false, account: run.account || null };
     return run.task === 'submit'
       ? { ...base, type: 'autoapply:submit', summary: run.summary }
       : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', sections: run.sections || [], steps: run.steps || [] };
@@ -258,6 +258,12 @@
         notify(run.id, 'Ready for your approval', jobName(run) + ' is filled. Read it on the Queue page and press Submit to send it.');
       tick().catch(() => {});
       return {};
+    }
+    // An account made for this job: kept for the next pages and the summary.
+    if (msg.stage === 'account' && typeof msg.site === 'string') {
+      const terms = (Array.isArray(msg.terms) ? msg.terms : []).filter((t) => typeof t === 'string').map((t) => t.slice(0, 400)).slice(0, 10);
+      await save({ ...run, account: { site: msg.site.slice(0, 200), created: true, terms } });
+      return { ok: true };
     }
     // A step done: what it held is kept, and the run goes on to the next.
     if (msg.stage === 'step' && run.task === 'fill' && Number(msg.page) === (run.page || 0) && Array.isArray(msg.items)) {

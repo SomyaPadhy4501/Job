@@ -114,13 +114,17 @@
       const entry = ledger[tenant] || { grants: [], failed: false };
       const now = Date.now();
       if (msg.type === 'autofill:loginResult') {
+        // 'verify': the site wants the email verified first; the password
+        // is fine, so automatic sign-in isn't stopped for it.
         entry.failed = msg.result === 'failed';
+        if (typeof msg.error === 'string' && msg.error.trim()) entry.lastError = msg.error.replace(/\s+/g, ' ').trim().slice(0, 300);
+        else if (msg.result === 'ok') delete entry.lastError;
         ledger[tenant] = entry;
         await chrome.storage.session.set({ [LEDGER]: ledger });
         return {};
       }
       // Read from the account once `request` exists, below.
-      workdayAsk = { tenant, ledger, entry, now };
+      workdayAsk = { tenant, ledger, entry, now, autoRun };
     }
     // ─── Gmail: codes and verify links (gmail.js) ───────────────────────
     // Gmail is connected on the portal (Alerts & Connectors); here only the
@@ -237,16 +241,25 @@
       return res;
     }
     if (workdayAsk) {
-      const { tenant, ledger, entry, now } = workdayAsk;
+      const { tenant, ledger, entry, now, autoRun } = workdayAsk;
       const res = await request('workday-login', undefined, true);
       const saved = res ? await res.json() : null;
       if (typeof saved?.password !== 'string' || !saved.password) return { password: null };
       // A password changed on the site may work where the old one failed.
       if (entry.changedAt !== saved.updatedAt) Object.assign(entry, { failed: false, changedAt: saved.updatedAt });
-      // At most 3 fills per company per 10 minutes; after a failed sign-in,
-      // no automatic attempt until the password changes.
+      // At most 3 fills per company per 10 minutes (5 in an auto-apply
+      // window: sign in, make the account, sign in once it's verified);
+      // after a failed sign-in, no automatic attempt until the password
+      // changes. The limit's message says what the site said last.
       entry.grants = entry.grants.filter((t) => now - t < 10 * 60_000);
-      if (entry.grants.length >= 3) throw new Error('Too many sign-in attempts here. Sign in yourself.');
+      if (entry.grants.length >= (autoRun ? 5 : 3)) {
+        const said = entry.lastError ? ` The site said: “${entry.lastError}”` : '';
+        throw new Error(
+          autoRun
+            ? `Auto-apply stopped signing in here after several tries in 10 minutes.${said} Wait 10 minutes and press Retry, or use Open.`
+            : `Too many sign-in attempts here. Sign in yourself.${said}`
+        );
+      }
       entry.grants.push(now);
       ledger[tenant] = entry;
       await chrome.storage.session.set({ [LEDGER]: ledger });

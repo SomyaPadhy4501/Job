@@ -1514,7 +1514,7 @@
     });
     summary.steps = steps.slice(0, 20);
     const signIn = globalThis.__jobSignIn;
-    if (signIn?.state === 'created' || signIn?.triedCreate)
+    if (signIn?.created || signIn?.state === 'created' || signIn?.triedCreate)
       summary.account = { site: signIn.site || location.hostname, created: true, terms: (signIn.terms || []).slice(0, 10) };
     return summary;
   }
@@ -1599,7 +1599,7 @@
       return false;
     }
   }
-  const SIGN_IN_STOPS = ['failed', 'captcha', 'no-login', 'needs-account'];
+  const SIGN_IN_STOPS = ['failed', 'captcha', 'no-login', 'needs-account', 'needs-verify'];
   function signInStop() {
     const s = globalThis.__jobSignIn;
     if (s && SIGN_IN_STOPS.includes(s.state)) throw new Error(s.message || 'Couldn’t sign in here. Use Open to do it yourself.');
@@ -1661,6 +1661,17 @@
       throw new Error('The approved application is missing. Press Retry.');
     // The sign-in helpers act for this run from now on.
     globalThis.__jobAutoRun = { id: task.id, accounts: task.accounts !== false };
+    // An account made on an earlier page of this run: still to verify, and
+    // for the summary.
+    if (task.account?.created && !globalThis.__jobSignIn?.created)
+      globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), created: true, site: task.account.site, terms: task.account.terms || [] };
+    let accountSent = !!task.account?.created;
+    const sendAccount = async () => {
+      const s = globalThis.__jobSignIn;
+      if (accountSent || !s?.created) return;
+      accountSent = true;
+      await report({ id: task.id, stage: 'account', site: s.site || location.hostname, terms: (s.terms || []).slice(0, 10) }).catch(() => {});
+    };
     globalThis.__jobAccountStep?.();
     globalThis.__jobWorkdayStep?.();
     let page = Number(task.page) || 0;
@@ -1677,9 +1688,19 @@
         status.textContent = 'Signing in with your job-site login…';
         globalThis.__jobAccountStep?.();
         globalThis.__jobWorkdayStep?.();
-        await waitFor(() => !passwordForm() || SIGN_IN_STOPS.includes(globalThis.__jobSignIn?.state), 45000);
+        // 45 s to sign in; longer while it waits for a verification email.
+        let deadline = Date.now() + 45000;
+        await waitFor(() => {
+          const state = globalThis.__jobSignIn?.state;
+          if (state === 'verifying') deadline = Math.max(deadline, Date.now() + 30000);
+          return !passwordForm() || SIGN_IN_STOPS.includes(state) || Date.now() > deadline;
+        }, 600000);
+        await sendAccount();
         signInStop();
-        if (passwordForm()) throw new Error('Signing in didn’t finish here. Use Open to sign in yourself.');
+        if (passwordForm()) {
+          const said = globalThis.__jobSignIn?.message;
+          throw new Error(said || 'Signing in didn’t finish here. Use Open to sign in yourself.');
+        }
         await pause(1500);
         continue;
       }
@@ -1688,9 +1709,15 @@
       const code = Flows.codeBox(document);
       if (code && appFields().length < 4) {
         status.textContent = 'Waiting for the code the site emailed (read from Gmail)…';
-        const got = await waitFor(() => !code.isConnected || !!code.value, 180000, 1000);
-        if (!got)
-          throw new Error('The site emailed a code that didn’t come through. Is Gmail connected on the job board (Alerts & Connectors)? Use Open to finish it.');
+        const got = await waitFor(
+          () => !code.isConnected || !!code.value || ['unavailable', 'none'].includes(globalThis.__jobCodeState?.state),
+          240000,
+          1000
+        );
+        if (globalThis.__jobCodeState?.state === 'unavailable')
+          throw new Error('The site emailed you a code, and Gmail isn’t connected on the job board, so auto-apply can’t read it. Connect Gmail (Alerts & Connectors), or use Open and enter it yourself.');
+        if (!got || (code.isConnected && !code.value))
+          throw new Error('The site emailed a code that didn’t come through Gmail. Use Open and enter it yourself.');
         if (code.isConnected) {
           await pause(800);
           Flows.codeButton(document)?.click();
@@ -1705,7 +1732,16 @@
           // The site's verify link is opened from Gmail (autofill-codes.js);
           // then the application starts over, signed in.
           status.textContent = 'Waiting for the verification email (opened from Gmail)…';
-          await pause(45000);
+          await sendAccount();
+          await waitFor(() => ['opened', 'unavailable', 'none'].includes(globalThis.__jobVerify?.state), 240000, 1000);
+          const v = globalThis.__jobVerify?.state;
+          if (v !== 'opened')
+            throw new Error(
+              'The site sent you a verification email' +
+                (v === 'unavailable' ? ', and Gmail isn’t connected on the job board to open it' : ' that didn’t come through Gmail') +
+                '. Open its link from your inbox (check spam too), then press Retry.'
+            );
+          await pause(9000);
           if (task.entry) return void location.assign(task.entry);
           continue;
         }
@@ -1756,6 +1792,7 @@
       // answered: the summary goes to the job board.
       const summary = summaryOf([...items, ...mine], out.resume, steps);
       summary.pages = page + 1;
+      if (!summary.account && task.account?.created) summary.account = { ...task.account, created: true };
       await report({ id: task.id, stage: 'filled', summary });
       status.textContent = final
         ? 'Filled. Read it and press Submit on the job board’s Queue page to send it.'
