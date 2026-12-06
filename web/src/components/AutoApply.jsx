@@ -10,7 +10,7 @@ import { toast } from './Toasts.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.26.3';
+export const AUTO_APPLY_VERSION = '1.26.4';
 const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
 
 export function autoApplySupported(url) {

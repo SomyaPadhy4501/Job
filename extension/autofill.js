@@ -1612,12 +1612,19 @@
     if (!summary || !Array.isArray(summary.fields)) throw new Error('The approved application is missing. Press Retry.');
     const resumeId = await autoStart(summary.resume?.id || '');
     status.textContent = 'Auto-apply is sending the application you approved…';
-    const out = await runFill({ auto: true, drafts: false, resumeId });
+    // Every approved answer goes into its own field first (an answer you
+    // edited on the Queue page included), before anything from the profile:
+    // otherwise the profile's value would sit in a box you changed, and the
+    // check below would stop every time.
+    const approved = summary.fields
+      .filter((f) => !isFile(f) && f.value)
+      .map((f) => ({ label: f.label, type: f.type, n: f.n || 0, value: f.value }));
+    const out = await runFill({ auto: true, drafts: false, resumeId, answers: approved });
     if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
     await pause(600);
-    // Your approved answers where the fill left a box empty (the AI drafts,
-    // above all). Something else already in a box is never replaced: the
-    // check below stops for it instead.
+    // Your approved answers where the fill still left a box empty.
+    // Something else already in a box is never replaced: the check below
+    // stops for it instead.
     const wanted = new Map(summary.fields.filter((f) => !isFile(f) && f.value).map((f) => [F.entryKey(f), f]));
     for (const [d, key] of keyed()) {
       const f = wanted.get(key);
