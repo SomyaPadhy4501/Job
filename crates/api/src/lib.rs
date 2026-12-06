@@ -454,6 +454,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
         .route("/api/autofill/autoapply/next", post(queue::auto_next))
+        .route("/api/autofill/autoapply/{id}", get(queue::auto_item))
         .route(
             "/api/autofill/autoapply/{id}/summary",
             put(queue::auto_summary),

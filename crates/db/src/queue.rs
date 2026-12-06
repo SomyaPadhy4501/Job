@@ -361,10 +361,41 @@ pub async fn approve(
 
 /// Summaries of applications finished more than `days` ago are deleted (the
 /// row stays, without the answers).
+/// The answers the user typed for this job on the Queue page (encrypted).
+pub async fn answers_of(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<Option<Vec<u8>>> {
+    let row: Option<(Option<Vec<u8>>,)> =
+        sqlx::query_as("SELECT answers FROM apply_queue WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.and_then(|(a,)| a))
+}
+
+pub async fn set_answers(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+    answers: Option<&[u8]>,
+) -> Result<()> {
+    sqlx::query("UPDATE apply_queue SET answers = $3 WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user_id)
+        .bind(answers)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn drop_old_summaries(db: impl PgExecutor<'_>, days: i32) -> Result<u64> {
     Ok(sqlx::query(
-        "UPDATE apply_queue SET summary = NULL
-         WHERE summary IS NOT NULL AND status IN ('submitted', 'submitted_by_you', 'skipped')
+        "UPDATE apply_queue SET summary = NULL, answers = NULL
+         WHERE (summary IS NOT NULL OR answers IS NOT NULL)
+           AND status IN ('submitted', 'submitted_by_you', 'skipped')
            AND updated_at < now() - make_interval(days => $1)",
     )
     .bind(days)

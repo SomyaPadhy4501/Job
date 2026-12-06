@@ -8,8 +8,10 @@ import {
   AUTO_ACTIVE,
   AUTO_APPLY_VERSION,
   AutoSummary,
+  MissingAnswers,
   autoApplySupported,
   isAuto,
+  openAndFill,
   useAutoApplyReady,
   useStartAutoApply,
 } from '../components/AutoApply.jsx';
@@ -177,6 +179,7 @@ function Item({ item }) {
   const [history, setHistory] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const auto = useStartAutoApply();
+  const { ready } = useAutoApplyReady();
   const autoItem = isAuto(item);
   const working = autoItem && AUTO_ACTIVE.includes(item.status);
   const approval = autoItem && item.status === 'prepared' && item.hasSummary;
@@ -214,12 +217,25 @@ function Item({ item }) {
         </p>
         {error && <p className="error">{error.message}</p>}
         {approval && <AutoSummary item={item} />}
+        {autoItem && item.status === 'needs_you' && item.hasSummary && <MissingAnswers item={item} />}
         {!approval && showSummary && item.hasSummary && <AutoSummary item={item} />}
         {history && <History id={item.id} />}
       </div>
       <div className="row-actions">
-        {href && (
-          <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">{autoItem ? 'Open' : 'Open the job'}</a>
+        {href && ready && autoApplySupported(item.applyUrl) && !working && !DONE.includes(item.status) ? (
+          <button
+            className="btn btn-small"
+            title="Opens the application in a new tab, filled from your profile and the answers you gave here. You check it and submit it yourself."
+            onClick={() => openAndFill(item.id)}
+          >
+            Open and fill
+          </button>
+        ) : (
+          href && (
+            <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">
+              {autoItem ? 'Open' : 'Open the job'}
+            </a>
+          )
         )}
         {canAuto && (
           <button className="btn btn-small btn-ghost" disabled={auto.isPending} onClick={() => auto.mutate({ id: item.id })}>

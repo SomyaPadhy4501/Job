@@ -29,6 +29,13 @@ export function wakeExtension() {
   window.postMessage({ type: 'job-board:auto-apply' }, window.location.origin);
 }
 
+// "Open and fill": the extension opens the job's application in a new tab
+// and fills it, with the answers typed on the Queue page. Only the item's id
+// goes out; the extension asks the board where the job is.
+export function openAndFill(id) {
+  window.postMessage({ type: 'job-board:auto-apply-open', id }, window.location.origin);
+}
+
 // Whether this browser has an extension that can auto-apply.
 export function useAutoApplyReady() {
   const installed = useInstalledExtension();
@@ -42,9 +49,12 @@ export const isAuto = (item) => !!item?.autoApply;
 export function useStartAutoApply() {
   const qc = useQueryClient();
   return useMutation({
-    // A job on the board (jobId), or an item already in the queue (id).
-    mutationFn: ({ jobId, id }) =>
-      id ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body: {} }) : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true } }),
+    // A job on the board (jobId), or an item already in the queue (id),
+    // with answers typed for it on the Queue page.
+    mutationFn: ({ jobId, id, answers }) =>
+      id
+        ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body: answers?.length ? { answers } : {} })
+        : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true } }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['queue'] });
       wakeExtension();
@@ -99,12 +109,66 @@ const GROUPS = [
   ['skipped', 'Left as the page had it', ''],
 ];
 
+const useSummary = (item) =>
+  usePrivateQuery(['queue', item.id, 'summary', item.updatedAt], `/api/me/queue/${item.id}/summary`, { staleTime: Infinity });
+
+// The required questions the fill couldn't answer: answered here, kept with
+// this job, and typed in by the next fill (and by "Open and fill").
+export function MissingAnswers({ item }) {
+  const { data } = useSummary(item);
+  const start = useStartAutoApply();
+  const [values, setValues] = useState({});
+  const s = data?.summary || {};
+  const fields = Array.isArray(s.fields) ? s.fields : [];
+  const kept = new Map((data?.answers || []).map((a) => [String(a.label).toLowerCase(), a.value]));
+  const questions = fields.filter((f) => f.required && !f.value && f.type !== 'file' && f.type !== 'drop');
+  for (const m of Array.isArray(s.missing) ? s.missing : [])
+    if (!questions.some((q) => q.label.toLowerCase().startsWith(String(m).toLowerCase()))) questions.push({ label: m, type: 'text' });
+  if (!questions.length) return null;
+  const valueOf = (q) => values[q.label] ?? kept.get(q.label.toLowerCase()) ?? '';
+  const set = (q, v) => setValues((old) => ({ ...old, [q.label]: v }));
+  const ready = questions.every((q) => String(valueOf(q)).trim());
+  return (
+    <form
+      className="auto-answers"
+      onSubmit={(e) => {
+        e.preventDefault();
+        start.mutate({ id: item.id, answers: questions.map((q) => ({ label: q.label, value: String(valueOf(q)).trim() })) });
+      }}
+    >
+      <h4>Answer {questions.length === 1 ? 'this' : 'these'} here</h4>
+      <p className="small muted">Kept with this job only. Your browser fills the application again with your answers, and it comes back for your approval.</p>
+      {questions.map((q) => (
+        <label key={q.label} className="field">
+          <span>{q.label}</span>
+          {q.options?.length ? (
+            <select value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required>
+              <option value="">Choose…</option>
+              {q.options.map((o) => (
+                <option key={o} value={o}>
+                  {o}
+                </option>
+              ))}
+            </select>
+          ) : q.type === 'textarea' ? (
+            <textarea rows={4} value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required maxLength={4000} />
+          ) : (
+            <input value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required maxLength={4000} />
+          )}
+        </label>
+      ))}
+      {start.error && <p className="error">{start.error.message}</p>}
+      <button className="btn btn-primary btn-small" disabled={!ready || start.isPending}>
+        Save and fill again
+      </button>
+    </form>
+  );
+}
+
 // Everything the extension filled in, as it will be sent.
 export function AutoSummary({ item }) {
   const qc = useQueryClient();
-  const { data, isLoading, error } = usePrivateQuery(['queue', item.id, 'summary', item.updatedAt], `/api/me/queue/${item.id}/summary`, {
-    staleTime: Infinity,
-  });
+  const { data, isLoading, error } = useSummary(item);
   const [read, setRead] = useState(false);
   const approve = useMutation({
     mutationFn: () => api(`/api/me/queue/${item.id}/approve`, { method: 'POST', body: { summarySha: data.summarySha } }),
@@ -140,7 +204,8 @@ export function AutoSummary({ item }) {
         </div>
       )}
       {GROUPS.map(([group, title, note]) => {
-        const rows = fields.filter((f) => f.group === group && (group !== 'skipped' || f.value));
+        // Required ones still empty are listed above instead.
+        const rows = fields.filter((f) => f.group === group && (group !== 'skipped' || f.value) && !(f.required && !f.value));
         if (!rows.length) return null;
         return (
           <div key={group} className={`auto-group auto-${group}`}>

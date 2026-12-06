@@ -100,6 +100,11 @@ Extension routes (bearer token, scope `autofill`):
 | `POST /api/autofill/autoapply/next` | Claims the user's next job: an `approved` one to submit first (with its summary and hash), else a `queued` auto-apply one to fill. A job stuck in `filling`/`submitting` for 15 minutes turns to `needs_you` first. |
 | `PUT /api/autofill/autoapply/{id}/summary` | What was filled (encrypted, at most 200 KB): `prepared`, or `needs_you` when `missing` lists required questions. Only from `filling`. |
 | `POST /api/autofill/autoapply/{id}/result` `{outcome, reason}` | `submitted` (only from `submitting`, only with the approval of the summary it holds) or `needs_you`. |
+| `GET /api/autofill/autoapply/{id}` | One job's application address and the answers the user typed for it, for "Open and fill" (nothing changes). |
+
+Answers the user types on the Queue page for questions a fill couldn't answer
+(`POST /api/me/queue/{id}/auto {answers}`) are kept with that job, encrypted,
+and sent with its next fill.
 
 In the extension (`extension/autoapply.js`, the auto-apply half of
 `extension/autofill.js`): one job at a time; the worker asks the board right

@@ -594,6 +594,10 @@ test('auto-apply: next, summary and result go to /api/autofill/autoapply with th
   const api = load({
     routes: {
       'POST /api/autofill/autoapply/next': route({ item: { id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' } }),
+      ['GET /api/autofill/autoapply/' + ID]: (init) => {
+        assert.equal(init.body, undefined, 'a GET has no body');
+        return json({ item: { id: ID, url: 'https://jobs.lever.co/acme/1', answers: [] } })();
+      },
       ['PUT /api/autofill/autoapply/' + ID + '/summary']: route({ status: 'prepared' }),
       ['POST /api/autofill/autoapply/' + ID + '/result']: (init) =>
         JSON.parse(init.body).outcome === 'submitted' ? json({ error: 'Only an application you approved can be submitted.' }, 403)() : route({ status: 'needs_you' })(init),
@@ -610,5 +614,7 @@ test('auto-apply: next, summary and result go to /api/autofill/autoapply with th
   assert.equal(seen[2].body.reason.length, 400);
   await assert.rejects(api.auto().result(ID, 'submitted'), /approved/);
   for (const s of seen) assert.deepEqual([s.auth, s.credentials, s.redirect], ['Bearer tok', 'omit', 'error']);
+  assert.equal((await api.auto().item(ID)).item.url, 'https://jobs.lever.co/acme/1');
+  await assert.rejects(api.auto().item('../me'), /Invalid queue item/);
   await assert.rejects(api.auto().summary('../../admin', {}), /Invalid queue item/);
 });

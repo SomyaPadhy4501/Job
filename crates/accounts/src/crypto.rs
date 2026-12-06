@@ -65,6 +65,7 @@ pub enum Field {
     /// An auto-applied application's summary: every question and answer the
     /// extension filled in, for the user to approve.
     ApplySummary,
+    ApplyAnswers,
 }
 
 impl Field {
@@ -84,6 +85,7 @@ impl Field {
             Field::ResumeText => "resumes.text",
             Field::UserStory => "user_stories.story_data",
             Field::ApplySummary => "apply_queue.summary",
+            Field::ApplyAnswers => "apply_queue.answers",
         }
     }
 }

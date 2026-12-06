@@ -286,12 +286,18 @@ Greenhouse, Lever and Ashby application pages only; no sign-ins.
    and waits for the site's confirmation: **Submitted**.
 
 It stops and leaves the job to you (**Needs you**, with the reason) when a
-required question has no answer in your profile or saved answers, the form
+required question has no answer in your profile or saved answers (answer it
+right there on the Queue page and press **Save and fill again**: the answer
+is kept with that job and typed in by the next fill), the form
 changed since you approved it, the page shows an "I'm not a robot" check or
 an error, or no confirmation appears; after Submit, the window stays open
 (with a notification) so you can finish there. It never solves a CAPTCHA,
 signs in or creates an account, and the job board refuses a submission you
 didn't approve. One job at a time; at most 20 auto-apply starts a day.
+
+**Open and fill** on the Queue page opens a job's application in a new tab
+beside it, filled the same way (with your Queue-page answers); you check it,
+tick the agreements, submit it yourself and mark it "I applied".
 
 The extension asks the job board for work right after its Queue or board
 page says there is some, and otherwise every 30 minutes (for a job approved

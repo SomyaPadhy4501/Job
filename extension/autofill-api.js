@@ -500,7 +500,7 @@
       credentials: 'omit',
       redirect: 'error',
       headers: { Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {}),
+      body: method === 'GET' ? undefined : JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'The job board answered ' + res.status + '.');
@@ -514,6 +514,8 @@
     // { item: { id, task: 'fill'|'submit', url, company, title, summary?, summarySha? } | null },
     // or { signedOut: true } without a connected token.
     next: () => autoApplyRequest('POST', '/api/autofill/autoapply/next'),
+    // One queued job, for "Open and fill": { item: { id, url, company, title, answers } }.
+    item: async (id) => autoApplyRequest('GET', itemPath(id)),
     summary: async (id, summary) => autoApplyRequest('PUT', itemPath(id) + '/summary', { summary }),
     result: async (id, outcome, reason = '') =>
       autoApplyRequest('POST', itemPath(id) + '/result', { outcome, reason: String(reason).slice(0, 400) }),

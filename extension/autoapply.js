@@ -159,7 +159,7 @@
     const msg =
       item.task === 'submit'
         ? { type: 'autoapply:submit', id: item.id, summary: item.summary }
-        : { type: 'autoapply:fill', id: item.id };
+        : { type: 'autoapply:fill', id: item.id, answers: item.answers || [] };
     // The page's script answers once it has loaded (a minute at most).
     for (let i = 0; i < 40; i++) {
       await pause(1500);
@@ -222,16 +222,47 @@
     return {};
   }
 
+  // "Open and fill" on the Queue page: the job's application in a new tab
+  // beside it, filled with your profile, AI drafts and the answers you typed
+  // on the Queue page. Nothing is ticked or submitted: you finish it there.
+  async function openAndFill(id, sender) {
+    const got = await AutofillAutoApply.item(id);
+    const url = applicationUrl(got.item?.url || '');
+    if (!url) return;
+    const tab = await chrome.tabs.create({
+      url,
+      active: true,
+      windowId: sender.tab.windowId,
+      index: sender.tab.index + 1,
+    });
+    const msg = { type: 'autoapply:prefill', id, answers: got.item.answers || [] };
+    for (let i = 0; i < 40; i++) {
+      await pause(1500);
+      const r = await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }).catch(() => null);
+      if (r?.accepted) return;
+    }
+  }
+  // From board-version.js, and only on the job board's own pages.
+  async function fromBoard(sender) {
+    const page = new URL(sender.url || 'about:blank');
+    const local = page.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(page.hostname);
+    return !!sender.tab && (page.origin === (await portal()) || local);
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || typeof msg?.type !== 'string' || !msg.type.startsWith('autoapply:')) return;
     if (msg.type === 'autoapply:wake') {
-      // From board-version.js on the job board's own pages: only a nudge to
-      // ask the job board for work, which it hands to this user alone.
+      // Only a nudge to ask the job board for work, which it hands to this
+      // user alone.
       (async () => {
-        const page = new URL(sender.url || 'about:blank');
-        const local = page.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(page.hostname);
-        if (sender.tab && (page.origin === (await portal()) || local)) await tick({ wake: true });
+        if (await fromBoard(sender)) await tick({ wake: true });
       })().catch(() => {});
+      return;
+    }
+    if (msg.type === 'autoapply:open') {
+      (async () => {
+        if (typeof msg.id === 'string' && /^[0-9a-f-]{36}$/i.test(msg.id) && (await fromBoard(sender))) await openAndFill(msg.id, sender);
+      })().catch((err) => console.debug('[auto-apply]', err));
       return;
     }
     if (msg.type === 'autoapply:report') {

@@ -1489,29 +1489,75 @@
   }
   // Opens the panel (it shows what's happening, should you look at the
   // window) and loads your profile and resumes.
-  async function autoStart(resumeId) {
+  async function autoStart(resumeId, { captcha = true } = {}) {
     if (!(await waitForForm())) throw new Error('No application form showed up on this page. Use Open to apply yourself.');
     activate();
     await show();
     if (!account) throw new Error(status.textContent || 'Couldn’t load your profile.');
-    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    if (captcha && adapter.challenge()) throw new Error(CAPTCHA_STOP);
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
     else if (resumeId && !rankedIds.includes(resumeId))
       throw new Error('The resume you approved is no longer on your Profile page. Press Retry to fill it again.');
     picker.value = resumeId;
     return resumeId;
   }
-  async function autoFill(id) {
+  // Answers you typed for this job on the Queue page, for the questions an
+  // earlier fill couldn't answer: typed into the same question, whatever it
+  // is (your own answer, never a guess). An AI draft there gives way.
+  async function applyAnswers(records, answers) {
+    if (!Array.isArray(answers) || !answers.length) return 0;
+    const want = new Map(
+      answers
+        .filter((a) => a && typeof a.label === 'string' && typeof a.value === 'string' && a.value.trim())
+        .map((a) => [F.clean(a.label).slice(0, 400).toLowerCase(), a.value])
+    );
+    let n = 0;
+    for (const r of records) {
+      const d = freshField(r);
+      if (isFile(d) || !d.el?.isConnected) continue;
+      const value = want.get(F.clean(itemLabel(d)).slice(0, 400).toLowerCase());
+      if (!value) continue;
+      let ok = shownValue(d) === F.clean(value);
+      try {
+        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true);
+        else if (!ok && r.group === 'AI drafts' && r.draft) ok = await adapter.replace(d, r.draft, value, () => true);
+      } catch {}
+      if (ok) {
+        Object.assign(r, { group: 'Filled', values: [value], reason: 'Your answer from the Queue page', action: null });
+        n++;
+      } else r.reason = 'Couldn’t type your answer from the Queue page here: answer it yourself';
+    }
+    return n;
+  }
+  async function autoFill(id, answers) {
     const resumeId = await autoStart();
     status.textContent = 'Auto-apply is filling this application. Nothing is submitted until you approve it on the job board.';
     const out = await runFill({ auto: true, resumeId });
     if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
     // The AI drafts, at most 2½ minutes.
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
+    await applyAnswers(out.records, answers);
     await pause(800);
     const summary = autoSummaryOf(out.records, out.resume);
     status.textContent = 'Filled. Read it and press Submit on the job board’s Queue page to send it.';
     await report({ id, stage: 'filled', summary });
+  }
+  // "Open and fill" from the Queue page: this tab, in front of you, filled
+  // like a background fill, with your Queue-page answers. Agreements and
+  // Submit are yours; nothing is reported back.
+  async function autoPrefill(answers) {
+    const resumeId = await autoStart(undefined, { captcha: false });
+    status.textContent = 'Filling this application from your profile…';
+    const out = await runFill({ auto: true, resumeId });
+    if (!out) throw new Error('The page changed while it was being filled. Fill it again from this panel.');
+    if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
+    const n = await applyAnswers(out.records, answers);
+    refresh();
+    render(out.records);
+    status.textContent =
+      'Filled' +
+      (n ? ', with ' + n + (n === 1 ? ' answer' : ' answers') + ' from your Queue page' : '') +
+      '. Check everything, finish what’s left (agreements too), then submit it yourself and mark it “I applied”.';
   }
   async function autoSubmit(id, summary) {
     if (!summary || !Array.isArray(summary.fields)) throw new Error('The approved application is missing. Press Retry.');
@@ -1610,13 +1656,17 @@
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || sender.tab || window !== window.top || !AUTO_ATS.includes(ats)) return;
     if (msg?.type === 'autoapply:check') return void reply(submittedState(msg.id));
-    if (msg?.type !== 'autoapply:fill' && msg?.type !== 'autoapply:submit') return;
+    if (!['autoapply:fill', 'autoapply:submit', 'autoapply:prefill'].includes(msg?.type)) return;
     if (typeof msg.id !== 'string' || !msg.id) return;
     // The worker asks again until a page answers: one run per page.
     if (autoTask) return void reply({ accepted: autoTask === msg.id });
     autoTask = msg.id;
     reply({ accepted: true });
-    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id) : autoSubmit(msg.id, msg.summary);
+    if (msg.type === 'autoapply:prefill') {
+      autoPrefill(msg.answers).catch((err) => (status.textContent = explain(err)));
+      return;
+    }
+    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id, msg.answers) : autoSubmit(msg.id, msg.summary);
     run.catch((err) => {
       const reason = explain(err);
       status.textContent = reason;

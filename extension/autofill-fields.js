@@ -2236,6 +2236,12 @@ ZW|Zimbabwe|ZWE|263`;
       const entry = { label, type: it.type, n, value, group, required };
       if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
       if (it.attachment) entry.attachment = it.attachment;
+      // An empty choice question: its options, so you can answer it on the
+      // job board.
+      if (!value && ['select', 'radio', 'yesno', 'combo'].includes(it.type)) {
+        const options = realOptions(it.options || []);
+        if (options.length) entry.options = options;
+      }
       fields.push(entry);
       if (required && !value) missing.push(label.slice(0, 160));
     }

@@ -400,7 +400,8 @@ async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
 /// Starts auto-apply on an item, unless it's already under way or done.
 /// Counts against the daily limit only when it starts.
 async fn start_auto(state: &AppState, signed: &Signed, row: QueueRow) -> ApiResult<QueueRow> {
-    let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped");
+    let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped")
+        || (row.auto_apply && row.status == "prepared");
     if !restartable || (row.auto_apply && row.status == "queued") {
         return Ok(row);
     }
@@ -433,14 +434,72 @@ async fn start_auto(state: &AppState, signed: &Signed, row: QueueRow) -> ApiResu
     Ok(started)
 }
 
-/// `POST /api/me/queue/{id}/auto`: (re)start auto-apply on a queued job.
+pub const MAX_ANSWERS: usize = 30;
+pub const MAX_ANSWER_CHARS: usize = 4000;
+
+#[derive(Deserialize, Default)]
+pub struct AnswerIn {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct AutoBody {
+    /// Answers for questions the fill couldn't answer, typed on the Queue
+    /// page: kept with this job and typed in by the next fill.
+    #[serde(default)]
+    answers: Vec<AnswerIn>,
+}
+
+/// The user's answers for one job: `[{label, value}]`.
+pub async fn answers_json(state: &AppState, user_id: Uuid, id: Uuid) -> ApiResult<Vec<Value>> {
+    let Some(enc) = db::queue::answers_of(state.pool()?, user_id, id).await? else {
+        return Ok(Vec::new());
+    };
+    let bytes = state
+        .keyring()?
+        .decrypt(Field::ApplyAnswers, &user_id, &enc)?;
+    let list: Value = serde_json::from_slice(&bytes).map_err(|_| ApiError::Internal)?;
+    Ok(list.as_array().cloned().unwrap_or_default())
+}
+
+/// New answers over the ones kept (same question: the new one; an empty
+/// value takes it away), at most `MAX_ANSWERS`.
+pub fn merge_answers(kept: Vec<Value>, new: &[AnswerIn]) -> ApiResult<Vec<Value>> {
+    let key = |s: &str| accounts::clean_line(s).to_lowercase();
+    let mut out: Vec<Value> = kept;
+    for a in new {
+        let label = accounts::clean_line(accounts::truncate_chars(&a.label, 400));
+        if label.is_empty() {
+            return Err(ApiError::bad("Each answer needs its question."));
+        }
+        let value = accounts::truncate_chars(a.value.trim(), MAX_ANSWER_CHARS).to_owned();
+        out.retain(|x| key(x["label"].as_str().unwrap_or("")) != key(&label));
+        if !value.is_empty() {
+            out.push(json!({ "label": label, "value": value }));
+        }
+    }
+    if out.len() > MAX_ANSWERS {
+        return Err(ApiError::bad(
+            "That's too many answers for one application.",
+        ));
+    }
+    Ok(out)
+}
+
+/// `POST /api/me/queue/{id}/auto` `{answers?}`: (re)start auto-apply on a
+/// job, with any answers typed for it on the Queue page.
 pub async fn auto_web(
     State(state): State<AppState>,
     signed: Signed,
     Path(id): Path<String>,
+    JsonBody(body): JsonBody<AutoBody>,
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
-    let row = db::queue::list_queue(state.pool()?, signed.user.id, None, MAX_ITEMS)
+    let user_id = signed.user.id;
+    let row = db::queue::list_queue(state.pool()?, user_id, None, MAX_ITEMS)
         .await?
         .into_iter()
         .find(|r| r.id == id)
@@ -450,8 +509,20 @@ pub async fn auto_web(
             "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
         ));
     }
+    if !body.answers.is_empty() {
+        let answers = merge_answers(answers_json(&state, user_id, id).await?, &body.answers)?;
+        let enc = (!answers.is_empty())
+            .then(|| -> ApiResult<Vec<u8>> {
+                let bytes = serde_json::to_vec(&answers).map_err(|_| ApiError::Internal)?;
+                Ok(state
+                    .keyring()?
+                    .encrypt(Field::ApplyAnswers, &user_id, &bytes))
+            })
+            .transpose()?;
+        db::queue::set_answers(state.pool()?, user_id, id, enc.as_deref()).await?;
+    }
     let row = start_auto(&state, &signed, row).await?;
-    Ok(Json(item_json(&state, signed.user.id, &row)?))
+    Ok(Json(item_json(&state, user_id, &row)?))
 }
 
 /// Each auto-applied item's summary, for the data export.
@@ -461,11 +532,14 @@ pub async fn export_summaries(
     rows: &[QueueRow],
 ) -> ApiResult<Vec<Value>> {
     let mut out = Vec::new();
-    for row in rows.iter().filter(|r| r.summary_sha.is_some()) {
-        if let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, row.id).await? {
-            out.push(
-                json!({ "itemId": row.id, "summary": decrypt_summary(state, user_id, &enc)? }),
-            );
+    for row in rows.iter().filter(|r| r.auto_apply) {
+        let summary = match db::queue::summary_of(state.pool()?, user_id, row.id).await? {
+            Some((enc, _)) => decrypt_summary(state, user_id, &enc)?,
+            None => Value::Null,
+        };
+        let answers = answers_json(state, user_id, row.id).await?;
+        if !summary.is_null() || !answers.is_empty() {
+            out.push(json!({ "itemId": row.id, "summary": summary, "answers": answers }));
         }
     }
     Ok(out)
@@ -492,6 +566,7 @@ pub async fn summary(
     Ok(Json(json!({
         "summary": decrypt_summary(&state, user_id, &enc)?,
         "summarySha": sha,
+        "answers": answers_json(&state, user_id, id).await?,
     })))
 }
 
@@ -719,6 +794,9 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
         "company": row.company,
         "title": row.title,
     });
+    if task == "fill" {
+        item["answers"] = json!(answers_json(&state, user_id, row.id).await?);
+    }
     if task == "submit" {
         // Only the summary the user approved is ever submitted.
         let approved = db::queue::summary_of(pool, user_id, row.id).await?;
@@ -801,7 +879,7 @@ pub async fn auto_summary(
     let enc = keys.encrypt(Field::ApplySummary, &user_id, &bytes);
     let note = (!missing.is_empty()).then(|| {
         let text = format!(
-            "It couldn't answer these: {}. Save answers for them on your Profile page and press Retry, or apply yourself.",
+            "It couldn't answer these: {}. Answer them below and press Save and fill again, or apply yourself.",
             missing.join("; ")
         );
         keys.encrypt(
@@ -848,6 +926,35 @@ pub async fn auto_summary(
     )
     .await?;
     Ok(Json(item_json(&state, user_id, &row)?))
+}
+
+/// `GET /api/autofill/autoapply/{id}`: one of the user's queued jobs, for
+/// "Open and fill" on the Queue page: where its application is, and the
+/// answers typed for it. Nothing changes.
+pub async fn auto_item(
+    State(state): State<AppState>,
+    who: TokenUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let row = db::queue::list_queue(state.pool()?, user_id, None, MAX_ITEMS)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(ApiError::NotFound)?;
+    if !auto_apply_supported(&row.apply_url) {
+        return Err(ApiError::bad(
+            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
+        ));
+    }
+    Ok(Json(json!({ "item": {
+        "id": row.id,
+        "url": row.apply_url,
+        "company": row.company,
+        "title": row.title,
+        "answers": answers_json(&state, user_id, id).await?,
+    }})))
 }
 
 #[derive(Deserialize)]

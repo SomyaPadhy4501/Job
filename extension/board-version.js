@@ -19,13 +19,21 @@
   // Auto-apply (autoapply.js): the board's Queue page says there's work (a
   // job queued, or one you approved). Only a nudge: it carries nothing, and
   // the worker asks the board itself what to do.
+  // "Open and fill" carries only a queue item's id: the worker asks the
+  // board where that job is.
   let last = 0;
   window.addEventListener('message', (e) => {
-    if (e.source !== window || e.origin !== location.origin || e.data?.type !== 'job-board:auto-apply') return;
-    if (Date.now() - last < 3000) return;
+    if (e.source !== window || e.origin !== location.origin) return;
+    const type = e.data?.type;
+    if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;
+    const id = String(e.data.id || '');
+    if (type === 'job-board:auto-apply-open' && !/^[0-9a-f-]{36}$/i.test(id)) return;
+    if (Date.now() - last < 1500) return;
     last = Date.now();
     try {
-      chrome.runtime.sendMessage({ type: 'autoapply:wake' }).catch(() => {});
+      chrome.runtime
+        .sendMessage(type === 'job-board:auto-apply' ? { type: 'autoapply:wake' } : { type: 'autoapply:open', id })
+        .catch(() => {});
     } catch {}
   });
 })();

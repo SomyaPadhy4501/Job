@@ -5257,6 +5257,15 @@ async fn auto_apply_is_private_to_its_owner() {
                 json!({ "outcome": "needs_you" }),
             )
             .await,
+        bob_ext
+            .get(&format!("/api/autofill/autoapply/{item}"))
+            .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Q", "value": "A" }] }),
+        )
+        .await,
     ] {
         assert_eq!(
             res.status,
@@ -5266,4 +5275,144 @@ async fn auto_apply_is_private_to_its_owner() {
         );
     }
     assert_eq!(status_of(&app.pool, &item).await, "prepared");
+}
+
+#[tokio::test]
+async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fill() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Answers")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let question = "Do you have work authorization to work in that country?";
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[question]) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+
+    // Answered on the Queue page, then filled again with it.
+    let retry = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": question, "value": "Yes" }] }),
+        )
+        .await;
+    assert_eq!(
+        retry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&retry.body)
+    );
+    assert_eq!(retry.json()["status"], "queued");
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT answers FROM apply_queue WHERE id = $1::uuid")
+        .bind(&item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("authorization"),
+        "kept encrypted"
+    );
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["task"], "fill");
+    assert_eq!(
+        next["item"]["answers"],
+        json!([{ "label": question, "value": "Yes" }])
+    );
+
+    // "Open and fill" reads the job and its answers, and changes nothing.
+    let open = ext.get(&format!("/api/autofill/autoapply/{item}")).await;
+    assert_eq!(open.status, StatusCode::OK);
+    assert!(
+        open.json()["item"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("greenhouse.io")
+    );
+    assert_eq!(open.json()["item"]["answers"][0]["value"], "Yes");
+    assert_eq!(status_of(&app.pool, &item).await, "filling");
+
+    // The same question again replaces it; an empty answer takes it away.
+    let answers =
+        |v: &str| json!({ "answers": [{ "label": format!("  {question} "), "value": v }] });
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        answers("No"),
+    )
+    .await;
+    assert_eq!(
+        ext.get(&format!("/api/autofill/autoapply/{item}"))
+            .await
+            .json()["item"]["answers"],
+        json!([{ "label": question, "value": "No" }])
+    );
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        answers(""),
+    )
+    .await;
+    assert_eq!(
+        ext.get(&format!("/api/autofill/autoapply/{item}"))
+            .await
+            .json()["item"]["answers"],
+        json!([])
+    );
+    let unlabelled = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": " ", "value": "x" }] }),
+        )
+        .await;
+    assert_eq!(unlabelled.status, StatusCode::BAD_REQUEST);
+    let many: Vec<Value> = (0..31)
+        .map(|i| json!({ "label": format!("Question {i}"), "value": "x" }))
+        .collect();
+    let too_many = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": many }),
+        )
+        .await;
+    assert_eq!(too_many.status, StatusCode::BAD_REQUEST);
+
+    // "Fill again" from "Approval needed" starts over.
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
+    let again = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(again.json()["status"], "queued");
+    assert_eq!(again.json()["hasSummary"], false);
 }

@@ -179,7 +179,7 @@ function area(initial = {}) {
   };
 }
 function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true } = {}) {
-  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [] };
+  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [] };
   const listeners = { message: null, removed: null, alarm: null };
   let nextWindow = 10;
   const chrome = {
@@ -200,7 +200,10 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
         calls.sent.push(JSON.parse(JSON.stringify({ tabId, msg, opts })));
         return pageAnswers(msg);
       },
-      create: async () => ({}),
+      create: async (props) => {
+        calls.tabs.push(props);
+        return { id: 777 };
+      },
     },
     notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener() {} } },
     alarms: { get: async () => null, create() {}, onAlarm: { addListener: (fn) => (listeners.alarm = fn) } },
@@ -212,6 +215,9 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       return { status: summary.missing?.length ? 'needs_you' : 'prepared' };
     },
     result: async (id, outcome, reason) => calls.results.push({ id, outcome, reason }),
+    item: async (id) => ({
+      item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
+    }),
   };
   const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone };
   // Waits are instant here.
@@ -238,7 +244,7 @@ test('worker: a wake from the board opens the job in a background window and sta
   await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await w.settle();
   assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
-  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID }, opts: { frameId: 0 } });
+  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID, answers: [] }, opts: { frameId: 0 } });
   assert.equal((await w.run()).stage, 'working');
 
   // Only that tab's top frame reports for that job.
@@ -322,4 +328,43 @@ test('worker: closing the window ends the job; turned off, it asks the board for
   await off.message({ type: 'autoapply:wake' }, BOARD_TAB);
   await off.settle();
   assert.equal(off.calls.opened.length, 0);
+});
+
+test('the summary keeps an empty choice question\'s options, so it can be answered on the job board', () => {
+  const s = F.autoSummary([
+    { label: 'Do you have work authorization to work in that country?', type: 'yesno', group: 'Needs you', required: true, value: '', kind: 'manual', options: ['Yes', 'No'] },
+    { label: 'Pick a team', type: 'select', group: 'Filled', required: false, value: 'Video', options: ['Select...', 'Video', 'Infra'] },
+  ]);
+  assert.deepEqual(s.fields[0].options, ['Yes', 'No']);
+  assert.equal(s.fields[1].options, undefined, 'only for empty ones');
+  assert.deepEqual(s.missing, ['Do you have work authorization to work in that country?']);
+});
+
+test('worker: the fill gets the answers typed on the Queue page', async () => {
+  const answers = [{ label: 'Notice period', value: 'Two weeks' }];
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1', answers }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.deepEqual(w.calls.sent[0].msg, { type: 'autoapply:fill', id: ID, answers });
+});
+
+test('worker: "Open and fill" opens the job beside the Queue page and fills it, only from the board', async () => {
+  const w = worker();
+  const queueTab = { id: 'ext', url: 'https://board.example/queue', tab: { id: 5, windowId: 2, index: 3 } };
+  await w.message({ type: 'autoapply:open', id: ID }, { ...queueTab, url: 'https://evil.example/' });
+  await w.message({ type: 'autoapply:open', id: 'javascript:alert(1)' }, queueTab);
+  await w.settle();
+  assert.equal(w.calls.tabs.length, 0);
+  await w.message({ type: 'autoapply:open', id: ID }, queueTab);
+  await w.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.calls.tabs)), [
+    { url: 'https://jobs.ashbyhq.com/Clera/450adff0/application', active: true, windowId: 2, index: 4 },
+  ]);
+  assert.deepEqual(w.calls.sent[0], {
+    tabId: 777,
+    msg: { type: 'autoapply:prefill', id: ID, answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
+    opts: { frameId: 0 },
+  });
+  assert.equal(w.calls.opened.length, 0, 'no background run');
+  assert.equal(w.calls.results.length, 0, 'nothing reported');
 });
