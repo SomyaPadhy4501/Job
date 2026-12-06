@@ -1209,10 +1209,15 @@
         el.blur();
       }
     }
-    async function write(d, values, getFile, active = () => true) {
+    // `own`: the value is the user's own answer for this question (typed on
+    // the job board's Queue page, or in a summary they approved), so it may
+    // go into a question autofill never answers by itself (work
+    // authorization worded its own way, an agreement). Hidden, disabled,
+    // CAPTCHA, password and trap fields stay refused either way.
+    async function write(d, values, getFile, active = () => true, { own = false } = {}) {
       if (!active() || !available(d)) return false;
       const kind = F.classify(d).kind;
-      if (kind === 'protected' || kind === 'manual') return false;
+      if (!own && (kind === 'protected' || kind === 'manual')) return false;
       if (kind === 'resume' || kind === 'coverLetter') {
         if (!getFile || !acceptsPdf(d.el)) return false;
         const file = await getFile();

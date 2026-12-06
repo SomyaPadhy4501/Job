@@ -10,7 +10,7 @@ import { toast } from './Toasts.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.26.0';
+export const AUTO_APPLY_VERSION = '1.26.1';
 const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
 
 export function autoApplySupported(url) {
@@ -122,6 +122,7 @@ export function MissingAnswers({ item }) {
   const fields = Array.isArray(s.fields) ? s.fields : [];
   const kept = new Map((data?.answers || []).map((a) => [String(a.label).toLowerCase(), a.value]));
   const questions = fields.filter((f) => f.required && !f.value && f.type !== 'file' && f.type !== 'drop');
+  const stuck = questions.filter((q) => /Queue page/.test(q.reason || ''));
   for (const m of Array.isArray(s.missing) ? s.missing : [])
     if (!questions.some((q) => q.label.toLowerCase().startsWith(String(m).toLowerCase()))) questions.push({ label: m, type: 'text' });
   if (!questions.length) return null;
@@ -138,6 +139,12 @@ export function MissingAnswers({ item }) {
     >
       <h4>Answer {questions.length === 1 ? 'this' : 'these'} here</h4>
       <p className="small muted">Kept with this job only. Your browser fills the application again with your answers, and it comes back for your approval.</p>
+      {stuck.length > 0 && (
+        <p className="small error">
+          Your last answer couldn’t be put into {stuck.length === 1 ? 'this question' : 'these questions'} on the form. Pick one of the
+          form’s own options, or use Open and fill and answer it there yourself.
+        </p>
+      )}
       {questions.map((q) => (
         <label key={q.label} className="field">
           <span>{q.label}</span>

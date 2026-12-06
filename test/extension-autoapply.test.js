@@ -368,3 +368,45 @@ test('worker: "Open and fill" opens the job beside the Queue page and fills it, 
   assert.equal(w.calls.opened.length, 0, 'no background run');
   assert.equal(w.calls.results.length, 0, 'nothing reported');
 });
+
+test('your own answer goes into a question autofill never answers by itself; traps and CAPTCHAs never', async () => {
+  const q = 'Do you have work authorization to work in that country?';
+  const page = () => {
+    const f = fixture(
+      'ashby',
+      '<div class="ashby-application-form-field-entry"><label class="ashby-application-form-question-title _required_42">' + q + '</label>' +
+        '<div class="ashby-application-form-input-yesno"><button aria-pressed="false" data-option="yes">Yes</button><button aria-pressed="false" data-option="no">No</button><input type="checkbox"></div></div>'
+    );
+    f.document.addEventListener('click', (e) => e.target.setAttribute('aria-pressed', 'true'));
+    return f;
+  };
+  let { adapter } = page();
+  let [d] = adapter.collect();
+  assert.equal(F.classify(d).kind, 'manual');
+  assert.equal(await adapter.write(d, ['Yes']), false, 'never by itself');
+  ({ adapter } = page());
+  [d] = adapter.collect();
+  assert.equal(await adapter.write(d, ['yes'], null, () => true, { own: true }), true, 'your answer from the Queue page');
+  assert.equal(adapter.read(d), 'Yes');
+  ({ adapter } = page());
+  [d] = adapter.collect();
+  assert.equal(await adapter.write(d, ['Yes, I am'], null, () => true, { own: true }), false, 'only one of its own options');
+
+  // An agreement you approved is ticked; one inside a CAPTCHA, or a hidden trap, never.
+  const form = fixture(
+    'greenhouse',
+    '<form id="application-form"><div class="field"><input type="checkbox" id="cert" required><label for="cert">I certify that the information above is true.</label></div>' +
+      '<div class="g-recaptcha"><input type="checkbox" id="robot"><label for="robot">I agree I am not a robot</label></div></form>'
+  );
+  // The test DOM doesn't toggle a checkbox on click; a browser does.
+  form.document.addEventListener('click', (e) => {
+    if (e.target.getAttribute('type') === 'checkbox') e.target.checked = !e.target.checked;
+  });
+  const boxes = form.adapter.collect().filter((x) => x.type === 'checkbox');
+  assert.deepEqual(boxes.map((x) => x.el.id), ['cert'], 'the CAPTCHA box is never collected');
+  assert.equal(await form.adapter.write(boxes[0], ['Checked']), false);
+  assert.equal(await form.adapter.write(boxes[0], ['Checked'], null, () => true, { own: true }), true);
+  assert.equal(boxes[0].el.checked, true);
+  const robot = { ...boxes[0], el: form.document.getElementById('robot'), anchor: form.document.getElementById('robot') };
+  assert.equal(await form.adapter.write(robot, ['Checked'], null, () => true, { own: true }), false);
+});

@@ -1519,7 +1519,7 @@
       if (!value) continue;
       let ok = shownValue(d) === F.clean(value);
       try {
-        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true);
+        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true, { own: true });
         else if (!ok && r.group === 'AI drafts' && r.draft) ok = await adapter.replace(d, r.draft, value, () => true);
       } catch {}
       if (ok) {
@@ -1574,7 +1574,7 @@
       const f = wanted.get(key);
       if (!f || shownValue(d) === F.clean(f.value) || !adapter.blank(d)) continue;
       try {
-        await adapter.write(d, [f.value], null, () => true);
+        await adapter.write(d, [f.value], null, () => true, { own: true });
       } catch {}
     }
     // Every field as you approved it (uploads can take a moment to show).
@@ -1618,7 +1618,7 @@
       const d = byKey.get(F.entryKey(a));
       if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
         throw new Error('An agreement you read changed on the form: “' + F.clean(a.label).slice(0, 80) + '”. Press Retry.');
-      if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true);
+      if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true, { own: true });
       await pause(150);
       if (!adapter.holds(d, [a.answer]))
         throw new Error('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”. Use Open to apply yourself.');
