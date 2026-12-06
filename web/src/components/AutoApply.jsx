@@ -432,7 +432,7 @@ export function AutoSummary({ item }) {
         </div>
       )}
       {pages.map((p) => (
-        <div key={p} className={pages.length > 1 ? 'auto-step' : undefined}>
+        <div key={p} className={pages.length > 1 ? 'auto-page auto-step' : 'auto-page'}>
           {pages.length > 1 && <h4 className="auto-step-title">{stepName(p)}</h4>}
           {GROUPS.map(([group, title, note]) => {
         // Required ones still empty are listed above instead.

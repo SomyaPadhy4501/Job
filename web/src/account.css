@@ -319,9 +319,57 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .queue-submitted_by_you, .queue-submitted { background: var(--yes-bg); color: var(--yes-fg); }
 .queue-filling, .queue-approved, .queue-submitting, .queue-queued.queue-auto { background: var(--accent-soft); color: var(--accent-fg); }
 
+/* Apply queue: grouped by what each job needs from you, one card per job,
+   its left edge coloured by that (green: approve, amber: needs you, blue:
+   your browser is on it). */
+.qcounts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.qcount { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 12px; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--panel); color: var(--text-muted); font-size: 12.5px; text-decoration: none; }
+.qcount:hover { border-color: var(--text-subtle); color: var(--text); }
+.qcount b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.qcount-approval { border-color: var(--accent); }
+.qcount-needs { border-color: var(--unknown-fg); }
+.qcount-working { border-color: var(--mid-fg); }
+.qgroup { margin: 26px 0 0; scroll-margin-top: 16px; }
+.qgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin: 0 2px 10px; }
+.qgroup-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; color: var(--text); }
+.qgroup-head .count { font-family: var(--mono); font-size: 11.5px; font-weight: 500; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--pill-bg); color: var(--pill-fg); }
+.qgroup-head p { margin: 0; }
+details.qgroup > summary { cursor: pointer; list-style: none; }
+details.qgroup > summary::-webkit-details-marker { display: none; }
+details.qgroup > summary h3::before { content: '▸'; font-size: 11px; color: var(--text-subtle); }
+details.qgroup[open] > summary h3::before { content: '▾'; }
+.qlist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.qcard { --edge: var(--border-strong); background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--edge); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm); min-width: 0; }
+.qcard-approval { --edge: var(--accent); }
+.qcard-needs { --edge: var(--unknown-fg); }
+.qcard-working { --edge: var(--mid-fg); }
+.qcard-done { --edge: var(--border); box-shadow: none; padding: 10px 14px; gap: 6px; }
+.qcard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.qcard-titles { min-width: 0; }
+.qcard-company { font-size: 11.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); overflow-wrap: anywhere; }
+.qcard-system { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-subtle); }
+.qcard-title { margin: 3px 0 0; font-family: var(--serif); font-size: 19px; font-weight: 500; line-height: 1.25; color: var(--text); overflow-wrap: anywhere; }
+.qcard-done .qcard-title { font-size: 15.5px; }
+.qcard-head .pill { flex: none; white-space: nowrap; }
+.qcard-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--text-subtle); }
+.qcard-meta p { margin: 0; }
+.qcard-tag { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-fg); }
+.qcard-status { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--mid-fg); }
+.qcard-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mid-fg); animation: qpulse 1.4s ease-in-out infinite; }
+@keyframes qpulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .qcard-dot { animation: none; } }
+.qcard-note { margin: 0; padding: 8px 12px; border-radius: var(--radius-md); background: var(--panel-hover); font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.qcard-note-warn { background: var(--unknown-bg); color: var(--unknown-fg); }
+.qcard-detail { background: var(--bg); border: 1px solid var(--border-soft); border-radius: var(--radius-md); padding: 2px 14px 14px; }
+.qcard-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--border-soft); }
+.qcard-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.qcard-remove { margin-left: auto; }
+.qcard-done .qcard-actions { padding-top: 6px; }
+.qcard .auto-answers { margin-top: 0; }
+
 /* Auto-apply: what the extension filled, for you to approve */
 .queue-list > li.queue-approval { border: 1px solid var(--accent); border-radius: 10px; padding: 12px; background: var(--panel); }
-.auto-summary { margin-top: 10px; display: flex; flex-direction: column; gap: 12px; }
+.auto-summary { margin-top: 10px; display: flex; flex-direction: column; gap: 18px; }
 .auto-group h4 { margin: 0 0 4px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
 .auto-group .count { font-family: var(--mono, monospace); font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--border); }
 .auto-group dl { margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; }
@@ -336,7 +384,8 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .auto-agreements { border-left: 3px solid var(--border-strong); padding-left: 10px; }
 .auto-question { display: block; margin-bottom: 2px; color: var(--text-muted); font-size: 12.5px; }
 .auto-agreements ul, .auto-missing ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
-.auto-step { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.auto-page { display: flex; flex-direction: column; gap: 18px; }
+.auto-step { border-top: 1px solid var(--border); padding-top: 10px; }
 .auto-step-title { margin: 0; font-size: 14px; }
 .auto-answers { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--unknown-fg); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .auto-answers h4 { margin: 0; font-size: 13px; }

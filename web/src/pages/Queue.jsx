@@ -23,10 +23,12 @@ import {
 // or a pasted link. You submit an application yourself, or, with
 // Auto-apply, your browser fills it, you read all of it here and press
 // Submit, and only then does your browser send it, exactly as you read it.
+//
+// The page is grouped by what each job needs from you, one card per job.
 
 const STATUS = {
   queued: 'To apply',
-  filling: 'Pending',
+  filling: 'Filling',
   prepared: 'Ready for you to submit',
   approved: 'Submitting',
   submitting: 'Submitting',
@@ -39,6 +41,21 @@ const STATUS = {
 const AUTO_STATUS = { ...STATUS, queued: 'Pending', prepared: 'Approval needed' };
 const label = (item) => (isAuto(item) ? AUTO_STATUS : STATUS)[item.status] ?? item.status;
 const DONE = ['submitted', 'submitted_by_you', 'skipped'];
+
+// Which group a job is in: what it needs from you now.
+function stateOf(item) {
+  if (DONE.includes(item.status)) return 'done';
+  if (isAuto(item) && item.status === 'prepared') return 'approval';
+  if (item.status === 'needs_you') return 'needs';
+  if (isAuto(item) && AUTO_ACTIVE.includes(item.status)) return 'working';
+  return 'todo';
+}
+const GROUPS = [
+  { key: 'approval', title: 'Waiting for your approval', short: 'to approve', hint: 'Your browser filled these. Read each one, then press Submit to send it.' },
+  { key: 'needs', title: 'Needs you', short: 'need you', hint: 'Auto-apply stopped on these. Answer what it asks, or apply yourself.' },
+  { key: 'working', title: 'In progress', short: 'in progress', hint: 'Your browser is on these in a background window.' },
+  { key: 'todo', title: 'To apply', short: 'to apply', hint: 'Apply yourself, or let Auto-apply fill it for your approval.' },
+];
 
 export default function Queue() {
   return (
@@ -53,9 +70,11 @@ function QueuePage() {
     // While your browser works on an auto-apply job: every few seconds.
     refetchInterval: (q) => (q.state.data?.items?.some((i) => isAuto(i) && AUTO_ACTIVE.includes(i.status)) ? 4000 : false),
   });
-  const open = data?.items.filter((i) => !DONE.includes(i.status)) ?? [];
-  const done = data?.items.filter((i) => DONE.includes(i.status)) ?? [];
-  const autoWaiting = open.some((i) => isAuto(i) && AUTO_ACTIVE.includes(i.status));
+  const items = data?.items ?? [];
+  const byState = Object.fromEntries([...GROUPS.map((g) => [g.key, []]), ['done', []]]);
+  for (const item of items) byState[stateOf(item)].push(item);
+  const open = items.length - byState.done.length;
+  const autoWaiting = byState.working.length > 0;
 
   return (
     <>
@@ -64,35 +83,58 @@ function QueuePage() {
         <p className="muted">
           Jobs you mean to apply to. You submit each one yourself, or with Auto-apply your browser fills it and sends it once you approve it here.
         </p>
+        {open > 0 && (
+          <nav className="qcounts" aria-label="Queue summary">
+            {GROUPS.filter((g) => byState[g.key].length).map((g) => (
+              <a key={g.key} href={`#q-${g.key}`} className={`qcount qcount-${g.key}`}>
+                <b>{byState[g.key].length}</b> {g.short}
+              </a>
+            ))}
+          </nav>
+        )}
       </div>
       {autoWaiting && <AutoApplyHint />}
       <AddFromLink />
       <AddForm />
-      <section className="card section">
-        <h3>To do</h3>
-        {isLoading ? (
-          <div className="skeleton skeleton-row" />
-        ) : error ? (
-          <p className="error">{error.message}</p>
-        ) : open.length === 0 ? (
-          <p className="muted small">Nothing queued. Press “Add to queue” on any job on the board, or add one from the Telegram bot or a link above.</p>
-        ) : (
-          <ul className="queue-list">
-            {open.map((item) => (
-              <Item key={item.id} item={item} />
-            ))}
-          </ul>
-        )}
-      </section>
-      {done.length > 0 && (
+      {isLoading ? (
+        <div className="skeleton skeleton-row" />
+      ) : error ? (
+        <p className="error">{error.message}</p>
+      ) : open === 0 ? (
         <section className="card section">
-          <h3>Done</h3>
-          <ul className="queue-list">
-            {done.map((item) => (
-              <Item key={item.id} item={item} />
+          <p className="muted small">Nothing queued. Press “Add to queue” or “Auto-apply” on any job on the board, or add one from the Telegram bot or a link above.</p>
+        </section>
+      ) : (
+        GROUPS.filter((g) => byState[g.key].length).map((g) => (
+          <section key={g.key} id={`q-${g.key}`} className={`qgroup qgroup-${g.key}`}>
+            <header className="qgroup-head">
+              <h3>
+                {g.title} <span className="count">{byState[g.key].length}</span>
+              </h3>
+              <p className="muted small">{g.hint}</p>
+            </header>
+            <ul className="qlist">
+              {byState[g.key].map((item) => (
+                <Item key={item.id} item={item} state={g.key} />
+              ))}
+            </ul>
+          </section>
+        ))
+      )}
+      {byState.done.length > 0 && (
+        <details className="qgroup qgroup-done">
+          <summary className="qgroup-head">
+            <h3>
+              Done <span className="count">{byState.done.length}</span>
+            </h3>
+            <p className="muted small">Applied, sent or skipped.</p>
+          </summary>
+          <ul className="qlist">
+            {byState.done.map((item) => (
+              <Item key={item.id} item={item} state="done" />
             ))}
           </ul>
-        </section>
+        </details>
       )}
     </>
   );
@@ -210,15 +252,18 @@ function AutoApplyHint() {
   );
 }
 
-function Item({ item }) {
+// One job: a card whose edge colour says what it needs from you, the
+// company and title as its heading, and its main action first.
+function Item({ item, state }) {
   const qc = useQueryClient();
   const [showSummary, setShowSummary] = useState(false);
   const [picking, setPicking] = useState(false);
   const auto = useStartAutoApply();
   const { ready } = useAutoApplyReady();
   const autoItem = isAuto(item);
-  const working = autoItem && AUTO_ACTIVE.includes(item.status);
-  const approval = autoItem && item.status === 'prepared' && item.hasSummary;
+  const working = state === 'working';
+  const done = state === 'done';
+  const approval = state === 'approval' && item.hasSummary;
   const set = useMutation({
     mutationFn: (status) => api(`/api/me/queue/${item.id}`, { method: 'PATCH', body: { status } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
@@ -229,120 +274,150 @@ function Item({ item }) {
   });
   const href = webHref(item.applyUrl);
   const canAuto = autoApplySupported(item.applyUrl) && ['queued', 'needs_you', 'skipped'].includes(item.status) && !working;
+  const fillable = href && ready && autoApplySupported(item.applyUrl) && !working && !done;
   const error = set.error || remove.error || auto.error;
+  const via = item.addedVia !== 'you' && item.addedVia !== 'web' ? ` from ${item.addedVia}` : '';
+
+  const openButton = fillable ? (
+    <button
+      className={`btn btn-small${state === 'todo' ? ' btn-primary' : ' btn-ghost'}`}
+      title="Opens the application in a new tab, filled from your profile and the answers you gave here. You check it and submit it yourself."
+      onClick={() => openAndFill(item.id)}
+    >
+      Open and fill
+    </button>
+  ) : (
+    href && (
+      <a className={`btn btn-small${state === 'todo' ? ' btn-primary' : ' btn-ghost'}`} href={href} target="_blank" rel="noopener noreferrer">
+        {autoItem ? 'Open' : 'Open the job'}
+      </a>
+    )
+  );
 
   return (
-    <li className={approval ? 'queue-approval' : undefined}>
-      <div className="alert-main">
-        <strong>{item.title}</strong> <span className="muted">· {item.company}</span>{' '}
+    <li className={`qcard qcard-${state}`}>
+      <div className="qcard-head">
+        <div className="qcard-titles">
+          <div className="qcard-company">
+            {item.company}
+            {autoItem && (
+              <span
+                className="qcard-system"
+                title={item.autoSystem ? undefined : 'A site auto-apply doesn’t know: it goes carefully, and asks you more often.'}
+              >
+                {' · '}
+                {item.autoSystem || 'unknown site'}
+              </span>
+            )}
+          </div>
+          <h4 className="qcard-title">{item.title}</h4>
+        </div>
         <span className={`pill queue-${item.status}${autoItem ? ' queue-auto' : ''}`}>{label(item)}</span>
-        {autoItem && (
-          <span className="muted small" title={item.autoSystem ? undefined : 'A site auto-apply doesn’t know: it goes carefully, and asks you more often.'}>
-            {' · auto-apply · '}
-            {item.autoSystem || 'unknown site'}
-          </span>
-        )}
-        {working && (
-          <p className="small muted">
-            {item.status === 'queued'
-              ? 'Waiting for your browser to open it.'
-              : item.status === 'filling'
-                ? 'Your browser is filling it in a background window. Nothing is sent until you approve it here.'
-                : 'Your browser is sending the application you approved.'}
-          </p>
-        )}
-        {item.note && <p className="small">{item.note}</p>}
-        <p className="muted small">
-          Added {formatDate(item.createdAt)}
-          {item.addedVia !== 'you' ? ` from ${item.addedVia}` : ''}
-        </p>
-        {autoItem && !DONE.includes(item.status) && <ResumeChoice item={item} editable={!working} />}
-        {picking && (
-          <AutoApplyStart
-            jobId={item.jobId}
-            pending={auto.isPending}
-            onCancel={() => setPicking(false)}
-            onStart={(resumeId) => auto.mutate({ id: item.id, resumeId }, { onSuccess: () => setPicking(false) })}
-          />
-        )}
-        {error && <p className="error">{error.message}</p>}
-        {approval && <AutoSummary item={item} />}
-        {autoItem && item.status === 'needs_you' && item.hasSummary && <MissingAnswers item={item} />}
-        {!approval && showSummary && item.hasSummary && <AutoSummary item={item} />}
       </div>
-      <div className="row-actions">
-        {href && ready && autoApplySupported(item.applyUrl) && !working && !DONE.includes(item.status) ? (
-          <button
-            className="btn btn-small"
-            title="Opens the application in a new tab, filled from your profile and the answers you gave here. You check it and submit it yourself."
-            onClick={() => openAndFill(item.id)}
-          >
-            Open and fill
-          </button>
-        ) : (
-          href && (
-            <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">
-              {autoItem ? 'Open' : 'Open the job'}
-            </a>
-          )
-        )}
-        {canAuto && (
-          <button
-            className="btn btn-small btn-ghost"
-            disabled={auto.isPending}
-            onClick={() => (autoItem ? auto.mutate({ id: item.id }) : setPicking(true))}
-            title={autoItem ? 'Fills it again, keeping the AI answers from the last fill' : undefined}
-          >
-            {autoItem ? 'Retry' : 'Auto-apply'}
-          </button>
-        )}
-        {approval && (
-          <button
-            className="btn btn-small btn-ghost"
-            disabled={auto.isPending}
-            onClick={() => auto.mutate({ id: item.id })}
-            title="Fills it again, keeping the AI answers from the last fill"
-          >
-            Fill again
-          </button>
-        )}
-        {autoItem && item.hasSummary && ['prepared', 'needs_you'].includes(item.status) && (
-          <button
-            className="btn btn-small btn-ghost"
-            disabled={auto.isPending}
-            onClick={() => auto.mutate({ id: item.id, redraft: true })}
-            title="Fills it again and asks the AI for new answers to its open questions"
-          >
-            New AI answers
-          </button>
-        )}
-        {autoItem && item.status === 'approved' && (
-          <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('prepared')} title="Before your browser starts sending it">
-            Don’t send
-          </button>
-        )}
-        {!approval && item.hasSummary && !working && (
-          <button className="btn btn-small btn-ghost" onClick={() => setShowSummary((v) => !v)}>
-            {showSummary ? 'Hide what was filled' : 'What was filled'}
-          </button>
-        )}
-        {!working && !DONE.includes(item.status) && (
-          <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('submitted_by_you')}>
-            I applied
-          </button>
-        )}
-        {!working && !DONE.includes(item.status) && (
-          <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('skipped')}>
-            Skip
-          </button>
-        )}
-        {(item.status === 'skipped' || item.status === 'submitted_by_you') && (
-          <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('queued')}>
-            Back to the queue
-          </button>
-        )}
+
+      <div className="qcard-meta">
+        {autoItem && <span className="qcard-tag">Auto-apply</span>}
+        <span>
+          Added {formatDate(item.createdAt)}
+          {via}
+        </span>
+        {autoItem && !done && <ResumeChoice item={item} editable={!working} />}
+      </div>
+
+      {working && (
+        <p className="qcard-status">
+          <span className="qcard-dot" aria-hidden="true" />
+          {item.status === 'queued'
+            ? 'Waiting for your browser to open it.'
+            : item.status === 'filling'
+              ? 'Your browser is filling it in a background window. Nothing is sent until you approve it here.'
+              : 'Your browser is sending the application you approved.'}
+        </p>
+      )}
+      {item.note && <p className={`qcard-note${state === 'needs' ? ' qcard-note-warn' : ''}`}>{item.note}</p>}
+      {picking && (
+        <AutoApplyStart
+          jobId={item.jobId}
+          pending={auto.isPending}
+          onCancel={() => setPicking(false)}
+          onStart={(resumeId) => auto.mutate({ id: item.id, resumeId }, { onSuccess: () => setPicking(false) })}
+        />
+      )}
+      {error && <p className="error">{error.message}</p>}
+      {state === 'needs' && autoItem && item.hasSummary && <MissingAnswers item={item} />}
+      {(approval ? showSummary : showSummary && item.hasSummary) && (
+        <div className="qcard-detail">
+          <AutoSummary item={item} />
+        </div>
+      )}
+
+      <div className="qcard-actions">
+        <div className="qcard-buttons">
+          {approval && (
+            <button className="btn btn-small btn-primary" onClick={() => setShowSummary((v) => !v)} aria-expanded={showSummary}>
+              {showSummary ? 'Hide the application' : 'Review and submit'}
+            </button>
+          )}
+          {state === 'todo' && openButton}
+          {canAuto && (
+            <button
+              className="btn btn-small btn-ghost"
+              disabled={auto.isPending}
+              onClick={() => (autoItem ? auto.mutate({ id: item.id }) : setPicking(true))}
+              title={autoItem ? 'Fills it again, keeping the AI answers from the last fill' : undefined}
+            >
+              {autoItem ? 'Retry' : 'Auto-apply'}
+            </button>
+          )}
+          {state !== 'todo' && openButton}
+          {approval && (
+            <button
+              className="btn btn-small btn-ghost"
+              disabled={auto.isPending}
+              onClick={() => auto.mutate({ id: item.id })}
+              title="Fills it again, keeping the AI answers from the last fill"
+            >
+              Fill again
+            </button>
+          )}
+          {autoItem && item.hasSummary && ['prepared', 'needs_you'].includes(item.status) && (
+            <button
+              className="btn btn-small btn-ghost"
+              disabled={auto.isPending}
+              onClick={() => auto.mutate({ id: item.id, redraft: true })}
+              title="Fills it again and asks the AI for new answers to its open questions"
+            >
+              New AI answers
+            </button>
+          )}
+          {autoItem && item.status === 'approved' && (
+            <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('prepared')} title="Before your browser starts sending it">
+              Don’t send
+            </button>
+          )}
+          {!approval && item.hasSummary && !working && (
+            <button className="btn btn-small btn-ghost" onClick={() => setShowSummary((v) => !v)} aria-expanded={showSummary}>
+              {showSummary ? 'Hide what was filled' : 'What was filled'}
+            </button>
+          )}
+          {!working && !done && (
+            <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('submitted_by_you')}>
+              I applied
+            </button>
+          )}
+          {!working && !done && (
+            <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('skipped')}>
+              Skip
+            </button>
+          )}
+          {(item.status === 'skipped' || item.status === 'submitted_by_you') && (
+            <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('queued')}>
+              Back to the queue
+            </button>
+          )}
+        </div>
         {!working && (
-          <button className="btn btn-small btn-danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+          <button className="btn btn-small btn-danger qcard-remove" disabled={remove.isPending} onClick={() => remove.mutate()}>
             Remove
           </button>
         )}
