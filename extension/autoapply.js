@@ -42,7 +42,7 @@
   const PORTAL = 'https://job-two-xi.vercel.app';
   const WORK_MINUTES = 20; // a fill or a submit (sign-in, codes, every step), at most
   const CONFIRM_MS = 45_000; // after Submit, for the site to confirm
-  const IDLE_POLL_MINUTES = 30; // with nothing to do: a look now and then
+  const IDLE_POLL_MINUTES = 5; // with nothing to do: a look now and then
   const AWAKE_HOURS = 6; // after the job board says there's work
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -105,7 +105,8 @@
       const now = Date.now();
       if (wake) await chrome.storage.local.set({ autoApplyAwakeUntil: now + AWAKE_HOURS * 3600_000 });
       const run = await current();
-      if (run) return void (await expire(run));
+      // A job in progress: unless it was stopped on the job board, it goes on.
+      if (run && !(wake && (await stoppedOnBoard(run)))) return void (await expire(run));
       if (!wake && autoApplyAwakeUntil < now && now - autoApplyLastPoll < IDLE_POLL_MINUTES * 60_000) return;
       await chrome.storage.local.set({ autoApplyLastPoll: now });
       const got = await AutofillAutoApply.next();
@@ -118,6 +119,29 @@
       ticking = false;
     }
   }
+  // Stopped on the job board ("Stop", or moved on by hand): its window
+  // closes and nothing more is reported. True when it was.
+  async function stoppedOnBoard(run) {
+    const got = await AutofillAutoApply.item(run.id).catch(() => null);
+    const status = got?.item?.status;
+    if (!status || ['filling', 'submitting'].includes(status) || (await current())?.id !== run.id) return false;
+    await save(null);
+    await chrome.windows.remove(run.windowId).catch(() => {});
+    return true;
+  }
+  // After the extension is installed, updated or reloaded, the job board's
+  // open tabs keep a copy of board-version.js that's cut off, so their
+  // "there's work" nudge goes nowhere: a fresh copy goes into them, and the
+  // job board is asked for work at once.
+  async function reattach() {
+    const patterns = [(await portal()) + '/*', 'http://localhost/*', 'http://127.0.0.1/*'];
+    const tabs = await chrome.tabs.query({ url: patterns }).catch(() => []);
+    for (const tab of tabs)
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['board-version.js'] }).catch(() => {});
+    await tick({ wake: true });
+  }
+  chrome.runtime.onInstalled?.addListener(() => reattach().catch(() => {}));
+  chrome.runtime.onStartup?.addListener(() => tick({ wake: true }).catch(() => {}));
   // A job that ran too long (the window was left, the worker restarted
   // mid-run): ended, so the next one can start.
   async function expire(run) {

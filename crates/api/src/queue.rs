@@ -1204,6 +1204,7 @@ pub async fn auto_item(
         "title": row.title,
         "answers": answers_json(&state, user_id, id).await?,
         "resumeId": row.resume_id,
+        "status": row.status,
     }})))
 }
 

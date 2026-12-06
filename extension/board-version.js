@@ -25,6 +25,13 @@
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin) return;
     const type = e.data?.type;
+    // "Is the extension there?" A copy left over from before the extension
+    // was updated or reloaded is cut off (no runtime id) and stays silent,
+    // so the page can ask you to reload it.
+    if (type === 'job-board:ping') {
+      if (chrome.runtime?.id) window.postMessage({ type: 'job-board:pong', version: chrome.runtime.getManifest().version }, location.origin);
+      return;
+    }
     if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;
     const id = String(e.data.id || '');
     if (type === 'job-board:auto-apply-open' && !/^[0-9a-f-]{36}$/i.test(id)) return;

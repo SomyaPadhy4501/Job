@@ -15,7 +15,9 @@ import {
   isAuto,
   openAndFill,
   useAutoApplyReady,
+  useExtensionReachable,
   useStartAutoApply,
+  wakeExtension,
 } from '../components/AutoApply.jsx';
 
 // The apply queue: jobs the user means to apply to. Jobs arrive from the
@@ -284,6 +286,19 @@ function AddForm() {
 // Shown while an auto-apply job waits for a browser that can do it.
 function AutoApplyHint() {
   const { installed, ready } = useAutoApplyReady();
+  const reachable = useExtensionReachable();
+  if (ready && reachable === 'no')
+    return (
+      <section className="card section qnotice">
+        <p className="small">
+          The extension was updated or reloaded, so it can’t hear this page any more, and your pending jobs wait.{' '}
+          <button type="button" className="link-button" onClick={() => window.location.reload()}>
+            Reload this page
+          </button>{' '}
+          to reconnect it.
+        </p>
+      </section>
+    );
   if (ready) return null;
   return (
     <section className="card section">
@@ -320,8 +335,29 @@ function Item({ item, state }) {
   const href = webHref(item.applyUrl);
   const canAuto = autoApplySupported(item.applyUrl) && ['queued', 'needs_you', 'skipped'].includes(item.status) && !working;
   const fillable = href && ready && autoApplySupported(item.applyUrl) && !working && !done;
-  const error = set.error || remove.error || auto.error;
+  const failed = set.error || remove.error || auto.error;
   const via = item.addedVia !== 'you' && item.addedVia !== 'web' ? ` from ${item.addedVia}` : '';
+  // Minutes since it was queued (or last moved), for "Taking a while?".
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!(autoItem && item.status === 'queued')) return;
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, [autoItem, item.status]);
+  const waited = Math.floor((now - new Date(item.updatedAt).getTime()) / 60_000);
+  // Stop: auto-apply leaves this job (its window closes); Retry starts it again.
+  const stop = useMutation({
+    mutationFn: () =>
+      api(`/api/me/queue/${item.id}`, {
+        method: 'PATCH',
+        body: { status: 'needs_you', note: 'You stopped auto-apply here. Press Retry to start it again, or apply yourself.' },
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      wakeExtension();
+    },
+  });
+  const error = failed || stop.error;
 
   const openButton = fillable ? (
     <button
@@ -379,6 +415,14 @@ function Item({ item, state }) {
               : 'Your browser is sending the application you approved.'}
         </p>
       )}
+      {item.status === 'queued' && autoItem && waited > 3 && (
+        <p className="qcard-note">
+          Taking a while ({waited} minutes)? Your browser needs the extension with “Run auto-apply in this browser” on.{' '}
+          <button type="button" className="link-button" onClick={() => wakeExtension()}>
+            Check now
+          </button>
+        </p>
+      )}
       {item.note && <p className={`qcard-note${state === 'needs' ? ' qcard-note-warn' : ''}`}>{item.note}</p>}
       {picking && (
         <AutoApplyStart
@@ -434,6 +478,21 @@ function Item({ item, state }) {
             >
               New AI answers
             </button>
+          )}
+          {autoItem && ['queued', 'filling'].includes(item.status) && (
+            <button
+              className="btn btn-small btn-ghost"
+              disabled={stop.isPending}
+              onClick={() => stop.mutate()}
+              title="Stops auto-apply on this job and closes its window. Nothing has been sent."
+            >
+              Stop
+            </button>
+          )}
+          {autoItem && item.status === 'submitting' && (
+            <span className="muted small" title="The application may already be on its way: wait for the result.">
+              Being sent: can’t stop now
+            </span>
           )}
           {autoItem && item.status === 'approved' && (
             <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('prepared')} title="Before your browser starts sending it">

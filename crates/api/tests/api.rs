@@ -5360,6 +5360,11 @@ async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fil
             .contains("greenhouse.io")
     );
     assert_eq!(open.json()["item"]["answers"][0]["value"], "Yes");
+    assert_eq!(
+        open.json()["item"]["status"],
+        "filling",
+        "so the extension sees a stopped job"
+    );
     assert_eq!(status_of(&app.pool, &item).await, "filling");
 
     // The same question again replaces it; an empty answer takes it away.

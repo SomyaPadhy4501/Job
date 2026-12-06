@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import { navigate } from '../router.jsx';
@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.3';
+export const AUTO_APPLY_VERSION = '1.27.4';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
@@ -33,6 +33,41 @@ export function autoApplySupported(url) {
 // board what to do.
 export function wakeExtension() {
   window.postMessage({ type: 'job-board:auto-apply' }, window.location.origin);
+}
+
+// Whether the extension in this browser can hear this page: 'yes', 'no'
+// (installed, but this page's copy of its script was cut off when it was
+// updated or reloaded: reload the page) or 'none' (not installed). Asked
+// on load and every minute.
+export function useExtensionReachable() {
+  const installed = useInstalledExtension();
+  const [heard, setHeard] = useState(null);
+  useEffect(() => {
+    let answered = false;
+    let timer;
+    const onMessage = (e) => {
+      if (e.source === window && e.origin === window.location.origin && e.data?.type === 'job-board:pong') {
+        answered = true;
+        setHeard(true);
+      }
+    };
+    const ask = () => {
+      answered = false;
+      window.postMessage({ type: 'job-board:ping' }, window.location.origin);
+      clearTimeout(timer);
+      timer = setTimeout(() => !answered && setHeard(false), 1500);
+    };
+    window.addEventListener('message', onMessage);
+    ask();
+    const every = setInterval(ask, 60_000);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      clearInterval(every);
+      clearTimeout(timer);
+    };
+  }, []);
+  if (!installed) return 'none';
+  return heard === false ? 'no' : 'yes';
 }
 
 // "Open and fill": the extension opens the job's application in a new tab

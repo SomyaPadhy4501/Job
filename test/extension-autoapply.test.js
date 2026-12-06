@@ -173,12 +173,18 @@ function area(initial = {}) {
     },
   };
 }
-function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true } = {}) {
-  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [] };
+function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true, statusOf = () => 'filling' } = {}) {
+  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [], injected: [] };
   const listeners = { message: null, removed: null, alarm: null, updated: null };
   let nextWindow = 10;
   const chrome = {
-    runtime: { id: 'ext', onMessage: { addListener: (fn) => (listeners.message = fn) } },
+    runtime: {
+      id: 'ext',
+      onMessage: { addListener: (fn) => (listeners.message = fn) },
+      onInstalled: { addListener: (fn) => (listeners.installed = fn) },
+      onStartup: { addListener() {} },
+    },
+    scripting: { executeScript: async ({ target, files }) => calls.injected.push({ tabId: target.tabId, files }) },
     storage: { local: area({ portalUrl: 'https://board.example', autoApply }), session: area() },
     windows: {
       create: async ({ url, focused }) => {
@@ -200,6 +206,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
         return { id: 777 };
       },
       onUpdated: { addListener: (fn) => (listeners.updated = fn) },
+      query: async ({ url }) => (url.some((u) => u.startsWith('https://board.example')) ? [{ id: 31 }, { id: 32 }] : []),
     },
     notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener() {} } },
     alarms: { get: async () => null, create() {}, onAlarm: { addListener: (fn) => (listeners.alarm = fn) } },
@@ -212,7 +219,13 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
     },
     result: async (id, outcome, reason, problems) => calls.results.push({ id, outcome, reason, ...(problems?.length ? { problems: JSON.parse(JSON.stringify(problems)) } : {}) }),
     item: async (id) => ({
-      item: { id, url: 'https://jobs.ashbyhq.com/Clera/450adff0', resumeId: 'r-2', answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }] },
+      item: {
+        id,
+        url: 'https://jobs.ashbyhq.com/Clera/450adff0',
+        resumeId: 'r-2',
+        status: statusOf(id),
+        answers: [{ label: 'Do you have work authorization to work in that country?', value: 'Yes' }],
+      },
     }),
   };
   const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone, ApplyFlows: require('../extension/apply-flows') };
@@ -573,4 +586,38 @@ test('worker: an account made for a job is kept for its next pages and its summa
   assert.deepEqual(msg.account, { site: 'acme.wd1.myworkdayjobs.com', created: true, terms: ['I Agree'] });
   // Only the run's own tab can say so.
   assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'account', site: 'evil.example' }, { ...page, tab: { id: 5 } }), {});
+});
+
+test('worker: after an update it reconnects the job board\'s open tabs and looks for work at once', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }] });
+  // A fresh install or update: no wake from any page needed.
+  await w.listeners.installed();
+  await w.settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(w.calls.injected)), [
+    { tabId: 31, files: ['board-version.js'] },
+    { tabId: 32, files: ['board-version.js'] },
+  ]);
+  assert.equal(w.calls.opened.length, 1, 'the pending job is picked up');
+});
+
+test('worker: a job stopped on the job board closes its window, and the next one can start', async () => {
+  let status = 'filling';
+  const w = worker({
+    items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }],
+    statusOf: () => status,
+  });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal((await w.run()).id, ID);
+  // Still filling: a wake leaves it alone.
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.deepEqual(w.calls.closed, []);
+  // "Stop" on the Queue page (the job is Needs you now), then its wake.
+  status = 'needs_you';
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.deepEqual(w.calls.closed, [10]);
+  assert.equal(await w.run(), undefined);
+  assert.equal(w.calls.results.length, 0, 'nothing reported for a job you stopped');
 });
