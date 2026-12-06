@@ -17,6 +17,24 @@ const profile = {
 };
 const field = (label, extra = {}) => ({ label, type: 'text', ...extra });
 const answer = (label, p = profile) => F.resolve(field(label), p)[0];
+test('a "select all that apply" group in the summary: its options, several allowed, and never an agreement to tick', () => {
+  const s = F.autoSummary(
+    [
+      { label: 'I certify that I hold the following certifications*', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: false, options: ['Chartered Financial Analyst (CFA)', 'Certified Financial Planner (CFP)', 'None'] },
+      { label: 'I certify that the information in this application is true.', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true },
+    ],
+    { url: 'https://vanguard.wd5.myworkdayjobs.com/x', title: 'X', company: 'Vanguard', filledAt: 'now' }
+  );
+  const group = s.fields.find((f) => /following certifications/.test(f.label));
+  assert.equal(group.multiple, true);
+  assert.deepEqual(group.options, ['Chartered Financial Analyst (CFA)', 'Certified Financial Planner (CFP)', 'None']);
+  assert.deepEqual(
+    s.agreements.map((a) => a.label),
+    ['I certify that the information in this application is true.'],
+    'the group is yours to answer, however it is worded'
+  );
+});
+
 test('Workday\'s County box ("regionSubdivision1") is left for you, never given the state', () => {
   const c = (label, id, type = 'text') => F.classify({ label, type, id, automationId: 'formField-' + id, name: id });
   assert.deepEqual(c('County', 'regionSubdivision1'), { kind: 'manual' });

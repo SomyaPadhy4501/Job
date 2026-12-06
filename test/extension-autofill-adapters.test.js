@@ -1626,6 +1626,41 @@ function liveWorkdayPicker({ tree, picked = [], searchable = true }) {
 const JOB_BOARDS = ['12twenty', 'AboveBoard', 'Brokerhunter.com', 'CFA Institute', 'CFP Board', 'Entelo', 'Glassdoor', 'Hackajob', 'Handshake', 'Indeed', 'LinkedIn', 'Naukri', 'Other', 'RecruitMilitary', 'Simply Hired', 'The Muse'];
 const VANGUARD_SOURCES = { 'Job Board': JOB_BOARDS, 'Social Media': ['Facebook', 'LinkedIn'], 'Company Website': null };
 
+test('Workday "select all that apply" (live layout, Vanguard): one question with its options; only your answer ticks its boxes', async () => {
+  const box = (id, label) =>
+    `<div role="row"><div role="cell"><div><div><input id="${id}-Q1" type="checkbox" aria-checked="false" aria-required="true"><span></span></div><label for="${id}-Q1">${label}</label></div></div></div>`;
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="applyFlowPrimaryQuestionsPage">' +
+      '<div data-automation-id="formField-Q1" data-fkit-id="primaryQuestionnaire--Q1"><fieldset><legend><div><div data-automation-id="richText"><p>Have you ever taken a FINRA or any other self-regulatory organization licensing exam? (Select all that apply) (required)<abbr title="required">*</abbr></p></div></div></legend>' +
+      '<div><span><fieldset data-automation-id="Q1-CheckboxGroup" id="primaryQuestionnaire--Q1" aria-required="true"><div role="grid">' +
+      box('a', 'SIE') + box('b', 'S6') + box('c', 'S7') + box('d', 'No') +
+      '</div></fieldset></span></div></fieldset></div>' +
+      // A single checkbox elsewhere stays one agreement box.
+      '<div data-automation-id="formField-terms"><input type="checkbox" id="terms" aria-required="true"><label for="terms">I certify that the information in this application is true.</label></div>' +
+      '</div></div>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const group = fields.find((d) => /FINRA/.test(d.label));
+  assert.equal(fields.filter((d) => /FINRA/.test(d.label)).length, 1, 'one question, not four boxes');
+  assert.deepEqual(group.options, ['SIE', 'S6', 'S7', 'No']);
+  assert.equal(group.members.length, 4);
+  assert.equal(fields.find((d) => d.el.id === 'terms').members.length, 1);
+  assert.equal(adapter.read(group), '');
+  // Never answered for you.
+  assert.equal(await adapter.write(group, ['No']), false);
+  assert.equal(adapter.read(group), '');
+  // Your answer from the Queue page: the boxes it names.
+  assert.equal(await adapter.write(group, ['S7; SIE'], null, () => true, { own: true }), true);
+  assert.equal(adapter.read(group), 'SIE; S7');
+  assert.ok(adapter.holds(group, ['S7; SIE']));
+  assert.ok(!adapter.holds(group, ['SIE']));
+  // A part that names no box: nothing ticked for it.
+  const other = adapter.collect().find((d) => /FINRA/.test(d.label));
+  assert.equal(await adapter.write(other, ['Series 99'], null, () => true, { own: true }), false);
+});
+
 test('Workday picker (live layout): its choices read through every category and the whole list, with nothing picked', async () => {
   const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
   assert.ok(w.field.picker);

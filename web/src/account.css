@@ -419,3 +419,17 @@ details.qgroup[open] > summary h3::before { content: '▾'; }
 .ai-score-why p { margin: 2px 0; }
 .ai-plus { color: var(--yes-fg); }
 .ai-minus { color: var(--unknown-fg); }
+
+/* A "select all that apply" question on the Queue page. */
+.choice-boxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 4px;
+}
+.choice-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}

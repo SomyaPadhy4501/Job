@@ -682,9 +682,12 @@
           }
         }
         if (type === 'radio' || type === 'checkbox') {
-          const list = choiceSets.get(name) || [];
+          // Workday's "select all that apply" boxes (Vanguard's FINRA exams)
+          // have no name: the ones in one question's box are one question.
+          const set = name || (type === 'checkbox' && ats === 'workday' && box) || '';
+          const list = choiceSets.get(set) || [];
           const previous =
-            name &&
+            set &&
             list.find(
               (f) => f.type === type && f.el.form === el.form && f.box === box && f.label === d.label
             );
@@ -694,7 +697,7 @@
           }
           d.members = [el];
           list.push(d);
-          choiceSets.set(name, list);
+          choiceSets.set(set, list);
         }
         if (buttons) d.members = all(el, 'button[data-option]');
         // A Workday search picker ("How Did You Hear About Us?", Field of
@@ -782,6 +785,20 @@
       return fields;
     }
 
+    // A "select all that apply" group: several boxes, one question. Your
+    // answer to it is its options, "; " between them ("S7; SIE"), or one.
+    const boxGroup = (d) => d.type === 'checkbox' && (d.members?.length || 0) > 1;
+    const ticked = (m) => !!m.checked || attr(m, 'aria-checked') === 'true';
+    // The boxes an answer names (by place), or null when a part names none.
+    function groupPicks(d, value) {
+      const v = F.clean(value);
+      if (!v) return null;
+      const whole = F.pick(d.options, [v]);
+      if (whole >= 0) return [whole];
+      const parts = v.split(/\s*;\s*/).filter(Boolean);
+      const picks = parts.map((p) => F.pick(d.options, [p]));
+      return parts.length && picks.every((i) => i >= 0) ? [...new Set(picks)] : null;
+    }
     function read(d) {
       const el = d.el;
       if (d.type === 'file' || d.type === 'drop') {
@@ -798,7 +815,10 @@
         return sibling ? 'Already selected' : '';
       }
       if (d.type === 'yesno') return text(d.members.find((m) => attr(m, 'aria-pressed') === 'true'));
-      if (d.type === 'checkbox') return (d.members || [el]).some((m) => m.checked) ? 'Checked' : '';
+      if (d.type === 'checkbox') {
+        if (boxGroup(d)) return d.members.map((m, i) => (ticked(m) ? d.options[i] : '')).filter(Boolean).join('; ');
+        return (d.members || [el]).some((m) => m.checked) ? 'Checked' : '';
+      }
       if (d.type === 'select') return el.value ? text(d.members.find((o) => o.selected)) || el.value : '';
       // A Workday multiselect (Field of Study, Skills) holds what is picked
       // as items; text typed in its search box is no answer.
@@ -870,7 +890,11 @@
       d = again(d);
       if (!d.el.isConnected) return false;
       if (placeSearch(d)) return F.pickPlace([read(d)], values[0]) === 0;
-      if (d.type === 'checkbox') return read(d) === values[0];
+      if (d.type === 'checkbox') {
+        if (!boxGroup(d)) return read(d) === values[0];
+        const picks = groupPicks(d, values[0]);
+        return !!picks && d.members.every((m, i) => ticked(m) === picks.includes(i));
+      }
       if (datePicker(d.el)) return !!values[0] && read(d) === F.usDate(values[0]);
       const value = read(d);
       if (values.phone) {
@@ -1484,6 +1508,18 @@
         return true;
       }
       if (!values.length) return false;
+      if (d.type === 'checkbox' && boxGroup(d)) {
+        // Only ever your own answer (a group is never answered for you).
+        const picks = groupPicks(d, values[0]);
+        if (!picks) return false;
+        for (const i of picks) {
+          const m = d.members[i];
+          if (!m?.isConnected || m.disabled || !safeButton(m)) return false;
+          if (!ticked(m)) m.click();
+        }
+        await pause(0);
+        return picks.every((i) => ticked(d.members[i]));
+      }
       if (d.type === 'checkbox') {
         if (values[0] !== 'Checked' || !safeButton(d.el)) return false;
         if (!d.el.checked) d.el.click();

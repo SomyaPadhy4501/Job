@@ -2336,7 +2336,10 @@ ZW|Zimbabwe|ZWE|263`;
       if (it.attachment) entry.attachment = it.attachment;
       // A choice question's options, so you can answer or change it on the
       // job board.
-      if (['select', 'radio', 'yesno', 'combo'].includes(it.type) || it.picker) {
+      // A "select all that apply" group (`multiple`): its options too.
+      const boxes = it.type === 'checkbox' && it.single === false;
+      if (boxes) entry.multiple = true;
+      if (['select', 'radio', 'yesno', 'combo'].includes(it.type) || it.picker || boxes) {
         const options = realOptions(it.options || [], 250);
         if (options.length) entry.options = options;
       }

@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.10';
+export const AUTO_APPLY_VERSION = '1.27.11';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
@@ -302,6 +302,7 @@ export function MissingAnswers({ item }) {
   // its list was known is chosen again from the list).
   const valueOf = (q) => {
     const v = values[place(q)] ?? kept.get(q.label.toLowerCase()) ?? q.value ?? '';
+    if (q.multiple) return splitChoices(v).filter((c) => q.options?.includes(c)).join(CHOICE_SEP);
     return q.options?.length && !q.options.includes(v) ? '' : v;
   };
   const set = (q, v) => setValues((old) => ({ ...old, [place(q)]: v }));
@@ -337,7 +338,9 @@ export function MissingAnswers({ item }) {
         <label key={place(q)} className="field">
           <span>{q.label}</span>
           {q.error && <span className="small error">{q.error}</span>}
-          {q.options?.length ? (
+          {q.multiple && q.options?.length ? (
+            <ChoiceBoxes options={q.options} value={valueOf(q)} onChange={(v) => set(q, v)} label={q.label} />
+          ) : q.options?.length ? (
             <select value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required>
               <option value="">Choose…</option>
               {q.options.map((o) => (
@@ -361,10 +364,33 @@ export function MissingAnswers({ item }) {
   );
 }
 
+// A "select all that apply" question: its own options as boxes. The answer
+// is the ticked ones, "; " between them, as the extension reads and fills it.
+const CHOICE_SEP = '; ';
+const splitChoices = (v) =>
+  String(v || '')
+    .split(/\s*;\s*/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+function ChoiceBoxes({ options, value, onChange, label }) {
+  const picked = splitChoices(value);
+  const toggle = (o) => onChange(options.filter((x) => (x === o ? !picked.includes(o) : picked.includes(x))).join(CHOICE_SEP));
+  return (
+    <span className="choice-boxes" role="group" aria-label={label}>
+      {options.map((o) => (
+        <label key={o} className="choice-box">
+          <input type="checkbox" checked={picked.includes(o)} onChange={() => toggle(o)} /> {o}
+        </label>
+      ))}
+    </span>
+  );
+}
+
 // Everything the extension filled in, as it will be sent.
 // One answer in "Edit answers": a menu of the form's own options when the
 // summary has them, a box otherwise.
 function AnswerInput({ f, value, onChange }) {
+  if (f.multiple && f.options?.length) return <ChoiceBoxes options={f.options} value={value} onChange={onChange} label={f.label} />;
   if (f.options?.length)
     return (
       <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={f.label}>
@@ -381,7 +407,9 @@ function AnswerInput({ f, value, onChange }) {
   return <input value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
 }
 
-const editable = (f) => f.type !== 'file' && f.type !== 'drop' && f.type !== 'checkbox';
+// A "select all that apply" question (`multiple`) is answered with its
+// boxes; a single checkbox (an agreement) only when you press Submit.
+const editable = (f) => f.type !== 'file' && f.type !== 'drop' && (f.type !== 'checkbox' || !!f.multiple);
 const fieldKey = (f) => `${f.page || 0}|${f.label}|${f.type}|${f.n || 0}`;
 
 export function AutoSummary({ item }) {
