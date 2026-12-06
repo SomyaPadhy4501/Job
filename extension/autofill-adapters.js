@@ -15,14 +15,16 @@
     '[data-sitekey],[id*="captcha" i],[name*="captcha" i],[class*="captcha" i],[class*="turnstile" i]';
   const wrapper =
     '.application-question,.ashby-application-form-field-entry,.ashby-application-form-input-radio-group,.field-wrapper,[data-automation-id^="formField"]';
+  // `[role="combobox"]` that isn't an input: a dropdown built from a <div>
+  // (Rippling's Gender, Veteran and Disability questions).
   const controls =
-    'input,textarea,select,button[aria-haspopup="listbox"],[role="button"][aria-haspopup="listbox"],.ashby-application-form-input-yesno';
+    'input,textarea,select,button[aria-haspopup="listbox"],[role="button"][aria-haspopup="listbox"],[role="combobox"]:not(input):not(select):not(textarea),.ashby-application-form-input-yesno';
   const roots = {
     greenhouse: '#application-form,#application_form',
     lever: '#application-form',
     ashby: '.ashby-application-form-field-entry,[data-field-path]',
     workday:
-      '[data-automation-id="jobApplicationPage"],[data-automation-id="applyFlowPage"],[data-automation-id="workdayApplicationForm"],[data-automation-id="applicationForm"]',
+      '[data-automation-id="jobApplicationPage"],[data-automation-id^="applyFlow"],[data-automation-id="workdayApplicationForm"],[data-automation-id="applicationForm"]',
   };
   // Company-built forms (Tesla, Amazon, …): no known container, so the
   // application form is the one with the most fillable controls, preferring a
@@ -62,29 +64,97 @@
   }
   // The text next to a control on a form whose labels aren't linked to it:
   // the closest ancestor (a few levels up) that holds only this control.
-  function nearbyLabel(el) {
+  // First anything that calls itself a label; else the closest plain text
+  // just before the control (Rippling's custom questions are a <p> above the
+  // box, with no label, aria-label or placeholder at all).
+  const questionText = 'p,h1,h2,h3,h4,h5,h6,span,div,strong,b';
+  // `together(c)`: another control that belongs to the same question (the
+  // other boxes of a date split in three).
+  // `maxDepth`: how many wrappers up to look; a date split in three can sit
+  // ~9 deep under its question (Rippling).
+  // A bold word inside a sentence ("Check <strong>Yes</strong> or …"): the
+  // sentence is the text, not the word.
+  function emphasis(n) {
+    if (!n.matches('strong,b,em,i,span')) return false;
+    const block = n.parentElement?.closest('p,h1,h2,h3,h4,h5,h6,li');
+    return !!block && text(block) !== text(n);
+  }
+  function nearbyLabel(el, together = () => false, maxDepth = 4) {
     let p = el.parentElement;
-    for (let depth = 0; p && depth < 4 && !p.matches('form,main,body'); depth++, p = p.parentElement) {
+    for (let depth = 0; p && depth < maxDepth && !p.matches('form,main,body'); depth++, p = p.parentElement) {
       const others = all(p, controls).filter(
-        (c) => c !== el && fillable(c) && !(c.name && c.name === el.name && ['radio', 'checkbox'].includes(typeOf(c)))
+        (c) =>
+          c !== el &&
+          fillable(c) &&
+          !together(c) &&
+          !(c.name && c.name === el.name && ['radio', 'checkbox'].includes(typeOf(c)))
       );
       if (others.length) return '';
       const label = all(p, 'label,legend,[class*="label" i],[class*="Label"]').find(
         (n) => n !== el && !n.contains(el) && text(n)
       );
       if (label) return text(label);
+      const before = all(p, questionText)
+        .filter(
+          (n) =>
+            !n.contains(el) &&
+            !n.querySelector(controls) &&
+            n.compareDocumentPosition(el) & 4 && // n comes before the control
+            text(n).length >= 2 &&
+            text(n).length <= 300 &&
+            ![...n.children].some((c) => text(c) === text(n)) && // the innermost one
+            !emphasis(n)
+        )
+        .pop();
+      if (before) return text(before);
     }
     return '';
   }
+  // One box of a date split in three ("MM" / "DD" / "YYYY"). Rippling labels
+  // them only "month", "day" and "year", with the question above the group.
+  function datePartOf(el) {
+    const words = F.clean([attr(el, 'aria-label'), attr(el, 'placeholder')].join(' ')).toLowerCase();
+    const id = (el.id || '').toLowerCase();
+    if (/^(?:month|mm)\b/.test(words) || /[-_]month$/.test(id)) return 'month';
+    if (/^(?:day|dd)\b/.test(words) || /[-_]day$/.test(id)) return 'day';
+    if (/^(?:year|yyyy|yy)\b/.test(words) || /[-_]year$/.test(id)) return 'year';
+    return '';
+  }
+  // An aria-label that only names the kind of control ("textbox", "Search",
+  // "Select..."): Rippling sets one beside a real aria-labelledby, which wins.
+  const genericAria = /^(?:text ?box|textarea|text|input|edit|field|search|combo ?box|select|select\.\.\.|select…|choose|choose\.\.\.|dropdown)$/i;
+  // A control's own aria-label, as the question. Workday's dropdown buttons
+  // add what they show and "Required" ("Degree Select One Required"): the
+  // question alone is "Degree". `required` says the label ended so.
+  function ownAria(el, workday) {
+    let label = F.clean(attr(el, 'aria-label'));
+    if (!label || genericAria.test(label)) return { label: '', required: false };
+    let required = false;
+    if (workday && /\s+required$/i.test(label)) {
+      required = true;
+      label = label.replace(/\s+required$/i, '');
+    }
+    const shown = el.localName === 'button' || attr(el, 'role') === 'button' ? F.clean(el.textContent) : '';
+    if (shown && label.length > shown.length && label.toLowerCase().endsWith(' ' + shown.toLowerCase()))
+      label = label.slice(0, label.length - shown.length).trim();
+    return { label, required };
+  }
   const rowSelectors = {
-    education: '.education--form,[data-education-row],[data-automation-id^="education-"]',
-    experience: '.employment--form,.experience--form,[data-experience-row],[data-automation-id^="workExperience-"]',
+    // Workday tags a row "education-44--null"; each field box in it has a
+    // data-fkit-id of its own ("education-44--schoolName"), which is no row.
+    education:
+      '.education--form,[data-education-row],[data-automation-id^="education-"],[data-fkit-id^="education-"][data-fkit-id$="--null"]',
+    experience:
+      '.employment--form,.experience--form,[data-experience-row],[data-automation-id^="workExperience-"],[data-fkit-id^="workExperience-"][data-fkit-id$="--null"]',
   };
+  // Workday's newer layout tags no row, but each control's id carries one
+  // ("workExperience-12--companyName", "education-4--degree").
+  const rowIdPrefix = { education: /^(education-\d+)--/, experience: /^(workExperience-\d+)--/ };
   const sections = {
     education:
-      '.education--container,[data-section="education"],[data-automation-id="educationSectionContainer"],[data-automation-id="educationSection"],[data-automation-id="education"]',
+      '.education--container,[data-section="education"],[data-automation-id="educationSectionContainer"],[data-automation-id="educationSection"],[data-automation-id="education"],[role="group"][aria-labelledby="Education-section"]',
     experience:
-      '.employment--container,.experience--container,[data-section="experience"],[data-automation-id="workExperienceSectionContainer"],[data-automation-id="workExperienceSection"],[data-automation-id="workExperience"]',
+      '.employment--container,.experience--container,[data-section="experience"],[data-automation-id="workExperienceSectionContainer"],[data-automation-id="workExperienceSection"],[data-automation-id="workExperience"],[role="group"][aria-labelledby="Work-Experience-section"]',
   };
   // Bot traps ("Enter website. This input is for robots only"): never filled.
   function honeypot(el) {
@@ -96,13 +166,31 @@
     // Styled radios and checkboxes hide the real input on purpose; only
     // text-like fields are judged by how they're hidden.
     if (!/^(?:text|email|tel|url|number|search|textarea)$/.test(typeOf(el))) return false;
+    // Workday's month and year boxes are see-through inputs under the
+    // "MM" / "YYYY" they show: a spin button is a real field.
+    if (attr(el, 'role') === 'spinbutton' && el.hasAttribute('aria-valuemax')) return false;
     const style = el.ownerDocument.defaultView?.getComputedStyle?.(el);
     if (style && (style.opacity === '0' || style.clipPath === 'inset(100%)' || style.clip === 'rect(0px, 0px, 0px, 0px)'))
       return true;
     const box = el.getBoundingClientRect?.();
-    if (box && box.width && box.height && (box.width <= 1 || box.height <= 1 || box.right < -500 || box.bottom < -500))
-      return true;
+    if (box && box.width && box.height) {
+      if (box.width <= 1 || box.height <= 1) return true;
+      // The box is measured from the visible screen. Add back how far the
+      // page (and any scrolling panel) is scrolled, so a real field you've
+      // scrolled past isn't taken for one pushed off the page.
+      const [x, y] = style?.position === 'fixed' ? [0, 0] : scrolled(el);
+      if (box.right + x < -500 || box.bottom + y < -500) return true;
+    }
     return attr(el, 'tabindex') === '-1' && attr(el, 'autocomplete') === 'off';
+  }
+  function scrolled(el) {
+    let x = 0,
+      y = 0;
+    for (let p = el.parentElement || el.getRootNode?.()?.host; p; p = p.parentElement || p.getRootNode?.()?.host) {
+      x += p.scrollLeft || 0;
+      y += p.scrollTop || 0;
+    }
+    return [x, y];
   }
   const placeholder = (s) =>
     /^(?:select(?: one| an option)?|please select|choose(?: one| an option)?|--)?[.\s…-]*$/i.test(s);
@@ -131,6 +219,7 @@
   const fileName =
     '.file-upload__filename,.filename,[data-automation-id="fileName"],[data-automation-id="file-upload-item-name"],[class*="file-name" i],[class*="filename" i]';
   const fileInText = /[^\s/\\,;:()<>"']+\.(?:pdf|docx?|rtf|txt|odt|pages)\b/i;
+  const fileCount = /^(?:total )?(?:\d+|no) files? (?:selected|chosen|attached|uploaded)$/i;
   const headings = 'h1,h2,h3,h4,h5,h6,legend,[role="heading"]';
   // The light-DOM element an element sits under (itself outside shadow roots).
   function outerHost(el) {
@@ -243,6 +332,12 @@
   // Location search boxes: the ATS needs a place picked from its suggestions,
   // so a typed value alone doesn't count.
   const placePaths = ['location', 'fullLocation', 'address.city'];
+  // Workday's month and year boxes are spin buttons: the value Workday
+  // took is their aria-valuenow (absent while they show "MM" / "YYYY").
+  const spin = (el) => el.localName === 'input' && attr(el, 'role') === 'spinbutton' && el.hasAttribute('aria-valuemax');
+  // Type-to-search boxes that pick from a list (Workday's School picker is a
+  // "selectinput").
+  const searchBoxes = '[aria-autocomplete="list"],[role="combobox"],[data-automation-id="searchBox"],[data-uxi-widget-type="selectinput"]';
   function placeSearch(d) {
     return (
       d.el.localName === 'input' &&
@@ -315,9 +410,13 @@
           : /^(?:work experience|employment history|experience)$/i;
       const headings = all(doc, 'h2,h3,h4,legend').filter((el) => heading.test(text(el)) && visible(el));
       if (headings.length !== 1) return null;
+      // The box under the heading with the section's one Add button: an
+      // empty section has no fields yet, and a box with two Add buttons
+      // holds other sections too.
       for (let p = headings[0].parentElement; p && !p.matches('body,main,form'); p = p.parentElement) {
-        if (p.querySelector(controls) && all(p, 'button').some((b) => /^add(?: another)?$/i.test(text(b))))
-          return p;
+        const adds = all(p, 'button').filter((b) => /^add(?: another)?$/i.test(text(b)));
+        if (adds.length > 1) return null;
+        if (adds.length === 1) return p;
       }
       return null;
     }
@@ -327,6 +426,22 @@
       );
       if (tagged.length)
         return tagged.filter((el) => !tagged.some((other) => el !== other && el.contains(other)));
+      // Rows known by their controls' ids: each row is the smallest box
+      // holding all of its own controls.
+      const byId = new Map();
+      for (const el of all(doc, '[id]')) {
+        const m = rowIdPrefix[section].exec(el.id);
+        if (m && inScope(el)) byId.set(m[1], [...(byId.get(m[1]) || []), el]);
+      }
+      if (byId.size) {
+        const boxes = [...byId.values()].map((members) => {
+          let p = members[0].parentElement;
+          while (p && !members.every((m) => p.contains(m))) p = p.parentElement;
+          return p;
+        });
+        const shown = boxes.filter((el) => el && visible(el));
+        if (shown.length) return shown;
+      }
       const area = sectionFor(section);
       if (!area) return [];
       // Where row IDs are opaque, recognize record groups by a school or
@@ -380,6 +495,19 @@
         if (!buttons && el.closest('.ashby-application-form-input-yesno')) continue;
         if (buttons) type = 'yesno';
         else if (el.matches('[role="combobox"],[aria-haspopup="listbox"]')) type = 'combo';
+        // A combobox <div> wrapping its own text box (the ARIA 1.1 pattern):
+        // the text box inside is the field.
+        if (type === 'combo' && !['input', 'button', 'select'].includes(el.localName) && el.querySelector('input,select,textarea'))
+          continue;
+        // Workday keeps a dropdown's chosen value in a hidden box (no id or
+        // name) beside its button: part of the dropdown, not a question.
+        if (
+          el.localName === 'input' &&
+          !el.id &&
+          !attr(el, 'name') &&
+          [...(el.parentElement?.children || [])].some((c) => c.matches('button[aria-haspopup="listbox"]'))
+        )
+          continue;
         if (
           ![
             'text',
@@ -404,6 +532,10 @@
         // A hidden file input behind a visible upload widget is still a target.
         const upload = type === 'file' ? uploadWidget(el) : null;
         if (upload && !visible(anchor) && visible(upload)) anchor = upload;
+        // Rippling draws each choice as a <div role="radio"> over a hidden
+        // (aria-hidden) input: the drawn choice is what's on screen.
+        const choice = type === 'radio' ? el.closest('[role="radio"]') : null;
+        if (choice && !visible(anchor) && visible(choice)) anchor = choice;
         if (
           !visible(anchor) ||
           el.disabled ||
@@ -424,18 +556,38 @@
               )
             : null) ||
           box?.querySelector('legend,label');
-        const labelledBy = attr(el, 'aria-labelledby')
+        // A file input hidden inside its upload <label> takes that label's
+        // aria-labelledby (Rippling: "Résumé"), minus the screen-reader
+        // count ("Total 0 file selected").
+        const labelledBy = (
+          attr(el, 'aria-labelledby') || (type === 'file' ? attr(el.closest('label'), 'aria-labelledby') : '')
+        )
           .split(/\s+/)
           .filter((id) => id && id !== el.id)
           .map((id) => text(doc.getElementById(id)))
+          .filter((t) => !fileCount.test(t))
           .join(' ');
         const root = el.getRootNode?.();
         const linked =
           labels.get(el.id) ||
           (root && root !== doc && el.id ? all(root, 'label[for]').find((l) => attr(l, 'for') === el.id) : null);
-        const label =
-          (['radio', 'checkbox', 'yesno'].includes(type) && (text(boxLabel) || text(legend))) ||
-          attr(el, 'aria-label') ||
+        const aria = ownAria(el, ats === 'workday');
+        const ariaLabel = aria.label;
+        // The question of a drawn radio group: the group's own label, else
+        // the text above the group (never a choice's own text).
+        const group = choice?.closest('[role="radiogroup"]');
+        const groupLabel = group
+          ? attr(group, 'aria-label') ||
+            attr(group, 'aria-labelledby')
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((id) => text(doc.getElementById(id)))
+              .join(' ') ||
+            nearbyLabel(group, (c) => group.contains(c), 6)
+          : '';
+        let label =
+          (['radio', 'checkbox', 'yesno'].includes(type) && (F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
+          ariaLabel ||
           text(linked) ||
           labelledBy ||
           text(boxLabel) ||
@@ -443,6 +595,15 @@
           // A web component's own label attribute (<spl-input label="Email">).
           (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
           (ats === 'generic' ? nearbyLabel(el) || attr(el, 'placeholder') : '');
+        // A box labelled only "month" / "day" / "year": the question above the
+        // three boxes, plus which part this one is.
+        const datePart = ats === 'generic' && ['text', 'number'].includes(type) ? datePartOf(el) : '';
+        if (datePart && /^(?:month|day|year|mm|dd|yy|yyyy)$/i.test(F.clean(label))) {
+          // Stops at the first wrapper holding any other control, so it never
+          // takes the next question's text.
+          const question = nearbyLabel(el, (c) => !!datePartOf(c), 10);
+          if (question) label = question + ' (' + datePart + ')';
+        }
         const meta = schema.get(name || id) || {};
         const d = {
           el,
@@ -452,6 +613,7 @@
           name,
           id,
           label: label || meta.label || '',
+          datePart,
           automationId:
             attr(el, 'data-automation-id') || attr(box, 'data-automation-id').replace(/^formField-/, ''),
           required: !!(
@@ -459,6 +621,7 @@
             el.hasAttribute('required') ||
             attr(el, 'aria-required') === 'true' ||
             attr(el.closest('fieldset'), 'aria-required') === 'true' ||
+            aria.required ||
             /[✱*]/.test(label) ||
             boxLabel?.className.includes('_required_') ||
             meta.required
@@ -593,7 +756,9 @@
         if (d.members)
           d.options = d.members.map((m) =>
             // Ashby labels each radio with a sibling <label for=…>, not a wrapper.
-            m.localName === 'input' ? text(m.closest('label')) || text(labels.get(m.id)) || attr(m, 'value') : text(m)
+            m.localName === 'input'
+              ? text(m.closest('label')) || text(labels.get(m.id)) || text(m.closest('[role="radio"]')) || attr(m, 'value')
+              : text(m)
           );
       }
       return fields;
@@ -606,7 +771,8 @@
         return attachedName(d);
       }
       if (d.type === 'radio') {
-        const selected = d.options[d.members.findIndex((m) => m.checked)];
+        const selected =
+          d.options[d.members.findIndex((m) => m.checked || attr(m.closest('[role="radio"]'), 'aria-checked') === 'true')];
         if (selected) return selected;
         const sibling =
           d.name &&
@@ -616,15 +782,22 @@
       if (d.type === 'yesno') return text(d.members.find((m) => attr(m, 'aria-pressed') === 'true'));
       if (d.type === 'checkbox') return (d.members || [el]).some((m) => m.checked) ? 'Checked' : '';
       if (d.type === 'select') return el.value ? text(d.members.find((o) => o.selected)) || el.value : '';
+      // A Workday multiselect (Field of Study, Skills) holds what is picked
+      // as items; text typed in its search box is no answer.
+      if (el.matches('[data-uxi-widget-type="selectinput"]')) return pickedItems(d).join(', ');
       if (d.type === 'combo' || el.matches('[data-automation-id="searchBox"]')) {
         const selected =
           el
             .closest('.select__control')
             ?.querySelector('.select__single-value,.select__multi-value,[class*="-singleValue"]') ||
           d.box?.querySelector('[data-automation-id="selectedItem"],[data-automation-id="selectedItemList"]');
-        const value = text(selected) || el.value || (el.matches('button,[role="button"]') ? shown(el) : '');
+        // A button or <div> combobox shows its choice as its own text; its
+        // value is no answer (Workday's is an id: "0c40f6bd…").
+        const value =
+          text(selected) || (el.matches('button,[role="button"],[role="combobox"]:not(input)') ? shown(el) : el.value || '');
         return placeholder(value) ? '' : value;
       }
+      if (spin(el)) return attr(el, 'aria-valuenow') || '';
       return el.value || '';
     }
     const isPhone = (d) => d.type === 'tel' || F.classify(d).path === 'contact.phone';
@@ -676,6 +849,7 @@
         // Workday can replace the whole drop zone; its section still shows the name.
         return !!d.area?.isConnected && named(d.area);
       }
+      d = again(d);
       if (!d.el.isConnected) return false;
       if (placeSearch(d)) return F.pickPlace([read(d)], values[0]) === 0;
       if (d.type === 'checkbox') return read(d) === values[0];
@@ -686,8 +860,14 @@
           want = F.digitsOf(values[0]);
         return !!want && (got === want || got.endsWith(want));
       }
-      if (d.members || d.type === 'combo' || values.country) return F.pick([value], values) === 0;
-      return value === values[0];
+      // The closest option picked for you (values.picked) is what it holds.
+      const now = d.el.matches('[data-uxi-widget-type="selectinput"]') ? pickedItems(d) : [value];
+      if (values.picked && now.some((l) => F.clean(l) === F.clean(values.picked))) return true;
+      if (d.members || d.type === 'combo' || values.country || values.match) return F.pick([value], values) === 0;
+      if (value === values[0]) return true;
+      // A number the form wrote its own way ("3.8" shown as "3.80").
+      const number = /^\s*\d+(?:\.\d+)?\s*$/;
+      return number.test(value) && number.test(values[0]) && Number(value) === Number(values[0]);
     }
     function available(d) {
       return (
@@ -703,13 +883,38 @@
         blank(d)
       );
     }
+    // Why `available(d)` is false, in words for the panel ('' when it isn't).
+    function unavailable(d) {
+      if (!d.el.isConnected) return 'the box is gone from the page';
+      if (!visible(d.anchor)) return 'the box is hidden';
+      if (!inScope(d.el)) return 'the box is outside the application form';
+      if (d.el.disabled) return 'the box is disabled';
+      if (d.el.closest(captcha)) return 'the box is in a CAPTCHA';
+      if (d.el.readOnly && d.type !== 'combo') return 'the box is read-only';
+      if (honeypot(d.el)) return 'the box looks like a hidden trap field';
+      if (!blank(d)) return 'the box already has text';
+      return available(d) ? '' : 'the box can’t be typed in';
+    }
+    // The same box after the page drew it again (Workday redraws a row on
+    // each change), found by its id; `d` itself while it's on the page.
+    function again(d) {
+      if (d.el.isConnected || !d.el.id || d.members || ['file', 'drop'].includes(d.type)) return d;
+      const el = doc.getElementById(d.el.id);
+      if (!el || el.localName !== d.el.localName) return d;
+      return { ...d, el, anchor: el, box: el.closest(wrapper) || d.box };
+    }
+    // The items picked in a Workday multiselect ("RabbitMQ (Suggested)").
+    function pickedItems(d) {
+      const list = d.el.closest('[data-uxi-widget-type="multiselect"]') || d.box;
+      return all(list, '[data-automation-id="selectedItem"]').map((item) => text(item)).filter(Boolean);
+    }
     function menuFor(el) {
       const id = attr(el, 'aria-controls') || attr(el, 'aria-owns');
       const owned = id && (el.getRootNode?.().getElementById?.(id) || doc.getElementById(id));
       if (owned) return owned;
       const nearby = el
         .closest('.select-shell,[data-automation-id^="formField"]')
-        ?.querySelector('[role="listbox"]');
+        ?.querySelector('[role="listbox"]:not([data-automation-id="selectedItemList"])');
       return nearby || null;
     }
     // A menu's options: its [role=option] elements, or the elements slotted
@@ -735,8 +940,19 @@
         el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
       };
       const before = new Set(all(doc, '[role="listbox"]').filter(visible));
+      // A full press (pointer and mouse events, then a click): what Rippling's
+      // menus open on. ArrowDown doesn't open them.
+      const press = () => {
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'])
+          el.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
+      };
+      let pressed = false;
       if (el.localName === 'button' || ats === 'workday') el.click();
-      else if (el.matches('.select__input')) {
+      else if (el.matches('[role="combobox"]:not(input),[data-pebble-searchable-select]')) {
+        pressed = true;
+        if (el.localName === 'input') el.focus();
+        press();
+      } else if (el.matches('.select__input')) {
         for (const type of ['mousedown', 'mouseup', 'click']) {
           el.dispatchEvent(
             new doc.defaultView.MouseEvent(type, {
@@ -762,14 +978,37 @@
             if (added.length === 1) menu = added[0];
           }
           if (!active()) return false;
+          // Still closed after the key: one press, as a person would click it.
+          if (!menu && !pressed && n === 3 && el.localName !== 'button' && ats !== 'workday') {
+            pressed = true;
+            press();
+          }
           // Once the filter text is typed the box holds it: that is not an answer.
           if (menu && (typed || available(d))) {
             const options = menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el));
-            const index = F.pick(options.map((o) => o.label), values);
+            // Only looking (peekOptions): read the labels, pick nothing.
+            if (values.peek) {
+              if (!options.length) {
+                await pause(35);
+                continue;
+              }
+              values.peek.push(...options.map((o) => o.label).filter(Boolean));
+              return false;
+            }
+            // Your own answer, else (once the list has had a moment to
+            // fill) the closest option or "Other" (F.listPick).
+            let { index, how } = F.listPick(options.map((o) => o.label), values);
+            if (how !== 'exact' && n < 3) index = -1;
             if (index >= 0) {
+              const label = F.clean(options[index].label);
               options[index].el.click();
-              await pause(35);
-              picked = F.pick([read(d)], values) === 0;
+              // Workday redraws the button after a pick: read the one now there.
+              for (let wait = 0; wait < 12 && !picked; wait++) {
+                await pause(wait ? 50 : 35);
+                const shown = F.clean(read(again(d)));
+                picked = how === 'exact' ? F.pick([shown], values) === 0 : shown === label;
+              }
+              if (picked && how !== 'exact') nearPick(values, label, how);
               return picked;
             }
             if (!typed && n >= 3 && values.query && el.localName === 'input' && !el.readOnly) {
@@ -788,6 +1027,17 @@
           el.blur();
         }
       }
+    }
+    // A dropdown's options, for an AI pick: its own list, or (a menu that
+    // shows them only when open) opened, read and closed again, with nothing
+    // chosen. Empty when there's nothing to read.
+    async function peekOptions(d, active = () => true) {
+      if (d.options?.length) return d.options;
+      if (d.type !== 'combo' || !available(d)) return [];
+      const values = Object.assign([], { peek: [] });
+      // Nothing is typed while peeking (no `query`), so the box stays empty.
+      await combo(d, values, active);
+      return [...new Set(values.peek.map((l) => F.clean(l)).filter(Boolean))];
     }
     // An intl-tel-input box: choose the phone's country from its flag menu
     // when the flag shows another (or none).
@@ -816,12 +1066,47 @@
     }
     // Type into a search box, then pick the one suggestion the matcher
     // accepts. Places by default; school and major lists pass their own.
+    // Enter, as Workday's search boxes wait for it (with the legacy key
+    // codes some handlers still read).
+    function enter(el) {
+      const win = doc.defaultView;
+      for (const type of ['keydown', 'keypress', 'keyup'])
+        el.dispatchEvent(new win.KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    }
+    // Workday's search results: each a "promptOption" (its label in
+    // data-automation-label) wherever the list is drawn, never the items
+    // this box already holds.
+    function promptResults(d) {
+      const own = d.el.closest('[data-uxi-widget-type="multiselect"]');
+      return all(doc, '[data-automation-id="promptOption"]')
+        .filter((o) => visible(o) && !(own && own.contains(o)) && !o.closest('[data-automation-id="selectedItem"]'))
+        .map((o) => ({
+          el: o.closest('[role="option"],[data-automation-id="promptLeafNode"]') || o,
+          label: F.clean(attr(o, 'data-automation-label') || text(o)),
+        }));
+    }
+    // A pick that isn't your own answer (the closest option, "Other"):
+    // what the box should hold, and the panel says so.
+    function nearPick(values, label, how) {
+      values.picked = label;
+      values.note = F.nearNote(values, label, how);
+    }
+    // A full press on a result (Workday's options act on mouse down).
+    function press(el) {
+      const win = doc.defaultView;
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
+        el.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
+      el.click();
+    }
     async function search(d, values, active, how = {}) {
       const el = d.el,
         win = doc.defaultView,
         value = values[0],
-        query = how.query ?? F.placeQuery(value),
+        // `how.queries`: searches to try in turn (a field of study, then
+        // shorter wordings of it), each kept while its results come in.
+        queries = [...new Set([...(how.queries || [how.query ?? F.placeQuery(value)]), ...(values.near?.other ? ['Other'] : [])])].filter(Boolean),
         match = how.match || ((labels) => F.pickPlace(labels, value));
+      let query = queries[0];
       if (!query || !available(d)) return false;
       const type = (v) => {
         nativeSet(el, 'value', v);
@@ -833,29 +1118,87 @@
         for (const kind of ['mousedown', 'mouseup', 'click'])
           el.dispatchEvent(new win.MouseEvent(kind, { button: 0, bubbles: true, cancelable: true, view: win }));
       }
-      el.focus();
-      type(query);
-      // Workday prompts search on Enter.
-      if (ats === 'workday') el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-      let picked = false;
+      // Workday's multiselect opens its prompt on a press.
+      if (el.matches('[data-uxi-widget-type="selectinput"]')) {
+        for (const kind of ['mousedown', 'mouseup', 'click'])
+          el.dispatchEvent(new win.MouseEvent(kind, { button: 0, bubbles: true, cancelable: true, view: win }));
+      }
+      let picked = false,
+        weaker = null;
+      // A multiselect may hold several items: the one just picked counts.
+      const holding = (ok) => (el.matches('[data-uxi-widget-type="selectinput"]') ? pickedItems(d) : [read(d)]).some(ok);
+      // The results now listed for this box.
+      const results = () => {
+        let menu = menuFor(el);
+        if (!menu) {
+          const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
+          if (added.length === 1) menu = added[0];
+        }
+        const options = menu ? menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el)) : [];
+        return options.length || ats !== 'workday' ? options : promptResults(d).filter((o) => safeButton(o.el));
+      };
+      const pickNear = async (option) => {
+        const label = F.clean(option.label);
+        press(option.el);
+        await pause(50);
+        picked = holding((l) => F.clean(l) === label);
+        if (picked) nearPick(values, label, option.how);
+        return picked;
+      };
       try {
-        // Suggestions come from the ATS's server: allow ~3 s, and let a list
-        // left over from an earlier query be replaced before giving up.
-        for (let n = 0; n < 60; n++) {
-          await pause(50);
-          if (!active() || !el.isConnected) return false;
-          let menu = menuFor(el);
-          if (!menu) {
-            const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
-            if (added.length === 1) menu = added[0];
+        for (let q = 0; q < queries.length; q++) {
+          query = queries[q];
+          // "Other" only when nothing at all came close.
+          if (query === 'Other' && weaker) break;
+          // Results still listed from the last search belong to that one.
+          const stale = new Set(results().map((o) => F.clean(o.label)));
+          el.focus();
+          type(query);
+          // Workday prompts search on Enter.
+          if (ats === 'workday') enter(el);
+          let near = null;
+          // Suggestions come from the ATS's server: allow ~3 s (2 s a query
+          // when there are several), and let a list left over from an
+          // earlier query be replaced before giving up.
+          for (let n = 0; n < (queries.length > 1 ? 40 : 60); n++) {
+            await pause(50);
+            if (!active() || !el.isConnected) return false;
+            const options = results();
+            const index = match(options.map((o) => o.label));
+            if (index >= 0) {
+              press(options[index].el);
+              await pause(50);
+              picked = holding((label) => match([label]) === 0);
+              return picked;
+            }
+            // No result is your own answer: the closest (F.listPick), once
+            // the list has stayed the same for a moment. "Other" only from
+            // its own search, after everything else.
+            const fresh = options.filter((o) => !stale.has(F.clean(o.label)));
+            if (values.near && fresh.length) {
+              const choice = F.listPick(fresh.map((o) => o.label), values);
+              const option = choice.index >= 0 && (choice.how !== 'other' || query === 'Other') ? fresh[choice.index] : null;
+              if (option && near?.el === option.el && ++near.seen >= 6) break;
+              near = option ? (near?.el === option.el ? near : { ...option, ...choice, seen: 0, query }) : null;
+            }
           }
-          const options = menu ? menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el)) : [];
-          const index = match(options.map((o) => o.label));
-          if (index < 0) continue;
-          options[index].el.click();
-          await pause(50);
-          picked = match([read(d)]) === 0;
-          return picked;
+          // A close result (most of the words, a related field, the same
+          // level) is taken now; a weaker one waits until every search has
+          // been tried.
+          if (near && (near.tier <= 2 || near.how === 'other')) return await pickNear(near);
+          if (near && (!weaker || near.tier < weaker.tier)) weaker = { label: F.clean(near.label), query: near.query, tier: near.tier, how: near.how };
+        }
+        // The weaker result, searched for again.
+        if (weaker) {
+          query = weaker.query;
+          type(query);
+          if (ats === 'workday') enter(el);
+          for (let n = 0; n < 40; n++) {
+            await pause(50);
+            if (!active() || !el.isConnected) return false;
+            const option = results().find((o) => F.clean(o.label) === weaker.label);
+            if (option) return await pickNear({ ...option, how: weaker.how });
+          }
         }
         return false;
       } finally {
@@ -897,33 +1240,45 @@
       if (placeSearch(d)) return search(d, values, active);
       // School and major lists are too long to open: type the name up to the
       // first comma or dash and take the one option that is the same name.
-      if (values.match === 'name' && d.el.localName === 'input' && d.el.matches('[aria-autocomplete="list"],[role="combobox"],[data-automation-id="searchBox"]'))
+      if (values.match === 'name' && d.el.localName === 'input' && d.el.matches(searchBoxes))
         return search(d, values, active, {
           query: F.clean(values[0]).split(/,| - | – /)[0],
+          // Shorter wordings and related fields too (a field of study).
+          queries: values.near ? F.searchQueries(values) : null,
           match: (labels) => F.pick(labels, values),
         });
       // A country (or calling code) in a type-to-search box (Workday's
       // "Country Phone Code"): type the country's name, pick its one option.
-      if (values.country && d.type !== 'combo' && d.el.localName === 'input' && d.el.matches('[aria-autocomplete="list"],[role="combobox"],[data-automation-id="searchBox"]'))
+      if (values.country && d.type !== 'combo' && d.el.localName === 'input' && d.el.matches(searchBoxes))
         return search(d, values, active, { query: values.query, match: (labels) => F.pick(labels, values) });
       if (d.type === 'combo') return combo(d, values, active);
       if (d.members) {
-        let i = F.pick(d.options, values);
+        let i = F.pick(d.options, values),
+          how = 'exact';
         // Two "+1" options (Canada and the US): their values ("US") tell them apart.
         if (i < 0 && values.country && d.type === 'select') i = F.pick(d.members.map((o) => attr(o, 'value')), values);
+        // Not in the list: the closest option or "Other" (F.listPick).
+        if (i < 0 && values.near) ({ index: i, how } = F.listPick(d.options, values));
         const m = d.members[i];
         if (!m?.isConnected || m.disabled || attr(m, 'aria-disabled') === 'true') return false;
+        // A drawn radio (Rippling) is clicked where you'd click it.
+        const target = (d.type === 'radio' && m.closest('[role="radio"]')) || m;
         if (d.type === 'select') {
-          if (d.el.multiple || !d.el.contains(m) || !m.value || F.pick([text(m)], values) !== 0) return false;
+          if (d.el.multiple || !d.el.contains(m) || !m.value || (how === 'exact' && F.pick([text(m)], values) !== 0)) return false;
           nativeSet(d.el, 'value', m.value);
           changed(d.el);
-        } else if (safeButton(m)) m.click();
+        } else if (safeButton(target)) target.click();
         else return false;
         await pause(0);
-        return F.pick([read(d)], values) === 0;
+        if (how === 'exact') return F.pick([read(d)], values) === 0;
+        const label = F.clean(d.options[i]);
+        if (F.clean(read(d)) !== label) return false;
+        nearPick(values, label, how);
+        return true;
       }
       // A text search box can look filled even when the ATS needs a location ID.
-      if (d.el.matches('[aria-autocomplete="list"],.location-input')) return false;
+      // Workday's search pickers (School, Skills) keep only a picked option.
+      if (d.el.matches('[aria-autocomplete="list"],.location-input,[data-uxi-widget-type="selectinput"]')) return false;
       if (datePicker(d.el)) {
         const shown = F.usDate(values[0]);
         if (!shown) return false;
@@ -948,9 +1303,47 @@
         changed(d.el);
         return F.digitsOf(d.el.value).endsWith(F.digitsOf(values[0]));
       }
+      if (spin(d.el)) return spinTo(d, values);
       nativeSet(d.el, 'value', values[0]);
       changed(d.el);
       return d.el.value === values[0];
+    }
+    // A Workday month or year box: typed, and if Workday didn't take it
+    // (aria-valuenow), pressed in as keys. True only once Workday shows it.
+    async function spinTo(d, values) {
+      const el = d.el,
+        win = doc.defaultView;
+      const want = values.map((v) => F.clean(v)).find((v) => /^\d{1,4}$/.test(v));
+      if (!want) return false;
+      const took = () => Number(attr(again(d).el, 'aria-valuenow')) === Number(want);
+      el.focus?.();
+      nativeSet(el, 'value', want);
+      el.dispatchEvent(new win.Event('input', { bubbles: true }));
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
+      await pause(40);
+      if (!took() && el.isConnected) {
+        for (const key of want)
+          for (const type of ['keydown', 'keypress', 'keyup'])
+            el.dispatchEvent(new win.KeyboardEvent(type, { key, code: 'Digit' + key, bubbles: true, cancelable: true }));
+        await pause(40);
+      }
+      el.blur?.();
+      return took();
+    }
+    // Redraft: swaps an AI draft for a new one, only while the box still
+    // holds exactly that draft. Anything you typed there is never replaced.
+    async function replace(d, expected, value, active = () => true) {
+      if (!active() || !['text', 'textarea'].includes(d.type) || !d.el.isConnected) return false;
+      if (F.classify(d).kind !== 'question' || !expected || read(d) !== expected) return false;
+      nativeSet(d.el, 'value', '');
+      changed(d.el);
+      if (await write(d, [value], null, active)) return true;
+      // Never leave the box empty: the previous draft goes back.
+      if (d.el.isConnected && !read(d)) {
+        nativeSet(d.el, 'value', expected);
+        changed(d.el);
+      }
+      return false;
     }
     async function expand(profile, active = () => true) {
       for (const section of Object.keys(sections)) {
@@ -971,7 +1364,7 @@
         }
       }
     }
-    return { collect, read, blank, write, expand, available, answer, holds };
+    return { collect, read, blank, write, replace, peekOptions, expand, available, unavailable, answer, holds, again };
   }
 
   const api = { create };

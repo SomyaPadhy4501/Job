@@ -207,6 +207,64 @@ When something on a page fails, that one field moves to **Needs you** and the
 rest still fill; the panel says what to do ("Reload this page…") instead of
 showing a script error.
 
+**Working in the office.** Yes/no questions like "Are you willing to work
+in-office 5 days a week?" or "Are you open to a hybrid schedule (3 days
+on-site)?" are answered from the profile: full-time ones from "Willing to work
+in the office full-time", hybrid ones from "Open to working on-site or hybrid"
+(No if you chose remote only). Anything your answers don't settle, or a question
+that also asks about relocation, travel, pay or eligibility, stays for you.
+
+**AI drafts (1.25.0).** After a Fill, open questions that are still empty
+("Why do you want to work here?", "Describe a project you're proud of", "What
+interests you about this role?") are drafted by AI (the portal asks Groq's
+Qwen first, then Google Gemini) and typed in, listed first under **AI drafts**
+with "AI draft, read before submitting", or "AI draft: Check the number …" when
+a draft names a figure your resume and story don't. Drafts also use **Your
+story** from the portal's Profile page (your plans, voice and true stories;
+the extension never receives it). A box the page re-rendered since the fill is
+found again by its question before the draft is typed.
+- One request per form: the portal (`POST /api/autofill/draft`, its own
+  server key; the extension never holds one) sends Gemini the job (the board's
+  copy when it knows the page's address, else the posting read from the page
+  or its ATS's public API), the resume picked in the panel with contact details
+  removed, your education, experience and skills, and up to five related saved
+  answers. Never your name, contact details, address, links, work
+  authorization, EEO answers or preferences.
+- Only free-text questions: a text area, or a one-line box that asks
+  something open. Never work authorization, sponsorship, citizenship, EEO, pay,
+  dates, relocation, "how did you hear", years of experience, degree yes/no,
+  yes/no questions about you, contact details, certifications, cover letters or
+  "anything else" (`draftCandidates` in `autofill-fields.js`; the portal
+  refuses the same questions itself).
+- The portal asks the best Gemini model that answers: Pro first, then Flash,
+  then Flash-Lite (`GEMINI_MODELS`), skipping for a few minutes a model that
+  just ran out of quota or was too slow. The extension retries a busy or slow
+  batch once by itself.
+- For "why us" questions the portal first looks the company up: its own
+  careers board's description (Rippling, Greenhouse, Lever, Ashby and other
+  known boards), else a Google Search grounded Gemini call (needs a paid
+  Gemini key; only the company's name, careers site and job title are sent).
+- On company-built and Rippling forms, a question with no label is read from
+  the text just above its box, and a date in three boxes (MM / DD / YYYY)
+  takes its question from above and fills each part from your profile.
+- If the page empties an AI draft right after it's typed, it's typed again
+  once; Redraft never leaves a box empty.
+- The portal drops a draft that names a number your resume and the job don't,
+  claims something about you they don't say ("had never used", "from
+  scratch", "quickly mastered"…), carries contact details or a link, or a
+  placeholder like `[Company]`, and cuts each one to fit its box.
+- The drafts are typed in when they arrive (a few seconds), only into boxes
+  still empty and not being typed in, and only if the page, the step and the
+  panel are where they were. **Redraft** asks again for one question and swaps
+  the text only while it's still the AI's; once you edit it, it's yours.
+- With a tailored application picked, Draft with Claude (above) is used
+  instead. Nothing is ever submitted. After you submit, drafted answers are
+  offered for saving "only for" that company.
+- Off with **Draft open questions with AI** in Settings. The portal caps
+  drafts per person per day (`DRAFTS_PER_USER_PER_DAY`, default 40) and for
+  everyone (`DRAFTS_PER_DAY`, default 200, kept under the key's own Gemini
+  limit).
+
 ### Other sites (iCIMS, Taleo, SuccessFactors, Tesla, Amazon, company-built forms)
 
 The tab shows up by itself once the page holds an application: a resume
@@ -495,6 +553,12 @@ in `chrome.storage.session` for up to ten minutes. Resume bytes stay in memory.
 Opening the panel retrieves the profile. Clicking **Fill** places selected data
 in the employer's form, where the ATS can process it, including uploading or
 parsing the attached file before submission. Autofill has no analytics endpoint.
+
+AI drafts send the open questions, the page's address, title and company, and
+the posting's text to your portal (`/api/autofill/draft`); the portal, not the
+extension, calls Google Gemini with them and your resume's text (contact
+details removed). The extension holds no AI key. Off with **Draft open
+questions with AI** in Settings.
 
 ## Verify locally
 

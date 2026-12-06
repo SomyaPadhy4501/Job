@@ -4,7 +4,8 @@
 //! - `/api/auth/*`: Google sign-in and browser sessions (cookie).
 //! - `/api/me/*`: the signed-in user's resumes, profile, answers, extension
 //!   tokens, export and account deletion (cookie + CSRF check).
-//! - `/api/autofill/*`: what the extension reads and writes (bearer token).
+//! - `/api/autofill/*`: what the extension reads and writes (bearer token),
+//!   including `/api/autofill/draft` (open questions drafted with Gemini).
 //! - `/api/cron/*`, `/api/admin/*`: housekeeping, the alert run and the
 //!   owner's usage page.
 //! - `/api/me/connectors`, `/api/connectors/gmail/callback`,
@@ -27,6 +28,7 @@ pub mod autofill;
 pub mod capture;
 pub mod chat;
 pub mod connectors;
+pub mod drafts;
 pub mod error;
 pub mod form_schema;
 pub mod housekeeping;
@@ -37,6 +39,7 @@ pub mod profile;
 pub mod queue;
 pub mod resumes;
 pub mod roles;
+pub mod story;
 pub mod telegram;
 pub mod workday_login;
 
@@ -44,8 +47,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use accounts::crypto::{CryptoError, Keyring};
+use accounts::gemini::GeminiClient;
 use accounts::gmail::GmailClient;
 use accounts::google::GoogleVerifier;
+use accounts::groq::GroqClient;
 use accounts::storage::Storage;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
@@ -104,6 +109,8 @@ pub struct Config {
     pub workday_shares_per_day: i64,
     /// Telegram settings for alerts and chat.
     pub notify: notify::Settings,
+    /// Drafting answers with Gemini (`POST /api/autofill/draft`).
+    pub drafts: drafts::Settings,
 }
 
 impl Default for Config {
@@ -130,6 +137,7 @@ impl Default for Config {
             shares_per_day: 3000,
             workday_shares_per_day: 20_000,
             notify: notify::Settings::default(),
+            drafts: drafts::Settings::default(),
         }
     }
 }
@@ -196,6 +204,7 @@ impl Config {
                 d.workday_shares_per_day,
             ),
             notify: notify::Settings::from_env(),
+            drafts: drafts::Settings::from_env(),
         }
     }
 
@@ -230,6 +239,10 @@ pub struct Inner {
     pub config: Config,
     /// For server-to-server calls (forwarding shared listings to ingest).
     pub http: reqwest::Client,
+    /// Drafts application answers; `None` without `GEMINI_API_KEY`.
+    pub gemini: Option<GeminiClient>,
+    /// Drafts first, before Gemini; `None` without `GROQ_API_KEY`.
+    pub groq: Option<GroqClient>,
 }
 
 #[derive(Clone)]
@@ -254,6 +267,8 @@ impl AppState {
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap_or_default();
+        let gemini = config.drafts.client();
+        let groq = config.drafts.groq_client();
         AppState(Arc::new(Inner {
             db,
             keys,
@@ -263,6 +278,8 @@ impl AppState {
             gmail_ids: GoogleVerifier::new(None),
             config,
             http,
+            gemini,
+            groq,
         }))
     }
 
@@ -388,6 +405,10 @@ pub fn router(state: AppState) -> Router {
                 .put(workday_login::save)
                 .delete(workday_login::remove),
         )
+        .route(
+            "/api/me/story",
+            get(story::show).put(story::save).delete(story::remove),
+        )
         .route("/api/me/connectors", get(connectors::list))
         .route(
             "/api/me/connectors/gmail/start",
@@ -421,6 +442,7 @@ pub fn router(state: AppState) -> Router {
             get(autofill::resume_file),
         )
         .route("/api/autofill/answers", post(autofill::save_answers))
+        .route("/api/autofill/draft", post(drafts::draft))
         .route("/api/autofill/form-schema", get(form_schema::form_schema))
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
@@ -460,6 +482,14 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> Json<Value> {
+    // Which providers drafts can use, first choice first.
+    let providers: Vec<&str> = [
+        state.groq.as_ref().map(|_| "groq"),
+        state.gemini.as_ref().map(|_| "gemini"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     Json(json!({
         "ok": true,
         "runtime": "rust",
@@ -469,6 +499,8 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "storage": state.storage.driver(),
         "googleSignIn": state.google.client_id().is_some(),
         "gmailConnector": state.gmail.is_some(),
+        "draftAnswers": !providers.is_empty(),
+        "draftProviders": providers,
     }))
 }
 

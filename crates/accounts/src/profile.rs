@@ -119,6 +119,9 @@ pub struct WorkAuth {
     pub visa_status: Option<VisaStatus>,
     /// "YYYY-MM".
     pub opt_end_date: String,
+    /// Country of citizenship ("India"), for the export-control questions
+    /// that ask it when you are not a U.S. citizen or permanent resident.
+    pub citizenship: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +144,13 @@ pub struct Preferences {
     pub earliest_start: String,
     pub work_mode: Option<WorkMode>,
     pub salary_expectation: String,
+    /// Consent to text messages about an application ("Yes - I consent to
+    /// receiving text messages"); `None` leaves the question to the user.
+    pub text_messages: Option<bool>,
+    /// Willing to work in the office full-time (on-site every day), for "Are
+    /// you willing to work in-office?" questions. Hybrid openness is
+    /// `work_mode`; `None` leaves full-time questions to the user.
+    pub in_office: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +390,11 @@ impl Profile {
         link("Website", &mut l.website)?;
 
         month("OPT end date", &mut self.work_auth.opt_end_date)?;
+        line(
+            "Country of citizenship",
+            &mut self.work_auth.citizenship,
+            100,
+        )?;
 
         let p = &mut self.preferences;
         day("Earliest start date", &mut p.earliest_start)?;
@@ -577,6 +592,22 @@ mod tests {
         assert_eq!(v["workAuth"]["visaStatus"], "f1_stem_opt");
         assert_eq!(v["workAuth"]["requiresSponsorshipNow"], Value::Null);
         assert_eq!(v["preferences"]["workMode"], "hybrid");
+        // Text-message consent: unset until the user picks Yes or No.
+        assert_eq!(v["preferences"]["textMessages"], Value::Null);
+        let texts: Profile =
+            serde_json::from_value(json!({"preferences": {"textMessages": true}})).unwrap();
+        assert_eq!(texts.preferences.text_messages, Some(true));
+        // Working in the office full-time: unset until the user picks.
+        assert_eq!(v["preferences"]["inOffice"], Value::Null);
+        let office: Profile =
+            serde_json::from_value(json!({"preferences": {"inOffice": false}})).unwrap();
+        assert_eq!(office.preferences.in_office, Some(false));
+        // Country of citizenship: empty until filled, trimmed when saved.
+        assert_eq!(v["workAuth"]["citizenship"], "");
+        let mut citizen: Profile =
+            serde_json::from_value(json!({"workAuth": {"citizenship": "  India "}})).unwrap();
+        citizen.validate().unwrap();
+        assert_eq!(citizen.work_auth.citizenship, "India");
         assert_eq!(v["contact"]["phoneCountryCode"], "");
         assert_eq!(v["address"]["postalCode"], "");
         assert_eq!(v["misc"]["over18"], true);

@@ -86,7 +86,8 @@ test('real identifiers, explicit EEO choices, and empty profile values', () => {
     [field('Legal Name (if different than above)', { id: 'name' }), undefined],
     [field('Gender'), 'Decline'],
     [field('Race'), undefined],
-    [field('Preferred Name'), undefined],
+    // No preferred name in the profile: your first name, said so.
+    [field('Preferred Name'), 'Pat'],
   ])
     assert.equal(F.resolve(d, profile)[0], val, JSON.stringify(d));
   assert.deepEqual(F.resolve(field('Race'), profile, [{ question: 'Race', answer: 'Decline' }]), []);
@@ -528,7 +529,9 @@ test('field names inside other wordings fill from the profile', () => {
     'Statement of purpose',
   ])
     assert.deepEqual(F.resolve(field(label), p), [], label);
-  assert.equal(F.classify(field('Country of citizenship')).kind, 'manual');
+  // Asked from the profile's own country of citizenship (empty here).
+  assert.equal(F.classify(field('Country of citizenship')).kind, 'citizenship');
+  assert.deepEqual(F.resolve(field('Country of citizenship'), { workAuth: {} }), []);
   // Option lists: states and the US in their own spelling.
   assert.equal(F.pick(['Massachusetts', 'Maine'], F.resolve(field('State', { type: 'select', members: [] }), p)), 0);
   assert.equal(
@@ -591,4 +594,281 @@ test('application systems, site domains and where their emails may come from', (
   assert.deepEqual(pages.linkHosts('https://careers.acme.com/verify'), ['acme.com']);
   assert.ok(pages.hostWithin('https://login.acme.com/activate', ['acme.com']));
   assert.ok(!pages.hostWithin('https://acme.com.evil.example/activate', ['acme.com']));
+});
+
+test('AI drafts: only open free-text questions, never ones only you can answer', () => {
+  const q = (label, type = 'textarea', extra = {}) => ({ label, type, kind: F.classify({ label, type }).kind, ...extra });
+  const open = [
+    q('Why do you want to work at Stripe?'),
+    q('Tell us about a project you are proud of'),
+    q('Describe a technical challenge you solved.'),
+    q('What interests you about this role?', 'text'),
+  ];
+  const closed = [
+    q('Will you now or in the future require visa sponsorship?'),
+    q('Are you legally authorized to work in the United States?', 'text'),
+    q('What are your salary expectations?'),
+    q('Are you willing to relocate?'),
+    q('How did you hear about us?', 'text'),
+    q('Have you worked for Stripe before?'),
+    q('How many years of experience do you have with Go?', 'text'),
+    q('Cover letter'),
+    q('Anything else you would like us to know?'),
+    q('LinkedIn profile', 'text'),
+    q('Gender'),
+    q('Preferred first name', 'text'),
+    q('Why us?', 'textarea', { maxLength: 10 }),
+    { label: 'Why Stripe?', type: 'select', kind: 'question' },
+  ];
+  assert.deepEqual(F.draftCandidates([...open, ...closed]).map((x) => x.label), open.map((x) => x.label));
+  const many = Array.from({ length: 12 }, (_, i) => q('Describe project number ' + i));
+  assert.equal(F.draftCandidates(many).length, 8);
+  assert.equal(F.draftable('Why do you want to join us?'), true);
+  assert.equal(F.draftable('Do you require sponsorship now or in the future?'), false);
+  assert.equal(F.draftable(''), false);
+});
+
+test('Current company: the current job, else the latest one with a note when it has ended', () => {
+  const company = (experience) => F.resolve(field('Current company'), { experience });
+  const ended = company([
+    { company: 'Acme Labs', startDate: '2026-04', endDate: '2026-07' },
+    { company: 'Beta Co', startDate: '2026-01', endDate: '2026-04' },
+  ]);
+  assert.deepEqual([...ended], ['Acme Labs']);
+  assert.match(ended.note, /most recent job/);
+  const now = company([
+    { company: 'Acme Labs', startDate: '2026-04', endDate: '2026-07' },
+    { company: 'Now Inc', startDate: '2026-08', current: true },
+  ]);
+  assert.deepEqual([...now], ['Now Inc']);
+  assert.equal(now.note, undefined);
+  assert.equal(company([{ company: 'Open Co', startDate: '2026-09', endDate: '' }]).note, undefined);
+  assert.deepEqual(company([]), []);
+});
+
+test('Website: your website, else your portfolio, else your GitHub, saying which', () => {
+  const site = (links) => F.resolve(field('Website link', { type: 'url' }), { links });
+  assert.deepEqual([...site({ website: 'https://pat.example.com', portfolio: 'https://p.example' })], ['https://pat.example.com']);
+  const portfolio = site({ portfolio: 'https://p.example', github: 'https://github.com/pat' });
+  assert.deepEqual([...portfolio], ['https://p.example']);
+  assert.match(portfolio.note, /portfolio/);
+  assert.match(site({ github: 'https://github.com/pat' }).note, /GitHub/);
+  assert.deepEqual(site({}), []);
+});
+
+test('an upload prompt that lists file types still counts as a prompt, so the section names the document', () => {
+  const upload = (label, section) => F.classify({ type: 'file', label, section }).kind;
+  assert.equal(upload('Drop or select (.doc / .docx / .pdf)', 'Résumé'), 'resume');
+  assert.equal(upload('Drop or select (.doc / .docx / .pdf)', 'Cover letter'), 'coverLetter');
+  assert.equal(upload('Upload a file .pdf, .docx', 'Resume/CV'), 'resume');
+  // A prompt under another document's heading stays yours.
+  assert.equal(upload('Drop or select (.pdf)', 'Transcript'), 'protected');
+  assert.equal(upload('Upload your portfolio (.pdf)', 'Resume'), 'protected');
+});
+
+test('text-message consent is answered from the profile choice alone, and only when it is about texts alone', () => {
+  const radio = (label, options = ['Yes', 'No']) => field(label, { type: 'radio', options });
+  const box = (label) => field(label, { type: 'checkbox' });
+  const yes = { preferences: { textMessages: true } };
+  const no = { preferences: { textMessages: false } };
+  const sms = radio('Do you consent to receiving SMS messages?');
+  assert.equal(F.classify(sms).kind, 'textConsent');
+  assert.equal(F.pick(sms.options, F.resolve(sms, yes)), 0);
+  assert.equal(F.pick(sms.options, F.resolve(sms, no)), 1);
+  // Not set: left for you, never a saved answer.
+  assert.deepEqual(F.resolve(sms, {}, [{ question: sms.label, answer: 'Yes' }]), []);
+  // Rippling's wording: the choices say more than Yes / No.
+  const rippling = radio(
+    'Check Yes or No to indicate your agreement to receive text message updates from NeoSigma regarding your job application. Frequency may vary. Message and data rates may apply. Reply HELP for assistance. Reply STOP to opt out of future messaging.',
+    ['Yes - I consent to receiving text messages', 'No - I do not consent to receiving text messages']
+  );
+  assert.equal(F.classify(rippling).kind, 'textConsent');
+  assert.equal(F.pick(rippling.options, F.resolve(rippling, yes)), 0);
+  assert.equal(F.pick(rippling.options, F.resolve(rippling, no)), 1);
+  // An opt-in box is ticked for yes and left alone for no.
+  const optIn = box('I agree to receive text messages about my application');
+  assert.equal(F.classify(optIn).kind, 'textConsent');
+  assert.deepEqual(F.resolve(optIn, yes), ['Checked']);
+  assert.deepEqual(F.resolve(optIn, no), []);
+  // Greenhouse's smsConsent box (the adapter names it "SMS consent").
+  assert.equal(F.classify(box('SMS consent')).kind, 'textConsent');
+  // Anything more than texts stays yours, whatever the profile says.
+  for (const d of [
+    box('I agree to the Terms of Service and Privacy Policy and to receive text messages'),
+    box('I consent to receive calls and text messages, including by autodialer'),
+    box('Send me marketing texts and promotions'),
+    box('I consent to receive email and SMS updates'),
+    radio('Can we contact you on WhatsApp or by text message?'),
+    box('I certify my answers are true and agree to receive SMS updates'),
+    field('Mobile number for SMS updates', { type: 'tel' }),
+  ]) {
+    assert.notEqual(F.classify(d).kind, 'textConsent', d.label);
+    if (d.type !== 'tel') assert.deepEqual(F.resolve(d, yes), [], d.label);
+  }
+});
+
+test('in-office questions: full-time, hybrid and plain ones are answered from the profile, mixed ones stay yours', () => {
+  const radio = (label) => ({ label, type: 'radio', options: ['Yes', 'No'] });
+  const full = radio('Are you willing to work in-office 5 days a week in San Francisco?');
+  const hybrid = radio('Are you open to a hybrid schedule (3 days on-site)?');
+  const plain = radio('Are you willing to work onsite?');
+  const inPerson = radio('This role is in-person. Are you able to work from our SF office?');
+  assert.deepEqual(F.classify(full), { kind: 'office', scope: 'full' });
+  assert.deepEqual(F.classify(hybrid), { kind: 'office', scope: 'hybrid' });
+  assert.deepEqual(F.classify(plain), { kind: 'office', scope: 'any' });
+  assert.deepEqual(F.classify(inPerson), { kind: 'office', scope: 'any' });
+  for (const mixed of [
+    'Are you willing to relocate and work on-site?',
+    'How many days a week can you work in the office?',
+    'Do you require visa sponsorship to work on-site?',
+    'Are you willing to travel to client sites?',
+  ])
+    assert.notEqual(F.classify(radio(mixed)).kind, 'office', mixed);
+  const answer = (d, preferences) => F.resolve(d, { preferences })[0] || null;
+  // Remote only: No to all of them.
+  for (const d of [full, hybrid, plain]) assert.equal(answer(d, { workMode: 'remote' }), 'No');
+  // Hybrid but not full-time: Yes to hybrid, No to full-time, the plain one is left to you.
+  const hybridOnly = { workMode: 'hybrid', inOffice: false };
+  assert.equal(answer(hybrid, hybridOnly), 'Yes');
+  assert.equal(answer(full, hybridOnly), 'No');
+  assert.equal(answer(plain, hybridOnly), null);
+  // Full-time in the office: Yes to all.
+  for (const d of [full, hybrid, plain, inPerson]) assert.equal(answer(d, { workMode: 'any', inOffice: true }), 'Yes');
+  // Nothing set: nothing filled.
+  for (const d of [full, hybrid, plain]) assert.equal(answer(d, {}), null);
+  // Never drafted by AI.
+  assert.equal(F.draftable('Are you willing to work in-office 5 days a week?'), false);
+});
+
+test("Flatiron Health's questions: sponsorship wording, follow-up, relocation, past employers and current employer", () => {
+  const combo = (label, options = ['Yes', 'No']) => ({ label, type: 'combo', options });
+  const profile = {
+    workAuth: { authorizedUS: true, requiresSponsorshipNow: false, requiresSponsorshipFuture: true },
+    preferences: { relocate: true, workMode: 'hybrid', inOffice: false },
+    experience: [
+      { company: 'Acme Corp', title: 'SWE Intern', current: false, endDate: '2025-08' },
+      { company: 'State University Lab', title: 'Research Assistant', endDate: '2024-05' },
+    ],
+  };
+  const answer = (label, p = profile, options) => F.resolve(combo(label, options), p)[0] || null;
+  assert.equal(answer('Do you now, or will you in the future, require sponsorship to work in the United States? (e.g. F-1, OPT-EAD, H-1B, etc.)'), 'Yes');
+  assert.equal(
+    answer('If yes you will require sponsorship: Are you willing to answer questions to help the company evaluate potential sponsorship of a work visa?'),
+    'Yes'
+  );
+  assert.equal(answer('Are you willing to relocate to the preferred primary location of the position?', profile, ['Yes', 'No', 'Currently living in preferred primary location']), 'Yes');
+  assert.equal(answer('Have you ever worked for Flatiron Health before?'), 'No');
+  assert.equal(answer('Do you now or have you ever worked for Roche or a Roche subsidiary?'), 'No');
+  assert.equal(answer('Have you ever worked for Acme Corp?'), 'Yes');
+  assert.equal(answer('Are you a former employee of Acme?'), 'Yes');
+  assert.equal(answer('Does your current employer have any restrictions on your ability to work as a part time or full time employee at Flatiron Health?'), 'No');
+  assert.equal(answer('Do you currently work for an oncology data provider, EMR company, BioPharma company, contract research organization (CRO), or OncoEMR customer?'), 'No');
+  assert.equal(answer('Are you currently employed?'), 'No');
+  // With a current job, questions about it stay yours; "employed" is Yes.
+  const working = { ...profile, experience: [{ company: 'Initech', title: 'Engineer', current: true }] };
+  assert.equal(answer('Does your current employer have any restrictions on your ability to work here?', working), null);
+  assert.equal(answer('Are you currently employed?', working), 'Yes');
+  // No work history at all: nothing to go on.
+  assert.equal(answer('Have you ever worked for Flatiron Health before?', { ...profile, experience: [] }), null);
+  // No sponsorship answers in the profile: the follow-up stays yours.
+  assert.equal(answer('If yes you will require sponsorship: Are you willing to answer questions to help the company evaluate potential sponsorship of a work visa?', { workAuth: {} }), null);
+  // Still yours: notices to acknowledge, relocation at your own expense, relatives.
+  assert.equal(F.classify(combo('Please select "Acknowledge" below to signify that you have read and understand this notice.', ['Acknowledge'])).kind, 'protected');
+  assert.equal(answer('Are you willing to relocate at your own expense?'), null);
+  assert.equal(answer('Do you have any relatives working at Flatiron Health?'), null);
+});
+
+test('AI choice answers: only questions no rule settles, never sensitive ones; prompts dropped from options', () => {
+  const q = (label, type = 'combo') => ({ label, type, kind: F.classify({ label, type, options: ['Yes', 'No'] }).kind });
+  const open = [
+    q('Do you have relatives currently working at Flatiron Health?'),
+    q('Do you have a bachelor\'s degree in Computer Science?', 'select'),
+    q('Are you comfortable working in a fast-paced startup?', 'radio'),
+  ];
+  const closed = [
+    q('Do you require visa sponsorship?'),
+    q('Are you legally authorized to work in the United States?'),
+    q('Gender'),
+    q('Please select "Acknowledge" below to confirm you read this notice'),
+    q('How did you hear about us?'),
+    q('How many years of experience do you have with Python?'),
+    q('Have you ever worked for Flatiron Health before?'), // a rule answers it
+    q('Why do you want to work here?', 'textarea'),
+  ];
+  assert.deepEqual(F.choiceCandidates([...open, ...closed]).map((x) => x.label), open.map((x) => x.label));
+  assert.deepEqual(F.realOptions(['Select...', 'Yes', 'No', '', 'Choose one']), ['Yes', 'No']);
+});
+
+test('person questions: preferred names, "the country you are applying to", U.S. person and citizenship', () => {
+  const f1 = {
+    identity: { firstName: 'Dev', lastName: 'Rao', preferredName: '' },
+    workAuth: { authorizedUS: true, requiresSponsorshipNow: true, requiresSponsorshipFuture: true, visaStatus: 'f1_opt', citizenship: 'India' },
+  };
+  const card = { ...f1, workAuth: { authorizedUS: true, requiresSponsorshipNow: false, requiresSponsorshipFuture: false, visaStatus: 'permanent_resident' } };
+  const choice = (label, options = ['Yes', 'No']) => ({ label, type: 'combo', options });
+  const one = (d, p) => F.resolve(d, p)[0] ?? null;
+  // Preferred first name: yours, else your first name (with a note saying so).
+  const first = F.resolve(field('Preferred First Name'), f1);
+  assert.deepEqual([...first], ['Dev']);
+  assert.match(first.note, /first name/);
+  assert.equal(one(field('Preferred First Name'), { ...f1, identity: { ...f1.identity, preferredName: 'D' } }), 'D');
+  // "If different": left empty, never your legal name again.
+  const last = field('Preferred Last Name (if different from legal last name)');
+  assert.equal(F.classify(last).kind, 'ifDifferent');
+  assert.deepEqual(F.resolve(last, f1), []);
+  // "The country you are applying to" reads as the US.
+  assert.equal(one(choice('Do you have the right to work in the country you are applying to?'), f1), 'Yes');
+  assert.equal(one(choice('Will you now or in the future require sponsorship in the country you are applying to?'), f1), 'Yes');
+  assert.equal(one(choice('Will you now or in the future require sponsorship in the country you are applying to?'), card), 'No');
+  // U.S. person (export control): from the visa status.
+  const usPerson = choice(
+    'Are you a U.S. citizen or national, U.S. lawful permanent resident, refugee admitted under 8 U.S.C. 1157, or asylee granted under 8 U.S.C. 1158?'
+  );
+  assert.equal(F.classify(usPerson).kind, 'usPerson');
+  assert.equal(one(usPerson, f1), 'No');
+  assert.equal(one(usPerson, card), 'Yes');
+  assert.equal(one(usPerson, { workAuth: {} }), null);
+  // The follow-up: your country, or "N/A" for a U.S. person.
+  const country = choice(
+    "If no, please identify your most recent country of citizenship or permanent residency. If yes, select 'N/A'.",
+    ['N/A', 'Canada', 'India', 'United States']
+  );
+  assert.equal(F.pick(country.options, F.resolve(country, f1)), 2);
+  assert.equal(F.pick(country.options, F.resolve(country, card)), 0);
+  assert.deepEqual(F.resolve(country, { workAuth: { visaStatus: 'f1_opt' } }), []);
+  // Salary stays yours.
+  assert.equal(F.draftable('What salary range are you comfortable with for this role?'), false);
+});
+
+test('Workday rows the page filled: each takes the profile entry it holds, blanks take the rest', () => {
+  const p = {
+    experience: [
+      { company: 'Acme', title: 'Engineer', current: true },
+      { company: 'Globex', title: 'Intern', current: false },
+      { company: 'Initech', title: 'Analyst', current: false },
+    ],
+  };
+  const rowA = { name: 'A' },
+    rowB = { name: 'B' },
+    rowC = { name: 'C' },
+    rowD = { name: 'D' };
+  const box = (rowElement, index, label, shown = '') => ({ label, type: 'text', row: { section: 'experience', index }, rowElement, shown });
+  const fields = [
+    // Row 0 holds Globex (the page's own order), row 1 a company you never listed.
+    box(rowA, 0, 'Company', 'Globex'),
+    box(rowA, 0, 'Job Title', 'Intern'),
+    box(rowB, 1, 'Company', 'Hooli'),
+    box(rowC, 2, 'Company'),
+    box(rowC, 2, 'Job Title'),
+    box(rowD, 3, 'Job Title', 'Analyst'),
+  ];
+  const rows = F.matchRows(fields, p, (d) => d.shown);
+  assert.equal(rows.get(rowA), 1);
+  assert.equal(rows.get(rowB), -1);
+  assert.equal(rows.get(rowD), 2);
+  // The blank row takes the entry no filled row holds.
+  assert.equal(rows.get(rowC), 0);
+  // Nothing filled anywhere: the usual order.
+  const blank = F.matchRows(fields.map((d) => ({ ...d, shown: '' })), p, (d) => d.shown);
+  assert.deepEqual([rowA, rowB, rowC, rowD].map((r) => blank.get(r)), [0, 1, 2, 3]);
 });

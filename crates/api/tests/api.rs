@@ -64,6 +64,9 @@ fn app_built(
         ..Config::default()
     };
     config.uploads_per_day = 100;
+    // Every test signs up new users and the database outlives a run (the
+    // local compose volume), so the default cap of 500 would fill up.
+    config.max_users = None;
     tweak(&mut config);
     let state = AppState::new(
         Some(pool.clone()),
@@ -1507,7 +1510,13 @@ async fn each_resume_keeps_its_own_history_for_the_extension() {
 /// found, nothing changes, and lists show only the caller's own data.
 #[tokio::test]
 async fn every_per_user_route_refuses_another_users_data() {
-    let Some(app) = app_with(|c| c.notify.telegram_webhook_secret = Some(HOOK.into())) else {
+    let (gemini_url, gemini_seen, _) = fake_gemini().await;
+    let Some(app) = app_with(move |c| {
+        c.notify.telegram_webhook_secret = Some(HOOK.into());
+        c.drafts.api_key = Some(GEMINI_KEY.into());
+        c.drafts.base = gemini_url;
+        c.drafts.per_day = i64::MAX / 2;
+    }) else {
         return;
     };
     let mut alice = Browser::new(&app);
@@ -1548,6 +1557,14 @@ async fn every_per_user_route_refuses_another_users_data() {
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK);
+    let story = alice
+        .json(
+            Method::PUT,
+            "/api/me/story",
+            json!({"user": "alice-secret-story", "stories": "## alice-secret-tale\nIt happened."}),
+        )
+        .await;
+    assert_eq!(story.status, StatusCode::OK);
     let job = insert_job(&app.pool, &unique("Alice Co"), "Engineer").await;
     let item = alice
         .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
@@ -1700,6 +1717,7 @@ async fn every_per_user_route_refuses_another_users_data() {
     }
     assert_eq!(bob.get("/api/me/profile").await.json()["version"], 0);
     assert_eq!(bob.get("/api/me/workday-login").await.json()["set"], false);
+    assert_eq!(bob.get("/api/me/story").await.json()["user"], "");
     let m = bob.get(&format!("/api/me/jobs/{job}/match")).await;
     assert_eq!(m.status, StatusCode::OK);
     assert_eq!(m.json()["resumes"], json!([]));
@@ -1709,6 +1727,7 @@ async fn every_per_user_route_refuses_another_users_data() {
     assert!(!text.contains(&id) && !text.contains("alice-secret-answer"));
     assert!(!text.contains("alice-secret-alert") && !text.contains(&item));
     assert!(!text.contains("alice-workday") && !text.contains("Alice-Secret-Pass-1"));
+    assert!(!text.contains("alice-secret-story") && !text.contains("alice-secret-tale"));
 
     // Bob's extension token sees only Bob.
     let bob_token = bob
@@ -1764,6 +1783,27 @@ async fn every_per_user_route_refuses_another_users_data() {
             .status,
         StatusCode::NOT_FOUND
     );
+    // Drafting can't use Alice's resume, and nothing of hers reaches the model.
+    let mut ask = page.clone();
+    ask["questions"] = json!([{ "id": "q0", "label": "Why do you want to work here?" }]);
+    ask["resumeId"] = json!(id);
+    assert_eq!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/draft", ask.clone())
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    ask.as_object_mut().unwrap().remove("resumeId");
+    assert_eq!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/draft", ask)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST,
+        "Bob has no resume of his own"
+    );
+    assert!(gemini_seen.lock().unwrap().is_empty());
     // Answers saved with Bob's token land in Bob's bank only.
     let saved = bob_ext
         .json(
@@ -3808,5 +3848,914 @@ async fn the_daily_cron_caches_job_skills() {
     assert!(
         skills.contains(&"Go".to_owned()) && skills.contains(&"Redis".to_owned()),
         "{skills:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AI-drafted answers (POST /api/autofill/draft)
+
+/// What a fake Gemini got: (path and query, `x-goog-api-key`, JSON body).
+type GeminiSeen = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>, Value)>>>;
+/// The status and body a fake Gemini answers with, by model ("" = any model).
+type GeminiReply =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (u16, Value)>>>;
+
+const GEMINI_KEY: &str = "test-gemini-key-not-real";
+/// The model chain in tests: the best first, then a fallback.
+const TEST_MODELS: [&str; 2] = ["model-best", "model-fast"];
+
+/// Sets what a fake Gemini answers for `model` ("" = any model not set).
+fn answer_with(reply: &GeminiReply, model: &str, answer: (u16, Value)) {
+    reply.lock().unwrap().insert(model.to_owned(), answer);
+}
+
+async fn fake_gemini() -> (String, GeminiSeen, GeminiReply) {
+    let seen: GeminiSeen = Default::default();
+    let reply: GeminiReply = Default::default();
+    let (got, answer) = (seen.clone(), reply.clone());
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            let (got, answer) = (got.clone(), answer.clone());
+            async move {
+                let key = headers
+                    .get("x-goog-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let model = uri
+                    .path()
+                    .split("/models/")
+                    .nth(1)
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or("")
+                    .to_owned();
+                // A company lookup (Google Search grounding) is answered from
+                // the "research" entry; anything else by model.
+                let research = json.get("tools").is_some();
+                got.lock().unwrap().push((uri.to_string(), key, json));
+                let replies = answer.lock().unwrap();
+                let (status, body) = if research {
+                    replies
+                        .get("research")
+                        .cloned()
+                        .unwrap_or_else(|| gemini_text("UNKNOWN"))
+                } else {
+                    replies
+                        .get(&model)
+                        .or_else(|| replies.get(""))
+                        .cloned()
+                        .unwrap_or((200, json!({})))
+                };
+                (StatusCode::from_u16(status).unwrap(), axum::Json(body))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen, reply)
+}
+
+/// A `generateContent` reply with plain text (a company lookup's answer).
+fn gemini_text(text: &str) -> (u16, Value) {
+    (
+        200,
+        json!({ "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": text }] } }] }),
+    )
+}
+
+/// A `generateContent` reply whose text is `answers` as JSON.
+fn gemini_says(answers: Value) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": { "parts": [{ "text": json!({ "answers": answers }).to_string() }] },
+            }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 5 },
+        }),
+    )
+}
+
+fn gemini_app(url: &str, tweak: impl FnOnce(&mut Config)) -> Option<TestApp> {
+    let url = url.to_owned();
+    app_with(move |c| {
+        c.drafts.api_key = Some(GEMINI_KEY.into());
+        c.drafts.base = url;
+        c.drafts.models = TEST_MODELS.iter().map(|m| (*m).to_owned()).collect();
+        c.drafts.budget = std::time::Duration::from_secs(4);
+        // Company lookups only in the test about them, and never a real
+        // careers board (that would reach the internet).
+        c.drafts.research = false;
+        c.drafts.board_pages = false;
+        // The server-wide count outlives a test run; only its own test caps it.
+        c.drafts.per_day = i64::MAX / 2;
+        tweak(c);
+    })
+}
+
+/// A signed-in user with the backend resume, and their extension.
+async fn drafting_user(app: &TestApp) -> (Browser<'_>, Browser<'_>, String) {
+    let mut web = Browser::new(app);
+    web.sign_in().await;
+    let resume = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let token = web
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ext = Browser::new(app);
+    ext.bearer = Some(token);
+    ext.csrf = false;
+    (web, ext, resume)
+}
+
+fn one_question(url: &str) -> Value {
+    json!({
+        "url": url,
+        "title": "Backend Engineer",
+        "questions": [{ "id": "q0", "label": "Why do you want to work here?", "kind": "long" }],
+    })
+}
+
+#[tokio::test]
+async fn drafts_answer_503_when_not_configured() {
+    let Some(app) = app() else { return };
+    let mut ext = Browser::new(&app);
+    ext.bearer = Some(extension_token(&app).await);
+    ext.csrf = false;
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/1"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(ext.get("/api/health").await.json()["draftAnswers"], false);
+    // No token, no drafts.
+    let mut anon = Browser::new(&app);
+    anon.csrf = false;
+    let res = anon
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/1"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_extension_drafts_open_questions() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |_| {}) else {
+        return;
+    };
+    let (_web, mut ext, resume) = drafting_user(&app).await;
+    assert_eq!(ext.get("/api/health").await.json()["draftAnswers"], true);
+    let (_, job_url) = insert_described_job(&app.pool, "Backend Engineer", BACKEND_JD).await;
+
+    answer_with(
+        &reply,
+        "",
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "I want to design low latency payment services, and I built payment services in Go at Acme Payments." },
+            { "id": "q2", "needsUser": false, "answer": "Owning APIs used by millions of merchants." },
+            { "id": "q3", "needsUser": false, "answer": "I improved throughput by 87% on a Raft KV store in Go." },
+            { "id": "q9", "needsUser": false, "answer": "Not asked." },
+        ])),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            json!({
+                "url": format!("{job_url}?utm_source=x"),
+                "title": "Apply",
+                "resumeId": resume,
+                "questions": [
+                    { "id": "q0", "label": "Why do you want to work at Acme?", "kind": "long" },
+                    { "id": "q1", "label": "Will you now or in the future require visa sponsorship?", "kind": "short" },
+                    { "id": "q2", "label": "What interests you about this role?", "kind": "short", "maxChars": 200 },
+                    { "id": "q3", "label": "Describe a project you are proud of", "kind": "long" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let body = res.json();
+    assert_eq!(body["resumeId"], resume.as_str());
+    let drafts: Vec<&str> = body["drafts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_str().unwrap())
+        .collect();
+    // q3's made-up "87%" is kept, with a note saying which number to check.
+    assert_eq!(drafts, ["q0", "q2", "q3"], "{body:#}");
+    assert!(
+        body["drafts"][0]["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("I want to design")
+    );
+    assert!(body["drafts"][0].get("note").is_none());
+    assert_eq!(
+        body["drafts"][2]["note"],
+        "Check the number 87: it isn't in your resume or story"
+    );
+    let skipped = |id: &str| {
+        body["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["reason"].as_str().unwrap().to_owned())
+    };
+    assert!(skipped("q1").unwrap().contains("Only you"));
+    assert!(skipped("q3").is_none());
+    assert!(skipped("q9").is_none());
+
+    // One call, the key in a header and never the URL, the board's job and
+    // the resume in, the sponsorship question and the email out.
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let (path, key, sent) = &calls[0];
+    assert_eq!(
+        path,
+        &format!("/v1beta/models/{}:generateContent", TEST_MODELS[0])
+    );
+    assert!(!path.contains("key="));
+    assert_eq!(key.as_deref(), Some(GEMINI_KEY));
+    let text = sent.to_string();
+    assert!(text.contains("low latency payment services in Go on Kubernetes"));
+    assert!(text.contains("payment services in Go handling"));
+    assert!(!text.contains("jane.doe@example.com"));
+    assert!(!text.contains("visa sponsorship"));
+    assert_eq!(
+        sent["generationConfig"]["responseSchema"]["properties"]["answers"]["items"]["properties"]
+            ["id"]["enum"],
+        json!(["q0", "q2", "q3"])
+    );
+
+    // Only questions only the user can answer: nothing is sent or counted.
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            json!({
+                "url": job_url,
+                "questions": [{ "id": "q0", "label": "What are your salary expectations?" }],
+            }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["drafts"], json!([]));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // Bad requests.
+    // One more than a form may ask (MAX_QUESTIONS, text and choice together).
+    let too_many: Vec<Value> = (0..17)
+        .map(|i| json!({ "id": format!("q{i}"), "label": "Why us?" }))
+        .collect();
+    for bad in [
+        json!({ "url": job_url, "questions": [] }),
+        json!({ "url": job_url, "questions": too_many }),
+        json!({ "url": job_url, "questions": [{ "id": "zz", "label": "Why us?" }] }),
+        json!({ "url": job_url, "questions": [{ "id": "q0", "label": "Why?" }, { "id": "q0", "label": "Why?" }] }),
+    ] {
+        let res = ext.json(Method::POST, "/api/autofill/draft", bad).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    }
+
+    // Not on the board: drafted from the page's own text.
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            json!({
+                "url": "https://careers.elsewhere.example/ml-1",
+                "title": "ML Engineer",
+                "company": "Elsewhere",
+                "text": ML_JD,
+                "questions": [{ "id": "q0", "label": "Why do you want to join Elsewhere?" }],
+            }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let last = seen.lock().unwrap().last().unwrap().2.to_string();
+    assert!(last.contains("deep learning models for ranking") && last.contains("Elsewhere"));
+}
+
+#[tokio::test]
+async fn drafts_are_capped_and_a_busy_gemini_is_a_503() {
+    let (url, seen, reply) = fake_gemini().await;
+    let owner_sub = unique("owner");
+    let allow = owner_sub.clone();
+    let Some(app) = gemini_app(&url, move |c| {
+        c.drafts.per_user_per_day = 1;
+        c.owner_subs = vec![allow];
+    }) else {
+        return;
+    };
+    answer_with(
+        &reply,
+        "",
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "I want to build payment services in Go." },
+        ])),
+    );
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    let page = one_question("https://x.example/capped");
+    let first = ext
+        .json(Method::POST, "/api/autofill/draft", page.clone())
+        .await;
+    assert_eq!(first.status, StatusCode::OK);
+    let second = ext
+        .json(Method::POST, "/api/autofill/draft", page.clone())
+        .await;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // The owner isn't counted per user.
+    let mut owner = Browser::new(&app);
+    assert_eq!(owner.sign_in_as(&owner_sub).await.status, StatusCode::OK);
+    upload_id(&mut owner, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let token = owner
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut owner_ext = Browser::new(&app);
+    owner_ext.bearer = Some(token);
+    owner_ext.csrf = false;
+    for _ in 0..2 {
+        let res = owner_ext
+            .json(Method::POST, "/api/autofill/draft", page.clone())
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+    }
+
+    // Every model rate-limited or failing: a 503 with a message of our own.
+    answer_with(
+        &reply,
+        "",
+        (
+            429,
+            json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED", "message": "quota" } }),
+        ),
+    );
+    let busy = owner_ext
+        .json(Method::POST, "/api/autofill/draft", page.clone())
+        .await;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(busy.json()["error"].as_str().unwrap().contains("busy"));
+    answer_with(&reply, "", (500, json!({ "error": { "message": "boom" } })));
+    let down = owner_ext
+        .json(Method::POST, "/api/autofill/draft", page.clone())
+        .await;
+    assert_eq!(down.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!String::from_utf8_lossy(&down.body).contains("boom"));
+}
+
+#[tokio::test]
+async fn a_model_without_quota_hands_over_to_the_next() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |_| {}) else {
+        return;
+    };
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    // The best model has no quota (as Pro on the free tier); the next answers.
+    answer_with(
+        &reply,
+        TEST_MODELS[0],
+        (429, json!({ "error": { "status": "RESOURCE_EXHAUSTED" } })),
+    );
+    answer_with(
+        &reply,
+        TEST_MODELS[1],
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "I want to build payment services in Go." },
+        ])),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/chain"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let body = res.json();
+    assert_eq!(body["model"], TEST_MODELS[1]);
+    assert_eq!(
+        body["drafts"][0]["answer"],
+        "I want to build payment services in Go."
+    );
+    let paths: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
+    assert_eq!(
+        paths,
+        TEST_MODELS
+            .iter()
+            .map(|m| format!("/v1beta/models/{m}:generateContent"))
+            .collect::<Vec<_>>()
+    );
+
+    // An answer that embellishes ("from scratch", "quickly mastered") isn't
+    // kept: the resume says neither.
+    answer_with(
+        &reply,
+        TEST_MODELS[1],
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "I quickly mastered Go and built payment services from scratch." },
+        ])),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/chain"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["drafts"], json!([]));
+    assert!(
+        res.json()["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't say")
+    );
+}
+
+#[tokio::test]
+async fn the_server_wide_draft_cap_pauses_drafting() {
+    let (url, seen, _) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |c| c.drafts.per_day = 0) else {
+        return;
+    };
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/paused"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.json()["error"].as_str().unwrap().contains("paused"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn why_us_questions_get_a_company_lookup_first() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |c| c.drafts.research = true) else {
+        return;
+    };
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    // A company name no other test uses: lookups are cached per company.
+    let company = unique("Northwind");
+    answer_with(
+        &reply,
+        "research",
+        gemini_text(
+            "Northwind builds payment rails for small businesses and serves 2,000 merchants. Its mission is simple, reliable payouts.",
+        ),
+    );
+    answer_with(
+        &reply,
+        "",
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "Northwind serves 2,000 merchants, and I built payment services in Go." },
+        ])),
+    );
+    let ask = json!({
+        "url": "https://ats.rippling.com/northwind/jobs/123/apply?step=application",
+        "title": "Backend Engineer",
+        "company": company,
+        "questions": [{ "id": "q0", "label": "Why do you want to join us?", "kind": "long" }],
+    });
+    let res = ext
+        .json(Method::POST, "/api/autofill/draft", ask.clone())
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    // The research number may be used: it came from the lookup, not invented.
+    assert_eq!(
+        res.json()["drafts"][0]["answer"],
+        "Northwind serves 2,000 merchants, and I built payment services in Go."
+    );
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "one lookup, then one draft");
+    let lookup = calls[0].2.to_string();
+    assert!(lookup.contains("google_search") && lookup.contains(&company));
+    assert!(lookup.contains("ats.rippling.com/northwind") && !lookup.contains("step=application"));
+    assert!(
+        !lookup.contains("payment services in Go handling"),
+        "nothing about the candidate goes to the search"
+    );
+    let draft = calls[1].2.to_string();
+    assert!(
+        draft.contains("companyResearch") && draft.contains("payment rails for small businesses")
+    );
+
+    // Cached: the next form for this company makes no new lookup.
+    let res = ext.json(Method::POST, "/api/autofill/draft", ask).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // No "why us" question: no lookup.
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            json!({
+                "url": "https://x.example/2",
+                "title": "Backend Engineer",
+                "company": unique("Other"),
+                "questions": [{ "id": "q0", "label": "Describe a project you built", "kind": "long" }],
+            }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[3].2.get("tools").is_none());
+}
+
+// ---------------------------------------------------------------------------
+// "Your story" (/api/me/story) and drafts from Groq
+
+const GROQ_KEY: &str = "gsk_test_key_not_real";
+/// What a fake Groq got: (path, `Authorization`, JSON body).
+type GroqSeen = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>, Value)>>>;
+/// The status and body a fake Groq answers with.
+type GroqReply = std::sync::Arc<std::sync::Mutex<(u16, Value)>>;
+
+async fn fake_groq() -> (String, GroqSeen, GroqReply) {
+    let seen: GroqSeen = Default::default();
+    let reply: GroqReply = std::sync::Arc::new(std::sync::Mutex::new((200, json!({}))));
+    let (got, answer) = (seen.clone(), reply.clone());
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            let (got, answer) = (got.clone(), answer.clone());
+            async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                got.lock()
+                    .unwrap()
+                    .push((uri.path().to_owned(), auth, json));
+                let (status, body) = answer.lock().unwrap().clone();
+                (StatusCode::from_u16(status).unwrap(), axum::Json(body))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen, reply)
+}
+
+/// A chat completion whose content is `answers` as JSON.
+fn groq_says(answers: Value) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": json!({ "answers": answers }).to_string() },
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+        }),
+    )
+}
+
+#[tokio::test]
+async fn the_story_is_saved_encrypted_and_only_its_owner_sees_it() {
+    let Some(app) = app() else { return };
+    let mut alice = Browser::new(&app);
+    alice.sign_in().await;
+    let empty = alice.get("/api/me/story").await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.json()["user"], "");
+    assert!(empty.json()["updatedAt"].is_null());
+
+    let story = json!({
+        "user": "alice-secret-background: new grad aiming for backend roles.",
+        "soul": "Plain and direct.",
+        "stories": "## A hard bug\nI traced an outage to a stale cache.",
+        "notes": "",
+    });
+    let saved = alice
+        .json(Method::PUT, "/api/me/story", story.clone())
+        .await;
+    assert_eq!(
+        saved.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(saved.json()["user"], story["user"]);
+    assert!(saved.json()["updatedAt"].is_string());
+    assert_eq!(
+        alice.get("/api/me/story").await.json()["stories"],
+        story["stories"]
+    );
+    // Encrypted at rest.
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT story_data FROM user_stories")
+        .fetch_all(&app.pool)
+        .await
+        .unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter()
+            .all(|r| !String::from_utf8_lossy(r).contains("alice-secret-background"))
+    );
+
+    // Too long, or no CSRF header: refused.
+    let long = alice
+        .json(
+            Method::PUT,
+            "/api/me/story",
+            json!({ "user": "x".repeat(12_001) }),
+        )
+        .await;
+    assert_eq!(long.status, StatusCode::BAD_REQUEST);
+    alice.csrf = false;
+    let forged = alice
+        .json(Method::PUT, "/api/me/story", json!({ "user": "forged" }))
+        .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+    alice.csrf = true;
+
+    // Bob sees only his own; the extension's token can't read anyone's.
+    let mut bob = Browser::new(&app);
+    bob.sign_in().await;
+    assert_eq!(bob.get("/api/me/story").await.json()["user"], "");
+    bob.json(
+        Method::PUT,
+        "/api/me/story",
+        json!({ "user": "bob's plan" }),
+    )
+    .await;
+    assert_eq!(
+        alice.get("/api/me/story").await.json()["user"],
+        story["user"]
+    );
+    let mut ext = Browser::new(&app);
+    ext.bearer = Some(extension_token(&app).await);
+    ext.csrf = false;
+    assert_eq!(
+        ext.get("/api/me/story").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // In the account export; four empty documents delete it.
+    let export = alice.get("/api/me/export").await;
+    assert!(String::from_utf8_lossy(&export.body).contains("alice-secret-background"));
+    let cleared = alice
+        .json(
+            Method::PUT,
+            "/api/me/story",
+            json!({ "user": " ", "soul": "", "stories": "", "notes": "" }),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK);
+    assert!(alice.get("/api/me/story").await.json()["updatedAt"].is_null());
+}
+
+#[tokio::test]
+async fn groq_drafts_first_with_the_story_and_gemini_takes_over_when_it_fails() {
+    let (gemini_url, gemini_seen, gemini_reply) = fake_gemini().await;
+    let (groq_url, groq_seen, groq_reply) = fake_groq().await;
+    let Some(app) = gemini_app(&gemini_url, move |c| {
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+    }) else {
+        return;
+    };
+    let (mut web, mut ext, _) = drafting_user(&app).await;
+    assert_eq!(
+        ext.get("/api/health").await.json()["draftProviders"],
+        json!(["groq", "gemini"])
+    );
+    let saved = web
+        .json(
+            Method::PUT,
+            "/api/me/story",
+            json!({
+                "user": "I want to build developer tools at a payments company.",
+                "soul": "Plain and direct.",
+                "stories": "## Debugging under pressure\nI traced a night-time outage to a stale cache.",
+            }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+
+    // Groq answers: its draft is used and Gemini isn't asked.
+    *groq_reply.lock().unwrap() = groq_says(json!([{
+        "id": "q0", "needsUser": false, "reason": "",
+        "answer": "I want to build developer tools at a payments company, and I built payment services in Go."
+    }]));
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/groq"),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let body = res.json();
+    assert_eq!(
+        body["model"],
+        format!("groq:{}", accounts::groq::DEFAULT_MODEL)
+    );
+    assert!(
+        body["drafts"][0]["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("I want to build developer tools")
+    );
+    assert!(gemini_seen.lock().unwrap().is_empty());
+    let calls = groq_seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    let (path, auth, sent) = &calls[0];
+    assert_eq!(path, "/chat/completions");
+    assert_eq!(auth.as_deref(), Some(format!("Bearer {GROQ_KEY}").as_str()));
+    assert_eq!(sent["model"], accounts::groq::DEFAULT_MODEL);
+    assert_eq!(sent["response_format"]["type"], "json_schema");
+    let prompt = sent["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        prompt.contains("Debugging under pressure")
+            && prompt.contains("developer tools at a payments company")
+    );
+    assert!(!prompt.contains("jane.doe@example.com"));
+
+    // Groq rate-limited: Gemini answers instead.
+    *groq_reply.lock().unwrap() = (
+        429,
+        json!({ "error": { "type": "tokens", "code": "rate_limit_exceeded", "message": "slow down" } }),
+    );
+    answer_with(
+        &gemini_reply,
+        "",
+        gemini_says(
+            json!([{ "id": "q0", "needsUser": false, "answer": "I want to build payment services in Go." }]),
+        ),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/fallback"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["model"], TEST_MODELS[0]);
+    assert_eq!(gemini_seen.lock().unwrap().len(), 1);
+
+    // Groq answers something that isn't the JSON asked for: Gemini again.
+    *groq_reply.lock().unwrap() = (
+        200,
+        json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "Sure! Here are your answers." } }] }),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/not-json"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["model"], TEST_MODELS[0]);
+}
+
+#[tokio::test]
+async fn groq_alone_is_enough_and_its_failure_is_a_503() {
+    let (groq_url, _, groq_reply) = fake_groq().await;
+    let Some(app) = app_with(move |c| {
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+        c.drafts.research = false;
+        c.drafts.board_pages = false;
+        c.drafts.per_day = i64::MAX / 2;
+    }) else {
+        return;
+    };
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    assert_eq!(
+        ext.get("/api/health").await.json()["draftProviders"],
+        json!(["groq"])
+    );
+    *groq_reply.lock().unwrap() = groq_says(json!([{
+        "id": "q0", "needsUser": false, "reason": "", "answer": "I want to build payment services in Go."
+    }]));
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/alone"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        res.json()["drafts"][0]["answer"],
+        "I want to build payment services in Go."
+    );
+    *groq_reply.lock().unwrap() = (503, json!({ "error": { "type": "unavailable" } }));
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            one_question("https://x.example/alone2"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(res.json()["error"].as_str().unwrap().contains("busy"));
+}
+
+#[tokio::test]
+async fn choice_questions_are_answered_with_one_of_their_options() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |_| {}) else {
+        return;
+    };
+    let (_web, mut ext, _) = drafting_user(&app).await;
+    answer_with(
+        &reply,
+        "",
+        gemini_says(json!([
+            { "id": "q0", "needsUser": false, "answer": "no" },
+            { "id": "q1", "needsUser": false, "answer": "Maybe" },
+        ])),
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/draft",
+            json!({
+                "url": "https://x.example/choice",
+                "title": "Backend Engineer",
+                "questions": [
+                    { "id": "q0", "label": "Have you ever worked for Flatiron Health before?", "kind": "choice", "options": ["Yes", "No"] },
+                    { "id": "q1", "label": "Do you have relatives at Flatiron Health?", "kind": "choice", "options": ["Yes", "No"] },
+                    { "id": "q2", "label": "Do you require visa sponsorship?", "kind": "choice", "options": ["Yes", "No"] },
+                    { "id": "q3", "label": "Pick one", "kind": "choice", "options": ["Only"] },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let body = res.json();
+    assert_eq!(body["drafts"], json!([{ "id": "q0", "answer": "No" }]));
+    let skipped = |id: &str| {
+        body["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .map(|s| s["reason"].as_str().unwrap().to_owned())
+            .unwrap_or_default()
+    };
+    assert!(skipped("q1").contains("options"));
+    assert!(skipped("q2").contains("Only you"));
+    assert!(skipped("q3").contains("two options"));
+    let sent = seen.lock().unwrap().last().unwrap().2.clone();
+    let sent = sent["contents"][0]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(sent.contains("\"options\":[\"Yes\",\"No\"]") && sent.contains("\"preferences\""));
+    assert!(
+        !sent.contains("visa sponsorship"),
+        "never sent to the model"
     );
 }

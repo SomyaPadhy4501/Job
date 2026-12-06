@@ -178,7 +178,8 @@
         if (typeof a?.question !== 'string' || typeof a?.answer !== 'string') continue;
         const question = a.question.slice(0, 500);
         merged.delete(question);
-        merged.set(question, { question, answer: a.answer.slice(0, 4000) });
+        // `drafted`: an AI draft (maybe edited), offered for this company only.
+        merged.set(question, { question, answer: a.answer.slice(0, 4000), ...(a.drafted === true ? { drafted: true } : {}) });
       }
       const answers = [...merged.values()].slice(-50);
       if (answers.length)
@@ -198,7 +199,8 @@
     if (msg.binding && msg.binding !== auth.binding) throw new Error('Account changed. Reopen Autofill.');
     // `say`: show the portal's own error message (short, plain text), for
     // answers the user can act on ("Connect Gmail in Alerts & Connectors").
-    async function request(path, init, optional = false, say = false) {
+    // `timeout`: longer only for drafts, which wait on a model.
+    async function request(path, init, optional = false, say = false, timeout = 20000) {
       let res;
       try {
         res = await fetch(auth.origin + '/api/autofill/' + path, {
@@ -208,7 +210,7 @@
           redirect: 'error',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(timeout),
         });
       } catch (err) {
         // "Failed to fetch" / "signal timed out" say nothing to a person.
@@ -348,6 +350,79 @@
       if (msg.type === 'autofill:matchChoice') return {};
       if (!data?.job || !Array.isArray(data.resumes)) throw new Error('Invalid match response.');
       return data;
+    }
+    // AI drafts for open questions ("Why do you want to work here?"): the
+    // portal asks Gemini with this job and your resume. Only from an
+    // application page (never the popup, never LinkedIn / Indeed /
+    // Glassdoor), only for the tab's own address, and only while "Draft open
+    // questions with AI" is on. Drafts are typed in for you to review;
+    // nothing is submitted.
+    if (msg.type === 'autofill:draft') {
+      if (isPopup) throw new Error('Drafts are only made on application pages.');
+      const { aiDrafts } = await chrome.storage.local.get({ aiDrafts: true });
+      if (aiDrafts === false) throw new Error('AI drafts are off in the extension’s settings.');
+      const pageUrl = sender.url.slice(0, 2000);
+      if (JobApplicationPages.jobPage(pageUrl).sensitive)
+        throw new Error('Drafts aren’t made for LinkedIn, Indeed or Glassdoor.');
+      const text = (v, n) => (typeof v === 'string' ? v.replace(/[ \t]+/g, ' ').trim().slice(0, n) : '');
+      const resumeId = typeof msg.resumeId === 'string' && /^[a-z0-9_-]{1,128}$/i.test(msg.resumeId) ? msg.resumeId : undefined;
+      // Text questions (short / long) and choice questions (a Yes/No or a
+      // dropdown, sent with its options); 16 per form at most.
+      const questions = (Array.isArray(msg.questions) ? msg.questions.slice(0, 16) : []).map((q) => {
+        const choice = q?.kind === 'choice';
+        const options = choice && Array.isArray(q.options)
+          ? [...new Set(q.options.filter((o) => typeof o === 'string').map((o) => text(o, 200)).filter(Boolean))].slice(0, 30)
+          : [];
+        return {
+          id: typeof q?.id === 'string' && /^q\d{1,2}$/.test(q.id) ? q.id : '',
+          label: text(q?.label, 1000),
+          kind: choice ? 'choice' : q?.kind === 'short' ? 'short' : 'long',
+          ...(choice ? { options } : {}),
+          ...(!choice && Number.isInteger(q?.maxChars) && q.maxChars > 0 ? { maxChars: q.maxChars } : {}),
+          ...(!choice && typeof q?.previous === 'string' && q.previous.trim() ? { previous: q.previous.slice(0, 2000) } : {}),
+        };
+      });
+      if (!questions.length || questions.some((q) => !q.id || !q.label || (q.kind === 'choice' && q.options.length < 2)))
+        throw new Error('Nothing to draft.');
+      const body = {
+        url: pageUrl,
+        title: text(msg.title, 300),
+        company: text(msg.company, 200),
+        text: typeof msg.text === 'string' ? msg.text.slice(0, 30000) : '',
+        resumeId,
+        questions,
+      };
+      const res = await request(
+        'draft',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        true,
+        true,
+        28000
+      );
+      if (!res) throw new Error('This job board doesn’t draft answers yet.');
+      const data = await res.json();
+      // Only the questions sent, each once, cut to fit its box (a one-line
+      // box drops line breaks, so a short answer is one line).
+      const open = new Map(questions.map((q) => [q.id, q]));
+      const drafts = (Array.isArray(data?.drafts) ? data.drafts : []).flatMap((d) => {
+        const q = typeof d?.id === 'string' ? open.get(d.id) : null;
+        if (!q || typeof d.answer !== 'string') return [];
+        open.delete(q.id);
+        // A choice must be one of the options sent, exactly as the form lists it.
+        if (q.kind === 'choice') {
+          const pick = q.options.find((o) => o === text(d.answer, 200));
+          return pick ? [{ id: q.id, answer: pick, choice: true }] : [];
+        }
+        let answer = q.kind === 'short' ? d.answer.replace(/\s+/g, ' ').trim() : d.answer.trim();
+        if (q.maxChars && answer.length > q.maxChars) answer = answer.slice(0, q.maxChars).replace(/\s+\S*$/, '');
+        // `note`: something in the draft to check ("Check the number 87…").
+        const note = text(d.note, 200);
+        return answer ? [{ id: q.id, answer, ...(note ? { note } : {}) }] : [];
+      });
+      const skipped = (Array.isArray(data?.skipped) ? data.skipped : [])
+        .filter((s) => typeof s?.id === 'string' && questions.some((q) => q.id === s.id))
+        .map((s) => ({ id: s.id, reason: text(s.reason, 200) }));
+      return { drafts, skipped };
     }
     if (msg.type === 'autofill:saveAnswers') {
       if (!Array.isArray(msg.answers) || !msg.answers.length) throw new Error('Choose answers to save.');

@@ -1,17 +1,22 @@
 //! Accounts logic with no HTTP or SQL in it, so each piece is unit-tested on
 //! its own: field encryption, tokens, Google sign-in, the Gmail connector, the autofill profile
 //! schema, saved answers, resume tags, upload checks, resume parsing, resume
-//! ranking and resume file storage.
+//! ranking, resume file storage, the user's own story documents, and
+//! drafting answers with Groq or Gemini.
 
 pub mod answers;
 pub mod crypto;
+pub mod drafting;
+pub mod gemini;
 pub mod gmail;
 pub mod google;
+pub mod groq;
 pub mod matching;
 pub mod parser;
 pub mod profile;
 pub mod rank;
 pub mod storage;
+pub mod story;
 pub mod tags;
 pub mod token;
 pub mod upload;

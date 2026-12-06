@@ -452,3 +452,134 @@ test("Gmail: the portal's own message reaches the page", async () => {
   assert.equal(call.init.credentials, 'omit');
   assert.deepEqual(JSON.parse(call.init.body), { site: 'greenhouse', tenant: 'acme', length: 6, charset: 'alnum', skip: [] });
 });
+
+test("AI drafts: the tab's own address, a longer wait, and only the questions sent come back", async () => {
+  let posted;
+  const waits = [];
+  const timeout = AbortSignal.timeout;
+  AbortSignal.timeout = (ms) => (waits.push(ms), timeout.call(AbortSignal, ms));
+  try {
+    const api = load({
+      routes: {
+        'GET /api/autofill/profile': json(contractProfile),
+        'POST /api/autofill/draft': (init) => {
+          posted = JSON.parse(init.body);
+          return json({
+            drafts: [
+              { id: 'q0', answer: 'I want to build payments at Acme.', note: 'Check the number 87: it isn’t in your resume or story' },
+              { id: 'q1', answer: 'Line one\nline two', note: 42 },
+              { id: 'q7', answer: 'Not asked.' },
+              { id: 'q0', answer: 'A second answer to q0.' },
+            ],
+            skipped: [
+              { id: 'q2', reason: 'Only you can answer this.' },
+              { id: 'q9', reason: 'Not asked.' },
+            ],
+            resumeId: 'r-1',
+          })();
+        },
+      },
+    });
+    await api.send({ type: 'autofill:configure', token: 't' }, FROM_POPUP);
+    const { data } = await api.send({ type: 'autofill:getProfile' });
+    const r = await api.send({
+      type: 'autofill:draft',
+      binding: data.binding,
+      url: 'https://elsewhere.example/claimed',
+      title: '  Backend   Engineer ',
+      company: 'Acme',
+      text: 'About Acme.\nWe build payments.',
+      resumeId: 'r-1',
+      questions: [
+        { id: 'q0', label: 'Why Acme?', kind: 'long' },
+        { id: 'q1', label: 'What interests you?', kind: 'short', maxChars: 12 },
+        { id: 'q2', label: 'Salary expectations?', kind: 'long' },
+      ],
+    });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(posted.url, ATS_TAB.url);
+    assert.equal(posted.title, 'Backend Engineer');
+    assert.equal(posted.text, 'About Acme.\nWe build payments.');
+    assert.equal(posted.resumeId, 'r-1');
+    assert.deepEqual(posted.questions, [
+      { id: 'q0', label: 'Why Acme?', kind: 'long' },
+      { id: 'q1', label: 'What interests you?', kind: 'short', maxChars: 12 },
+      { id: 'q2', label: 'Salary expectations?', kind: 'long' },
+    ]);
+    // A draft's note (text only) comes through; anything else is dropped.
+    assert.deepEqual(r.data.drafts, [
+      { id: 'q0', answer: 'I want to build payments at Acme.', note: 'Check the number 87: it isn’t in your resume or story' },
+      { id: 'q1', answer: 'Line one' },
+    ]);
+    assert.deepEqual(r.data.skipped, [{ id: 'q2', reason: 'Only you can answer this.' }]);
+    assert.ok(waits.includes(28000), String(waits));
+  } finally {
+    AbortSignal.timeout = timeout;
+  }
+});
+
+test('AI drafts: refused from the popup, LinkedIn, a stale account or when turned off; the portal says why', async () => {
+  let reply = json({ error: 'You can draft answers 40 times a day. Try again tomorrow.', code: 'rate_limited' }, 429);
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/draft': () => reply(),
+    },
+  });
+  await api.send({ type: 'autofill:configure', token: 't' }, FROM_POPUP);
+  const { data } = await api.send({ type: 'autofill:getProfile' });
+  const ask = { type: 'autofill:draft', binding: data.binding, title: 'Engineer', questions: [{ id: 'q0', label: 'Why us?' }] };
+  const linkedin = { id: 'ext', url: 'https://www.linkedin.com/jobs/view/123', tab: { id: 2 } };
+  assert.match((await api.send(ask, FROM_POPUP)).error, /application pages/);
+  assert.match((await api.send(ask, linkedin)).error, /LinkedIn/);
+  assert.match((await api.send({ ...ask, binding: 'stale' })).error, /Reopen Autofill/);
+  assert.match((await api.send({ ...ask, binding: undefined })).error, /Reopen Autofill/);
+  assert.match((await api.send({ ...ask, questions: [{ id: 'x', label: 'Why us?' }] })).error, /Nothing to draft/);
+  assert.match((await api.send({ ...ask, questions: [] })).error, /Nothing to draft/);
+  await api.local.set({ aiDrafts: false });
+  assert.match((await api.send(ask)).error, /off/);
+  assert.equal(api.calls.filter((c) => c.url.endsWith('/draft')).length, 0);
+  await api.local.set({ aiDrafts: true });
+  assert.equal((await api.send(ask)).error, 'You can draft answers 40 times a day. Try again tomorrow.');
+  reply = () => new Response('', { status: 404 });
+  assert.match((await api.send(ask)).error, /draft answers yet/);
+});
+
+test('AI drafts: choice questions carry their options, and only an exact option comes back', async () => {
+  let posted;
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/draft': (init) => {
+        posted = JSON.parse(init.body);
+        return json({
+          drafts: [
+            { id: 'q0', answer: 'No' },
+            { id: 'q1', answer: 'Maybe' },
+          ],
+          skipped: [],
+        })();
+      },
+    },
+  });
+  await api.send({ type: 'autofill:configure', token: 't' }, FROM_POPUP);
+  const { data } = await api.send({ type: 'autofill:getProfile' });
+  const r = await api.send({
+    type: 'autofill:draft',
+    binding: data.binding,
+    title: 'Engineer',
+    questions: [
+      { id: 'q0', label: 'Do you have relatives at Acme?', kind: 'choice', options: ['Yes', 'No', 'Yes', ''], maxChars: 5 },
+      { id: 'q1', label: 'Do you have a CS degree?', kind: 'choice', options: ['Yes', 'No'] },
+    ],
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(posted.questions[0], { id: 'q0', label: 'Do you have relatives at Acme?', kind: 'choice', options: ['Yes', 'No'] });
+  assert.deepEqual(r.data.drafts, [{ id: 'q0', answer: 'No', choice: true }], 'an answer outside the options is dropped');
+  const one = await api.send({
+    type: 'autofill:draft',
+    binding: data.binding,
+    questions: [{ id: 'q0', label: 'Pick one', kind: 'choice', options: ['Only'] }],
+  });
+  assert.match(one.error, /Nothing to draft/);
+});

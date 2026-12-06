@@ -190,9 +190,18 @@ function AutofillPage() {
             sites: use the extension's icon.)
           </li>
           <li>
+            Read anything under <strong>AI drafts</strong>: open questions ("Why do you want to work here?") drafted by
+            Google Gemini from the job and your resume. Edit them, or press Redraft.
+          </li>
+          <li>
             Answer anything under <strong>Needs you</strong> and submit. Afterwards it offers to save your new answers.
           </li>
         </ol>
+        <p className="muted">
+          AI drafts never answer work authorization, sponsorship, EEO, pay or date questions, and nothing is ever
+          submitted for you. Turn them off in the extension's settings; see <Link to="/privacy">Privacy</Link> for
+          what is sent.
+        </p>
       </section>
 
       <section className="card section" id="updating">

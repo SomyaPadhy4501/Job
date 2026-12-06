@@ -4,11 +4,12 @@ import { api, useAccount, usePrivateQuery } from '../account.js';
 import { Link, navigate } from '../router.jsx';
 import { ResumesBody } from './Resumes.jsx';
 import { BOARD_EMPTY, BOARD_LABELS, BOARD_OPTIONS } from './Profile.jsx';
+import StoryEditor from '../components/StoryEditor.jsx';
 
 // First-time setup, shown after a new account's first sign-in (and any time
 // from Profile). Every step can be skipped; everything is editable later.
 
-const STEPS = ['Your resume', 'About you', 'Your job board', 'Autofill'];
+const STEPS = ['Your resume', 'About you', 'Your story', 'Your job board', 'Autofill'];
 
 const YES_NO = [
   ['', 'Not set (leave for me)'],
@@ -63,8 +64,18 @@ export default function Welcome() {
         </>
       )}
       {step === 1 && <AboutYou onBack={back} onNext={next} />}
-      {step === 2 && <BoardPrefs onBack={back} onNext={next} />}
-      {step === 3 && (
+      {step === 2 && (
+        <>
+          <p className="muted">
+            Optional, and the biggest boost for AI-drafted answers: your plans, voice and real stories. Let ChatGPT or
+            Claude write it from what it knows about you, or skip and add it later on Profile.
+          </p>
+          <StoryEditor />
+          <StepNav onBack={back} onNext={next} nextLabel="Continue" />
+        </>
+      )}
+      {step === 3 && <BoardPrefs onBack={back} onNext={next} />}
+      {step === 4 && (
         <div className="card section">
           <h3>Fill applications in one click</h3>
           <p>

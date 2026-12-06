@@ -1,0 +1,517 @@
+//! Google's Gemini API (`generateContent`), for drafting application answers
+//! (see [`crate::drafting`]). One server-side key; it goes in the
+//! `x-goog-api-key` header, never in a URL, so it can't end up in a log line.
+//! Only statuses and token counts are logged, never prompts or answers.
+//!
+//! Models are tried best first ([`GeminiClient::generate_first`]): a model
+//! that's out of quota, overloaded, missing or slow hands over to the next
+//! one, all within one time budget. On the free tier the Pro models answer
+//! 429 at once (no quota) and Flash can queue for 30 s while Flash-Lite
+//! answers in a second or two (measured 2026-12-05), so the chain ends with
+//! a Lite model; with billing on, the first model answers.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+pub const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
+/// Best first. `GEMINI_MODELS` (comma-separated) replaces the list.
+pub const DEFAULT_MODELS: &[&str] = &[
+    "gemini-3.1-pro-preview",
+    "gemini-3.8-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+];
+/// All attempts together, answers included. The Vercel function gets 30 s.
+pub const BUDGET: Duration = Duration::from_secs(25);
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum GeminiError {
+    /// Rate limited or overloaded (429, 503, 504): try again shortly.
+    #[error("Gemini is busy (HTTP {0})")]
+    Busy(u16),
+    /// The request was refused (a bad key, a model that doesn't exist, …).
+    #[error("Gemini refused the request (HTTP {0})")]
+    Refused(u16),
+    /// The prompt or the answer was blocked by a safety filter.
+    #[error("Gemini blocked the request")]
+    Blocked,
+    /// The answer hit the output limit before it finished.
+    #[error("Gemini's answer was cut off")]
+    Truncated,
+    #[error("unexpected answer from Gemini")]
+    BadResponse,
+    /// No answer within the time limit (the free tier queues at times).
+    #[error("Gemini took too long")]
+    TimedOut,
+    #[error("couldn't reach Gemini: {0}")]
+    Unavailable(String),
+}
+
+fn sent_error(e: reqwest::Error) -> GeminiError {
+    if e.is_timeout() {
+        GeminiError::TimedOut
+    } else {
+        GeminiError::Unavailable(e.without_url().to_string())
+    }
+}
+
+#[derive(Clone)]
+pub struct GeminiClient {
+    base: String,
+    key: String,
+    http: reqwest::Client,
+    /// Models that just failed, skipped until the time given (see `rest_for`),
+    /// so a request doesn't wait out an overloaded model before reaching one
+    /// that answers. Per server instance; the last model is always tried.
+    resting: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+/// How long a model that failed this way is skipped.
+fn rest_for(e: &GeminiError) -> Option<Duration> {
+    match e {
+        // Out of quota (the free tier's per-model daily or per-minute limit).
+        GeminiError::Busy(429) => Some(Duration::from_secs(600)),
+        GeminiError::Busy(_) | GeminiError::TimedOut => Some(Duration::from_secs(120)),
+        GeminiError::Unavailable(_) => Some(Duration::from_secs(60)),
+        // No such model for this key (retired, renamed or not offered).
+        GeminiError::Refused(404) => Some(Duration::from_secs(3600)),
+        GeminiError::Refused(_) => Some(Duration::from_secs(600)),
+        GeminiError::Blocked | GeminiError::Truncated | GeminiError::BadResponse => None,
+    }
+}
+
+impl fmt::Debug for GeminiClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GeminiClient")
+            .field("base", &self.base)
+            .field("key", &"<hidden>")
+            .finish()
+    }
+}
+
+/// A model id as Google spells them (`gemini-3.8-flash`): nothing that could
+/// change the request path.
+pub fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 100
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
+/// How long one attempt may take, given what's left of the budget: an
+/// attempt that isn't the last leaves room for the last model, and none takes
+/// more than half the budget. `None`: too little time to be worth asking.
+fn attempt_time(budget: Duration, left: Duration, last: bool) -> Option<Duration> {
+    let time = if last {
+        left
+    } else {
+        left.saturating_sub(budget / 5).min(budget / 2)
+    };
+    (time >= budget / 12).then_some(time)
+}
+
+impl GeminiClient {
+    pub fn new(base: impl Into<String>, key: impl Into<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(BUDGET)
+            .connect_timeout(Duration::from_secs(5))
+            // Google's answers are never redirects; following one could send
+            // the key somewhere else.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("a TLS client");
+        Self {
+            base: base.into().trim_end_matches('/').to_owned(),
+            key: key.into(),
+            http,
+            resting: Arc::default(),
+        }
+    }
+
+    /// `purpose` keeps quotas apart: a model out of search quota may still
+    /// draft.
+    fn is_resting(&self, purpose: &str, model: &str) -> bool {
+        let mut resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        resting.retain(|_, until| *until > now);
+        resting.contains_key(&format!("{purpose}:{model}"))
+    }
+
+    fn rest(&self, purpose: &str, model: &str, e: &GeminiError) {
+        if let Some(time) = rest_for(e) {
+            self.resting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(format!("{purpose}:{model}"), Instant::now() + time);
+        }
+    }
+
+    /// Sends one `generateContent` request to `model` and returns the
+    /// answer's text.
+    pub async fn generate(
+        &self,
+        model: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<String, GeminiError> {
+        let url = format!("{}/v1beta/models/{model}:generateContent", self.base);
+        let res = self
+            .http
+            .post(url)
+            .timeout(timeout)
+            .header("x-goog-api-key", &self.key)
+            .json(body)
+            .send()
+            .await
+            .map_err(sent_error)?;
+        let status = res.status().as_u16();
+        if status != 200 {
+            // Google's error body names a status like RESOURCE_EXHAUSTED; its
+            // message can quote the request, so only the status is logged.
+            let google = res
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.pointer("/error/status")?.as_str().map(short_code))
+                .unwrap_or_default();
+            eprintln!("gemini: {model}: HTTP {status} {google}");
+            return Err(match status {
+                429 | 503 | 504 => GeminiError::Busy(status),
+                s if s >= 500 => GeminiError::Unavailable(format!("HTTP {s}")),
+                s => GeminiError::Refused(s),
+            });
+        }
+        let reply: Value = res.json().await.map_err(|e| {
+            if e.is_timeout() {
+                GeminiError::TimedOut
+            } else {
+                GeminiError::BadResponse
+            }
+        })?;
+        if let Some(usage) = reply.get("usageMetadata") {
+            let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+            eprintln!(
+                "gemini: {model}: ok, {} in, {} out, {} thinking",
+                n("promptTokenCount"),
+                n("candidatesTokenCount"),
+                n("thoughtsTokenCount")
+            );
+        }
+        parse_reply(&reply)
+    }
+
+    /// Tries `models` best first within `budget`, each with the request
+    /// `body_for` builds for it (thinking settings differ by model family).
+    /// Returns the model that answered and its text. A blocked request isn't
+    /// retried (another model gets the same prompt); anything else moves on
+    /// to the next model, and the last failure is returned. Models that just
+    /// failed are skipped for a while, except the last one, which is always
+    /// asked.
+    pub async fn generate_first(
+        &self,
+        purpose: &str,
+        models: &[String],
+        budget: Duration,
+        body_for: impl Fn(&str) -> Value,
+    ) -> Result<(String, String), GeminiError> {
+        let deadline = Instant::now() + budget;
+        let mut last_error = GeminiError::TimedOut;
+        let ready: Vec<&String> = {
+            let (last, rest) = models
+                .split_last()
+                .map_or((None, &[][..]), |(l, r)| (Some(l), r));
+            rest.iter()
+                .filter(|m| !self.is_resting(purpose, m))
+                .chain(last)
+                .collect()
+        };
+        for (i, model) in ready.iter().enumerate() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(time) = attempt_time(budget, left, i + 1 == ready.len()) else {
+                continue;
+            };
+            match self.generate(model, &body_for(model), time).await {
+                Ok(text) => return Ok(((*model).clone(), text)),
+                Err(GeminiError::Blocked) => return Err(GeminiError::Blocked),
+                Err(e) => {
+                    eprintln!("gemini: {model}: {e}; trying the next model");
+                    self.rest(purpose, model, &e);
+                    last_error = e;
+                }
+            }
+        }
+        Err(last_error)
+    }
+}
+
+/// The answer's text from a `generateContent` reply: the first candidate's
+/// parts that aren't thoughts.
+pub fn parse_reply(reply: &Value) -> Result<String, GeminiError> {
+    if reply.pointer("/promptFeedback/blockReason").is_some() {
+        return Err(GeminiError::Blocked);
+    }
+    let candidate = reply
+        .pointer("/candidates/0")
+        .ok_or(GeminiError::BadResponse)?;
+    match candidate
+        .get("finishReason")
+        .and_then(Value::as_str)
+        .unwrap_or("STOP")
+    {
+        "STOP" => {}
+        "MAX_TOKENS" => return Err(GeminiError::Truncated),
+        "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
+            return Err(GeminiError::Blocked);
+        }
+        _ => return Err(GeminiError::BadResponse),
+    }
+    let text: String = candidate
+        .pointer("/content/parts")
+        .and_then(Value::as_array)
+        .ok_or(GeminiError::BadResponse)?
+        .iter()
+        .filter(|p| !p.get("thought").and_then(Value::as_bool).unwrap_or(false))
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .collect();
+    if text.trim().is_empty() {
+        return Err(GeminiError::BadResponse);
+    }
+    Ok(text)
+}
+
+/// A machine code from Google, cut and limited to safe characters.
+fn short_code(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_answer_text_and_skips_thoughts() {
+        let reply = json!({ "candidates": [{
+            "finishReason": "STOP",
+            "content": { "parts": [
+                { "text": "thinking…", "thought": true },
+                { "text": "{\"answers\":" },
+                { "text": "[]}" },
+            ]},
+        }]});
+        assert_eq!(parse_reply(&reply).unwrap(), "{\"answers\":[]}");
+    }
+
+    #[test]
+    fn blocked_cut_off_and_empty_answers_are_errors() {
+        assert_eq!(
+            parse_reply(&json!({ "promptFeedback": { "blockReason": "SAFETY" } })),
+            Err(GeminiError::Blocked)
+        );
+        let finished = |reason: &str| {
+            parse_reply(&json!({ "candidates": [{
+                "finishReason": reason,
+                "content": { "parts": [{ "text": "x" }] },
+            }]}))
+        };
+        assert_eq!(finished("MAX_TOKENS"), Err(GeminiError::Truncated));
+        assert_eq!(finished("SAFETY"), Err(GeminiError::Blocked));
+        assert_eq!(finished("OTHER"), Err(GeminiError::BadResponse));
+        assert_eq!(parse_reply(&json!({})), Err(GeminiError::BadResponse));
+        assert_eq!(
+            parse_reply(&json!({ "candidates": [{ "content": { "parts": [{ "text": "  " }] } }] })),
+            Err(GeminiError::BadResponse)
+        );
+    }
+
+    #[test]
+    fn model_ids_cant_change_the_path() {
+        assert!(valid_model("gemini-3.8-flash") && valid_model("gemini-2.5-flash-lite"));
+        assert!(
+            !valid_model("") && !valid_model("../x") && !valid_model("a:b") && !valid_model("A")
+        );
+        assert!(DEFAULT_MODELS.iter().all(|m| valid_model(m)));
+    }
+
+    #[test]
+    fn each_attempt_leaves_room_for_the_last_model() {
+        let b = Duration::from_secs(25);
+        // The first model gets at most half the budget, the next ones leave a
+        // fifth for the last, and the last gets whatever is left.
+        assert_eq!(
+            attempt_time(b, b, false),
+            Some(Duration::from_millis(12_500))
+        );
+        assert_eq!(
+            attempt_time(b, Duration::from_secs(12), false),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(attempt_time(b, Duration::from_secs(6), false), None);
+        assert_eq!(
+            attempt_time(b, Duration::from_secs(6), true),
+            Some(Duration::from_secs(6))
+        );
+        assert_eq!(attempt_time(b, Duration::from_secs(1), true), None);
+    }
+
+    /// A fake Gemini: each model's path answers per `script`, (status, delay).
+    async fn fake(script: Vec<(&'static str, u16, u64)>) -> String {
+        fake_logged(script).await.0
+    }
+
+    /// Like `fake`, with the models it was asked, in order.
+    async fn fake_logged(
+        script: Vec<(&'static str, u16, u64)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let script = script.clone();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let hit = script
+                        .iter()
+                        .find(|(m, _, _)| head.contains(&format!("/models/{m}:")));
+                    if let Some((m, _, _)) = hit {
+                        log.lock().unwrap().push((*m).to_owned());
+                    }
+                    let (status, delay) = hit.map(|&(_, s, d)| (s, d)).unwrap_or((404, 0));
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    let body = if status == 200 {
+                        json!({ "candidates": [{ "finishReason": "STOP",
+                            "content": { "parts": [{ "text": "{\"answers\":[]}" }] } }] })
+                    } else {
+                        json!({ "error": { "status": "X" } })
+                    }
+                    .to_string();
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(reply.as_bytes()).await.ok();
+                });
+            }
+        });
+        (format!("http://{addr}"), asked)
+    }
+
+    fn chain(models: &[&str]) -> Vec<String> {
+        models.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn the_first_model_that_answers_wins() {
+        let base = fake(vec![
+            ("pro", 429, 0),
+            ("missing", 404, 0),
+            ("slow", 200, 5_000),
+            ("lite", 200, 0),
+        ])
+        .await;
+        let client = GeminiClient::new(base, "k");
+        let models = chain(&["pro", "missing", "slow", "lite"]);
+        let (model, text) = client
+            .generate_first("draft", &models, Duration::from_secs(2), |_| json!({}))
+            .await
+            .unwrap();
+        assert_eq!(model, "lite", "a 429, a 404 and a timeout hand over");
+        assert_eq!(text, "{\"answers\":[]}");
+    }
+
+    #[tokio::test]
+    async fn a_model_that_just_failed_is_skipped_but_the_last_is_always_asked() {
+        let (base, asked) =
+            fake_logged(vec![("pro", 429, 0), ("flash", 503, 0), ("lite", 200, 0)]).await;
+        let client = GeminiClient::new(base, "k");
+        let models = chain(&["pro", "flash", "lite"]);
+        for _ in 0..2 {
+            let (model, _) = client
+                .generate_first("draft", &models, Duration::from_secs(2), |_| json!({}))
+                .await
+                .unwrap();
+            assert_eq!(model, "lite");
+        }
+        // The second request went straight to the model that answered.
+        assert_eq!(*asked.lock().unwrap(), ["pro", "flash", "lite", "lite"]);
+
+        // A last model that failed is still asked: there's nothing after it.
+        let (base, asked) = fake_logged(vec![("only", 503, 0)]).await;
+        let client = GeminiClient::new(base, "k");
+        for _ in 0..2 {
+            let got = client
+                .generate_first("draft", &chain(&["only"]), Duration::from_secs(2), |_| {
+                    json!({})
+                })
+                .await;
+            assert_eq!(got, Err(GeminiError::Busy(503)));
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rests_match_the_failure() {
+        assert_eq!(
+            rest_for(&GeminiError::Busy(429)),
+            Some(Duration::from_secs(600))
+        );
+        assert_eq!(
+            rest_for(&GeminiError::TimedOut),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            rest_for(&GeminiError::Refused(404)),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(rest_for(&GeminiError::Blocked), None);
+    }
+
+    #[tokio::test]
+    async fn the_last_failure_is_returned() {
+        let base = fake(vec![("a", 503, 0), ("b", 429, 0)]).await;
+        let client = GeminiClient::new(base, "k");
+        assert_eq!(
+            client
+                .generate_first(
+                    "draft",
+                    &chain(&["a", "b"]),
+                    Duration::from_secs(2),
+                    |_| json!({})
+                )
+                .await,
+            Err(GeminiError::Busy(429))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_times_out() {
+        let base = fake(vec![("slow", 200, 5_000)]).await;
+        let client = GeminiClient::new(base, "k");
+        assert_eq!(
+            client
+                .generate("slow", &json!({}), Duration::from_millis(300))
+                .await,
+            Err(GeminiError::TimedOut)
+        );
+    }
+
+    #[test]
+    fn debug_hides_the_key() {
+        let c = GeminiClient::new(DEFAULT_BASE, "secret-key-123");
+        assert!(!format!("{c:?}").contains("secret-key-123"));
+    }
+}

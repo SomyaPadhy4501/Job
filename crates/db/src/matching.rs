@@ -64,6 +64,23 @@ pub async fn resume_texts(
     )
 }
 
+/// One stored resume's encrypted text, only if it belongs to `user_id`.
+/// `None` for another user's resume, a missing one, or one with no text yet.
+pub async fn resume_text(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<Option<Vec<u8>>> {
+    let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
+        "SELECT text FROM resumes WHERE id = $1 AND user_id = $2 AND status = 'stored'",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|(t,)| t))
+}
+
 /// Stores (or clears) a resume's encrypted text.
 pub async fn set_resume_text(
     db: impl PgExecutor<'_>,

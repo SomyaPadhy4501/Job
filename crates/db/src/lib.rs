@@ -20,6 +20,7 @@ pub mod chat;
 pub mod connectors;
 pub mod matching;
 pub mod queue;
+pub mod story;
 pub mod workday;
 
 pub type Tx<'a> = Transaction<'a, Postgres>;

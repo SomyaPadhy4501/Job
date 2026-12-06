@@ -24,12 +24,29 @@ export default function Privacy() {
       </ul>
       <h3>What isn't done with it</h3>
       <ul>
-        <li>It isn't sold, shared or sent to any AI service. Resumes are read by rules running on this server.</li>
+        <li>
+          It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
+          any of it are Groq and Google Gemini, and only for AI drafts (below), which you can turn off.
+        </li>
         <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application.</li>
         <li>No ads and no third-party trackers.</li>
       </ul>
       <h3>Optional features in the extension and editor</h3>
       <ul>
+        <li>
+          <strong>AI drafts (Groq, then Google Gemini).</strong> When you fill an application, open questions such as "Why do you
+          want to work here?" are drafted for you to read and edit. This site sends Groq's API (an open model, Qwen) and,
+          if Groq can't answer, Google's Gemini API, from its own server, the job (company, title and description),
+          those questions, the text of the resume you picked with your email, phone, links, address and name removed,
+          the education, experience and skills in your profile, up to five of your saved answers about the same
+          questions, and the parts of "Your story" on your Profile page that fit (also with contact details removed).
+          "Your story" is stored encrypted, only the drafting server reads it, and the extension never gets it. Never your work authorization, sponsorship,
+          self-identification (EEO) answers, contact details or preferences, and questions about those are never sent
+          or drafted. For "why us" questions this site also looks the company up: it reads the company's public careers page on a known job board, and if that says nothing, asks Gemini to search the web. Only the company's name, its careers site and the job title go into that search, never anything about you. Yes/No and dropdown questions no rule answers (like "Do you have relatives at this company?") go too, with their options, along with your work preferences (relocation, work mode) and the city you live in, so the AI can pick the option your profile supports; never questions about work authorization, sponsorship, self-identification, pay or terms. Drafts aren't stored here unless you save them as answers. While this site uses Gemini's free
+          tier, Google's terms let it use what is sent to improve its products, and people at Google may review it;
+          check Groq's own terms for how it handles requests. Turn this off with "Draft open questions with AI" in the
+          extension's settings, and delete "Your story" any time by emptying it on Profile.
+        </li>
         <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored
           encrypted on this site and sent only to your connected extension, which uses them on Workday sign-in and

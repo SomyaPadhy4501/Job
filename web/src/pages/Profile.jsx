@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, usePrivateQuery } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
+import StoryEditor from '../components/StoryEditor.jsx';
 import { Link } from '../router.jsx';
 
 // The autofill profile. Unknown answers stay unknown: a yes/no left as
@@ -178,6 +179,7 @@ function ProfilePage() {
         />
         <SelectField label="Current status" value={draft.workAuth.visaStatus ?? ''} options={VISA} onChange={(v) => set('workAuth.visaStatus', v || null)} />
         {text('workAuth.optEndDate', 'OPT end (YYYY-MM)', { placeholder: '2027-06' })}
+        {text('workAuth.citizenship', 'Country of citizenship', { placeholder: 'India' })}
       </Section>
 
       <Section title="Preferences">
@@ -193,8 +195,18 @@ function ProfilePage() {
             )
           }
         />
+        <YesNo
+          label="Willing to work in the office full-time (on-site every day)?"
+          value={draft.preferences.inOffice ?? null}
+          onChange={(v) => set('preferences.inOffice', v)}
+        />
         <TextField label="Earliest start date" type="date" value={draft.preferences.earliestStart} onChange={(v) => set('preferences.earliestStart', v)} />
         {text('preferences.salaryExpectation', 'Salary expectation (optional)')}
+        <YesNo
+          label="Agree to receive text messages about your applications?"
+          value={draft.preferences.textMessages ?? null}
+          onChange={(v) => set('preferences.textMessages', v)}
+        />
       </Section>
 
       <ResumeHistory />
@@ -210,6 +222,8 @@ function ProfilePage() {
           />
         </label>
       </Section>
+
+      <StoryEditor />
 
       <Section title="Voluntary self-identification (optional)" note="Optional. Only used for the voluntary questions US forms ask.">
         {Object.keys(EEO).map((k) => (

@@ -109,6 +109,8 @@
       'ul{display:flex;flex-direction:column;gap:6px;list-style:none}' +
       'li{display:block;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);overflow-wrap:anywhere}' +
       'li.needs{border-left:3px solid var(--warn)}li.filled{border-left:3px solid var(--ok)}' +
+      // AI drafts: filled, but yours to read before you submit.
+      'strong.drafted .count{background:var(--accent-soft,var(--pill-bg));color:var(--accent-fg)}li.drafted{border-left:3px solid var(--accent-fg)}' +
       'li .why{display:block;margin-top:2px;color:var(--muted);font-size:12px}' +
       'li br{display:none}' +
       'li label,.check{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;font-weight:500;letter-spacing:normal;text-transform:none;color:var(--fg)}' +
@@ -241,7 +243,11 @@
     account,
     previousStep = '',
     tailored = [], // resumes tailored for this job on this Mac (bridge/, tailor.js)
-    matched = null; // the portal's match scores for this page, when it has them
+    matched = null, // the portal's match scores for this page, when it has them
+    draftRun = 0; // bumped by every Fill and by closing, so a late AI reply never writes
+  // Questions on this page an AI drafted: their answers are offered for this
+  // company only when you save them after submitting.
+  const drafted = new Set();
   const TAILORED = 'tailored:';
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const tailoredFor = (value) => (String(value).startsWith(TAILORED) ? tailored[Number(value.slice(TAILORED.length))] : null);
@@ -279,6 +285,7 @@
   }
   function closePanel() {
     generation++;
+    draftRun++;
     panel.hidden = true;
     open.hidden = false;
     busy = false;
@@ -502,6 +509,13 @@
     authorizedUS: 'From your work-authorization answers, check it',
     visa: 'From your visa status, check it',
     eeo: 'From your EEO choices, check it',
+    textConsent: 'From your text-message choice in your profile, check it',
+    office: 'From your work-location answers in your profile, check it',
+    sponsorFollowUp: 'From your sponsorship answers, check it',
+    workedAt: 'From the companies in your work history, check it',
+    currentEmployer: 'From your work history (no current job listed), check it',
+    usPerson: 'From your visa status, check it',
+    citizenship: 'From your country of citizenship, check it',
   };
   async function fileFor(resume, binding) {
     const file = await api('getResume', { id: resume.id, binding });
@@ -512,9 +526,8 @@
   // Free-text questions still empty get "Draft with Claude": one short run
   // on this Mac drafts them all from your master resume's facts and this
   // job, reading only (bridge/). You see each draft and insert it yourself.
-  // Never for work authorization, sponsorship, EEO, salary or consent.
-  const NOT_DRAFTED =
-    /sponsor|visa|authori[sz]|citizen|clearance|immigra|salary|compensation|pay\b|gender|race|ethnic|veteran|disab|pronoun|\bage\b|criminal|convict|consent|signature|social security|date of birth/i;
+  // Never for work authorization, sponsorship, EEO, salary or consent
+  // (F.draftable, shared with the AI drafts below).
   // Which saved answer a form's question asks for: the same topic (why this
   // company, a project you're proud of, a hard problem, graduation), else
   // most of the same words.
@@ -541,12 +554,25 @@
     }
     return bestScore >= 0.7 ? best : '';
   }
+  // An education or experience row's box (Workday's "education-4--degree"
+  // too, should its row go unrecognized): never an AI question.
+  const inRow = (d) => !!d.row || /^(?:education|workExperience)-\d+--/.test(d.el?.id || '');
+  // Still-empty open questions an AI may draft (F.draftCandidates).
+  function draftableRecords(records) {
+    const items = records
+      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, maxLength: r.d.el?.maxLength, record: r }));
+    return F.draftCandidates(items).map((item) => item.record);
+  }
+  // Still-empty Yes/No and dropdown questions an AI may answer (F.choiceCandidates).
+  function choiceRecords(records) {
+    const items = records
+      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, record: r }));
+    return F.choiceCandidates(items).map((item) => item.record);
+  }
   function offerDrafts(records, app) {
-    const draftable = records.filter(
-      (r) =>
-        r.group === 'Needs you' && !r.action && F.classify(r.d).kind === 'question' &&
-        ['textarea', 'text'].includes(r.d.type) && r.d.label && !NOT_DRAFTED.test(r.d.label)
-    ).slice(0, 12);
+    const draftable = draftableRecords(records);
     if (!draftable.length) return;
     let batch = null;
     const draftAll = () =>
@@ -588,17 +614,257 @@
       };
     });
   }
+  // ─── AI drafts (the portal asks Google Gemini) ──────────────────────────
+  // With no tailored application picked, the open questions still empty
+  // after a Fill ("Why do you want to work here?", "Describe a project…")
+  // are drafted from this job and the resume you picked, in one request,
+  // and typed in under "AI drafts" for you to read and edit. Never for work
+  // authorization, sponsorship, EEO, pay, dates or anything else only you
+  // can answer (F.draftable; the portal refuses those too). Nothing is ever
+  // submitted. Turned off by "Draft open questions with AI" in the
+  // extension's settings.
+  async function aiDraftsOn() {
+    try {
+      return (await chrome.storage.local.get({ aiDrafts: true })).aiDrafts !== false;
+    } catch {
+      return false;
+    }
+  }
+  // The posting's text, when the portal doesn't know this job by its
+  // address: this page, or its ATS's public posting API (job-extract.js),
+  // at most 6 s.
+  async function draftText() {
+    if (matched?.job?.found === 'board') return '';
+    const J = globalThis.JobPosting;
+    if (!J) return '';
+    try {
+      const job = await Promise.race([
+        J.extract(document, location.href, { api: true }),
+        pause(6000).then(() => null),
+      ]);
+      return job?.description?.length >= 300 ? job.description.slice(0, 30000) : '';
+    } catch {
+      return '';
+    }
+  }
+  // One request for these records' questions; `previous`: the drafts a
+  // Redraft replaces. Answers come back in the records' order.
+  async function askDrafts(list, binding, resumeId, previous = []) {
+    const title = F.clean(document.querySelector('h1')?.textContent || document.title);
+    const company = F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName();
+    const questions = list.map((r, i) =>
+      r.choice
+        ? { id: 'q' + i, label: F.clean(r.d.label).slice(0, 1000), kind: 'choice', options: r.choice }
+        : {
+            id: 'q' + i,
+            label: F.clean(r.d.label).slice(0, 1000),
+            kind: r.d.type === 'textarea' ? 'long' : 'short',
+            ...(r.d.el?.maxLength > 0 ? { maxChars: r.d.el.maxLength } : {}),
+            ...(previous[i] ? { previous: previous[i] } : {}),
+          }
+    );
+    const got = await api('draft', { binding, resumeId, title, company, text: await draftText(), questions });
+    const drafts = new Map((got?.drafts || []).map((x) => [x.id, x]));
+    const reasons = new Map((got?.skipped || []).map((x) => [x.id, x.reason]));
+    return list.map((_, i) => ({
+      answer: drafts.get('q' + i)?.answer || '',
+      // Something in the draft to check ("Check the number 87…").
+      note: drafts.get('q' + i)?.note || '',
+      reason: reasons.get('q' + i) || '',
+    }));
+  }
+  // The page may have swapped a box for a new one since the fill (a React
+  // re-render): the box now on the page with the same question.
+  // `force`: look again even if the old box is still on the page (it may be
+  // a leftover the page no longer uses).
+  function freshField(r, force = false) {
+    if (!force && r.d.el?.isConnected) return r.d;
+    // By its id first: every education row has a "School or University".
+    const byId = r.d.el?.id && adapter.collect().find((x) => x.el.id === r.d.el.id);
+    if (byId) return (r.d = byId);
+    const same = adapter.collect().filter((x) => x.label === r.d.label && x.type === r.d.type);
+    const now = same.find((x) => adapter.available(x)) || same[0];
+    if (now) r.d = now;
+    return r.d;
+  }
+  // Types one draft. Returns { text } as the box now holds it, or { why } it
+  // couldn't (shown in the panel). A failure gets one more try a moment later,
+  // with the box looked up again: some pages re-render or lock the form
+  // briefly (parsing an attached resume) just as drafts arrive.
+  async function typeDraft(r, answer, live) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) {
+        await pause(900);
+        freshField(r, true);
+      }
+      if (!live()) return { why: 'the page changed while drafting' };
+      if (await adapter.write(r.d, [answer], null, live)) return { text: answer };
+      // A page may tidy what it keeps (spaces, line breaks): that's still the draft.
+      const kept = adapter.read(r.d);
+      if (kept && F.clean(kept) === F.clean(answer)) return { text: kept };
+    }
+    const kept = adapter.read(r.d);
+    return {
+      why: adapter.unavailable(r.d) || (kept ? 'the page changed the text after typing' : 'the page didn’t keep the text'),
+    };
+  }
+  function markDrafted(r, answer, binding, resumeId, note = '') {
+    r.group = 'AI drafts';
+    r.values = [answer];
+    r.reason = note ? 'AI draft: ' + note : 'AI draft, read before submitting';
+    r.draft = answer;
+    drafted.add(F.clean(r.d.label).slice(0, 500));
+    // A picked option: from your profile, to check; nothing to redraft.
+    if (r.choice) {
+      r.reason = 'AI answer from your profile, check it';
+      r.action = null;
+      return;
+    }
+    // Typing of your own in the box: it's yours from then on.
+    if (!r.watched) {
+      r.watched = true;
+      r.d.el.addEventListener('input', (e) => e.isTrusted && (r.touched = true));
+    }
+    r.action = {
+      label: 'Redraft',
+      retry: true,
+      run: async ({ button }) => {
+        // Your own edits are never replaced.
+        if (!r.d.el.isConnected || adapter.read(r.d) !== r.draft) throw new Error('You edited it; clear it to redraft');
+        button.textContent = 'Redrafting…';
+        const [next] = await askDrafts([r], binding, resumeId, [r.draft]);
+        if (!next.answer) throw new Error(next.reason || 'No new draft this time');
+        if (!(await adapter.replace(r.d, r.draft, next.answer, () => r.d.el.isConnected)))
+          throw new Error('You edited it; clear it to redraft');
+        r.draft = next.answer;
+        r.values = [next.answer];
+        button.textContent = 'Redraft';
+        return 'keep';
+      },
+    };
+  }
+  // After a failed request: one question at a time, on your click.
+  async function draftOne(r, binding, resumeId) {
+    const [got] = await askDrafts([r], binding, resumeId);
+    if (!got.answer) throw new Error(got.reason || 'No draft for this one');
+    if (!r.d.el.isConnected || !adapter.blank(r.d)) throw new Error('Already answered');
+    if (!(await adapter.write(r.d, [got.answer], null, () => r.d.el.isConnected))) throw new Error('Paste it yourself');
+    drafted.add(F.clean(r.d.label).slice(0, 500));
+  }
+  // Types the drafts in once they arrive, unless the page moved on, the
+  // panel closed, another Fill started, or you began answering yourself.
+  async function applyDrafts(pending, list, records, live, binding, resumeId) {
+    let result = await pending;
+    if (!live() || busy) return;
+    // Gemini's free tier is sometimes busy or slow (the same request took
+    // 6 s once and 35 s the next): one more try before giving up.
+    if (result.error && /busy|took too long/i.test(String(result.error?.message || ''))) {
+      status.textContent = 'The AI is slow right now. Trying once more… Review the rest meanwhile.';
+      result = await askDrafts(list, binding, resumeId).then(
+        (drafts) => ({ drafts }),
+        (error) => ({ error })
+      );
+      if (!live() || busy) return;
+    }
+    if (result.error) {
+      for (const r of list) {
+        r.reason = 'No AI draft: ' + explain(result.error);
+        r.action = { label: 'Draft with AI', retry: true, run: () => draftOne(r, binding, resumeId) };
+      }
+      refresh();
+      render(records);
+      status.textContent = 'Review your answers before continuing. The AI drafts didn’t come through.';
+      return;
+    }
+    busy = true;
+    fill.disabled = true;
+    let n = 0;
+    try {
+      for (const [i, r] of list.entries()) {
+        const { answer, reason, note } = result.drafts[i];
+        if (!answer) {
+          r.reason = reason || 'No draft for this one: answer it yourself';
+          continue;
+        }
+        freshField(r);
+        if (!r.d.el.isConnected) {
+          r.reason = 'The form changed: answer this one yourself';
+          continue;
+        }
+        if (!adapter.blank(r.d) || r.d.el.matches(':focus')) {
+          r.reason = 'You started this one, so it has no AI draft';
+          continue;
+        }
+        const typed = await typeDraft(r, answer, live);
+        if (typed.text) {
+          markDrafted(r, typed.text, binding, resumeId, note);
+          n++;
+        } else r.reason = 'Couldn’t type the draft here (' + typed.why + '): answer it yourself';
+      }
+      await pause(300);
+      for (const r of list) {
+        let kept = false;
+        try {
+          kept = r.group !== 'AI drafts' || adapter.holds(r.d, r.values);
+        } catch {}
+        if (!kept) {
+          r.group = 'Needs you';
+          r.reason = 'The form didn’t keep the AI draft: answer it yourself';
+          r.action = null;
+          n--;
+        }
+      }
+    } finally {
+      busy = false;
+      fill.disabled = false;
+    }
+    if (!live()) return;
+    refresh();
+    render(records);
+    status.textContent = n
+      ? n + (n === 1 ? ' answer was' : ' answers were') + ' drafted by AI from this job, your resume and your story. Read and edit each one before you submit.'
+      : 'Review your answers before continuing. No AI drafts this time.';
+    if (n) recheckDrafts(list, records, live);
+  }
+  // A page can empty a box after it was filled (a re-render, a validation
+  // pass). A moment later, an AI draft that vanished, from a box you haven't
+  // typed in, is typed again once; if it won't stay, it's listed for you.
+  async function recheckDrafts(list, records, live) {
+    await pause(1500);
+    if (!live() || busy) return;
+    let changed = false;
+    for (const r of list) {
+      if (r.group !== 'AI drafts' || r.touched) continue;
+      freshField(r);
+      if (!r.d.el.isConnected || !adapter.blank(r.d) || r.d.el.matches(':focus')) continue;
+      changed = true;
+      let back = false;
+      try {
+        back = (await adapter.write(r.d, [r.draft], null, live)) && (await pause(300), adapter.holds(r.d, [r.draft]));
+      } catch {}
+      if (!back) {
+        r.group = 'Needs you';
+        r.reason = 'The page cleared the AI draft: Redraft won’t help here, answer it yourself';
+        r.action = null;
+      }
+    }
+    if (changed && live()) {
+      refresh();
+      render(records);
+    }
+  }
   async function tailoredFile(app, which) {
     const file = await tailorApi('file', { folder: app.folder, which });
     const bytes = Uint8Array.from(atob(file.base64), (ch) => ch.charCodeAt(0));
     return new File([bytes], file.name, { type: file.mime || 'application/pdf' });
   }
   function render(records) {
-    for (const group of ['Filled', 'Needs you', 'Skipped']) {
+    // AI drafts first: filled, but each one is yours to read and edit.
+    for (const group of ['AI drafts', 'Filled', 'Needs you', 'Skipped']) {
       const rows = records.filter((r) => r.group === group);
       if (!rows.length) continue;
       const list = element('ul');
-      const kind = { Filled: 'filled', 'Needs you': 'needs', Skipped: 'skipped' }[group];
+      const kind = { 'AI drafts': 'drafted', Filled: 'filled', 'Needs you': 'needs', Skipped: 'skipped' }[group];
       const title = element('strong', group);
       title.className = kind;
       const count = element('span', String(rows.length));
@@ -626,6 +892,8 @@
               else b.disabled = false;
             } catch (err) {
               b.textContent = explain(err);
+              // Redraft can be tried again after a passing error.
+              if (action.retry) setTimeout(() => ((b.textContent = action.label), (b.disabled = false)), 4000);
             }
           };
           const row = element('div');
@@ -649,7 +917,8 @@
     picker.disabled = true;
     const current = account,
       version = generation,
-      initialStep = step();
+      initialStep = step(),
+      run = ++draftRun;
     const active = () => version === generation && initialStep === step();
     refresh();
     status.textContent = 'Filling available fields…';
@@ -739,18 +1008,22 @@
         ? await tailorApi('savedAnswers', { folder: app.folder }).then((r) => r.answers || [], () => [])
         : [];
       if (!active()) return;
-      const mixed = new Set(
-        fields
-          .filter((d) => d.row && adapter.read(d) && F.pick([adapter.read(d)], F.resolve(d, profile)) !== 0)
-          .map((d) => d.rowElement)
-      );
+      // Rows the page filled from your resume, maybe in its own order: each
+      // takes the profile entry it holds (F.matchRows), and its blanks are
+      // filled from that one. A row holding none of yours is left to you.
+      const rowEntries = F.matchRows(fields, profile, adapter.read);
+      for (const d of fields) {
+        const index = rowEntries.get(d.rowElement);
+        if (d.row && index >= 0 && index !== d.row.index) d.row = { ...d.row, index };
+      }
+      const mixed = new Set([...rowEntries].filter(([, index]) => index < 0).map(([row]) => row));
       async function fillOne(d) {
         const kind = F.classify(d).kind;
         let values = F.resolve(d, profile, data.answers, companyName());
         // A question your tailored form answers cover, when your answer bank
         // has nothing for it. Shown as "check it", like everything filled.
         let fromTailored = false;
-        if (!values.length && saved.length && kind === 'question' && ['textarea', 'text'].includes(d.type) && !NOT_DRAFTED.test(d.label || '')) {
+        if (!values.length && saved.length && kind === 'question' && ['textarea', 'text'].includes(d.type) && F.draftable(d.label || '')) {
           const a = savedAnswerFor(d.label, saved);
           if (a && !(d.el?.maxLength > 0 && a.length > d.el.maxLength)) {
             values = [a];
@@ -772,6 +1045,18 @@
           // isn't your profile's is pointed out, never overwritten.
           const shown = F.clean(adapter.read(d));
           if (country && F.pick([shown], values) !== 0) reason = 'The page chose “' + shown.slice(0, 60) + '”; your profile says ' + country;
+          // A row the page filled from your resume ("Bachelors" in every
+          // Workday degree): a value your matched entry disagrees with.
+          else if (
+            d.row &&
+            !mixed.has(d.rowElement) &&
+            ['degree', 'field', 'school', 'company', 'title'].includes(F.classify(d).field) &&
+            values.length &&
+            F.pick([shown], values) !== 0 &&
+            // The closest option (or "Other") an earlier fill picked is fine.
+            !(values.near && F.listPick([shown], values).index === 0)
+          )
+            reason = 'The page filled “' + shown.slice(0, 60) + '”; your profile says ' + F.clean(values[0]).slice(0, 60);
           else {
             group = 'Skipped';
             reason = 'Already answered';
@@ -788,12 +1073,18 @@
         } else if (kind === 'protected') {
           group = d.required ? 'Needs you' : 'Skipped';
           reason = 'Complete personally';
-        } else if (mixed.has(d.rowElement)) reason = 'Check the existing row';
+        } else if (kind === 'textConsent' && d.type === 'checkbox' && profile.preferences?.textMessages === false) {
+          // "No" to texts: the opt-in box stays unticked.
+          group = d.required ? 'Needs you' : 'Skipped';
+          reason = 'Left unticked: your profile says no to text messages';
+        } else if (mixed.has(d.rowElement)) reason = 'The page filled this row with an entry that isn’t in your profile: check the row';
         else if (values.length) {
           try {
             if (await adapter.write(d, values, null, active)) {
               group = 'Filled';
-              reason = fromTailored ? 'From your tailored form answers, check it' : SENSITIVE[kind] || '';
+              // `values.note`: where a stand-in value came from (your
+              // portfolio for "Website", your latest job for "Current company").
+              reason = fromTailored ? 'From your tailored form answers, check it' : values.note || SENSITIVE[kind] || '';
             } else {
               reason = country ? 'Choose ' + country : 'Check the value or choose an option';
             }
@@ -801,6 +1092,13 @@
             console.debug('[Job autofill]', err);
             reason = country ? 'Choose ' + country : 'Could not fill this control';
           }
+        } else if (kind === 'row' && F.classify(d).field === 'current' && profile[d.row?.section]?.[d.row.index]) {
+          // A job your profile doesn't mark as current: the box stays unticked.
+          group = 'Skipped';
+          reason = 'Left unticked: not your current job in your profile';
+        } else if (kind === 'ifDifferent') {
+          group = 'Skipped';
+          reason = 'Left empty: only needed if it differs from your legal name';
         } else {
           // New custom questions: you answer them, and after you submit the
           // extension offers to save them (offerHeld below).
@@ -809,7 +1107,11 @@
               ? 'New question: answer it, then save it after you submit'
               : kind === 'manual'
                 ? 'Complete personally'
-                : 'Not in your profile (add it there to fill this)';
+                : kind === 'skills'
+                  ? 'Pick your skills from the site’s list'
+                  : kind === 'textConsent'
+                    ? 'Pick Yes or No for text messages in your profile to fill this'
+                    : 'Not in your profile (add it there to fill this)';
         }
         return { d, group, reason, values, action };
       }
@@ -823,6 +1125,40 @@
         }
       }
       if (app) offerDrafts(records, app);
+      // AI drafts for the open questions still empty (not with a tailored
+      // application, whose answers come from Claude above). Asked now, typed
+      // in when they arrive, after this fill has finished.
+      let drafting = null;
+      if (!app && (await aiDraftsOn())) {
+        const list = draftableRecords(records);
+        // Yes/No and dropdown questions no rule settled: their options are
+        // read (a closed menu is opened and closed, nothing chosen) and they
+        // go in the same request; the AI picks one only when your profile
+        // settles it.
+        for (const r of choiceRecords(records)) {
+          if (!active()) return;
+          let options = [];
+          try {
+            options = F.realOptions(await adapter.peekOptions(r.d, active));
+          } catch {}
+          if (options.length >= 2) {
+            r.choice = options;
+            list.push(r);
+          }
+        }
+        if (list.length) {
+          const resumeId = resume?.id;
+          for (const r of list) r.reason = 'Drafting with AI…';
+          drafting = {
+            list,
+            resumeId,
+            pending: askDrafts(list, data.binding, resumeId).then(
+              (drafts) => ({ drafts }),
+              (error) => ({ error })
+            ),
+          };
+        }
+      }
       // Final-value check, after the form has had a chance to re-render.
       await pause(400);
       if (!active()) return;
@@ -845,6 +1181,18 @@
         status.textContent = records.length
           ? 'Review your answers before continuing.'
           : 'No application fields found on this page.';
+        if (drafting) {
+          const n = drafting.list.length;
+          status.textContent = 'Drafting ' + n + (n === 1 ? ' answer' : ' answers') + ' with AI… Review the rest meanwhile.';
+          applyDrafts(
+            drafting.pending,
+            drafting.list,
+            records,
+            () => version === generation && initialStep === step() && run === draftRun,
+            data.binding,
+            drafting.resumeId
+          ).catch((err) => console.debug('[Job autofill]', err));
+        }
       }
     } catch (err) {
       if (version === generation) status.textContent = explain(err);
@@ -882,7 +1230,11 @@
     return adapter
       .collect()
       .filter((d) => F.classify(d).kind === 'question' && d.label)
-      .map((d) => ({ question: F.clean(d.label).slice(0, 500), answer: F.clean(adapter.answer(d) || '').slice(0, 4000) }))
+      .map((d) => {
+        const question = F.clean(d.label).slice(0, 500);
+        const answer = F.clean(adapter.answer(d) || '').slice(0, 4000);
+        return drafted.has(question) ? { question, answer, drafted: true } : { question, answer };
+      })
       .filter((a) => a.answer && !seen.has(a.question) && seen.add(a.question));
   }
   function hold(submitted) {
@@ -1007,6 +1359,9 @@
     scope.className = 'check';
     const scopeBox = element('input');
     scopeBox.type = 'checkbox';
+    // An AI draft is about this company ("Why Stripe?"): kept for it alone
+    // unless you untick this.
+    scopeBox.checked = pending.answers.some((a) => a.drafted);
     scope.append(scopeBox, pending.company ? 'Use only for ' + pending.company : 'Use only for this company');
     const msg = element('p', 'Next time a form asks the same question, it fills in by itself.');
     const keep = element('button', 'Save');

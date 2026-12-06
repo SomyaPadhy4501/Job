@@ -518,3 +518,877 @@ test('honeypot fields are never collected or filled', () => {
   );
   assert.deepEqual(adapter.collect().map((d) => d.el.id), ['e']);
 });
+
+test('a real box scrolled far above the screen is not taken for an off-page trap', () => {
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label for="essay">Why do you want to work here?</label><textarea id="essay"></textarea>' +
+      '<label for="trap">Website</label><input id="trap"></form>'
+  );
+  const at = (el, left, top) =>
+    (el.getBoundingClientRect = () => ({ left, top, right: left + 540, bottom: top + 80, width: 540, height: 80 }));
+  // Rippling, after the fill scrolled down to the EEO dropdowns: the essay
+  // box sits 2,060 px above the screen with the page scrolled 3,732 px.
+  Object.defineProperty(document.documentElement, 'scrollTop', { value: 3732, configurable: true });
+  at(document.getElementById('essay'), 20, -2140);
+  // A trap pushed 9,999 px off the left edge stays a trap at any scroll.
+  at(document.getElementById('trap'), -9999, 300);
+  const [essay, ...rest] = adapter.collect();
+  assert.equal(essay.el.id, 'essay');
+  assert.deepEqual(rest.map((d) => d.el.id), []);
+  assert.equal(adapter.unavailable(essay), '');
+});
+
+test('Redraft replaces an AI draft only while the box still holds it', async () => {
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label for="essay">Why do you want to work here?</label><textarea id="essay"></textarea>' +
+      '<label for="first_name">First name</label><input id="first_name"></form>'
+  );
+  const [essay, name] = adapter.collect();
+  const box = document.getElementById('essay');
+  assert.ok(await adapter.write(essay, ['First draft.']));
+  assert.ok(await adapter.replace(essay, 'First draft.', 'Second draft.'));
+  assert.equal(box.value, 'Second draft.');
+  // Edited by you: never replaced.
+  box.value = 'Second draft, my edit.';
+  assert.equal(await adapter.replace(essay, 'Second draft.', 'Third draft.'), false);
+  assert.equal(box.value, 'Second draft, my edit.');
+  // Not a question box, or the page moved on: nothing changes.
+  assert.ok(await adapter.write(name, ['Pat']));
+  assert.equal(await adapter.replace(name, 'Pat', 'Sam'), false);
+  assert.equal(await adapter.replace(essay, 'Second draft, my edit.', 'X', () => false), false);
+});
+
+// Rippling's application form (ats.rippling.com), as served on 2026-12-05:
+// standard fields name their label with aria-labelledby next to a generic
+// aria-label ("textbox", "Search", "Select..."); custom questions are a <p>
+// above a box with no label, aria-label or placeholder at all.
+const RIPPLING_PAGE =
+  '<main><form>' +
+  '<div data-testid="field"><div><span id="f8-label">First name</span><span>*</span></div>' +
+  '<div><input id="f8" name="_lro" placeholder="First name" aria-labelledby="f8-label" aria-required="true"></div></div>' +
+  '<div data-testid="field"><div><span id="f20-label">Pronouns</span></div>' +
+  '<div><div><input id="f20" name="jaK" placeholder="Search" aria-label="Search" aria-labelledby="f20-label"></div></div></div>' +
+  '<div data-testid="field"><div><span id="f42-label">Location</span><span>*</span></div>' +
+  '<div><div><div><input id="f42" name="GDr" aria-label="textbox" aria-labelledby="f42-label" aria-autocomplete="list"></div></div></div></div>' +
+  '<div class="marginY--36"><div class="paddingX--16"><div class="marginBottom--4"><p>Whats your core technical strengths and key projects or things you\'ve built in the past<div></div></p></div></div>' +
+  '<div class="css-fuqajr"><div class="css-1fttcpj"><div class="css-yqjhl6"><textarea id="f71" maxlength="10000" required></textarea></div><div id="tip-70"></div></div></div></div>' +
+  '<div class="marginY--36"><div class="paddingX--16"><div class="marginBottom--4"><p>Any Additional information</p></div></div>' +
+  '<div><div><div><textarea id="f79" maxlength="10000"></textarea></div></div></div></div>' +
+  '<div class="marginY--36"><div class="paddingX--16"><div class="marginBottom--4"><p>How did you hear about NeoSigma?</p></div></div>' +
+  '<div><div><div><input id="f83" name="f4z" aria-required="true"></div></div></div></div>' +
+  '<div class="marginY--36"><div class="paddingX--16"><div class="marginBottom--4"><p>Why do you want to join NeoSigma?<div></div></p></div></div>' +
+  '<div><div><div><textarea id="f87" maxlength="10000" required></textarea></div></div></div></div>' +
+  '<div data-testid="field"><div><span id="f97-label">Please identify your race</span></div>' +
+  '<div><div><input id="f97" name="AmS" placeholder="Select..." aria-label="Select..." aria-labelledby="f97-label" aria-haspopup="listbox"></div></div></div>' +
+  '<button type="submit">Apply</button></form></main>';
+
+test('Rippling: questions are read from the text above them, and generic aria-labels give way', () => {
+  const { adapter } = fixture('generic', RIPPLING_PAGE);
+  const by = Object.fromEntries(adapter.collect().map((d) => [d.id, d]));
+  assert.equal(by.f8.label, 'First name');
+  assert.equal(by.f20.label, 'Pronouns', 'not the aria-label "Search"');
+  assert.equal(by.f42.label, 'Location', 'not the aria-label "textbox"');
+  assert.equal(by.f97.label, 'Please identify your race', 'not the aria-label "Select..."');
+  assert.equal(by.f71.label, "Whats your core technical strengths and key projects or things you've built in the past");
+  assert.equal(by.f79.label, 'Any Additional information');
+  assert.equal(by.f83.label, 'How did you hear about NeoSigma?');
+  assert.equal(by.f87.label, 'Why do you want to join NeoSigma?');
+  assert.ok(by.f71.required && by.f87.required);
+  // The race question is EEO now, never a "new question".
+  assert.notEqual(F.classify(by.f97).kind, 'question');
+  // AI drafts: the open questions only, not "additional information" or "how did you hear".
+  const items = Object.values(by).map((d) => ({ label: d.label, type: d.type, kind: F.classify(d).kind, maxLength: d.maxLength, id: d.id }));
+  assert.deepEqual(F.draftCandidates(items).map((x) => x.id), ['f71', 'f87']);
+});
+
+test('Rippling: a date in three boxes (month / day / year) takes its question from above and fills each part', async () => {
+  const { adapter } = fixture(
+    'generic',
+    '<main><form>' +
+      '<div data-testid="field"><div><span id="fn-label">First name</span></div><div><input id="fn" aria-labelledby="fn-label"></div></div>' +
+      '<div class="marginY--36"><div class="paddingX--16"><div class="marginBottom--4"><p>What is your earliest tentative joining date?</p></div></div>' +
+      '<div><div><div class="css-1pxjq3n">' +
+      '<input id="field-63-month" placeholder="MM" aria-label="month" aria-required="true"><span>/</span>' +
+      '<input id="field-63-day" placeholder="DD" aria-label="day" aria-required="true"><span>/</span>' +
+      '<input id="field-63-year" placeholder="YYYY" aria-label="year" aria-required="true">' +
+      '</div></div></div></div>' +
+      '<button type="submit">Apply</button></form></main>'
+  );
+  const by = Object.fromEntries(adapter.collect().map((d) => [d.id, d]));
+  const month = by['field-63-month'], day = by['field-63-day'], year = by['field-63-year'];
+  assert.equal(month.label, 'What is your earliest tentative joining date? (month)');
+  assert.equal(day.datePart, 'day');
+  assert.equal(year.datePart, 'year');
+  const profile = { preferences: { earliestStart: '2026-06-15' } };
+  for (const d of [month, day, year]) assert.equal(F.classify(d).path, 'preferences.earliestStart', d.label);
+  assert.equal(F.resolve(month, profile)[0], '06');
+  assert.deepEqual(F.resolve(day, profile), ['15']);
+  assert.deepEqual(F.resolve(year, profile), ['2026']);
+  assert.ok(await adapter.write(day, F.resolve(day, profile)));
+  assert.equal(day.el.value, '15');
+  // A joining date is never drafted by AI.
+  assert.equal(F.draftable('What is your earliest tentative joining date?'), false);
+});
+
+test('Rippling: the hidden résumé input is named by its upload label, so the resume goes there', () => {
+  // Live markup (2026-12-05, classes dropped): the input is display:none
+  // inside a <label> that is aria-labelledby the screen-reader file count
+  // and the "Résumé" heading.
+  const upload = (n, testid, title, star) =>
+    `<div data-testid="field"><div><span id="field-${n}-label">${title}</span>${star ? '<span>*</span>' : ''}</div><div>` +
+    `<div data-testid="screen-reader-only" id="file-input-${n + 2}">Total 0 file selected</div>` +
+    `<label data-testid="${testid}" type="DEFAULT" tabindex="-1" aria-labelledby="file-input-${n + 2} field-${n}-label">` +
+    `<input title="" accept=".doc,.docx,.pdf" data-testid="input-${testid}" type="File">` +
+    '<button data-testid="test_button" type="button"><span><span><div><span>Drop or select (.doc / .docx / .pdf)</span></div></span></span></button></label>' +
+    `<span id="field-${n}-helptext">The résumé will be parsed to fill in the application details</span></div></div>`;
+  const { adapter } = fixture(
+    'generic',
+    '<main><form><div><h1>Application: Member of Technical Staff - Evals Research Engineer</h1>' +
+      upload(4, 'resume', 'Résumé', true) +
+      upload(59, 'cover_letter', 'Cover letter', false) +
+      '<button type="submit">Apply</button></div></form></main>'
+  );
+  const files = adapter.collect().filter((d) => d.type === 'file');
+  assert.deepEqual(files.map((d) => d.label), ['Résumé', 'Cover letter']);
+  assert.deepEqual(files.map((d) => F.classify(d).kind), ['resume', 'coverLetter']);
+  assert.equal(F.attachmentTargets(files).resume, files[0]);
+});
+
+test('Rippling: text-message consent is a drawn radio group, read from the sentence above and clicked where you would', async () => {
+  // Live markup (2026-12-05, classes dropped): each choice is a <div
+  // role="radio"> over an aria-hidden input; the question is the paragraph
+  // above the group, with bold "Yes" / "No" inside it.
+  const choice = (n, value, words) =>
+    `<div data-testid="radio-label-sms_opt_in" data-value="${value}" role="radio" tabindex="0" aria-labelledby="label-sms_opt_in-${n}" aria-checked="false">` +
+    `<div><div data-indeterminate="false"><input data-testid="radio-sms_opt_in" aria-hidden="true" tabindex="-1" type="radio" value="${value}" name="sms_opt_in"></div></div>` +
+    `<div id="label-sms_opt_in-${n}"><div><div><p>${words}</p></div></div></div></div>`;
+  const question =
+    'Check Yes or No to indicate your agreement to receive text message updates from NeoSigma regarding your job application. Frequency may vary. Message and data rates may apply. Reply HELP for assistance. Reply STOP to opt out of future messaging.';
+  const page = () => {
+    const p = fixture(
+      'generic',
+      '<main><form><div><h1>Application: Member of Technical Staff</h1>' +
+        '<div data-testid="field"><div><span id="field-8-label">First name</span></div><div><input id="field-8" aria-labelledby="field-8-label"></div></div>' +
+        '<div data-testid="field"><div><span id="field-12-label">Last name</span></div><div><input id="field-12" aria-labelledby="field-12-label"></div></div>' +
+        '<div data-testid="field"><div><span id="field-16-label">Email</span></div><div><input id="field-16" aria-labelledby="field-16-label"></div></div>' +
+        '<div><p>Check <strong>Yes</strong> or <strong>No</strong> to indicate your agreement to receive text message updates from NeoSigma regarding your job application. Frequency may vary. Message and data rates may apply. Reply HELP for assistance. Reply STOP to opt out of future messaging.</p>' +
+        '<div data-testid="field"><div><div data-testid="sms_opt_in" id="field-116" role="radiogroup">' +
+        choice(119, 'true', 'Yes - I consent to receiving text messages') +
+        choice(120, 'false', 'No - I do not consent to receiving text messages') +
+        '</div><div data-testid="screen-reader-only"></div></div></div></div>' +
+        '<p>By submitting this application, you consent to us processing your personal information in accordance with our Privacy Policy.</p>' +
+        '<button type="submit">Apply</button></div></form></main>'
+    );
+    // Like Rippling: a click on the drawn choice selects it.
+    p.document.addEventListener('click', (e) => {
+      const picked = e.target.closest?.('[role="radio"]');
+      if (!picked) return;
+      for (const c of picked.parentElement.querySelectorAll('[role="radio"]')) {
+        c.setAttribute('aria-checked', String(c === picked));
+        c.querySelector('input').checked = c === picked;
+      }
+    });
+    return p;
+  };
+  const { adapter, document } = page();
+  const sms = adapter.collect().find((d) => d.name === 'sms_opt_in');
+  assert.ok(sms, 'the hidden radios are collected through their drawn choices');
+  assert.equal(sms.type, 'radio');
+  assert.equal(sms.members.length, 2);
+  assert.equal(sms.label, question);
+  assert.deepEqual(sms.options, ['Yes - I consent to receiving text messages', 'No - I do not consent to receiving text messages']);
+  assert.equal(F.classify(sms).kind, 'textConsent');
+  assert.deepEqual(F.resolve(sms, {}), [], 'not set: left for you');
+  assert.ok(await adapter.write(sms, F.resolve(sms, { preferences: { textMessages: true } })));
+  assert.equal(document.querySelector('[data-value="true"]').getAttribute('aria-checked'), 'true');
+  assert.equal(adapter.read(sms), 'Yes - I consent to receiving text messages');
+  // No picks the other choice.
+  const other = page();
+  const no = other.adapter.collect().find((d) => d.name === 'sms_opt_in');
+  assert.ok(await other.adapter.write(no, F.resolve(no, { preferences: { textMessages: false } })));
+  assert.equal(other.document.querySelector('[data-value="false"]').getAttribute('aria-checked'), 'true');
+});
+
+// The live markup (2026-12-05, classes dropped): the question sits nine
+// wrappers above its three boxes, and the EEO dropdowns are a <div
+// role="combobox"> (Gender, Veteran) or a search <input> (Race) whose menu
+// opens on a mouse press, never on ArrowDown.
+const RIPPLING_LIVE =
+  '<main><form>' +
+  '<div><div><div><p>What is your earliest tentative joining date?</p></div></div>' +
+  '<div data-testid="field"><div><div data-testid="customQuestions.6afad40a.1b4775bb"><div><div id="field-63" data-title="Date"><div>' +
+  '<span data-icon="CALENDAR_OUTLINE" aria-hidden="true"></span><div>' +
+  '<div data-testid="month"><input data-input="month" id="field-63-month" aria-required="true" maxlength="2" placeholder="MM" aria-label="month" role="spinbutton"></div><p>/</p>' +
+  '<div data-testid="day"><input data-input="day" id="field-63-day" aria-required="true" maxlength="2" placeholder="DD" aria-label="day" role="spinbutton"></div><p>/</p>' +
+  '<div data-testid="year"><input data-input="year" id="field-63-year" aria-required="true" maxlength="4" placeholder="YYYY" aria-label="year" role="spinbutton"></div>' +
+  '</div></div><div></div></div></div></div><div data-testid="screen-reader-only"></div></div></div></div>' +
+  '<div data-testid="field"><div><span id="field-91-label">Gender</span></div><div><div data-testid="eeoc.gender"><div><div data-testid="select-controller"><div>' +
+  '<div id="field-91" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="field-91-label" aria-label="Select..." tabindex="0"><p>Select...</p></div>' +
+  '</div></div></div></div></div></div>' +
+  '<div data-testid="field"><div><span id="field-97-label">Please identify your race</span></div><div><div data-testid="eeoc.race"><div><div data-testid="select-controller"><div><div><div data-testid="select-search-input">' +
+  '<input id="field-97" placeholder="Select..." aria-label="Select..." aria-labelledby="field-97-label" role="combobox" aria-haspopup="listbox" aria-expanded="false" data-pebble-searchable-select="true">' +
+  '</div></div></div></div></div></div></div></div>' +
+  '<div data-testid="field"><div><span id="field-110-label">Veteran Status</span></div><div><div data-testid="eeoc.veteranStatus"><div><div data-testid="select-controller"><div>' +
+  '<div id="field-110" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="field-110-label" aria-label="Select..." tabindex="0"><p>Select...</p></div>' +
+  '</div></div></div></div></div></div>' +
+  '<button type="submit">Apply</button></form></main>';
+const RIPPLING_OPTIONS = {
+  'field-91': ['Male', 'Female', 'Non-binary', 'Choose not to disclose'],
+  'field-97': ['American Indian or Alaskan Native', 'Asian', 'Black or African American', 'White', 'Two or more races', 'Choose not to disclose'],
+  'field-110': ['I am not a protected veteran', 'I identify as one or more of the classifications of a protected veteran', 'Choose not to disclose'],
+};
+function ripplingLive() {
+  const page = fixture('generic', RIPPLING_LIVE);
+  const { document, window } = page;
+  window.KeyboardEvent = window.Event;
+  window.MouseEvent = window.Event;
+  // Menus open on a press only; an option click shows its label and closes.
+  document.addEventListener('mousedown', (e) => {
+    const box = e.target.closest?.('[role="combobox"]');
+    if (!box || document.getElementById(box.id + '-list')) return;
+    box.setAttribute('aria-expanded', 'true');
+    box.setAttribute('aria-controls', box.id + '-list');
+    const list = document.createElement('ul');
+    list.id = box.id + '-list';
+    list.setAttribute('role', 'listbox');
+    list.innerHTML = RIPPLING_OPTIONS[box.id].map((o, i) => `<li id="${box.id}-o${i}" role="option"><div><p>${o}</p></div></li>`).join('');
+    list.addEventListener('click', (ev) => {
+      const li = ev.target.closest('[role="option"]');
+      if (box.localName === 'input') box.value = li.textContent;
+      else box.querySelector('p').textContent = li.textContent;
+      box.setAttribute('aria-expanded', 'false');
+      list.remove();
+    });
+    document.body.append(list);
+  });
+  return page;
+}
+
+test('Rippling (live markup): the date nine wrappers under its question fills, and div dropdowns are fields', async () => {
+  const { adapter } = ripplingLive();
+  const by = Object.fromEntries(adapter.collect().map((d) => [d.id, d]));
+  assert.equal(by['field-63-month'].label, 'What is your earliest tentative joining date? (month)');
+  assert.equal(by['field-91'].label, 'Gender');
+  assert.equal(by['field-91'].type, 'combo');
+  assert.equal(by['field-110'].label, 'Veteran Status');
+  assert.equal(by['field-97'].label, 'Please identify your race');
+  const profile = { preferences: { earliestStart: '2027-01-15' } };
+  for (const part of ['month', 'day', 'year']) {
+    const d = by['field-63-' + part];
+    assert.ok(await adapter.write(d, F.resolve(d, profile)), part);
+  }
+  assert.deepEqual(['month', 'day', 'year'].map((p) => by['field-63-' + p].el.value), ['01', '15', '2027']);
+});
+
+test('Rippling (live markup): EEO dropdowns open with a press and pick the profile answer', async () => {
+  for (const [eeo, want] of [
+    [{ gender: 'Male', race: 'Asian', veteran: 'I am a protected veteran' }, ['Male', 'Asian', 'I identify as one or more of the classifications of a protected veteran']],
+    [{ gender: 'decline', race: 'American Indian or Alaska Native', veteran: 'decline' }, ['Choose not to disclose', 'American Indian or Alaskan Native', 'Choose not to disclose']],
+  ]) {
+    const { adapter } = ripplingLive();
+    const by = Object.fromEntries(adapter.collect().map((d) => [d.id, d]));
+    const ids = ['field-91', 'field-97', 'field-110'];
+    for (const id of ids) assert.ok(await adapter.write(by[id], F.resolve(by[id], { eeo })), id);
+    assert.deepEqual(ids.map((id) => adapter.read(by[id])), want);
+    // Filled: never chosen again over the answer.
+    assert.equal(adapter.available(by['field-91']), false);
+  }
+});
+
+test('a box that can’t take a draft says why', () => {
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label for="a">Why do you want to work here?</label><textarea id="a"></textarea>' +
+      '<label for="b">Describe a project</label><textarea id="b"></textarea></form>'
+  );
+  const [a, b] = adapter.collect();
+  assert.equal(adapter.unavailable(a), '');
+  document.getElementById('a').disabled = true;
+  assert.equal(adapter.unavailable(a), 'the box is disabled');
+  document.getElementById('b').value = 'My own words';
+  assert.equal(adapter.unavailable(b), 'the box already has text');
+  document.getElementById('b').remove();
+  assert.equal(adapter.unavailable(b), 'the box is gone from the page');
+});
+
+test('peekOptions reads a list without choosing anything', async () => {
+  const { adapter, document } = fixture(
+    'generic',
+    '<main><form>' +
+      '<div class="form-group"><label for="fn">First Name</label><input id="fn" name="fn"></div>' +
+      '<div class="form-group"><label for="ln">Last Name</label><input id="ln" name="ln"></div>' +
+      '<div class="form-group"><label for="deg">Do you have a CS degree?</label><select id="deg" name="deg"><option value="">Select...</option><option>Yes</option><option>No</option></select></div>' +
+      '<button type="submit">Submit application</button></form></main>'
+  );
+  const deg = adapter.collect().find((d) => d.id === 'deg');
+  assert.deepEqual(F.realOptions(await adapter.peekOptions(deg)), ['Yes', 'No']);
+  assert.equal(document.getElementById('deg').value, '');
+});
+
+test('Workday rows known only by control ids; a dropdown label is the question alone; a GPA written as 3.80 holds 3.8', () => {
+  const { adapter, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage">' +
+      '<div><h3>Education</h3><div>' +
+      '<div data-automation-id="formField-schoolName"><label for="education-4--schoolName">School or University</label><input id="education-4--schoolName" data-uxi-widget-type="selectinput"></div>' +
+      '<div data-automation-id="formField-degree"><label for="education-4--degree">Degree</label><button type="button" aria-haspopup="listbox" id="education-4--degree" aria-label="Degree Select One Required">Select One</button></div>' +
+      '<div data-automation-id="formField-gradeAverage"><label for="education-4--gradeAverage">Overall Result (GPA)</label><input id="education-4--gradeAverage"></div>' +
+      '</div></div>' +
+      '<div><h3>Work Experience</h3><div>' +
+      '<div><label for="workExperience-1--jobTitle">Job Title</label><input id="workExperience-1--jobTitle" value="Software Engineer"></div>' +
+      '<div><label for="workExperience-1--companyName">Company</label><input id="workExperience-1--companyName"></div>' +
+      '</div></div>' +
+      '<div><label for="skills">Type to Add Skills</label><input id="skills"></div>' +
+      '</div>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const byId = (id) => fields.find((d) => d.el.id === id);
+  const degree = byId('education-4--degree');
+  assert.equal(degree.label, 'Degree');
+  assert.ok(degree.required, 'the label ended in "Required"');
+  assert.equal(degree.row?.section, 'education');
+  assert.deepEqual(F.classify(degree), { kind: 'row', field: 'degree' });
+  assert.deepEqual(F.classify(byId('education-4--schoolName')), { kind: 'row', field: 'school' });
+  const gpa = byId('education-4--gradeAverage');
+  assert.deepEqual(F.classify(gpa), { kind: 'row', field: 'gpa' });
+  gpa.el.value = '3.80';
+  assert.ok(adapter.holds(gpa, ['3.8']));
+  assert.equal(adapter.holds(gpa, ['3.9']), false);
+  // The job row Workday filled from the resume is your Acme entry (the
+  // second one), so its blank Company comes from there.
+  const company = byId('workExperience-1--companyName');
+  assert.equal(company.row?.section, 'experience');
+  const rows = F.matchRows(fields, eduProfile, adapter.read);
+  assert.equal(rows.get(company.rowElement), 1);
+  // A box outside every row stays out of them.
+  assert.equal(byId('skills').row, undefined);
+});
+
+// The markup of Workday's "My Experience" page (an NVIDIA tenant, saved
+// 2026-12-05), with made-up values: rows tagged "education-44--null", a
+// data-fkit-id on every field box too, a hidden value box beside each
+// dropdown button, and multiselects that keep picked items as pills.
+function workdayMyExperience() {
+  const box = (row, name, label, control) =>
+    `<div data-automation-id="formField-${name}" data-fkit-id="${row}--${name}"><label for="${row}--${name}"><span>${label}<abbr aria-hidden="true">*</abbr></span></label><div><div>${control}</div><div></div></div></div>`;
+  const text = (row, name, value = '') => `<input type="text" id="${row}--${name}" name="${name}" aria-required="true" value="${value}">`;
+  const multi = (id, value, picked = []) =>
+    `<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer"><div>` +
+    `<input enterkeyhint="search" placeholder="Search" autocomplete="off" data-uxi-widget-type="selectinput" id="${id}" value="${value}">` +
+    `<div data-automation-id="promptAriaInstruction" aria-hidden="true">${picked.length} items selected</div></div>` +
+    (picked.length
+      ? '<div><ul role="listbox" data-automation-id="selectedItemList" aria-label="items selected">' +
+        picked
+          .map(
+            (p) =>
+              `<li role="presentation" data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem" aria-label="${p}, press delete to clear value."><p data-automation-id="promptOption">${p}</p></div></li>`
+          )
+          .join('') +
+        '</ul></div>'
+      : '') +
+    '</div></div>';
+  const job = (n, title, company) =>
+    `<div role="group" aria-labelledby="Work-Experience-${n}-panel"><h5 id="Work-Experience-${n}-panel">Work Experience ${n}</h5><div data-fkit-id="workExperience-${n}--null">` +
+    box(`workExperience-${n}`, 'jobTitle', 'Job Title', text(`workExperience-${n}`, 'jobTitle', title)) +
+    box(`workExperience-${n}`, 'companyName', 'Company', text(`workExperience-${n}`, 'companyName', company)) +
+    box(
+      `workExperience-${n}`,
+      'currentlyWorkHere',
+      'I currently work here',
+      `<input id="workExperience-${n}--currentlyWorkHere" type="checkbox" name="currentlyWorkHere">`
+    ) +
+    '</div></div>';
+  const school = (n, name, degree, field, picked) =>
+    `<div role="group" aria-labelledby="Education-${n}-panel"><h5 id="Education-${n}-panel">Education ${n}</h5><div data-fkit-id="education-${n}--null">` +
+    box(`education-${n}`, 'schoolName', 'School or University', text(`education-${n}`, 'schoolName', name)) +
+    box(
+      `education-${n}`,
+      'degree',
+      'Degree',
+      `<div><button aria-haspopup="listbox" type="button" value="" aria-label="Degree ${degree} Required" name="degree" id="education-${n}--degree">${degree}</button><input type="text" class="css-77hcv" value=""></div>`
+    ) +
+    box(`education-${n}`, 'fieldOfStudy', 'Field of Study', multi(`education-${n}--fieldOfStudy`, field, picked)) +
+    box(
+      `education-${n}`,
+      'gradeAverage',
+      'Overall Result (GPA)',
+      `<input type="text" id="education-${n}--gradeAverage" name="gradeAverage" value="">`
+    ) +
+    '</div></div>';
+  return fixture(
+    'workday',
+    '<div data-automation-id="applyFlowMyExpPage">' +
+      '<div role="group" aria-labelledby="Work-Experience-section"><h4 id="Work-Experience-section">Work Experience</h4>' +
+      job(29, 'Software Engineer', '') +
+      job(31, 'Engineer', 'Initech Pune') +
+      job(32, 'Barista', 'Coffee Place') +
+      '</div><div role="group" aria-labelledby="Education-section"><h4 id="Education-section">Education</h4>' +
+      school(44, 'Northeastern University', 'Select One', 'Data Analytics', []) +
+      school(45, 'State University', 'Bachelors', '', ['Computer Engineering']) +
+      '</div>' +
+      '<div data-automation-id="formField-skills" data-fkit-id="skills--skills"><label for="skills--skills">Type to Add Skills</label><div><div>' +
+      multi('skills--skills', '', ['Rust', 'Go']) +
+      '</div></div></div></div>'
+  );
+}
+
+test('Workday My Experience (real markup): one row per entry, no hidden Degree box, picked items read as the answer', () => {
+  const { adapter, window } = workdayMyExperience();
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const byId = (id) => fields.find((d) => d.el.id === id);
+  // Rows: three jobs and two schools, every box in its own entry's row.
+  const rowsOf = (section) => new Set(fields.filter((d) => d.row?.section === section).map((d) => d.rowElement)).size;
+  assert.equal(rowsOf('experience'), 3);
+  assert.equal(rowsOf('education'), 2);
+  assert.equal(byId('education-45--gradeAverage').row.index, 1);
+  // The dropdown is the question; the hidden value box beside it is not one.
+  assert.equal(fields.filter((d) => /degree/i.test(d.label)).length, 2);
+  const degree = byId('education-44--degree');
+  assert.equal(degree.label, 'Degree');
+  assert.ok(degree.required);
+  assert.equal(adapter.read(degree), '', '"Select One" is no answer');
+  assert.equal(adapter.read(byId('education-45--degree')), 'Bachelors');
+  // Field of Study: typed search text is no answer, a picked item is.
+  assert.ok(adapter.blank(byId('education-44--fieldOfStudy')));
+  assert.equal(adapter.read(byId('education-45--fieldOfStudy')), 'Computer Engineering');
+  // Skills Workday already picked: answered, and never an AI question.
+  const skills = byId('skills--skills');
+  assert.equal(F.classify(skills).kind, 'skills');
+  assert.equal(adapter.read(skills), 'Rust, Go');
+  // Rows Workday filled from the resume, matched to the profile's entries.
+  const profile = {
+    experience: [
+      { company: 'Acme', title: 'Software Engineer', current: true },
+      { company: 'Initech', title: 'Engineer', current: false },
+    ],
+    education: [
+      { school: 'State University', degree: 'B.E.', field: 'Computer Engineering' },
+      { school: 'Northeastern University', degree: 'M.S.', field: 'Computer Science', gpa: '3.9' },
+    ],
+  };
+  const rows = F.matchRows(fields, profile, adapter.read);
+  const rowOf = (id) => rows.get(byId(id).rowElement);
+  assert.equal(rowOf('workExperience-29--companyName'), 0, 'the same title, company left blank');
+  assert.equal(rowOf('workExperience-31--companyName'), 1, '"Initech Pune" is Initech');
+  assert.equal(rowOf('workExperience-32--companyName'), -1, 'a job not in the profile');
+  assert.equal(rowOf('education-44--schoolName'), 1);
+  assert.equal(rowOf('education-45--schoolName'), 0);
+});
+
+test('Workday Field of Study: typed, searched on Enter, and the matching result picked', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  // linkedom has no KeyboardEvent: one that carries its key.
+  window.KeyboardEvent = class extends window.Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key;
+    }
+  };
+  const input = document.getElementById('education-44--fieldOfStudy');
+  // Workday: Enter shows results in a new listbox; a click adds a pill.
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="listbox" data-automation-id="activeListContainer"><div role="option">Computer Engineering</div><div role="option">Computer Science</div></div>'
+    );
+    for (const option of document.querySelectorAll('[data-automation-id="activeListContainer"] [role="option"]'))
+      option.addEventListener('click', () => {
+        const container = input.closest('[data-uxi-widget-type="multiselect"]');
+        container.insertAdjacentHTML(
+          'beforeend',
+          `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${option.textContent}</p></div></li></ul>`
+        );
+        document.querySelector('[data-automation-id="activeListContainer"]').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { education: [{ school: 'Northeastern University', field: 'Computer Science' }] });
+  assert.ok(await adapter.write(field, values));
+  assert.equal(adapter.read(field), 'Computer Science');
+  assert.ok(adapter.holds(field, values));
+});
+
+// linkedom has no KeyboardEvent: one that carries its key.
+function keyEvents(window) {
+  if (!window.MouseEvent) window.MouseEvent = window.Event;
+  window.KeyboardEvent = class extends window.Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key;
+    }
+  };
+}
+
+test('Workday: an empty Work Experience section gets its rows from its own Add button', async () => {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowMyExpPage">' +
+      '<div role="group" aria-labelledby="Work-Experience-section"><h4 id="Work-Experience-section">Work Experience</h4>' +
+      '<button data-automation-id="add-button" id="addJob">Add</button></div>' +
+      '<div role="group" aria-labelledby="Education-section"><h4 id="Education-section">Education</h4>' +
+      '<div role="group" aria-labelledby="Education-1-panel"><div data-fkit-id="education-44--null"><div data-automation-id="formField-schoolName" data-fkit-id="education-44--schoolName">' +
+      '<label for="education-44--schoolName">School or University</label><input id="education-44--schoolName"></div></div></div>' +
+      '<button data-automation-id="add-button" id="addSchool">Add Another</button></div>' +
+      '<div role="group" aria-labelledby="Websites-section"><h4 id="Websites-section">Websites</h4><button data-automation-id="add-button">Add</button></div>' +
+      '</div>'
+  );
+  formPolyfill(window);
+  let jobs = 0;
+  const add = document.getElementById('addJob');
+  add.addEventListener('click', () => {
+    jobs++;
+    add.insertAdjacentHTML(
+      'beforebegin',
+      `<div role="group" aria-labelledby="Work-Experience-${jobs}-panel"><div data-fkit-id="workExperience-${jobs}--null">` +
+        `<div data-automation-id="formField-companyName" data-fkit-id="workExperience-${jobs}--companyName"><label for="workExperience-${jobs}--companyName">Company</label><input id="workExperience-${jobs}--companyName"></div></div></div>`
+    );
+    add.textContent = 'Add Another';
+  });
+  await adapter.expand({
+    experience: [{ company: 'Acme' }, { company: 'Initech' }],
+    education: [{ school: 'Northeastern University' }],
+  });
+  assert.equal(jobs, 2, 'two jobs added with the Work Experience button');
+  assert.equal(document.querySelectorAll('[data-fkit-id="education-44--null"]').length, 1, 'no school added');
+  const companies = adapter.collect().filter((d) => /companyName/.test(d.el.id));
+  assert.deepEqual(companies.map((d) => d.row.index), [0, 1]);
+});
+
+test('Workday redraws a row: the box now on the page is checked, and a dropdown pick reads the new button', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const school = fields.find((d) => d.el.id === 'education-45--gradeAverage');
+  assert.ok(await adapter.write(school, ['3.9']));
+  // The page swaps the box for a new one holding the same value.
+  school.el.insertAdjacentHTML('afterend', '<input type="text" id="education-45--gradeAverage-new" value="3.9">');
+  const fresh = school.el.nextElementSibling;
+  school.el.remove();
+  fresh.id = 'education-45--gradeAverage';
+  assert.ok(adapter.holds(school, ['3.9']), 'the redrawn box holds it');
+  // Degree: picking redraws the button; the pick is read from the new one.
+  const degree = fields.find((d) => d.el.id === 'education-44--degree');
+  degree.el.setAttribute('aria-expanded', 'false');
+  degree.el.addEventListener('click', () => {
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<ul role="listbox" id="degrees"><li role="option">Bachelors</li><li role="option">Masters</li></ul>'
+    );
+    degree.el.setAttribute('aria-expanded', 'true');
+    for (const option of document.querySelectorAll('#degrees [role="option"]'))
+      option.addEventListener('click', () => {
+        const button = document.getElementById('education-44--degree');
+        button.insertAdjacentHTML(
+          'afterend',
+          `<button aria-haspopup="listbox" type="button" aria-label="Degree ${option.textContent} Required" id="education-44--degree">${option.textContent}</button>`
+        );
+        button.remove();
+        document.getElementById('degrees').remove();
+      });
+  });
+  keyEvents(window);
+  const values = F.resolve(degree, { education: [{ school: 'Northeastern University', degree: 'M.S.' }] });
+  assert.ok(await adapter.write(degree, values));
+  assert.equal(document.getElementById('education-44--degree').textContent, 'Masters');
+  assert.ok(adapter.holds(degree, values));
+});
+
+test('Workday month and year boxes count only what Workday took (aria-valuenow), typed or pressed as keys', async () => {
+  const spinBox = (id, part) =>
+    `<div data-automation-id="formField-startDate" data-fkit-id="workExperience-1--startDate"><fieldset><legend><label><span>From</span></label></legend>` +
+    `<div role="group" data-automation-id="dateInputWrapper"><div aria-hidden="true" data-automation-id="dateSection${part}-display">${part === 'Month' ? 'MM' : 'YYYY'}</div>` +
+    `<input role="spinbutton" aria-label="${part}" aria-valuemax="${part === 'Month' ? 12 : 9999}" aria-valuemin="1" aria-valuetext="${part === 'Month' ? 'MM' : 'YYYY'}" id="${id}" data-automation-id="dateSection${part}-input" value=""></div></fieldset></div>`;
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowMyExpPage"><div role="group" aria-labelledby="Work-Experience-section"><h4 id="Work-Experience-section">Work Experience</h4>' +
+      '<div data-fkit-id="workExperience-1--null"><div data-automation-id="formField-companyName"><label for="workExperience-1--companyName">Company</label><input id="workExperience-1--companyName" value="Acme"></div>' +
+      spinBox('workExperience-1--startDate-dateSectionMonth-input', 'Month') +
+      spinBox('workExperience-1--startDate-dateSectionYear-input', 'Year') +
+      '</div></div></div>'
+  );
+  formPolyfill(window);
+  keyEvents(window);
+  const month = document.getElementById('workExperience-1--startDate-dateSectionMonth-input');
+  const year = document.getElementById('workExperience-1--startDate-dateSectionYear-input');
+  // The month takes a typed value; the year only keys.
+  month.addEventListener('input', () => month.setAttribute('aria-valuenow', String(Number(month.value))));
+  let keys = '';
+  year.addEventListener('keydown', (e) => {
+    keys += e.key;
+    year.setAttribute('aria-valuenow', keys);
+  });
+  const fields = adapter.collect();
+  const box = (el) => fields.find((d) => d.el === el);
+  assert.equal(adapter.read(box(month)), '', '"MM" is no value');
+  const profile = { experience: [{ company: 'Acme', startDate: '2024-06' }] };
+  for (const el of [month, year]) {
+    const d = box(el);
+    const values = F.resolve(d, profile);
+    assert.ok(await adapter.write(d, values), el.id);
+    assert.ok(adapter.holds(d, values), el.id);
+  }
+  assert.equal(month.getAttribute('aria-valuenow'), '6');
+  assert.equal(year.getAttribute('aria-valuenow'), '2024');
+  // A box Workday ignores is reported as not filled.
+  year.remove();
+  const ignored = month.cloneNode(true);
+  ignored.id = 'workExperience-1--startDate-dateSectionYear-input';
+  ignored.setAttribute('aria-label', 'Year');
+  ignored.removeAttribute('aria-valuenow');
+  month.parentElement.appendChild(ignored);
+  const d = adapter.collect().find((x) => x.el === ignored);
+  assert.ok(d, 'collected');
+  assert.deepEqual(F.classify(d), { kind: 'row', field: 'startDate' });
+  assert.equal(adapter.read(d), '');
+  assert.equal(await adapter.write(d, F.resolve(d, profile)), false);
+  assert.equal(adapter.holds(d, F.resolve(d, profile)), false);
+});
+
+test('Field of Study missing from the list: shorter searches, then the closest result, said so', async () => {
+  assert.equal(F.closestOption(['Data Science', 'Data Analytics', 'Engineering'], 'Data Analytics Engineering'), 1);
+  assert.equal(F.closestOption(['Applied Mathematics', 'Physics'], 'Mathematics'), 0);
+  assert.equal(F.closestOption(['Computer Engineering', 'Biology'], 'Computer Science'), 0, 'half the words, one telling');
+  assert.equal(F.closestOption(['Political Science', 'Biology'], 'Computer Science'), -1, '"Science" alone is not close');
+  assert.equal(F.closestOption(['Information Systems (Suggested)'], 'Management Information Systems'), 0);
+  assert.deepEqual(F.searchQueries(F.resolve({ label: 'Field of Study', type: 'text', row: { section: 'education', index: 0 } }, { education: [{ field: 'Data Analytics Engineering' }] })), [
+    'Data Analytics Engineering',
+    'Data Analytics',
+    'Computer Science',
+    'Computer Engineering',
+  ]);
+
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('education-44--fieldOfStudy');
+  const searched = [];
+  // Workday's search: results for the words it knows, "No Items" otherwise.
+  const list = { 'Data Analytics': ['Data Science', 'Data Analytics'], Engineering: ['Computer Engineering'] };
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    searched.push(input.value);
+    document.getElementById('results')?.remove();
+    const found = list[input.value] || [];
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="listbox" id="results">' + (found.length ? found.map((o) => `<div role="option">${o}</div>`).join('') : '<p>No Items.</p>') + '</div>'
+    );
+    for (const option of document.querySelectorAll('#results [role="option"]'))
+      option.addEventListener('click', () => {
+        input
+          .closest('[data-uxi-widget-type="multiselect"]')
+          .insertAdjacentHTML('beforeend', `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${option.textContent}</p></div></li></ul>`);
+        document.getElementById('results').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { education: [{ school: 'Northeastern University', field: 'Data Analytics Engineering' }] });
+  assert.ok(await adapter.write(field, values));
+  assert.deepEqual(searched, ['Data Analytics Engineering', 'Data Analytics']);
+  assert.equal(adapter.read(field), 'Data Analytics');
+  assert.match(values.note, /closest option to your “Data Analytics Engineering”/);
+  assert.ok(adapter.holds(field, values));
+});
+
+test('Workday Degree: the button shows the choice; its value is an id (as in Chrome), never the answer', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  keyEvents(window);
+  // Chrome: a <button>'s value is its value attribute.
+  const Button = Object.getPrototypeOf(document.createElement('button'));
+  const before = Object.getOwnPropertyDescriptor(Button, 'value');
+  Object.defineProperty(Button, 'value', {
+    configurable: true,
+    get() {
+      return this.getAttribute('value') || '';
+    },
+  });
+  try {
+    const degree = adapter.collect().find((d) => d.el.id === 'education-44--degree');
+    degree.el.addEventListener('click', () => {
+      document.body.insertAdjacentHTML('beforeend', '<ul role="listbox" id="degrees"><li role="option">Bachelors</li><li role="option">Masters</li></ul>');
+      degree.el.setAttribute('aria-expanded', 'true');
+      for (const option of document.querySelectorAll('#degrees [role="option"]'))
+        option.addEventListener('click', () => {
+          degree.el.textContent = option.textContent;
+          degree.el.setAttribute('value', '0c40f6bd1d8f10ae2a311f3f76248d7a');
+          document.getElementById('degrees').remove();
+        });
+    });
+    const values = F.resolve(degree, { education: [{ school: 'Northeastern University', degree: 'M.S.' }] });
+    assert.ok(await adapter.write(degree, values));
+    assert.equal(adapter.read(degree), 'Masters');
+    assert.ok(adapter.holds(degree, values));
+  } finally {
+    if (before) Object.defineProperty(Button, 'value', before);
+    else delete Button.value;
+  }
+});
+
+test('see-through boxes: a Workday date spin button is a field, a see-through text box stays a bot trap', () => {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowMyExpPage"><div data-fkit-id="workExperience-1--null">' +
+      '<div data-automation-id="formField-companyName"><label for="workExperience-1--companyName">Company</label><input id="workExperience-1--companyName"></div>' +
+      '<div data-automation-id="formField-startDate"><fieldset><legend><label><span>From</span></label></legend>' +
+      '<input role="spinbutton" aria-label="Year" aria-valuemax="9999" aria-valuemin="1" aria-valuetext="YYYY" id="workExperience-1--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input" data-opacity="0" value=""></fieldset></div>' +
+      '<div data-automation-id="formField-trap"><label for="trap">Nickname</label><input id="trap" data-opacity="0"></div>' +
+      '</div></div>'
+  );
+  formPolyfill(window);
+  window.getComputedStyle = (el) => ({ display: 'block', visibility: 'visible', opacity: el.getAttribute('data-opacity') ?? '1' });
+  const ids = adapter.collect().map((d) => d.el.id);
+  assert.ok(ids.includes('workExperience-1--startDate-dateSectionYear-input'), 'the year box is collected');
+  assert.ok(!ids.includes('trap'), 'a see-through text box is still a trap');
+  assert.ok(document.getElementById('trap'));
+});
+
+test('Workday results drawn as promptOptions outside any listbox are found and pressed', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('education-44--fieldOfStudy');
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || document.getElementById('results')) return;
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div id="results" data-automation-id="activeListContainer">' +
+        ['Computer Engineering', 'Computer Science']
+          .map((o) => `<div data-automation-id="promptLeafNode"><div data-automation-id="promptOption" data-automation-label="${o}">${o}</div></div>`)
+          .join('') +
+        '</div>'
+    );
+    for (const leaf of document.querySelectorAll('#results [data-automation-id="promptLeafNode"]'))
+      leaf.addEventListener('click', () => {
+        input
+          .closest('[data-uxi-widget-type="multiselect"]')
+          .insertAdjacentHTML('beforeend', `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${leaf.textContent}</p></div></li></ul>`);
+        document.getElementById('results').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { education: [{ school: 'Northeastern University', field: 'Computer Science' }] });
+  assert.ok(await adapter.write(field, values));
+  assert.equal(adapter.read(field), 'Computer Science');
+});
+
+test('any list without your answer: closest field, related field, same degree level, then "Other"', () => {
+  const values = (field, entry) =>
+    F.resolve({ label: field, type: 'select', options: [], members: [], row: { section: 'education', index: 0 } }, { education: [entry] });
+  const field = values('Field of Study', { field: 'Data Analytics Engineering' });
+  const choose = (labels, v) => {
+    const { index, how } = F.listPick(labels, v);
+    return index < 0 ? null : [labels[index], how];
+  };
+  // Most of its words beat a related field.
+  assert.deepEqual(choose(['Computer Science', 'Data Analytics', 'Biology'], field), ['Data Analytics', 'closest']);
+  // No Data Analytics: Computer Science, else Computer Engineering (related).
+  assert.deepEqual(choose(['Biology', 'Computer Engineering', 'Computer Science', 'Engineering'], field), ['Computer Science', 'closest']);
+  assert.deepEqual(choose(['Biology', 'Computer Engineering', 'Engineering'], field), ['Computer Engineering', 'closest']);
+  // Another site's wording of a related field.
+  assert.deepEqual(choose(['History', 'Computer and Information Sciences'], field), ['Computer and Information Sciences', 'closest']);
+  // Nothing related: "Other", never a stranger.
+  assert.deepEqual(choose(['History', 'Political Science', 'Other (please specify)'], field), ['Other (please specify)', 'other']);
+  assert.equal(choose(['History', 'Political Science'], field), null);
+  // Degrees: the same level in the list's own words.
+  const ms = values('Degree', { degree: 'M.S.' });
+  assert.deepEqual(choose(['Undergraduate', 'Graduate', 'Doctorate'], ms), ['Graduate', 'closest']);
+  assert.deepEqual(choose(['High School Graduate', 'Masters / Graduate', 'Bachelors'], ms), ['Masters / Graduate', 'closest']);
+  assert.deepEqual(choose(['Undergraduate', 'Graduate'], values('Degree', { degree: 'B.E.' })), ['Undergraduate', 'closest']);
+  // Schools: yours or "Other", never another school.
+  const school = values('School', { school: 'Savitribai Phule Pune University' });
+  assert.deepEqual(choose(['Pune Institute of Technology', 'Other'], school), ['Other', 'other']);
+  assert.equal(choose(['Pune Institute of Technology'], school), null);
+  // Your own answer is always first.
+  assert.deepEqual(choose(['Other', 'Data Analytics Engineering'], field), ['Data Analytics Engineering', 'exact']);
+  assert.match(F.nearNote(field, 'Computer Science', 'closest'), /closest option to your “Data Analytics Engineering”/);
+  assert.match(F.nearNote(school, 'Other', 'other'), /isn’t in the list: chose “Other”/);
+});
+
+test('the closest option works in a plain <select>, a radio group and a dropdown menu alike', async () => {
+  const { adapter, document, window } = fixture(
+    'greenhouse',
+    '<form id="application-form">' +
+      '<div class="field-wrapper"><label for="discipline">Discipline</label><select id="discipline"><option value="">Select...</option><option value="1">Biology</option><option value="2">Computer Science</option><option value="3">History</option></select></div>' +
+      '<fieldset class="field-wrapper"><legend>Degree</legend><label><input type="radio" name="deg" value="u">Undergraduate</label><label><input type="radio" name="deg" value="g">Graduate</label></fieldset>' +
+      '<div class="field-wrapper"><label for="major">Major</label><button type="button" aria-haspopup="listbox" id="major" aria-expanded="false">Select...</button><ul role="listbox" id="majors" hidden><li role="option">History</li><li role="option">Computer Engineering</li></ul></div>' +
+      '</form>'
+  );
+  formPolyfill(window);
+  keyEvents(window);
+  const major = document.getElementById('major');
+  const list = document.getElementById('majors');
+  major.setAttribute('aria-controls', 'majors');
+  major.addEventListener('click', () => {
+    list.removeAttribute('hidden');
+    major.setAttribute('aria-expanded', 'true');
+  });
+  for (const option of list.querySelectorAll('[role="option"]'))
+    option.addEventListener('click', () => {
+      major.textContent = option.textContent;
+      list.setAttribute('hidden', '');
+      major.setAttribute('aria-expanded', 'false');
+    });
+  // linkedom doesn't tick a clicked radio: the browser would.
+  for (const radio of document.querySelectorAll('input[name="deg"]'))
+    radio.addEventListener('click', () => {
+      for (const other of document.querySelectorAll('input[name="deg"]')) other.checked = other === radio;
+    });
+  const profile = { education: [{ school: 'Northeastern University', degree: 'M.S.', field: 'Data Analytics Engineering' }] };
+  const fields = adapter.collect();
+  const by = (label) => fields.find((d) => F.clean(d.label).startsWith(label));
+  for (const [label, want] of [
+    ['Discipline', 'Computer Science'],
+    ['Degree', 'Graduate'],
+    ['Major', 'Computer Engineering'],
+  ]) {
+    const d = by(label);
+    assert.ok(d, label);
+    const values = F.resolve(d, profile);
+    assert.ok(await adapter.write(d, values), label);
+    assert.equal(F.clean(adapter.read(d)), want, label);
+    assert.match(values.note, /closest option/, label);
+    assert.ok(adapter.holds(d, values), label);
+  }
+});
+
+test('a search list without your field searches related fields, and takes a weaker result only last', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('education-44--fieldOfStudy');
+  const searched = [];
+  // This site has no Data Analytics: "Data Analytics" finds Business
+  // Analytics (a weaker match); "Computer Science" finds itself.
+  const list = { 'Data Analytics': ['Business Analytics'], 'Computer Science': ['Computer Science', 'Computer Science Education'] };
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    searched.push(input.value);
+    document.getElementById('results')?.remove();
+    const found = list[input.value] || [];
+    document.body.insertAdjacentHTML('beforeend', '<div role="listbox" id="results">' + found.map((o) => `<div role="option">${o}</div>`).join('') + '</div>');
+    for (const option of document.querySelectorAll('#results [role="option"]'))
+      option.addEventListener('click', () => {
+        input
+          .closest('[data-uxi-widget-type="multiselect"]')
+          .insertAdjacentHTML('beforeend', `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${option.textContent}</p></div></li></ul>`);
+        document.getElementById('results').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { education: [{ school: 'Northeastern University', field: 'Data Analytics Engineering' }] });
+  assert.ok(await adapter.write(field, values));
+  assert.deepEqual(searched, ['Data Analytics Engineering', 'Data Analytics', 'Computer Science']);
+  assert.equal(adapter.read(field), 'Computer Science');
+  assert.match(values.note, /closest option/);
+});

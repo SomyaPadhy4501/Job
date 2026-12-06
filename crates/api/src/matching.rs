@@ -375,9 +375,18 @@ pub struct PageBody {
     resume_id: Option<String>,
 }
 
+/// The board's job for a page address (an apply link, with its variants),
+/// if the board has it. Also used by `POST /api/autofill/draft`.
+pub(crate) async fn board_job(
+    state: &AppState,
+    url: &str,
+) -> ApiResult<Option<db::matching::MatchJob>> {
+    let urls = apply_url_candidates(accounts::truncate_chars(url, 2000));
+    Ok(db::matching::job_by_urls(state.pool()?, &urls).await?)
+}
+
 async fn page_target(state: &AppState, b: &PageBody) -> ApiResult<Target> {
-    let urls = apply_url_candidates(accounts::truncate_chars(&b.url, 2000));
-    if let Some(job) = db::matching::job_by_urls(state.pool()?, &urls).await? {
+    if let Some(job) = board_job(state, &b.url).await? {
         return Ok(Target::board(job));
     }
     let title = accounts::clean_line(accounts::truncate_chars(&b.title, MAX_TITLE));
@@ -424,7 +433,7 @@ const MAX_DESCRIPTION: usize = 20_000;
 /// this drops any tag that slipped through and collapses runs of spaces and
 /// blank lines. A `<` not followed by a letter, `/` or `!` is text
 /// ("< 5 years"), not a tag.
-fn plain_text(s: &str) -> String {
+pub(crate) fn plain_text(s: &str) -> String {
     let mut text = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {

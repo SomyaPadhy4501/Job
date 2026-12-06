@@ -60,6 +60,8 @@ pub enum Field {
     WorkdayLogin,
     /// The text extracted from a resume's file, for matching it to jobs.
     ResumeText,
+    /// The user's story documents (USER, SOUL, STORIES, NOTES) for AI drafts.
+    UserStory,
 }
 
 impl Field {
@@ -77,6 +79,7 @@ impl Field {
             Field::GmailFlow => "cookie.gmail_flow",
             Field::WorkdayLogin => "workday_logins.login_data",
             Field::ResumeText => "resumes.text",
+            Field::UserStory => "user_stories.story_data",
         }
     }
 }
