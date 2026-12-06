@@ -1,0 +1,208 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, formatDate, usePrivateQuery } from '../account.js';
+import { navigate } from '../router.jsx';
+import { newerVersion, useInstalledExtension } from '../extension.js';
+import { toast } from './Toasts.jsx';
+
+// Auto-apply, phase 1 (migrations/015_auto_apply.sql, extension 1.26.0):
+// the extension fills a Greenhouse, Lever or Ashby application in a
+// background window of this browser and sends what it filled here. You read
+// all of it on the Queue page; only your Submit sends it, exactly as shown.
+
+export const AUTO_APPLY_VERSION = '1.26.0';
+const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
+
+export function autoApplySupported(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch {
+    return false;
+  }
+}
+
+// Tells the extension in this browser there's work (its board-version.js
+// listens on this board's own pages). Only a nudge: the extension asks the
+// board what to do.
+export function wakeExtension() {
+  window.postMessage({ type: 'job-board:auto-apply' }, window.location.origin);
+}
+
+// Whether this browser has an extension that can auto-apply.
+export function useAutoApplyReady() {
+  const installed = useInstalledExtension();
+  return { installed, ready: !!installed && !newerVersion(AUTO_APPLY_VERSION, installed) };
+}
+
+// Auto-apply states of a queue item.
+export const AUTO_ACTIVE = ['queued', 'filling', 'approved', 'submitting'];
+export const isAuto = (item) => !!item?.autoApply;
+
+export function useStartAutoApply() {
+  const qc = useQueryClient();
+  return useMutation({
+    // A job on the board (jobId), or an item already in the queue (id).
+    mutationFn: ({ jobId, id }) =>
+      id ? api(`/api/me/queue/${id}/auto`, { method: 'POST', body: {} }) : api('/api/me/queue', { method: 'POST', body: { jobId, auto: true } }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      wakeExtension();
+    },
+  });
+}
+
+// "Auto-apply" beside Apply on the board's job pane.
+export function AutoApplyButton({ job, item }) {
+  const start = useStartAutoApply();
+  const { installed, ready } = useAutoApplyReady();
+  if (!autoApplySupported(job.apply_url)) return null;
+  const busy = isAuto(item) && [...AUTO_ACTIVE, 'prepared', 'submitted'].includes(item.status);
+  if (busy || ['submitted', 'submitted_by_you'].includes(item?.status)) return null;
+  const title = ready
+    ? 'Your browser fills this application in the background. It waits on your Queue page until you read it and press Submit.'
+    : installed
+      ? `Auto-apply needs extension ${AUTO_APPLY_VERSION} or later in this browser. Update it from the Autofill page.`
+      : 'Auto-apply runs in the autofill extension. Install it from the Autofill page first.';
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost"
+      title={title}
+      disabled={start.isPending}
+      onClick={() =>
+        start.mutate(
+          { jobId: job.id },
+          {
+            onSuccess: () =>
+              toast({
+                msg: ready
+                  ? 'Auto-apply started. It shows as Pending on your Queue page while it fills.'
+                  : 'Queued for auto-apply. It starts once this browser has the extension ' + AUTO_APPLY_VERSION + ' or later.',
+                action: 'Open the queue',
+                onAction: () => navigate('/queue'),
+              }),
+            onError: (e) => toast({ msg: e.message, kind: 'error' }),
+          }
+        )
+      }
+    >
+      Auto-apply
+    </button>
+  );
+}
+
+const GROUPS = [
+  ['drafted', 'Written by AI', 'Read each one: it goes out as written.'],
+  ['filled', 'Filled in', 'From your profile, resume and saved answers.'],
+  ['needs', 'Left empty', 'Optional questions nothing answered.'],
+  ['skipped', 'Left as the page had it', ''],
+];
+
+// Everything the extension filled in, as it will be sent.
+export function AutoSummary({ item }) {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = usePrivateQuery(['queue', item.id, 'summary', item.updatedAt], `/api/me/queue/${item.id}/summary`, {
+    staleTime: Infinity,
+  });
+  const [read, setRead] = useState(false);
+  const approve = useMutation({
+    mutationFn: () => api(`/api/me/queue/${item.id}/approve`, { method: 'POST', body: { summarySha: data.summarySha } }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      wakeExtension();
+    },
+  });
+  if (isLoading) return <div className="skeleton skeleton-row" />;
+  if (error) return <p className="error">{error.message}</p>;
+  const s = data.summary || {};
+  const fields = Array.isArray(s.fields) ? s.fields : [];
+  const agreements = Array.isArray(s.agreements) ? s.agreements : [];
+  const missing = Array.isArray(s.missing) ? s.missing : [];
+  const ticked = agreements.filter((a) => a.required && a.answer);
+  const left = agreements.filter((a) => !(a.required && a.answer));
+  const waiting = item.status === 'prepared' && !missing.length;
+
+  return (
+    <div className="auto-summary">
+      <p className="small muted">
+        {s.filledAt ? `Filled ${formatDate(s.filledAt)}` : 'Filled'}
+        {s.resume?.name ? ` · resume “${s.resume.name}”` : ' · no resume attached'}
+      </p>
+      {missing.length > 0 && (
+        <div className="auto-group auto-missing">
+          <h4>Still empty, and required</h4>
+          <ul>
+            {missing.map((m, i) => (
+              <li key={i}>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {GROUPS.map(([group, title, note]) => {
+        const rows = fields.filter((f) => f.group === group && (group !== 'skipped' || f.value));
+        if (!rows.length) return null;
+        return (
+          <div key={group} className={`auto-group auto-${group}`}>
+            <h4>
+              {title} <span className="count">{rows.length}</span>
+            </h4>
+            {note && <p className="small muted">{note}</p>}
+            <dl>
+              {rows.map((f, i) => (
+                <div key={i} className="auto-row">
+                  <dt>
+                    {f.label}
+                    {f.required ? <span className="muted"> · required</span> : null}
+                  </dt>
+                  <dd className={f.type === 'textarea' ? 'auto-long' : ''}>{f.value || <span className="muted">empty</span>}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        );
+      })}
+      {agreements.length > 0 && (
+        <div className="auto-group auto-agreements">
+          <h4>Agreements</h4>
+          {ticked.length > 0 && (
+            <>
+              <p className="small">Pressing Submit agrees to each of these for you:</p>
+              <ul>
+                {ticked.map((a, i) => (
+                  <li key={i}>
+                    {a.label}
+                    {a.answer !== 'Checked' && <span className="muted"> · answer “{a.answer}”</span>}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {left.length > 0 && (
+            <>
+              <p className="small muted">Optional, left unticked:</p>
+              <ul className="muted">
+                {left.map((a, i) => (
+                  <li key={i}>{a.label}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+      {waiting && (
+        <div className="auto-approve">
+          <label className="check">
+            <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> I read all of it, and it’s right
+            {ticked.length ? ', including the agreements' : ''}.
+          </label>
+          {approve.error && <p className="error">{approve.error.message}</p>}
+          <button type="button" className="btn btn-primary" disabled={!read || approve.isPending} onClick={() => approve.mutate()}>
+            Submit application
+          </button>
+          <p className="small muted">Your browser sends it exactly as above. If the form changed since, it stops and asks you instead.</p>
+        </div>
+      )}
+    </div>
+  );
+}

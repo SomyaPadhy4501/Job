@@ -244,7 +244,8 @@
     previousStep = '',
     tailored = [], // resumes tailored for this job on this Mac (bridge/, tailor.js)
     matched = null, // the portal's match scores for this page, when it has them
-    draftRun = 0; // bumped by every Fill and by closing, so a late AI reply never writes
+    draftRun = 0, // bumped by every Fill and by closing, so a late AI reply never writes
+    rankedIds = []; // the portal's resumes in its order, for auto-apply
   // Questions on this page an AI drafted: their answers are offered for this
   // company only when you save them after submitting.
   const drafted = new Set();
@@ -345,6 +346,7 @@
         );
       });
       for (const r of ranked) picker.add(new Option(r.title || r.fileName, r.id));
+      rankedIds = ranked.map((r) => r.id);
       // A tailored resume for this company comes first; the portal's best
       // match otherwise.
       const here = norm([document.title, title, companyName(), hostName].join(' '));
@@ -910,8 +912,17 @@
       }
     }
   }
-  fill.onclick = async (e) => {
+  fill.onclick = (e) => {
     if (!e.isTrusted || !account || busy) return;
+    runFill().catch((err) => console.debug('[Job autofill]', err));
+  };
+  // One Fill: your click above, or auto-apply (below) in its background
+  // window. Resolves to { records, drafting, data, resume } once the page is
+  // filled (`drafting`: the AI drafts being typed in, or null), or to nothing
+  // when the page changed under it. `opts.resumeId` picks the resume instead
+  // of the list; `opts.drafts === false` asks no AI (the submit run types
+  // the approved answers itself); `opts.auto` never uses a tailored resume.
+  async function runFill(opts = {}) {
     busy = true;
     fill.disabled = true;
     picker.disabled = true;
@@ -926,8 +937,8 @@
       // Recheck the account binding and refresh answers after a previous save.
       const data = await api('getProfile', { binding: current.binding });
       if (!active()) return;
-      const app = tailoredFor(picker.value);
-      const resume = app ? null : data.resumes.find((r) => r.id === picker.value);
+      const app = opts.auto ? null : tailoredFor(picker.value);
+      const resume = app ? null : data.resumes.find((r) => r.id === (opts.resumeId ?? picker.value));
       // Education and experience come from the resume being attached: each
       // resume can list different jobs and points (set per resume on the
       // Profile page). Without one, the profile's own lists are used. A
@@ -1129,7 +1140,7 @@
       // application, whose answers come from Claude above). Asked now, typed
       // in when they arrive, after this fill has finished.
       let drafting = null;
-      if (!app && (await aiDraftsOn())) {
+      if (!app && opts.drafts !== false && (await aiDraftsOn())) {
         const list = draftableRecords(records);
         // Yes/No and dropdown questions no rule settled: their options are
         // read (a closed menu is opened and closed, nothing chosen) and they
@@ -1181,10 +1192,11 @@
         status.textContent = records.length
           ? 'Review your answers before continuing.'
           : 'No application fields found on this page.';
+        let typing = null;
         if (drafting) {
           const n = drafting.list.length;
           status.textContent = 'Drafting ' + n + (n === 1 ? ' answer' : ' answers') + ' with AI… Review the rest meanwhile.';
-          applyDrafts(
+          typing = applyDrafts(
             drafting.pending,
             drafting.list,
             records,
@@ -1193,9 +1205,11 @@
             drafting.resumeId
           ).catch((err) => console.debug('[Job autofill]', err));
         }
+        return { records, drafting: typing, data, resume };
       }
     } catch (err) {
       if (version === generation) status.textContent = explain(err);
+      if (opts.auto) throw err;
     } finally {
       if (version === generation) {
         if (!active()) {
@@ -1207,7 +1221,7 @@
         picker.disabled = false;
       }
     }
-  };
+  }
   // ─── After you submit: offer to save the new answers ─────────────────────
   // Watches passively (never blocks or delays anything). When you submit an
   // application yourself, the custom questions you answered (on every step of
@@ -1399,6 +1413,216 @@
     open.hidden = true;
     panel.hidden = true;
   }
+
+  // ─── Auto-apply (autoapply.js) ──────────────────────────────────────────
+  // In a background window the extension's worker opened for a job you
+  // queued with Auto-apply on the job board. Two runs, each started only by
+  // the worker (never by a page):
+  //  · fill: fills the form as "Fill this page" does (AI drafts included),
+  //    then sends a summary of everything on it to the job board, where it
+  //    waits for your approval. Agreements stay unticked; nothing is
+  //    submitted.
+  //  · submit: once you approved that summary on the job board, fills the
+  //    form again, types your approved answers, checks every field holds
+  //    what you approved, ticks the required agreements you read, and
+  //    presses the one Submit button. Anything different, a CAPTCHA, or a
+  //    missing button, and it stops and leaves the application to you.
+  const AUTO_ATS = ['greenhouse', 'lever', 'ashby'];
+  const CAPTCHA_STOP = 'This application has an “I’m not a robot” check, so auto-apply leaves it to you. Use Open to apply yourself.';
+  let autoTask = '', // the queue item this page works on
+    autoClicked = null; // { id, at } once Submit was pressed on this page
+  const report = (msg) => send({ type: 'autoapply:report', ...msg });
+  async function waitForForm(ms = 30000) {
+    for (const start = Date.now(); Date.now() - start < ms; await pause(500)) {
+      try {
+        if (adapter.collect().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type))) return true;
+      } catch {}
+    }
+    return false;
+  }
+  const isFile = (d) => d.type === 'file' || d.type === 'drop';
+  // What the summary calls a control, and what it holds as the page shows it.
+  function itemLabel(d) {
+    return ['resume', 'coverLetter'].includes(F.classify(d).kind) ? F.attachmentLabel(d) : d.label || d.name || d.automationId || '';
+  }
+  function shownValue(d) {
+    try {
+      return F.clean(adapter.read(d));
+    } catch {
+      return '';
+    }
+  }
+  function summaryItem(d) {
+    return {
+      label: itemLabel(d),
+      type: d.type,
+      required: !!d.required,
+      kind: F.classify(d).kind,
+      options: d.options || [],
+      single: (d.members?.length || 1) === 1,
+      value: shownValue(d),
+    };
+  }
+  // The page's controls, each with its summary key.
+  function keyed() {
+    const fields = adapter.collect();
+    const keys = F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type })));
+    return fields.map((d, i) => [d, keys[i]]);
+  }
+  function autoSummaryOf(records, resume) {
+    const items = records.map((r) => {
+      const d = freshField(r);
+      const item = summaryItem(d);
+      if (isFile(d)) {
+        item.attachment = F.classify(d).kind;
+        if (!item.value && r.group === 'Filled') item.value = F.clean(r.values?.[0]);
+      }
+      return { ...item, group: r.group, reason: r.reason || '' };
+    });
+    return F.autoSummary(items, {
+      url: location.href,
+      title: F.clean(document.querySelector('h1')?.textContent || document.title),
+      company: F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName(),
+      resume: resume ? { id: resume.id, name: resume.title || resume.fileName } : null,
+      filledAt: new Date().toISOString(),
+    });
+  }
+  // Opens the panel (it shows what's happening, should you look at the
+  // window) and loads your profile and resumes.
+  async function autoStart(resumeId) {
+    if (!(await waitForForm())) throw new Error('No application form showed up on this page. Use Open to apply yourself.');
+    activate();
+    await show();
+    if (!account) throw new Error(status.textContent || 'Couldn’t load your profile.');
+    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
+    else if (resumeId && !rankedIds.includes(resumeId))
+      throw new Error('The resume you approved is no longer on your Profile page. Press Retry to fill it again.');
+    picker.value = resumeId;
+    return resumeId;
+  }
+  async function autoFill(id) {
+    const resumeId = await autoStart();
+    status.textContent = 'Auto-apply is filling this application. Nothing is submitted until you approve it on the job board.';
+    const out = await runFill({ auto: true, resumeId });
+    if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
+    // The AI drafts, at most 2½ minutes.
+    if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
+    await pause(800);
+    const summary = autoSummaryOf(out.records, out.resume);
+    status.textContent = 'Filled. Read it and press Submit on the job board’s Queue page to send it.';
+    await report({ id, stage: 'filled', summary });
+  }
+  async function autoSubmit(id, summary) {
+    if (!summary || !Array.isArray(summary.fields)) throw new Error('The approved application is missing. Press Retry.');
+    const resumeId = await autoStart(summary.resume?.id || '');
+    status.textContent = 'Auto-apply is sending the application you approved…';
+    const out = await runFill({ auto: true, drafts: false, resumeId });
+    if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
+    await pause(600);
+    // Your approved answers where the fill left a box empty (the AI drafts,
+    // above all). Something else already in a box is never replaced: the
+    // check below stops for it instead.
+    const wanted = new Map(summary.fields.filter((f) => !isFile(f) && f.value).map((f) => [F.entryKey(f), f]));
+    for (const [d, key] of keyed()) {
+      const f = wanted.get(key);
+      if (!f || shownValue(d) === F.clean(f.value) || !adapter.blank(d)) continue;
+      try {
+        await adapter.write(d, [f.value], null, () => true);
+      } catch {}
+    }
+    // Every field as you approved it (uploads can take a moment to show).
+    let differs = [],
+      byKey = new Map();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await pause(attempt ? 1200 : 600);
+      const page = keyed();
+      byKey = new Map(page.map(([d, key]) => [key, d]));
+      differs = [];
+      for (const f of summary.fields) {
+        if (isFile(f)) {
+          // From this run's own fill, whose check knows Greenhouse swaps the
+          // input for a file chip once a file is attached.
+          const rec = out.records.find((r) => isFile(r.d) && F.classify(r.d).kind === f.attachment);
+          const now = !rec ? '' : (rec.group === 'Filled' && F.clean(rec.values?.[0])) || shownValue(rec.d);
+          if (!!now !== !!f.value || (now && f.value && now !== F.clean(f.value) && !now.includes(F.clean(f.value)))) differs.push(f.label);
+          continue;
+        }
+        const d = byKey.get(F.entryKey(f));
+        if (d ? shownValue(d) !== F.clean(f.value) : f.value || f.required) differs.push(f.label);
+      }
+      // A required question that wasn't there when you approved.
+      const known = new Set([...summary.fields, ...(summary.agreements || [])].map(F.entryKey));
+      for (const [d, key] of page)
+        if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d)) differs.push(itemLabel(d));
+      if (!differs.length) break;
+    }
+    if (differs.length)
+      throw new Error(
+        'The form isn’t what you approved any more (' +
+          differs
+            .slice(0, 3)
+            .map((l) => '“' + F.clean(l).slice(0, 80) + '”')
+            .join(', ') +
+          '). Press Retry to fill it again.'
+      );
+    // The required agreements you read on the job board, ticked now.
+    for (const a of summary.agreements || []) {
+      if (!a.required || !a.answer) continue;
+      const d = byKey.get(F.entryKey(a));
+      if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
+        throw new Error('An agreement you read changed on the form: “' + F.clean(a.label).slice(0, 80) + '”. Press Retry.');
+      if (shownValue(d) !== F.clean(a.answer)) await adapter.write(d, [a.answer], null, () => true);
+      await pause(150);
+      if (!adapter.holds(d, [a.answer]))
+        throw new Error('Couldn’t tick “' + F.clean(a.label).slice(0, 80) + '”. Use Open to apply yourself.');
+    }
+    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    const button = adapter.submitButton();
+    if (!button.el) throw new Error(button.why + ' Use Open to apply yourself.');
+    // The worker notes the press before it happens: the page may navigate.
+    const go = await report({ id, stage: 'clicking' });
+    if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
+    autoClicked = { id, at: Date.now() };
+    status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
+    button.el.click();
+  }
+  // Asked by the worker after Submit, on this page or the one that followed
+  // it: a confirmation (Greenhouse's /confirmation, Lever's /thanks, Ashby's
+  // "Thank you for applying" in place of the form), a CAPTCHA, or an error.
+  function submittedState(id) {
+    let formOpen = false;
+    try {
+      formOpen = adapter.collect().some((d) => ['text', 'email', 'tel', 'textarea'].includes(d.type));
+    } catch {}
+    const confirmed =
+      /\/(?:confirmation|thanks|thank-you|thank_you|submitted|success)(?:\/|$)/i.test(location.pathname) ||
+      (confirmation.test(document.body?.innerText || '') && !formOpen);
+    const settled = autoClicked?.id !== id || Date.now() - autoClicked.at > 4000;
+    return {
+      confirmed,
+      challenge: !confirmed && adapter.challenge(),
+      error: !confirmed && formOpen && settled ? adapter.formError() : '',
+    };
+  }
+  // From the extension's own worker only: a page, or another extension's
+  // script, can't send these.
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (sender.id !== chrome.runtime.id || sender.tab || window !== window.top || !AUTO_ATS.includes(ats)) return;
+    if (msg?.type === 'autoapply:check') return void reply(submittedState(msg.id));
+    if (msg?.type !== 'autoapply:fill' && msg?.type !== 'autoapply:submit') return;
+    if (typeof msg.id !== 'string' || !msg.id) return;
+    // The worker asks again until a page answers: one run per page.
+    if (autoTask) return void reply({ accepted: autoTask === msg.id });
+    autoTask = msg.id;
+    reply({ accepted: true });
+    const run = msg.type === 'autoapply:fill' ? autoFill(msg.id) : autoSubmit(msg.id, msg.summary);
+    run.catch((err) => {
+      const reason = explain(err);
+      status.textContent = reason;
+      report({ id: msg.id, stage: 'failed', reason }).catch(() => {});
+    });
+  });
 
   if (ats === 'workday') {
     const observer = new MutationObserver(() => {

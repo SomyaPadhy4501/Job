@@ -111,6 +111,8 @@ pub struct Config {
     pub notify: notify::Settings,
     /// Drafting answers with Gemini (`POST /api/autofill/draft`).
     pub drafts: drafts::Settings,
+    /// Jobs a user may start auto-applying to per day (owners aren't counted).
+    pub auto_apply_per_day: i64,
 }
 
 impl Default for Config {
@@ -138,6 +140,7 @@ impl Default for Config {
             workday_shares_per_day: 20_000,
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
+            auto_apply_per_day: 20,
         }
     }
 }
@@ -205,6 +208,7 @@ impl Config {
             ),
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
+            auto_apply_per_day: env_int("AUTOAPPLY_PER_DAY", d.auto_apply_per_day),
         }
     }
 
@@ -398,6 +402,9 @@ pub fn router(state: AppState) -> Router {
             patch(queue::update).delete(queue::remove),
         )
         .route("/api/me/queue/{id}/events", get(queue::events))
+        .route("/api/me/queue/{id}/auto", post(queue::auto_web))
+        .route("/api/me/queue/{id}/summary", get(queue::summary))
+        .route("/api/me/queue/{id}/approve", post(queue::approve))
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
         .route(
             "/api/me/workday-login",
@@ -446,6 +453,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/autofill/form-schema", get(form_schema::form_schema))
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
+        .route("/api/autofill/autoapply/next", post(queue::auto_next))
+        .route(
+            "/api/autofill/autoapply/{id}/summary",
+            put(queue::auto_summary),
+        )
+        .route(
+            "/api/autofill/autoapply/{id}/result",
+            post(queue::auto_result),
+        )
         .route(
             "/api/autofill/workday-login",
             get(workday_login::for_extension),

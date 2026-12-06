@@ -3,19 +3,38 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
 import { webHref } from '../safe-url.js';
+import { Link } from '../router.jsx';
+import {
+  AUTO_ACTIVE,
+  AUTO_APPLY_VERSION,
+  AutoSummary,
+  autoApplySupported,
+  isAuto,
+  useAutoApplyReady,
+  useStartAutoApply,
+} from '../components/AutoApply.jsx';
 
 // The apply queue: jobs the user means to apply to. Jobs arrive from the
-// board's "Add to queue" button, the Telegram bot (/apply) or a pasted
-// link. Nothing here, or anywhere, submits an application: the user opens
-// the job and submits it, then marks it applied.
+// board's "Add to queue" and "Auto-apply" buttons, the Telegram bot (/apply)
+// or a pasted link. You submit an application yourself, or, with
+// Auto-apply, your browser fills it, you read all of it here and press
+// Submit, and only then does your browser send it, exactly as you read it.
 
 const STATUS = {
   queued: 'To apply',
+  filling: 'Pending',
   prepared: 'Ready for you to submit',
+  approved: 'Submitting',
+  submitting: 'Submitting',
+  submitted: 'Submitted',
   needs_you: 'Needs you',
   submitted_by_you: 'You applied',
   skipped: 'Skipped',
 };
+// The same, for an auto-apply job.
+const AUTO_STATUS = { ...STATUS, queued: 'Pending', prepared: 'Approval needed' };
+const label = (item) => (isAuto(item) ? AUTO_STATUS : STATUS)[item.status] ?? item.status;
+const DONE = ['submitted', 'submitted_by_you', 'skipped'];
 
 export default function Queue() {
   return (
@@ -26,16 +45,23 @@ export default function Queue() {
 }
 
 function QueuePage() {
-  const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue');
-  const open = data?.items.filter((i) => !['submitted_by_you', 'skipped'].includes(i.status)) ?? [];
-  const done = data?.items.filter((i) => ['submitted_by_you', 'skipped'].includes(i.status)) ?? [];
+  const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue', {
+    // While your browser works on an auto-apply job: every few seconds.
+    refetchInterval: (q) => (q.state.data?.items?.some((i) => isAuto(i) && AUTO_ACTIVE.includes(i.status)) ? 4000 : false),
+  });
+  const open = data?.items.filter((i) => !DONE.includes(i.status)) ?? [];
+  const done = data?.items.filter((i) => DONE.includes(i.status)) ?? [];
+  const autoWaiting = open.some((i) => isAuto(i) && AUTO_ACTIVE.includes(i.status));
 
   return (
     <>
       <div className="page-head">
         <h2>Apply queue</h2>
-        <p className="muted">Jobs you mean to apply to. You submit each application yourself.</p>
+        <p className="muted">
+          Jobs you mean to apply to. You submit each one yourself, or with Auto-apply your browser fills it and sends it once you approve it here.
+        </p>
       </div>
+      {autoWaiting && <AutoApplyHint />}
       <AddFromLink />
       <AddForm />
       <section className="card section">
@@ -130,9 +156,30 @@ function AddForm() {
   );
 }
 
+// Shown while an auto-apply job waits for a browser that can do it.
+function AutoApplyHint() {
+  const { installed, ready } = useAutoApplyReady();
+  if (ready) return null;
+  return (
+    <section className="card section">
+      <p className="small">
+        {installed
+          ? `Auto-apply needs extension ${AUTO_APPLY_VERSION} or later in this browser (you have ${installed}). `
+          : 'Auto-apply runs in the autofill extension, and it isn’t in this browser. '}
+        <Link to="/autofill">Get it on the Autofill page</Link>. Pending jobs wait until a browser with it is open.
+      </p>
+    </section>
+  );
+}
+
 function Item({ item }) {
   const qc = useQueryClient();
   const [history, setHistory] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
+  const auto = useStartAutoApply();
+  const autoItem = isAuto(item);
+  const working = autoItem && AUTO_ACTIVE.includes(item.status);
+  const approval = autoItem && item.status === 'prepared' && item.hasSummary;
   const set = useMutation({
     mutationFn: (status) => api(`/api/me/queue/${item.id}`, { method: 'PATCH', body: { status } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
@@ -142,30 +189,64 @@ function Item({ item }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
   });
   const href = webHref(item.applyUrl);
+  const canAuto = autoApplySupported(item.applyUrl) && ['queued', 'needs_you', 'skipped'].includes(item.status) && !working;
+  const error = set.error || remove.error || auto.error;
 
   return (
-    <li>
+    <li className={approval ? 'queue-approval' : undefined}>
       <div className="alert-main">
         <strong>{item.title}</strong> <span className="muted">· {item.company}</span>{' '}
-        <span className={`pill queue-${item.status}`}>{STATUS[item.status] ?? item.status}</span>
+        <span className={`pill queue-${item.status}${autoItem ? ' queue-auto' : ''}`}>{label(item)}</span>
+        {autoItem && <span className="muted small"> · auto-apply</span>}
+        {working && (
+          <p className="small muted">
+            {item.status === 'queued'
+              ? 'Waiting for your browser to open it.'
+              : item.status === 'filling'
+                ? 'Your browser is filling it in a background window. Nothing is sent until you approve it here.'
+                : 'Your browser is sending the application you approved.'}
+          </p>
+        )}
         {item.note && <p className="small">{item.note}</p>}
         <p className="muted small">
           Added {formatDate(item.createdAt)}
           {item.addedVia !== 'you' ? ` from ${item.addedVia}` : ''}
         </p>
-        {(set.error || remove.error) && <p className="error">{(set.error || remove.error).message}</p>}
+        {error && <p className="error">{error.message}</p>}
+        {approval && <AutoSummary item={item} />}
+        {!approval && showSummary && item.hasSummary && <AutoSummary item={item} />}
         {history && <History id={item.id} />}
       </div>
       <div className="row-actions">
         {href && (
-          <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">Open the job</a>
+          <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">{autoItem ? 'Open' : 'Open the job'}</a>
         )}
-        {item.status !== 'submitted_by_you' && (
+        {canAuto && (
+          <button className="btn btn-small btn-ghost" disabled={auto.isPending} onClick={() => auto.mutate({ id: item.id })}>
+            {autoItem ? 'Retry' : 'Auto-apply'}
+          </button>
+        )}
+        {approval && (
+          <button className="btn btn-small btn-ghost" disabled={auto.isPending} onClick={() => auto.mutate({ id: item.id })}>
+            Fill again
+          </button>
+        )}
+        {autoItem && item.status === 'approved' && (
+          <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('prepared')} title="Before your browser starts sending it">
+            Don’t send
+          </button>
+        )}
+        {!approval && item.hasSummary && !working && (
+          <button className="btn btn-small btn-ghost" onClick={() => setShowSummary((v) => !v)}>
+            {showSummary ? 'Hide what was filled' : 'What was filled'}
+          </button>
+        )}
+        {!working && !DONE.includes(item.status) && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('submitted_by_you')}>
             I applied
           </button>
         )}
-        {item.status !== 'skipped' && item.status !== 'submitted_by_you' && (
+        {!working && !DONE.includes(item.status) && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('skipped')}>
             Skip
           </button>
@@ -178,13 +259,22 @@ function Item({ item }) {
         <button className="btn btn-small btn-ghost" onClick={() => setHistory((h) => !h)}>
           {history ? 'Hide history' : 'History'}
         </button>
-        <button className="btn btn-small btn-danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
-          Remove
-        </button>
+        {!working && (
+          <button className="btn btn-small btn-danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+            Remove
+          </button>
+        )}
       </div>
     </li>
   );
 }
+
+const EVENT = {
+  auto: 'started auto-apply',
+  claim: 'picked it up',
+  summary: 'filled it in',
+  approve: 'approved it for submitting',
+};
 
 function History({ id }) {
   const { data, isLoading, error } = usePrivateQuery(['queue', id, 'events'], `/api/me/queue/${id}/events`);
@@ -201,7 +291,7 @@ function History({ id }) {
               ? 'added it'
               : e.action === 'status'
                 ? `${STATUS[e.fromStatus] ?? e.fromStatus} → ${STATUS[e.toStatus] ?? e.toStatus}`
-                : e.action}
+                : (EVENT[e.action] ?? e.action)}
         </li>
       ))}
     </ul>

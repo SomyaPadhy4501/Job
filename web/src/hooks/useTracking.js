@@ -6,7 +6,7 @@ import { api, useAccount, usePrivateQuery } from '../account.js';
 // apply queue (/api/me/queue), so it follows the account to every device and
 // the Queue page shows the same list:
 //   saved   = in the queue, still to apply (queued, prepared, needs_you)
-//   applied = submitted_by_you
+//   applied = submitted_by_you, or submitted by auto-apply
 //   skipped = skipped
 //   new     = not in the queue
 
@@ -15,7 +15,7 @@ const TO_QUEUE = { saved: 'queued', applied: 'submitted_by_you', skipped: 'skipp
 
 export function statusOf(item) {
   if (!item) return 'new';
-  if (item.status === 'submitted_by_you') return 'applied';
+  if (item.status === 'submitted_by_you' || item.status === 'submitted') return 'applied';
   if (item.status === 'skipped') return 'skipped';
   return 'saved';
 }

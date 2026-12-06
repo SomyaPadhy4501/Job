@@ -24,6 +24,7 @@ import {
 } from './jobFormat.jsx';
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
+import { AutoApplyButton } from './AutoApply.jsx';
 
 // The board's right pane: one job in full, what the user has done with it,
 // how their resumes match it (our own rule-based matcher, no AI), and the
@@ -326,6 +327,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
               Apply <Icon name="external" size={13} />
             </a>
           )}
+          {tracking.signedIn && <AutoApplyButton job={job} item={item} />}
           {tracking.signedIn && (
             <>
               <button type="button" className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`} onClick={() => set(status === 'saved' ? 'new' : 'saved')}>

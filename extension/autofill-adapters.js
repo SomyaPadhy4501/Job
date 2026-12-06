@@ -1364,7 +1364,82 @@
         }
       }
     }
-    return { collect, read, blank, write, replace, peekOptions, expand, available, unavailable, answer, holds, again };
+    // ─── Auto-apply (autofill.js): only after you approved on the job board ──
+    // The application's one final Submit button: { el }, or { why } there
+    // isn't exactly one. A posting's own "Apply" link at the top of the page
+    // isn't it: a Submit inside the form holding the fields comes first.
+    function submitButton() {
+      const forms = new Set(
+        collect()
+          .map((d) => d.el.closest?.('form'))
+          .filter(Boolean)
+      );
+      const label = (b) => F.clean(text(b) || attr(b, 'value') || attr(b, 'aria-label'));
+      const found = all(doc, 'button,input[type="submit"],[role="button"]').filter(
+        (b) =>
+          visible(b) &&
+          !b.disabled &&
+          attr(b, 'aria-disabled') !== 'true' &&
+          !b.closest(captcha) &&
+          !b.closest(pageChrome) &&
+          F.SUBMIT_WORDS.test(label(b))
+      );
+      const inForm = found.filter((b) => [...forms].some((f) => f.contains(b)));
+      let list = inForm.length ? inForm : found;
+      const strong = list.filter((b) => /\b(?:submit|send)\b/i.test(label(b)));
+      if (strong.length) list = strong;
+      if (list.length === 1) return { el: list[0] };
+      return {
+        why: list.length ? 'There’s more than one Submit button on this page.' : 'Couldn’t find the Submit button on this page.',
+      };
+    }
+    // A CAPTCHA waiting for a person: a visible "I'm not a robot" box or
+    // challenge (reCAPTCHA, hCaptcha, Cloudflare Turnstile). Never solved
+    // here: auto-apply stops and leaves it to you. An invisible check (the
+    // reCAPTCHA badge) isn't one until it shows a challenge.
+    function challenge() {
+      return all(doc, 'iframe').some((f) => {
+        const about = attr(f, 'src') + ' ' + attr(f, 'title');
+        if (!/captcha|challenges\.cloudflare\.com|turnstile|\bchallenge\b/i.test(about) || /size=invisible/i.test(about)) return false;
+        if (!visible(f)) return false;
+        const r = f.getBoundingClientRect?.();
+        return !!r && r.width > 30 && r.height > 30 && r.bottom > 0 && r.right > 0 && r.top < 1e4;
+      });
+    }
+    // The first error the site shows after Submit ("This field is
+    // required"), '' when there's none.
+    function formError() {
+      const notes = all(
+        doc,
+        '[role="alert"],.error,.error-message,.field-error,.helper-text--error,.application-error,[class*="error" i]'
+      );
+      for (const el of notes) {
+        if (!visible(el) || el.closest(captcha) || el.closest(pageChrome)) continue;
+        const t = F.clean(text(el));
+        if (t && t.length <= 300 && !/^errors?$/i.test(t)) return t;
+      }
+      const invalid = all(doc, '[aria-invalid="true"]').find(visible);
+      if (!invalid) return '';
+      const d = collect().find((x) => x.el === invalid);
+      return d?.label ? 'Check “' + F.clean(d.label).slice(0, 120) + '”.' : 'A field on the page is marked as invalid.';
+    }
+    return {
+      collect,
+      read,
+      blank,
+      write,
+      replace,
+      peekOptions,
+      expand,
+      available,
+      unavailable,
+      answer,
+      holds,
+      again,
+      submitButton,
+      challenge,
+      formError,
+    };
   }
 
   const api = { create };

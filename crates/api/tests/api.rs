@@ -1717,6 +1717,24 @@ async fn every_per_user_route_refuses_another_users_data() {
     }
     assert_eq!(bob.get("/api/me/profile").await.json()["version"], 0);
     assert_eq!(bob.get("/api/me/workday-login").await.json()["set"], false);
+    // Auto-apply: Alice's item can't be read, approved or started by Bob.
+    for res in [
+        bob.get(&format!("/api/me/queue/{item}/summary")).await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": "0".repeat(64) }),
+        )
+        .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await,
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
     assert_eq!(bob.get("/api/me/story").await.json()["user"], "");
     let m = bob.get(&format!("/api/me/jobs/{job}/match")).await;
     assert_eq!(m.status, StatusCode::OK);
@@ -1761,6 +1779,32 @@ async fn every_per_user_route_refuses_another_users_data() {
     );
     let login = bob_ext.get("/api/autofill/workday-login").await.json();
     assert!(login["email"].is_null() && login["password"].is_null());
+    // Auto-apply: Bob's extension never gets or changes Alice's items.
+    assert!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    for res in [
+        bob_ext
+            .json(
+                Method::PUT,
+                &format!("/api/autofill/autoapply/{item}/summary"),
+                json!({ "summary": { "fields": [] } }),
+            )
+            .await,
+        bob_ext
+            .json(
+                Method::POST,
+                &format!("/api/autofill/autoapply/{item}/result"),
+                json!({ "outcome": "needs_you" }),
+            )
+            .await,
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
     // Matching scores Bob's resumes only, and won't log a pick of Alice's.
     let job_url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
         .bind(job)
@@ -4758,4 +4802,468 @@ async fn choice_questions_are_answered_with_one_of_their_options() {
         !sent.contains("visa sponsorship"),
         "never sent to the model"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Auto-apply (migrations/015_auto_apply.sql)
+
+/// A board job whose apply link is a Greenhouse application page.
+async fn insert_greenhouse_job(pool: &sqlx::PgPool, company: &str) -> i32 {
+    let id = insert_job(pool, company, "Software Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(id)
+        .bind(format!(
+            "https://job-boards.greenhouse.io/{}/jobs/{id}",
+            unique("acme")
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+/// A signed-in user and their extension.
+async fn auto_user(app: &TestApp) -> (Browser<'_>, Browser<'_>) {
+    let mut web = Browser::new(app);
+    web.sign_in().await;
+    let token = web
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ext = Browser::new(app);
+    ext.bearer = Some(token);
+    ext.csrf = false;
+    (web, ext)
+}
+
+async fn status_of(pool: &sqlx::PgPool, item: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM apply_queue WHERE id = $1::uuid")
+        .bind(item)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn a_summary(missing: &[&str]) -> Value {
+    json!({
+        "version": 1,
+        "fields": [
+            { "label": "First name", "value": "Jane", "group": "filled", "required": true },
+            { "label": "Why do you want to work here?", "value": "I build payment services.", "group": "drafted" },
+        ],
+        "agreements": [{ "label": "I certify that the information above is true.", "required": true }],
+        "missing": missing,
+    })
+}
+
+#[tokio::test]
+async fn auto_apply_fills_waits_for_approval_and_submits_only_what_was_approved() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Acme")).await;
+
+    let res = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(res.json()["item"]["autoApply"], true);
+    assert_eq!(res.json()["item"]["status"], "queued");
+
+    // The extension takes it to fill.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.status, StatusCode::OK);
+    assert_eq!(next.json()["item"]["id"], item.as_str());
+    assert_eq!(next.json()["item"]["task"], "fill");
+    assert!(
+        next.json()["item"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("greenhouse.io")
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "filling");
+    // One at a time: nothing else to do.
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+
+    // It can't submit what nobody approved.
+    let early = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({ "outcome": "submitted" }),
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::FORBIDDEN);
+
+    // The summary: waiting for the user's approval.
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[]) }),
+        )
+        .await;
+    assert_eq!(
+        saved.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(saved.json()["status"], "prepared");
+    assert_eq!(saved.json()["hasSummary"], true);
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null(),
+        "prepared waits for the user"
+    );
+
+    // The user reads it; the summary is stored encrypted.
+    let shown = web.get(&format!("/api/me/queue/{item}/summary")).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.json()["summary"]["fields"][0]["value"], "Jane");
+    let sha = shown.json()["summarySha"].as_str().unwrap().to_owned();
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT summary FROM apply_queue WHERE id = $1::uuid")
+        .bind(&item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("Jane"),
+        "the summary is encrypted"
+    );
+
+    // Neither the user by hand nor the extension can approve.
+    let by_hand = web
+        .json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "approved" }),
+        )
+        .await;
+    assert_eq!(by_hand.status, StatusCode::FORBIDDEN);
+    let wrong = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": "0".repeat(64) }),
+        )
+        .await;
+    assert_eq!(
+        wrong.status,
+        StatusCode::CONFLICT,
+        "a summary the user didn't read"
+    );
+    let approved = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK);
+    assert_eq!(approved.json()["status"], "approved");
+
+    // The extension takes it to submit, with the approved summary.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.json()["item"]["task"], "submit");
+    assert_eq!(next.json()["item"]["summarySha"], sha.as_str());
+    assert_eq!(
+        next.json()["item"]["summary"]["fields"][1]["value"],
+        "I build payment services."
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "submitting");
+    let done = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({ "outcome": "submitted" }),
+        )
+        .await;
+    assert_eq!(
+        done.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&done.body)
+    );
+    assert_eq!(done.json()["status"], "submitted");
+
+    // Every step is in the history.
+    let events = web
+        .get(&format!("/api/me/queue/{item}/events"))
+        .await
+        .json();
+    let actions: Vec<&str> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    for want in ["auto", "claim", "summary", "approve", "status"] {
+        assert!(actions.contains(&want), "{want} in {actions:?}");
+    }
+    assert!(
+        actions.contains(&"refused"),
+        "the early submit was logged as refused"
+    );
+}
+
+#[tokio::test]
+async fn auto_apply_stops_for_missing_answers_a_stopped_browser_and_the_daily_limit() {
+    let Some(app) = app_with(|c| c.auto_apply_per_day = 2) else {
+        return;
+    };
+    let (mut web, mut ext) = auto_user(&app).await;
+
+    // Only supported application pages.
+    let plain = insert_job(&app.pool, &unique("Plain"), "Engineer").await;
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": plain, "auto": true }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Greenhouse")
+    );
+
+    // A required question it couldn't answer: needs you, with the question.
+    let job = insert_greenhouse_job(&app.pool, &unique("Missing")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&["What is your notice period?"]) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+    assert!(
+        saved.json()["note"]
+            .as_str()
+            .unwrap()
+            .contains("notice period")
+    );
+
+    // Moved back to "prepared" by hand, it still can't be approved.
+    let sha = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        web.json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "prepared" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let refused = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("still empty")
+    );
+
+    // Retry: queued again, filled again.
+    let retry = web
+        .json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "queued" }),
+        )
+        .await;
+    assert_eq!(retry.status, StatusCode::OK);
+    assert_eq!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]["task"],
+        "fill"
+    );
+
+    // A browser that took it and stopped: needs you after a while.
+    sqlx::query(
+        "UPDATE apply_queue SET claimed_at = now() - interval '20 minutes' WHERE id = $1::uuid",
+    )
+    .bind(&item)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert!(next.json()["item"].is_null());
+    assert_eq!(status_of(&app.pool, &item).await, "needs_you");
+    let note = web.get("/api/me/queue").await.json()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item.as_str())
+        .unwrap()["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains("browser stopped"), "{note}");
+
+    // Two starts a day here: the third is refused.
+    let second = insert_greenhouse_job(&app.pool, &unique("Second")).await;
+    assert_eq!(
+        web.json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": second, "auto": true })
+        )
+        .await
+        .status,
+        StatusCode::CREATED
+    );
+    let third = insert_greenhouse_job(&app.pool, &unique("Third")).await;
+    let capped = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": third, "auto": true }),
+        )
+        .await;
+    assert_eq!(capped.status, StatusCode::TOO_MANY_REQUESTS);
+    // Adding it without auto-apply still works.
+    assert_eq!(
+        web.json(Method::POST, "/api/me/queue", json!({ "jobId": third }))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn auto_apply_is_private_to_its_owner() {
+    let Some(app) = app() else { return };
+    let (mut alice, mut alice_ext) = auto_user(&app).await;
+    let (mut bob, mut bob_ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Private")).await;
+    let item = alice
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Bob's browser never gets Alice's work.
+    assert!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    alice_ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    alice_ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[]) }),
+        )
+        .await;
+    let sha = alice
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for res in [
+        bob.get(&format!("/api/me/queue/{item}/summary")).await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await,
+        bob_ext
+            .json(
+                Method::PUT,
+                &format!("/api/autofill/autoapply/{item}/summary"),
+                json!({ "summary": a_summary(&[]) }),
+            )
+            .await,
+        bob_ext
+            .json(
+                Method::POST,
+                &format!("/api/autofill/autoapply/{item}/result"),
+                json!({ "outcome": "needs_you" }),
+            )
+            .await,
+    ] {
+        assert_eq!(
+            res.status,
+            StatusCode::NOT_FOUND,
+            "{}",
+            String::from_utf8_lossy(&res.body)
+        );
+    }
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
 }

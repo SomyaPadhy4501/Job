@@ -1,6 +1,7 @@
-//! The apply queue and its log (`migrations/007_alerts.sql`). Every query
-//! takes the user's id. Status rules live in the API (`crates/api/src/queue.rs`);
-//! this module only reads and writes.
+//! The apply queue and its log (`migrations/007_alerts.sql`, auto-apply in
+//! `migrations/015_auto_apply.sql`). Every query takes the user's id. Status
+//! rules live in the API (`crates/api/src/queue.rs`); this module only reads
+//! and writes.
 
 use serde::Serialize;
 use sqlx::postgres::PgExecutor;
@@ -23,10 +24,21 @@ pub struct QueueRow {
     pub added_via: String,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+    /// The extension fills it in the background (auto-apply).
+    pub auto_apply: bool,
+    /// The hash of the stored summary, and of the one the user approved.
+    pub summary_sha: Option<String>,
+    pub approved_sha: Option<String>,
+    /// When the extension took it (filling or submitting).
+    pub claimed_at: Option<OffsetDateTime>,
 }
 
 const QUEUE_COLUMNS: &str =
-    "id, job_id, company, title, apply_url, status, note, added_via, created_at, updated_at";
+    "id, job_id, company, title, apply_url, status, note, added_via, created_at, updated_at,
+     auto_apply, summary_sha, approved_sha, claimed_at";
+
+/// Statuses on the way to an approved submit: an approval outlives only these.
+const APPROVED_PATH: &str = "('approved', 'submitting', 'submitted')";
 
 /// The user's queue, most recently changed first. `statuses` narrows it.
 pub async fn list_queue(
@@ -113,8 +125,11 @@ pub async fn update_item(
         Some(v) => (true, v),
         None => (false, None),
     };
+    // Leaving the approved path drops the approval, so an old one is never reused.
     Ok(sqlx::query_as(&format!(
-        "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END, updated_at = now()
+        "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END,
+             approved_sha = CASE WHEN $3 IN {APPROVED_PATH} THEN approved_sha ELSE NULL END,
+             claimed_at = NULL, updated_at = now()
          WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
     ))
     .bind(id)
@@ -211,4 +226,149 @@ pub async fn create_agent_token(
     .bind(expires_at)
     .fetch_one(db)
     .await?)
+}
+
+// ---------------------------------------------------------------------------
+// Auto-apply
+
+/// Starts (or restarts) auto-apply: queued again, with no summary or approval.
+pub async fn start_auto(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<QueueRow> {
+    Ok(sqlx::query_as(&format!(
+        "UPDATE apply_queue SET auto_apply = true, status = 'queued', summary = NULL,
+             summary_sha = NULL, approved_sha = NULL, claimed_at = NULL, note = NULL,
+             updated_at = now()
+         WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Items the extension took more than `minutes` ago and never finished:
+/// moved to `needs_you`. Returns their ids and the status they were in.
+pub async fn reap_stale(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    minutes: i32,
+) -> Result<Vec<(Uuid, String)>> {
+    Ok(sqlx::query_as(
+        "WITH stale AS (
+             SELECT id, status FROM apply_queue
+             WHERE user_id = $1 AND auto_apply AND status IN ('filling', 'submitting')
+               AND claimed_at < now() - make_interval(mins => $2)
+             FOR UPDATE
+         )
+         UPDATE apply_queue q SET status = 'needs_you', claimed_at = NULL,
+             approved_sha = NULL, updated_at = now()
+         FROM stale WHERE q.id = stale.id
+         RETURNING q.id, stale.status",
+    )
+    .bind(user_id)
+    .bind(minutes)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Takes the user's next auto-apply work: an approved item to submit first,
+/// else a queued one to fill. Moves it to `submitting` / `filling`.
+pub async fn claim_next(db: impl PgExecutor<'_> + Copy, user_id: Uuid) -> Result<Option<QueueRow>> {
+    for (from, to) in [("approved", "submitting"), ("queued", "filling")] {
+        let row: Option<QueueRow> = sqlx::query_as(&format!(
+            "UPDATE apply_queue SET status = $3, claimed_at = now(), updated_at = now()
+             WHERE id = (
+                 SELECT id FROM apply_queue
+                 WHERE user_id = $1 AND auto_apply AND status = $2
+                 ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED
+             )
+             RETURNING {QUEUE_COLUMNS}"
+        ))
+        .bind(user_id)
+        .bind(from)
+        .bind(to)
+        .fetch_optional(db)
+        .await?;
+        if row.is_some() {
+            return Ok(row);
+        }
+    }
+    Ok(None)
+}
+
+/// The encrypted summary and its hash.
+pub async fn summary_of(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<Option<(Vec<u8>, String)>> {
+    let row: Option<(Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
+        "SELECT summary, summary_sha FROM apply_queue WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|(s, h)| Some((s?, h?))))
+}
+
+/// Stores a new summary (and drops any approval) and sets the status.
+pub async fn save_summary(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    id: Uuid,
+    summary: &[u8],
+    sha: &str,
+    status: &str,
+    note: Option<&[u8]>,
+) -> Result<QueueRow> {
+    Ok(sqlx::query_as(&format!(
+        "UPDATE apply_queue SET summary = $3, summary_sha = $4, approved_sha = NULL, status = $5,
+             note = $6, claimed_at = NULL, updated_at = now()
+         WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .bind(summary)
+    .bind(sha)
+    .bind(status)
+    .bind(note)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// The user's approval of the summary with hash `sha`.
+pub async fn approve(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    id: Uuid,
+    sha: &str,
+) -> Result<QueueRow> {
+    Ok(sqlx::query_as(&format!(
+        "UPDATE apply_queue SET status = 'approved', approved_sha = $3, note = NULL,
+             claimed_at = NULL, updated_at = now()
+         WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .bind(sha)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Summaries of applications finished more than `days` ago are deleted (the
+/// row stays, without the answers).
+pub async fn drop_old_summaries(db: impl PgExecutor<'_>, days: i32) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE apply_queue SET summary = NULL
+         WHERE summary IS NOT NULL AND status IN ('submitted', 'submitted_by_you', 'skipped')
+           AND updated_at < now() - make_interval(days => $1)",
+    )
+    .bind(days)
+    .execute(db)
+    .await?
+    .rows_affected())
 }

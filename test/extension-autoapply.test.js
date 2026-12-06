@@ -1,0 +1,325 @@
+'use strict';
+// Auto-apply (extension/autoapply.js, the auto-apply half of autofill.js):
+// the application address, the summary you approve, the one Submit button,
+// CAPTCHA and error detection, and the worker's run against stub chrome APIs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { parseHTML } = require('linkedom');
+const A = require('../extension/autofill-adapters');
+const F = require('../extension/autofill-fields');
+const AutoApply = require('../extension/autoapply');
+
+function fixture(ats, html) {
+  const { document } = parseHTML('<html><body>' + html + '</body></html>');
+  return { document, adapter: A.create(document, ats) };
+}
+
+test('the application page: Lever /apply, Ashby /application, Greenhouse as is; nothing else', () => {
+  const u = AutoApply.applicationUrl;
+  assert.equal(u('https://jobs.lever.co/acme/1111-2222'), 'https://jobs.lever.co/acme/1111-2222/apply');
+  assert.equal(u('https://jobs.lever.co/acme/1111-2222/apply'), 'https://jobs.lever.co/acme/1111-2222/apply');
+  assert.equal(u('https://jobs.eu.lever.co/acme/1111-2222?lever-source=x'), 'https://jobs.eu.lever.co/acme/1111-2222/apply?lever-source=x');
+  assert.equal(u('https://jobs.ashbyhq.com/acme/3333-4444'), 'https://jobs.ashbyhq.com/acme/3333-4444/application');
+  assert.equal(u('https://jobs.ashbyhq.com/acme/3333-4444/application'), 'https://jobs.ashbyhq.com/acme/3333-4444/application');
+  assert.equal(u('https://job-boards.greenhouse.io/acme/jobs/123#app'), 'https://job-boards.greenhouse.io/acme/jobs/123');
+  assert.equal(u('https://boards.greenhouse.io/embed/job_app?for=acme&token=1'), 'https://boards.greenhouse.io/embed/job_app?for=acme&token=1');
+  for (const bad of [
+    'http://jobs.lever.co/acme/1',
+    'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1',
+    'https://greenhouse.io.evil.example/acme/jobs/1',
+    'https://evil-lever.co/acme/1',
+    'javascript:alert(1)',
+    'not a url',
+  ])
+    assert.equal(u(bad), '', bad);
+});
+
+test('the summary: every field as filled, AI drafts flagged, required agreements to tick, gaps listed', () => {
+  const items = [
+    { label: 'Resume/CV', type: 'file', group: 'Filled', required: true, value: 'cv.pdf', kind: 'resume', attachment: 'resume' },
+    { label: 'First Name*', type: 'text', group: 'Filled', required: true, value: 'Pat', kind: 'profile' },
+    { label: 'Why do you want to join Acme?', type: 'textarea', group: 'AI drafts', required: true, value: 'I build payments.', reason: 'AI draft, read before submitting' },
+    { label: 'Notice period', type: 'text', group: 'Needs you', required: true, value: '', kind: 'question' },
+    { label: 'Pronouns', type: 'text', group: 'Needs you', required: false, value: '' },
+    { label: 'I certify that the information in this application is true.', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true },
+    { label: 'I agree to receive marketing emails (privacy policy)', type: 'checkbox', group: 'Skipped', required: false, value: '', kind: 'protected', single: true },
+    { label: 'Please acknowledge the privacy notice', type: 'select', group: 'Needs you', required: true, value: '', kind: 'protected', options: ['Select...', 'I acknowledge'] },
+    // Facts about you, not agreements: never answered for you.
+    { label: 'Have you signed a non-compete agreement?', type: 'radio', group: 'Needs you', required: true, value: '', kind: 'protected', options: ['Yes', 'No'] },
+    { label: 'Which offices? (by checking you agree to be contacted)', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: false },
+  ];
+  const s = F.autoSummary(items, { url: 'https://jobs.lever.co/acme/1/apply', title: ' Engineer ', company: 'Acme', resume: { id: 'r-1', name: 'Backend' }, filledAt: 'now' });
+  assert.equal(s.version, 1);
+  assert.equal(s.title, 'Engineer');
+  assert.deepEqual(s.resume, { id: 'r-1', name: 'Backend' });
+  assert.deepEqual(
+    s.fields.map((f) => [f.label, f.group, f.value]),
+    [
+      ['Resume/CV', 'filled', 'cv.pdf'],
+      ['First Name*', 'filled', 'Pat'],
+      ['Why do you want to join Acme?', 'drafted', 'I build payments.'],
+      ['Notice period', 'needs', ''],
+      ['Pronouns', 'needs', ''],
+      ['Have you signed a non-compete agreement?', 'needs', ''],
+      ['Which offices? (by checking you agree to be contacted)', 'needs', ''],
+    ]
+  );
+  assert.equal(s.fields[0].attachment, 'resume');
+  assert.equal(s.fields[2].reason, 'AI draft, read before submitting');
+  assert.deepEqual(
+    s.agreements.map((a) => [a.label, a.required, a.answer]),
+    [
+      ['I certify that the information in this application is true.', true, 'Checked'],
+      ['I agree to receive marketing emails (privacy policy)', false, ''],
+      ['Please acknowledge the privacy notice', true, 'I acknowledge'],
+    ],
+    'optional agreements are listed, never ticked'
+  );
+  assert.deepEqual(s.missing, ['Notice period', 'Have you signed a non-compete agreement?', 'Which offices? (by checking you agree to be contacted)']);
+});
+
+test('summary keys find the same control again, duplicates by their order', () => {
+  const page = [
+    { label: 'School', type: 'text' },
+    { label: 'Degree', type: 'select' },
+    { label: 'School ', type: 'text' },
+    { label: 'school', type: 'combo' },
+  ];
+  const keys = F.summaryKeys(page);
+  assert.equal(new Set(keys).size, 4);
+  const s = F.autoSummary(page.map((p) => ({ ...p, group: 'Filled', value: 'x' })));
+  assert.deepEqual(s.fields.map(F.entryKey), keys);
+  assert.equal(s.fields[2].n, 1);
+});
+
+test('the one Submit button: inside the form, never the posting\'s Apply link or a second Submit', () => {
+  const form =
+    '<form id="application-form"><div class="field"><label for="f">First Name</label><input id="f" name="first_name"></div>' +
+    '<button type="submit">Submit application</button></form>';
+  let { adapter, document } = fixture('greenhouse', '<header><button>Apply</button></header><button>Apply</button>' + form);
+  const found = adapter.submitButton();
+  assert.ok(found.el, found.why);
+  assert.equal(found.el.textContent, 'Submit application');
+  assert.equal(found.el.closest('form').id, 'application-form');
+  void document;
+
+  ({ adapter } = fixture('greenhouse', form.replace('</form>', '<button type="submit">Submit</button></form>')));
+  assert.match(adapter.submitButton().why, /more than one/);
+
+  ({ adapter } = fixture('greenhouse', form.replace('Submit application', 'Next')));
+  assert.match(adapter.submitButton().why, /Couldn’t find/);
+
+  ({ adapter } = fixture('greenhouse', form.replace('<button type="submit">', '<button type="submit" disabled>')));
+  assert.match(adapter.submitButton().why, /Couldn’t find/, 'a disabled button is not pressed');
+
+  ({ adapter } = fixture(
+    'lever',
+    '<form id="application-form"><li class="application-question"><label><div class="application-label">Full name</div><input name="name"></label></li>' +
+      '<div class="h-captcha"><button>Submit</button></div><button id="btn-submit" type="submit">Submit application</button></form>'
+  ));
+  assert.equal(adapter.submitButton().el?.id, 'btn-submit', 'never a button inside a CAPTCHA');
+});
+
+test('a CAPTCHA waiting for a person is seen; the invisible reCAPTCHA badge is not', () => {
+  const box = (src, extra = '') => '<form id="application-form"><input name="x"></form><iframe title="reCAPTCHA" src="' + src + '"' + extra + '></iframe>';
+  const shown = (doc) => {
+    for (const f of doc.querySelectorAll('iframe'))
+      f.getBoundingClientRect = () => ({ width: 300, height: 80, top: 100, bottom: 180, left: 0, right: 300 });
+  };
+  let { adapter, document } = fixture('greenhouse', box('https://www.google.com/recaptcha/api2/anchor?k=1&size=invisible'));
+  shown(document);
+  assert.equal(adapter.challenge(), false, 'the badge');
+  ({ adapter, document } = fixture('greenhouse', box('https://www.google.com/recaptcha/api2/anchor?k=1&size=normal')));
+  shown(document);
+  assert.equal(adapter.challenge(), true, 'an "I\'m not a robot" box');
+  ({ adapter, document } = fixture('greenhouse', box('https://www.google.com/recaptcha/api2/bframe?k=1', ' hidden')));
+  shown(document);
+  assert.equal(adapter.challenge(), false, 'a challenge frame still hidden');
+  ({ adapter, document } = fixture('greenhouse', box('https://www.google.com/recaptcha/api2/bframe?k=1')));
+  for (const f of document.querySelectorAll('iframe'))
+    f.getBoundingClientRect = () => ({ width: 400, height: 580, top: -10000, bottom: -9420, left: 0, right: 400 });
+  assert.equal(adapter.challenge(), false, 'a challenge frame parked off screen');
+  ({ adapter, document } = fixture('greenhouse', box('https://www.google.com/recaptcha/api2/bframe?k=1')));
+  shown(document);
+  assert.equal(adapter.challenge(), true, 'a challenge on screen');
+});
+
+test('the site\'s error after Submit is read; an empty or hidden error box is not', () => {
+  let { adapter } = fixture(
+    'greenhouse',
+    '<form id="application-form"><input name="email"><span class="error"></span><p class="helper-text--error" hidden>Old</p>' +
+      '<p class="helper-text--error">Email is required</p></form>'
+  );
+  assert.equal(adapter.formError(), 'Email is required');
+  ({ adapter } = fixture('greenhouse', '<form id="application-form"><label for="e">Email</label><input id="e" name="email" aria-invalid="true"></form>'));
+  assert.equal(adapter.formError(), 'Check “Email”.');
+  ({ adapter } = fixture('greenhouse', '<form id="application-form"><input name="email"></form>'));
+  assert.equal(adapter.formError(), '');
+});
+
+// ─── The worker, against stub chrome APIs ─────────────────────────────────
+const workerSource = fs.readFileSync(path.join(__dirname, '../extension/autoapply.js'), 'utf8');
+function area(initial = {}) {
+  const data = { ...initial };
+  return {
+    data,
+    async get(keys) {
+      if (typeof keys === 'string') return keys in data ? { [keys]: data[keys] } : {};
+      return Object.fromEntries(Object.entries(keys || {}).map(([k, v]) => [k, k in data ? data[k] : v]));
+    },
+    async set(v) {
+      Object.assign(data, structuredClone(v));
+    },
+    async remove(k) {
+      for (const key of [].concat(k)) delete data[key];
+    },
+  };
+}
+function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true } = {}) {
+  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [] };
+  const listeners = { message: null, removed: null, alarm: null };
+  let nextWindow = 10;
+  const chrome = {
+    runtime: { id: 'ext', onMessage: { addListener: (fn) => (listeners.message = fn) } },
+    storage: { local: area({ portalUrl: 'https://board.example', autoApply }), session: area() },
+    windows: {
+      create: async ({ url, focused }) => {
+        const id = nextWindow++;
+        calls.opened.push({ url, focused, id });
+        return { id, tabs: [{ id: id * 10 }] };
+      },
+      remove: async (id) => calls.closed.push(id),
+      update: async () => ({}),
+      onRemoved: { addListener: (fn) => (listeners.removed = fn) },
+    },
+    tabs: {
+      sendMessage: async (tabId, msg, opts) => {
+        calls.sent.push(JSON.parse(JSON.stringify({ tabId, msg, opts })));
+        return pageAnswers(msg);
+      },
+      create: async () => ({}),
+    },
+    notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener() {} } },
+    alarms: { get: async () => null, create() {}, onAlarm: { addListener: (fn) => (listeners.alarm = fn) } },
+  };
+  const AutofillAutoApply = {
+    next: async () => ({ item: items.shift() || null }),
+    summary: async (id, summary) => {
+      calls.summaries.push({ id, summary });
+      return { status: summary.missing?.length ? 'needs_you' : 'prepared' };
+    },
+    result: async (id, outcome, reason) => calls.results.push({ id, outcome, reason }),
+  };
+  const sandbox = { chrome, AutofillAutoApply, URL, console, structuredClone };
+  // Waits are instant here.
+  sandbox.setTimeout = (fn) => setImmediate(fn);
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(workerSource, sandbox);
+  const message = (msg, sender) =>
+    new Promise((resolve) => {
+      const async = listeners.message(msg, sender, (r) => resolve(r === undefined ? r : JSON.parse(JSON.stringify(r))));
+      if (async !== true) setImmediate(() => resolve(undefined));
+    });
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.session.get('autoApplyRun')).autoApplyRun };
+}
+const BOARD_TAB = { id: 'ext', url: 'https://board.example/queue', tab: { id: 1 } };
+const ID = '00000000-0000-4000-8000-000000000001';
+
+test('worker: a wake from the board opens the job in a background window and starts the fill', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1111', company: 'Acme', title: 'Engineer' }] });
+  // A wake from any other site does nothing.
+  await w.message({ type: 'autoapply:wake' }, { id: 'ext', url: 'https://evil.example/', tab: { id: 2 } });
+  await w.settle();
+  assert.equal(w.calls.opened.length, 0);
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
+  assert.deepEqual(w.calls.sent[0], { tabId: 100, msg: { type: 'autoapply:fill', id: ID }, opts: { frameId: 0 } });
+  assert.equal((await w.run()).stage, 'working');
+
+  // Only that tab's top frame reports for that job.
+  const page = { id: 'ext', tab: { id: 100 }, frameId: 0 };
+  const summary = { fields: [{ label: 'First name', value: 'Pat' }], missing: [] };
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'filled', summary }, { ...page, tab: { id: 999 } });
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'filled', summary }, { ...page, frameId: 3 });
+  assert.equal(w.calls.summaries.length, 0);
+  // It can't press Submit on a fill.
+  assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'clicking' }, page), {});
+
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'filled', summary }, page);
+  await w.settle();
+  assert.deepEqual(w.calls.summaries, [{ id: ID, summary }]);
+  assert.deepEqual(w.calls.closed, [10], 'the window closes once the summary is saved');
+  assert.deepEqual(w.calls.notes, ['Ready for your approval']);
+  assert.equal(await w.run(), undefined);
+});
+
+test('worker: an approved job is submitted only after the page says it is pressing Submit, then confirmed', async () => {
+  let checks = 0;
+  const w = worker({
+    items: [{ id: ID, task: 'submit', url: 'https://job-boards.greenhouse.io/acme/jobs/1', summary: { url: 'https://job-boards.greenhouse.io/acme/jobs/1', fields: [] }, summarySha: 'abc' }],
+    pageAnswers: (msg) => (msg.type === 'autoapply:check' ? (++checks < 3 ? null : { confirmed: true }) : { accepted: true }),
+  });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal(w.calls.sent[0].msg.type, 'autoapply:submit');
+  assert.deepEqual(w.calls.sent[0].msg.summary.fields, []);
+  const go = await w.message({ type: 'autoapply:report', id: ID, stage: 'clicking' }, { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  assert.deepEqual(go, { go: true });
+  await w.settle();
+  await w.settle();
+  assert.deepEqual(w.calls.results, [{ id: ID, outcome: 'submitted', reason: '' }]);
+  assert.deepEqual(w.calls.closed, [10]);
+  assert.ok(w.calls.notes.includes('Application submitted'));
+});
+
+test('worker: a CAPTCHA after Submit leaves the window open for you; a stop on the page closes it', async () => {
+  const w = worker({
+    items: [
+      { id: ID, task: 'submit', url: 'https://jobs.ashbyhq.com/acme/1', summary: { fields: [] } },
+      { id: ID.replace(/1$/, '2'), task: 'fill', url: 'https://jobs.ashbyhq.com/acme/2' },
+    ],
+    pageAnswers: (msg) => (msg.type === 'autoapply:check' ? { challenge: true } : { accepted: true }),
+  });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'clicking' }, { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  await w.settle();
+  await w.settle();
+  assert.equal(w.calls.results[0].outcome, 'needs_you');
+  assert.match(w.calls.results[0].reason, /person/);
+  assert.deepEqual(w.calls.closed, [], 'kept open for you');
+  assert.ok(w.calls.notes.includes('Finish this application yourself'));
+
+  // The next job starts; its page stops (a required question, a CAPTCHA before anything).
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal(w.calls.opened[1].url, 'https://jobs.ashbyhq.com/acme/2/application');
+  await w.message(
+    { type: 'autoapply:report', id: ID.replace(/1$/, '2'), stage: 'failed', reason: 'This application has an “I’m not a robot” check' },
+    { id: 'ext', tab: { id: 110 }, frameId: 0 }
+  );
+  await w.settle();
+  assert.equal(w.calls.results[1].outcome, 'needs_you');
+  assert.deepEqual(w.calls.closed, [11]);
+});
+
+test('worker: closing the window ends the job; turned off, it asks the board for nothing', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  await w.listeners.removed(10);
+  await w.settle();
+  assert.equal(w.calls.results[0].outcome, 'needs_you');
+  assert.match(w.calls.results[0].reason, /closed/);
+  assert.equal(await w.run(), undefined);
+
+  const off = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }], autoApply: false });
+  await off.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await off.settle();
+  assert.equal(off.calls.opened.length, 0);
+});

@@ -128,6 +128,7 @@ pub async fn export(State(state): State<AppState>, signed: Signed) -> ApiResult<
         "extensionTokens": db::list_tokens(pool, user_id).await?,
         "alerts": alerts,
         "applyQueue": crate::queue::items_json(&state, user_id, &queue)?,
+        "autoApplySummaries": crate::queue::export_summaries(&state, user_id, &queue).await?,
         "telegramLinked": db::chat::chat_link(pool, user_id, "telegram").await?.is_some(),
         "gmailConnection": crate::connectors::export_json(&state, user_id).await?,
         "workdayLogin": crate::workday_login::export_json(&state, user_id).await?,

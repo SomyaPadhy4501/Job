@@ -119,7 +119,7 @@ function load({ portalUrl = 'https://portal.example', routes = {}, granted = [],
     new Promise((resolve) => {
       assert.equal(listener(msg, sender, (r) => resolve(JSON.parse(JSON.stringify(r)))), true);
     });
-  return { send, calls, local, session, share: (...a) => sandbox.AutofillShare(...a) };
+  return { send, calls, local, session, share: (...a) => sandbox.AutofillShare(...a), auto: () => sandbox.AutofillAutoApply };
 }
 const json = (body, status = 200) => () =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -582,4 +582,33 @@ test('AI drafts: choice questions carry their options, and only an exact option 
     questions: [{ id: 'q0', label: 'Pick one', kind: 'choice', options: ['Only'] }],
   });
   assert.match(one.error, /Nothing to draft/);
+});
+
+test('auto-apply: next, summary and result go to /api/autofill/autoapply with the bearer token only', async () => {
+  const ID = '00000000-0000-4000-8000-000000000001';
+  const seen = [];
+  const route = (body) => (init) => {
+    seen.push({ body: JSON.parse(init.body), auth: init.headers.Authorization, credentials: init.credentials, redirect: init.redirect });
+    return json(body)();
+  };
+  const api = load({
+    routes: {
+      'POST /api/autofill/autoapply/next': route({ item: { id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' } }),
+      ['PUT /api/autofill/autoapply/' + ID + '/summary']: route({ status: 'prepared' }),
+      ['POST /api/autofill/autoapply/' + ID + '/result']: (init) =>
+        JSON.parse(init.body).outcome === 'submitted' ? json({ error: 'Only an application you approved can be submitted.' }, 403)() : route({ status: 'needs_you' })(init),
+    },
+  });
+  // Without a connected token: nothing is asked.
+  assert.deepEqual(JSON.parse(JSON.stringify(await api.auto().next())), { signedOut: true });
+  assert.equal(api.calls.length, 0);
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  assert.equal((await api.auto().next()).item.id, ID);
+  assert.equal((await api.auto().summary(ID, { fields: [] })).status, 'prepared');
+  assert.deepEqual(seen[1].body, { summary: { fields: [] } });
+  await api.auto().result(ID, 'needs_you', 'x'.repeat(500));
+  assert.equal(seen[2].body.reason.length, 400);
+  await assert.rejects(api.auto().result(ID, 'submitted'), /approved/);
+  for (const s of seen) assert.deepEqual([s.auth, s.credentials, s.redirect], ['Bearer tok', 'omit', 'error']);
+  await assert.rejects(api.auto().summary('../../admin', {}), /Invalid queue item/);
 });

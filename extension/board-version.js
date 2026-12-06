@@ -16,4 +16,16 @@
   if (location.origin !== board && !local) return;
   document.documentElement.dataset.jobBoardExtension = chrome.runtime.getManifest().version;
   window.dispatchEvent(new Event('job-board-extension'));
+  // Auto-apply (autoapply.js): the board's Queue page says there's work (a
+  // job queued, or one you approved). Only a nudge: it carries nothing, and
+  // the worker asks the board itself what to do.
+  let last = 0;
+  window.addEventListener('message', (e) => {
+    if (e.source !== window || e.origin !== location.origin || e.data?.type !== 'job-board:auto-apply') return;
+    if (Date.now() - last < 3000) return;
+    last = Date.now();
+    try {
+      chrome.runtime.sendMessage({ type: 'autoapply:wake' }).catch(() => {});
+    } catch {}
+  });
 })();

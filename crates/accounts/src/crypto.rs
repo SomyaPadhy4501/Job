@@ -62,6 +62,9 @@ pub enum Field {
     ResumeText,
     /// The user's story documents (USER, SOUL, STORIES, NOTES) for AI drafts.
     UserStory,
+    /// An auto-applied application's summary: every question and answer the
+    /// extension filled in, for the user to approve.
+    ApplySummary,
 }
 
 impl Field {
@@ -80,6 +83,7 @@ impl Field {
             Field::WorkdayLogin => "workday_logins.login_data",
             Field::ResumeText => "resumes.text",
             Field::UserStory => "user_stories.story_data",
+            Field::ApplySummary => "apply_queue.summary",
         }
     }
 }

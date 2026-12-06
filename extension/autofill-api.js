@@ -487,6 +487,38 @@
     return total;
   };
 
+  // Auto-apply (autoapply.js, migrations/015_auto_apply.sql): the worker
+  // asks the board for its next job, sends back what it filled, and reports
+  // how a submission went. Only the worker calls these; the board itself
+  // refuses a submission nobody approved.
+  async function autoApplyRequest(method, path, body) {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    const auth = await credentials();
+    if (!auth?.token || auth.origin !== origin(portalUrl)) return { signedOut: true };
+    const res = await fetch(auth.origin + path, {
+      method,
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'The job board answered ' + res.status + '.');
+    return data;
+  }
+  const itemPath = (id) => {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid queue item.');
+    return '/api/autofill/autoapply/' + id;
+  };
+  globalThis.AutofillAutoApply = {
+    // { item: { id, task: 'fill'|'submit', url, company, title, summary?, summarySha? } | null },
+    // or { signedOut: true } without a connected token.
+    next: () => autoApplyRequest('POST', '/api/autofill/autoapply/next'),
+    summary: async (id, summary) => autoApplyRequest('PUT', itemPath(id) + '/summary', { summary }),
+    result: async (id, outcome, reason = '') =>
+      autoApplyRequest('POST', itemPath(id) + '/result', { outcome, reason: String(reason).slice(0, 400) }),
+  };
+
   // Before 1.21 the Workday password was kept here; it now lives on the job
   // board. Forget the old copy.
   chrome.runtime.onInstalled?.addListener(() => credentials({}, 'sitePassword').catch(() => {}));

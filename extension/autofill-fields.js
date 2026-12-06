@@ -2182,6 +2182,89 @@ ZW|Zimbabwe|ZWE|263`;
       .slice(0, 30);
   }
 
+  // ─── Auto-apply summary (autofill.js, autoapply.js) ───────────────────
+  // What a background fill put on the page, for you to read on the job
+  // board before anything is submitted. Built from plain items (no DOM) in
+  // page order: { label, type, group, required, reason, value, kind,
+  // options, attachment }. Each entry carries `n`, its place among entries
+  // with the same label and type, so the submit run finds the same control.
+  //
+  // Agreements (acknowledgments, certifications, consent to a background
+  // check, …) are never ticked by the fill. The required ones are listed with
+  // their full text and ticked only when you press Submit; optional ones stay
+  // unticked. A required question nothing could answer goes in `missing`,
+  // and the job board then asks you instead of offering Submit.
+  const AFFIRMATIVE =
+    /^(?:yes|i agree|agree|i acknowledge|acknowledged?|i confirm|confirm(?:ed)?|i accept|accept(?:ed)?|i understand|understood|i certify|i attest)\b/i;
+  const NEGATED = /\b(?:not|don['’]?t|do not|decline|disagree|no)\b/i;
+  // Words that ask you to agree to something, and questions about facts
+  // ("Have you signed a non-compete agreement?") that only you can answer.
+  const AGREE_LABEL =
+    /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking))\b/i;
+  const NOT_AN_AGREEMENT = /^(?:have|has|had|did|do you have|were|was|are|is)\b|non-?compete|convict|criminal|felony|disciplin|terminat|sanction|relocat|sponsor/i;
+  // The answer that agrees: a single checkbox ticked, or the one option of a
+  // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
+  // asks you to agree. '' otherwise (such a question is yours to answer).
+  function agreementAnswer(item) {
+    const label = clean(item.label);
+    if (!AGREE_LABEL.test(label) || NOT_AN_AGREEMENT.test(label)) return '';
+    if (item.type === 'checkbox') return item.single === false ? '' : 'Checked';
+    if (!['select', 'radio', 'yesno', 'combo'].includes(item.type)) return '';
+    const yes = realOptions(item.options || []).filter((o) => AFFIRMATIVE.test(o) && !NEGATED.test(o));
+    return yes.length === 1 ? yes[0] : '';
+  }
+  const SUMMARY_GROUPS = { Filled: 'filled', 'AI drafts': 'drafted', 'Needs you': 'needs', Skipped: 'skipped' };
+  const summaryKey = (label, type) => clean(label).slice(0, 400).toLowerCase() + '|' + type;
+  function autoSummary(items, info = {}) {
+    const fields = [],
+      agreements = [],
+      missing = [];
+    const seen = new Map();
+    for (const it of items) {
+      const label = clean(it.label).slice(0, 400) || 'Unlabelled field';
+      const key = summaryKey(label, it.type);
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      const value = clean(it.value).slice(0, 4000);
+      const required = !!it.required;
+      const answer = it.kind === 'protected' && !value ? agreementAnswer(it) : '';
+      if (answer) {
+        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '' });
+        continue;
+      }
+      const group = value && it.group === 'Needs you' ? 'filled' : SUMMARY_GROUPS[it.group] || 'needs';
+      const entry = { label, type: it.type, n, value, group, required };
+      if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
+      if (it.attachment) entry.attachment = it.attachment;
+      fields.push(entry);
+      if (required && !value) missing.push(label.slice(0, 160));
+    }
+    return {
+      version: 1,
+      url: String(info.url || '').slice(0, 2000),
+      title: clean(info.title).slice(0, 300),
+      company: clean(info.company).slice(0, 200),
+      resume: info.resume ? { id: String(info.resume.id || ''), name: clean(info.resume.name).slice(0, 200) } : null,
+      fields: fields.slice(0, 400),
+      agreements: agreements.slice(0, 50),
+      missing: [...new Set(missing)].slice(0, 30),
+      filledAt: info.filledAt || '',
+    };
+  }
+  // The page's controls keyed the same way as the summary's entries.
+  function summaryKeys(items) {
+    const seen = new Map();
+    return items.map((it) => {
+      const key = summaryKey(clean(it.label).slice(0, 400) || 'Unlabelled field', it.type);
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      return key + '|' + n;
+    });
+  }
+  const entryKey = (e) => summaryKey(e.label, e.type) + '|' + (e.n || 0);
+  // The one final Submit button's wording on Greenhouse, Lever and Ashby.
+  const SUBMIT_WORDS = /^(?:submit|submit (?:my |your )?application|send (?:my |your )?application|apply|apply now)$/i;
+
   const api = {
     clean,
     classify,
@@ -2213,6 +2296,11 @@ ZW|Zimbabwe|ZWE|263`;
     choosable,
     choiceCandidates,
     realOptions,
+    agreementAnswer,
+    autoSummary,
+    summaryKeys,
+    entryKey,
+    SUBMIT_WORDS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.AutofillFields = api;

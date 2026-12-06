@@ -46,9 +46,17 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
         eprintln!("match cron: {e:?}");
         json!({ "error": "failed" })
     });
+    // Auto-apply summaries (migration 015) of finished applications: kept
+    // 30 days, then deleted. Its failure mustn't stop the sweep either.
+    let summaries = db::queue::drop_old_summaries(pool, 30)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("summary sweep: {e:?}");
+            0
+        });
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
-        "matching": matching,
+        "matching": matching, "summariesDeleted": summaries,
     })))
 }
 

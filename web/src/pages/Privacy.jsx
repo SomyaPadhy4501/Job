@@ -28,7 +28,10 @@ export default function Privacy() {
           It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
           any of it are Groq and Google Gemini, and only for AI drafts (below), which you can turn off.
         </li>
-        <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application.</li>
+        <li>
+          The extension sends your data only to this site, never to employers' sites except into the form you asked it to
+          fill. It submits an application only with Auto-apply (below), and only one you approved on the Queue page.
+        </li>
         <li>No ads and no third-party trackers.</li>
       </ul>
       <h3>Optional features in the extension and editor</h3>
@@ -46,6 +49,15 @@ export default function Privacy() {
           tier, Google's terms let it use what is sent to improve its products, and people at Google may review it;
           check Groq's own terms for how it handles requests. Turn this off with "Draft open questions with AI" in the
           extension's settings, and delete "Your story" any time by emptying it on Profile.
+        </li>
+        <li>
+          <strong>Auto-apply (Greenhouse, Lever and Ashby).</strong> When you press Auto-apply, the extension in your
+          browser opens the application in a background window and fills it like Fill this page (AI drafts included).
+          What it filled is stored here encrypted, as a summary for you to read on the Queue page, and deleted 30 days after
+          the job is finished (or with your account). Only when you press Submit there does your browser send the
+          application, exactly as you read it, ticking only the required agreements the summary listed. If the form changed,
+          asks for a CAPTCHA or shows an error, it stops and leaves it to you. It never signs in or creates accounts. Turn it
+          off with "Run auto-apply in this browser" in the extension's settings.
         </li>
         <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored

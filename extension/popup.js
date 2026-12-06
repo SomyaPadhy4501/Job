@@ -312,6 +312,14 @@ $('aiDrafts').onchange = async () => {
   await chrome.storage.local.set({ aiDrafts: $('aiDrafts').checked });
 };
 
+// "Run auto-apply in this browser" (on until you turn it off): autoapply.js.
+chrome.storage.local.get({ autoApply: true }).then(({ autoApply }) => {
+  $('autoApply').checked = autoApply !== false;
+});
+$('autoApply').onchange = async () => {
+  await chrome.storage.local.set({ autoApply: $('autoApply').checked });
+};
+
 // "Share job listings I browse" (off until you turn it on).
 chrome.storage.local.get({ shareListings: false }).then(({ shareListings }) => {
   $('shareListings').checked = shareListings;

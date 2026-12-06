@@ -1,13 +1,17 @@
-//! The apply queue: jobs a user means to apply to, and the groundwork for an
-//! agent that prepares applications (see docs/agent-apply.md).
+//! The apply queue: jobs a user means to apply to, auto-apply, and the
+//! groundwork for an agent that prepares applications (docs/agent-apply.md).
 //!
 //! Who can do what:
-//! - the user (web page, cookie): add, remove, and set any status;
+//! - the user (web page, cookie): add, remove, set a status by hand, start
+//!   auto-apply, and approve an auto-applied summary;
 //! - a linked chat: add (`/apply`);
-//! - the extension (autofill token): read;
+//! - the extension (autofill token): read, and drive auto-apply: take the
+//!   next item (`queued` -> `filling`, `approved` -> `submitting`), store a
+//!   summary (`filling` -> `prepared` / `needs_you`), report the outcome
+//!   (`submitting` -> `submitted` / `needs_you`). It can only submit an item
+//!   the user approved, and only the summary they approved (`approved_sha`);
 //! - an agent (a token with scope `agent`): read, and move an item to
-//!   `prepared` or `needs_you`. Nothing but the user ever sets
-//!   `submitted_by_you`: the final submit is a human click, never the agent's.
+//!   `prepared` or `needs_you`. Never anything further.
 //!
 //! Every change, and every agent call, is written to `apply_events`.
 
@@ -33,17 +37,46 @@ use crate::autofill::TokenUser;
 use crate::chat::Channel;
 use crate::error::{ApiError, ApiResult};
 use crate::http::{JsonBody, parse_id};
+use crate::roles::Role;
 
 pub const MAX_ITEMS: i64 = 200;
 pub const MAX_NOTE_CHARS: usize = 1000;
 pub const AGENT_SCOPE: &str = "agent";
 pub const STATUSES: &[&str] = &[
     "queued",
+    "filling",
+    "prepared",
+    "approved",
+    "submitting",
+    "submitted",
+    "needs_you",
+    "submitted_by_you",
+    "skipped",
+];
+/// Statuses the user sets by hand. `approved` comes only from approving a
+/// summary; `filling`, `submitting` and `submitted` only from the extension.
+pub const USER_TARGETS: &[&str] = &[
+    "queued",
     "prepared",
     "needs_you",
     "submitted_by_you",
     "skipped",
 ];
+/// The moves the extension makes while auto-applying, and no others.
+pub const EXTENSION_MOVES: &[(&str, &str)] = &[
+    ("queued", "filling"),
+    ("filling", "prepared"),
+    ("filling", "needs_you"),
+    ("approved", "submitting"),
+    ("submitting", "submitted"),
+    ("submitting", "needs_you"),
+];
+/// Auto-apply's first sites: one-page forms with no sign-in.
+pub const AUTO_APPLY_HOSTS: &[&str] = &["greenhouse.io", "lever.co", "ashbyhq.com"];
+/// The longest a summary may be, as stored.
+pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
+/// A browser that took an item this long ago and never finished has stopped.
+pub const STALE_MINUTES: i32 = 15;
 /// Statuses an agent may set.
 pub const AGENT_TARGETS: &[&str] = &["prepared", "needs_you"];
 /// Statuses an agent may still work on.
@@ -74,7 +107,16 @@ pub fn may_move(actor: Actor, from: &str, to: &str) -> Result<(), &'static str> 
         return Err("Pick a status from the list.");
     }
     match actor {
+        Actor::You if !USER_TARGETS.contains(&to) => {
+            Err("Use the Submit or Retry buttons on the queue page for that.")
+        }
+        // Mid-submission the page may already be sent: wait for the result
+        // (a stopped browser's job turns to "needs you" by itself).
+        Actor::You if from == "submitting" => {
+            Err("Your browser is sending this application right now. Wait for it to finish.")
+        }
         Actor::You => Ok(()),
+        Actor::Extension if EXTENSION_MOVES.contains(&(from, to)) => Ok(()),
         Actor::Agent if !AGENT_TARGETS.contains(&to) => {
             Err("Only you can mark an application submitted or skipped.")
         }
@@ -109,7 +151,27 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "addedVia": row.added_via,
         "createdAt": rfc(row.created_at),
         "updatedAt": rfc(row.updated_at),
+        "autoApply": row.auto_apply,
+        "hasSummary": row.summary_sha.is_some(),
+        "approved": row.approved_sha.is_some(),
     }))
+}
+
+/// Whether auto-apply can fill and submit this application page (https, a
+/// supported job-board host).
+pub fn auto_apply_supported(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !host.contains(['@', ':'])
+        && AUTO_APPLY_HOSTS
+            .iter()
+            .any(|h| host == *h || host.ends_with(&format!(".{h}")))
 }
 
 pub fn items_json(state: &AppState, user_id: Uuid, rows: &[QueueRow]) -> ApiResult<Vec<Value>> {
@@ -269,6 +331,9 @@ pub struct AddBody {
     job_id: Option<i32>,
     #[serde(default)]
     url: String,
+    /// Auto-apply: the extension fills it in the background for approval.
+    #[serde(default)]
+    auto: bool,
 }
 
 pub async fn add_web(
@@ -283,7 +348,21 @@ pub async fn add_web(
     let job = find_job(&state, &wanted).await?.ok_or_else(|| {
         ApiError::bad("That job isn’t on the board. Paste its link from the board.")
     })?;
+    if body.auto && !auto_apply_supported(&job.apply_url) {
+        return Err(ApiError::bad(
+            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
+        ));
+    }
+    // Over the daily limit: refused before anything is added.
+    if body.auto {
+        check_auto_limit(&state, &signed).await?;
+    }
     let (row, added) = add(&state, signed.user.id, &job, Actor::You).await?;
+    let row = if body.auto {
+        start_auto(&state, &signed, row).await?
+    } else {
+        row
+    };
     let status = if added {
         StatusCode::CREATED
     } else {
@@ -293,6 +372,186 @@ pub async fn add_web(
         status,
         Json(json!({ "item": item_json(&state, signed.user.id, &row)?, "added": added })),
     ))
+}
+
+fn auto_limit_message(max: i64) -> String {
+    format!("You can auto-apply to {max} jobs a day. Try again tomorrow.")
+}
+
+/// Refuses when today's auto-apply starts are used up (owners aren't counted).
+async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
+    if Role::of(&state.config, &signed.user) == Role::Owner {
+        return Ok(());
+    }
+    let max = state.config.auto_apply_per_day;
+    let used = db::get_counter(
+        state.pool()?,
+        &format!("user:{}", signed.user.id),
+        "autoapply",
+        &crate::http::today(),
+    )
+    .await?;
+    if used >= max {
+        return Err(ApiError::TooMany(auto_limit_message(max)));
+    }
+    Ok(())
+}
+
+/// Starts auto-apply on an item, unless it's already under way or done.
+/// Counts against the daily limit only when it starts.
+async fn start_auto(state: &AppState, signed: &Signed, row: QueueRow) -> ApiResult<QueueRow> {
+    let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped");
+    if !restartable || (row.auto_apply && row.status == "queued") {
+        return Ok(row);
+    }
+    let user_id = signed.user.id;
+    if Role::of(&state.config, &signed.user) != Role::Owner {
+        let max = state.config.auto_apply_per_day;
+        crate::auth::rate_limit(
+            state,
+            &format!("user:{user_id}"),
+            "autoapply",
+            max,
+            &auto_limit_message(max),
+        )
+        .await?;
+    }
+    let pool = state.pool()?;
+    let mut tx = pool.begin().await.map_err(db::DbError::from)?;
+    let started = db::queue::start_auto(&mut tx, user_id, row.id).await?;
+    tx.commit().await.map_err(db::DbError::from)?;
+    log(
+        state,
+        user_id,
+        row.id,
+        Actor::You,
+        "auto",
+        Some(&row.status),
+        Some("queued"),
+    )
+    .await?;
+    Ok(started)
+}
+
+/// `POST /api/me/queue/{id}/auto`: (re)start auto-apply on a queued job.
+pub async fn auto_web(
+    State(state): State<AppState>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let row = db::queue::list_queue(state.pool()?, signed.user.id, None, MAX_ITEMS)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(ApiError::NotFound)?;
+    if !auto_apply_supported(&row.apply_url) {
+        return Err(ApiError::bad(
+            "Auto-apply works on Greenhouse, Lever and Ashby application pages for now.",
+        ));
+    }
+    let row = start_auto(&state, &signed, row).await?;
+    Ok(Json(item_json(&state, signed.user.id, &row)?))
+}
+
+/// Each auto-applied item's summary, for the data export.
+pub async fn export_summaries(
+    state: &AppState,
+    user_id: Uuid,
+    rows: &[QueueRow],
+) -> ApiResult<Vec<Value>> {
+    let mut out = Vec::new();
+    for row in rows.iter().filter(|r| r.summary_sha.is_some()) {
+        if let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, row.id).await? {
+            out.push(
+                json!({ "itemId": row.id, "summary": decrypt_summary(state, user_id, &enc)? }),
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn decrypt_summary(state: &AppState, user_id: Uuid, enc: &[u8]) -> ApiResult<Value> {
+    let bytes = state
+        .keyring()?
+        .decrypt(Field::ApplySummary, &user_id, enc)?;
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::Internal)
+}
+
+/// `GET /api/me/queue/{id}/summary`: everything the extension filled in.
+pub async fn summary(
+    State(state): State<AppState>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = signed.user.id;
+    let (enc, sha) = db::queue::summary_of(state.pool()?, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(json!({
+        "summary": decrypt_summary(&state, user_id, &enc)?,
+        "summarySha": sha,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveBody {
+    summary_sha: String,
+}
+
+/// `POST /api/me/queue/{id}/approve`: the user's go-ahead to submit exactly
+/// the summary they read (its hash). The only way to `approved`.
+pub async fn approve(
+    State(state): State<AppState>,
+    signed: Signed,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<ApproveBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = signed.user.id;
+    let pool = state.pool()?;
+    let mut tx = pool.begin().await.map_err(db::DbError::from)?;
+    let current = db::queue::lock_item(&mut tx, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if !current.auto_apply || current.status != "prepared" {
+        return Err(ApiError::Conflict(
+            "This application isn't waiting for your approval.".into(),
+        ));
+    }
+    if current.summary_sha.as_deref() != Some(body.summary_sha.trim()) {
+        return Err(ApiError::Conflict(
+            "The summary changed since you opened it. Read it again before submitting.".into(),
+        ));
+    }
+    // A summary with required questions still empty (one moved back to
+    // "prepared" by hand) is never sent.
+    let Some((enc, _)) = db::queue::summary_of(&mut *tx, user_id, id).await? else {
+        return Err(ApiError::Conflict(
+            "This application isn't waiting for your approval.".into(),
+        ));
+    };
+    if !missing_of(&decrypt_summary(&state, user_id, &enc)?).is_empty() {
+        return Err(ApiError::Conflict(
+            "Some required questions are still empty. Press Retry to fill it again, or apply yourself."
+                .into(),
+        ));
+    }
+    let row = db::queue::approve(&mut tx, user_id, id, body.summary_sha.trim()).await?;
+    tx.commit().await.map_err(db::DbError::from)?;
+    log(
+        &state,
+        user_id,
+        id,
+        Actor::You,
+        "approve",
+        Some("prepared"),
+        Some("approved"),
+    )
+    .await?;
+    Ok(Json(item_json(&state, user_id, &row)?))
 }
 
 #[derive(Deserialize)]
@@ -387,7 +646,273 @@ pub async fn create_agent_token(
 }
 
 // ---------------------------------------------------------------------------
-// The extension (autofill token): read only
+// The extension (autofill token)
+
+/// Sets a note on an item the extension or a stale sweep moved (encrypted).
+async fn note_on(state: &AppState, user_id: Uuid, id: Uuid, note: &str) -> ApiResult<()> {
+    let pool = state.pool()?;
+    let note = clean_note(accounts::truncate_chars(note, MAX_NOTE_CHARS))?;
+    let enc = match &note {
+        Some(n) => Some(
+            state
+                .keyring()?
+                .encrypt(Field::QueueNote, &user_id, n.as_bytes()),
+        ),
+        None => None,
+    };
+    let mut tx = pool.begin().await.map_err(db::DbError::from)?;
+    if let Some(row) = db::queue::lock_item(&mut tx, user_id, id).await? {
+        db::queue::update_item(&mut tx, user_id, id, &row.status, Some(enc.as_deref())).await?;
+    }
+    tx.commit().await.map_err(db::DbError::from)?;
+    Ok(())
+}
+
+/// `POST /api/autofill/autoapply/next`: the extension's next piece of work,
+/// taken for it: an approved application to submit (with the summary the
+/// user approved), else a queued one to fill. `{ "item": null }` when there's
+/// none. Items a browser took and never finished go to `needs_you` first.
+pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResult<Json<Value>> {
+    let user_id = who.user.id;
+    let pool = state.pool()?;
+    for (id, from) in db::queue::reap_stale(pool, user_id, STALE_MINUTES).await? {
+        note_on(
+            &state,
+            user_id,
+            id,
+            "Your browser stopped before it finished. Press Retry to try again.",
+        )
+        .await?;
+        log(
+            &state,
+            user_id,
+            id,
+            Actor::Extension,
+            "stale",
+            Some(&from),
+            Some("needs_you"),
+        )
+        .await?;
+    }
+    let Some(row) = db::queue::claim_next(pool, user_id).await? else {
+        return Ok(Json(json!({ "item": null })));
+    };
+    let (task, from) = if row.status == "submitting" {
+        ("submit", "approved")
+    } else {
+        ("fill", "queued")
+    };
+    log(
+        &state,
+        user_id,
+        row.id,
+        Actor::Extension,
+        "claim",
+        Some(from),
+        Some(&row.status),
+    )
+    .await?;
+    let mut item = json!({
+        "id": row.id,
+        "task": task,
+        "url": row.apply_url,
+        "company": row.company,
+        "title": row.title,
+    });
+    if task == "submit" {
+        // Only the summary the user approved is ever submitted.
+        let approved = db::queue::summary_of(pool, user_id, row.id).await?;
+        match approved {
+            Some((enc, sha)) if row.approved_sha.as_deref() == Some(sha.as_str()) => {
+                item["summary"] = decrypt_summary(&state, user_id, &enc)?;
+                item["summarySha"] = json!(sha);
+            }
+            _ => {
+                let row = change(
+                    &state,
+                    user_id,
+                    row.id,
+                    Actor::Extension,
+                    Some("needs_you"),
+                    Some("The approved summary is gone. Press Retry to fill it again."),
+                )
+                .await?;
+                return Ok(Json(json!({ "item": null, "stopped": row.id })));
+            }
+        }
+    }
+    Ok(Json(json!({ "item": item })))
+}
+
+/// Questions the summary says still need the user, as one short note.
+fn missing_of(summary: &Value) -> Vec<String> {
+    summary
+        .get("missing")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(|s| accounts::clean_line(accounts::truncate_chars(s, 200)))
+                .filter(|s| !s.is_empty())
+                .take(50)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A summary as the extension sends it: an object with a list of fields.
+fn check_summary(summary: &Value) -> ApiResult<Vec<u8>> {
+    let fields = summary.get("fields").and_then(Value::as_array);
+    if !summary.is_object() || fields.is_none_or(|f| f.len() > 400) {
+        return Err(ApiError::bad("Send the summary as { fields: [...] }."));
+    }
+    let bytes = serde_json::to_vec(summary).map_err(|_| ApiError::Internal)?;
+    if bytes.len() > MAX_SUMMARY_BYTES {
+        return Err(ApiError::TooLarge("That summary is too long.".into()));
+    }
+    Ok(bytes)
+}
+
+#[derive(Deserialize)]
+pub struct SummaryBody {
+    summary: Value,
+}
+
+/// `PUT /api/autofill/autoapply/{id}/summary`: what the extension filled in.
+/// The item waits for approval (`prepared`), or for the user (`needs_you`)
+/// when a required question is still empty.
+pub async fn auto_summary(
+    State(state): State<AppState>,
+    who: TokenUser,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<SummaryBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let bytes = check_summary(&body.summary)?;
+    let missing = missing_of(&body.summary);
+    let to = if missing.is_empty() {
+        "prepared"
+    } else {
+        "needs_you"
+    };
+    let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let keys = state.keyring()?;
+    let enc = keys.encrypt(Field::ApplySummary, &user_id, &bytes);
+    let note = (!missing.is_empty()).then(|| {
+        let text = format!(
+            "It couldn't answer these: {}. Save answers for them on your Profile page and press Retry, or apply yourself.",
+            missing.join("; ")
+        );
+        keys.encrypt(
+            Field::QueueNote,
+            &user_id,
+            accounts::truncate_chars(&text, MAX_NOTE_CHARS).as_bytes(),
+        )
+    });
+    let pool = state.pool()?;
+    let mut tx = pool.begin().await.map_err(db::DbError::from)?;
+    let current = db::queue::lock_item(&mut tx, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if let Err(why) = may_move(Actor::Extension, &current.status, to).and_then(|()| {
+        current
+            .auto_apply
+            .then_some(())
+            .ok_or("This job isn't being auto-applied.")
+    }) {
+        drop(tx);
+        log(
+            &state,
+            user_id,
+            id,
+            Actor::Extension,
+            "refused",
+            Some(&current.status),
+            Some(to),
+        )
+        .await?;
+        return Err(ApiError::Conflict(why.into()));
+    }
+    let row =
+        db::queue::save_summary(&mut tx, user_id, id, &enc, &sha, to, note.as_deref()).await?;
+    tx.commit().await.map_err(db::DbError::from)?;
+    log(
+        &state,
+        user_id,
+        id,
+        Actor::Extension,
+        "summary",
+        Some(&current.status),
+        Some(to),
+    )
+    .await?;
+    Ok(Json(item_json(&state, user_id, &row)?))
+}
+
+#[derive(Deserialize)]
+pub struct ResultBody {
+    /// "submitted" or "needs_you".
+    outcome: String,
+    #[serde(default)]
+    reason: String,
+}
+
+/// `POST /api/autofill/autoapply/{id}/result`: how it went. `submitted`
+/// only for an item being submitted with the user's approval of the summary
+/// it holds; `needs_you` (with the reason) from filling or submitting.
+pub async fn auto_result(
+    State(state): State<AppState>,
+    who: TokenUser,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<ResultBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let to = match body.outcome.trim() {
+        "submitted" => "submitted",
+        "needs_you" => "needs_you",
+        _ => return Err(ApiError::bad("The outcome is submitted or needs_you.")),
+    };
+    if to == "submitted" {
+        let pool = state.pool()?;
+        let mut tx = pool.begin().await.map_err(db::DbError::from)?;
+        let current = db::queue::lock_item(&mut tx, user_id, id)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        let approved =
+            current.approved_sha.is_some() && current.approved_sha == current.summary_sha;
+        drop(tx);
+        if !approved || !current.auto_apply {
+            log(
+                &state,
+                user_id,
+                id,
+                Actor::Extension,
+                "refused",
+                Some(&current.status),
+                Some(to),
+            )
+            .await?;
+            return Err(ApiError::Forbidden(
+                "Only an application you approved can be submitted.".into(),
+            ));
+        }
+    }
+    let reason = accounts::clean_line(accounts::truncate_chars(&body.reason, MAX_NOTE_CHARS));
+    let note = if to == "needs_you" && !reason.is_empty() {
+        Some(reason.as_str())
+    } else {
+        None
+    };
+    let row = change(&state, user_id, id, Actor::Extension, Some(to), note)
+        .await
+        .map_err(|e| match e {
+            ApiError::Forbidden(m) => ApiError::Conflict(m),
+            other => other,
+        })?;
+    Ok(Json(item_json(&state, user_id, &row)?))
+}
 
 pub async fn for_extension(
     State(state): State<AppState>,
@@ -503,5 +1028,53 @@ mod tests {
         assert!(may_move(Actor::You, "prepared", "submitted_by_you").is_ok());
         assert!(may_move(Actor::You, "queued", "nonsense").is_err());
         assert!(may_move(Actor::Extension, "queued", "prepared").is_err());
+    }
+
+    #[test]
+    fn the_extension_submits_only_after_an_approval_and_the_user_alone_approves() {
+        // The extension's moves, in order, and nothing else.
+        for (from, to) in EXTENSION_MOVES {
+            assert!(
+                may_move(Actor::Extension, from, to).is_ok(),
+                "{from} -> {to}"
+            );
+        }
+        assert!(may_move(Actor::Extension, "queued", "submitting").is_err());
+        assert!(may_move(Actor::Extension, "prepared", "approved").is_err());
+        assert!(may_move(Actor::Extension, "prepared", "submitting").is_err());
+        assert!(may_move(Actor::Extension, "filling", "submitted").is_err());
+        assert!(may_move(Actor::Extension, "queued", "submitted_by_you").is_err());
+        // The user can't jump to the extension's statuses by hand.
+        for to in ["approved", "filling", "submitting", "submitted"] {
+            assert!(may_move(Actor::You, "prepared", to).is_err(), "{to}");
+        }
+        assert!(may_move(Actor::You, "needs_you", "queued").is_ok());
+        // Nor change a job while it's being sent; before that, it can stop it.
+        assert!(may_move(Actor::You, "submitting", "skipped").is_err());
+        assert!(may_move(Actor::You, "approved", "prepared").is_ok());
+        // Nor can an agent.
+        assert!(may_move(Actor::Agent, "prepared", "approved").is_err());
+        assert!(may_move(Actor::Agent, "approved", "submitted").is_err());
+    }
+
+    #[test]
+    fn auto_apply_runs_on_supported_application_pages_only() {
+        for ok in [
+            "https://job-boards.greenhouse.io/anthropic/jobs/123",
+            "https://boards.greenhouse.io/acme/jobs/1",
+            "https://jobs.lever.co/acme/abc-123",
+            "https://jobs.ashbyhq.com/acme/abc",
+        ] {
+            assert!(auto_apply_supported(ok), "{ok}");
+        }
+        for no in [
+            "http://jobs.lever.co/acme/abc",
+            "https://stripe.com/jobs/listing/123?gh_jid=1",
+            "https://acme.myworkdayjobs.com/x",
+            "https://greenhouse.io.evil.example/x",
+            "https://user@jobs.lever.co/x",
+        ] {
+            assert!(!auto_apply_supported(no), "{no}");
+        }
     }
 }

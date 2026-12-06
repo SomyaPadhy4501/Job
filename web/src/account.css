@@ -316,4 +316,22 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .match-list { gap: 4px; margin-top: 8px; }
 .alert-form { margin: 8px 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .queue-prepared, .queue-needs_you { background: var(--unknown-bg); color: var(--unknown-fg); }
-.queue-submitted_by_you { background: var(--yes-bg); color: var(--yes-fg); }
+.queue-submitted_by_you, .queue-submitted { background: var(--yes-bg); color: var(--yes-fg); }
+.queue-filling, .queue-approved, .queue-submitting, .queue-queued.queue-auto { background: var(--accent-soft); color: var(--accent-fg); }
+
+/* Auto-apply: what the extension filled, for you to approve */
+.queue-list > li.queue-approval { border: 1px solid var(--accent); border-radius: 10px; padding: 12px; background: var(--panel); }
+.auto-summary { margin-top: 10px; display: flex; flex-direction: column; gap: 12px; }
+.auto-group h4 { margin: 0 0 4px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.auto-group .count { font-family: var(--mono, monospace); font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--border); }
+.auto-group dl { margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.auto-row { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); }
+.auto-row dt { font-size: 12.5px; color: var(--text-muted); }
+.auto-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.auto-row dd.auto-long { white-space: pre-wrap; }
+.auto-drafted { border-left: 3px solid var(--accent); padding-left: 10px; }
+.auto-missing { border-left: 3px solid var(--unknown-fg); padding-left: 10px; }
+.auto-agreements { border-left: 3px solid var(--border-strong); padding-left: 10px; }
+.auto-agreements ul, .auto-missing ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.auto-approve { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding-top: 8px; border-top: 1px solid var(--border); }
+@media (max-width: 640px) { .auto-row { grid-template-columns: 1fr; gap: 2px; } }

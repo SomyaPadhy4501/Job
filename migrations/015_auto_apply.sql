@@ -1,0 +1,43 @@
+-- migrations/015_auto_apply.sql
+-- Run with migrate.yml (verify, then apply), or: psql $DATABASE_URL -v ON_ERROR_STOP=1 -f migrations/015_auto_apply.sql
+--
+-- Auto-apply (crates/api/src/queue.rs, docs/agent-apply.md): the extension
+-- fills an application in a background window and stores a summary of
+-- everything it entered; the user reads it on the Queue page and approves
+-- it; only then does the extension submit, and only what was approved.
+--
+-- New statuses, in order: queued -> filling ("Pending") -> prepared
+-- ("Approval needed") -> approved -> submitting -> submitted, with needs_you
+-- whenever something stops it. The user alone moves prepared -> approved, and
+-- only for the summary they read (approved_sha).
+--
+-- APPLY THIS BEFORE DEPLOYING THE AUTO-APPLY ROUTES. Without it they answer
+-- 503; the rest of the queue works as before.
+--
+-- Additive and idempotent, one transaction. Safe to re-run.
+--
+-- Stored in the clear: whether an item is auto-applied, the summary's hash,
+-- the hash the user approved, and when the extension took the item.
+-- Encrypted by the application (BYTEA column marked "encrypted"): the summary
+-- itself (every question and answer), bound to the user id. Deleting the
+-- user or the queue item deletes it.
+
+BEGIN;
+
+ALTER TABLE apply_queue DROP CONSTRAINT IF EXISTS apply_queue_status_check;
+ALTER TABLE apply_queue ADD CONSTRAINT apply_queue_status_check CHECK (status IN (
+  'queued', 'filling', 'prepared', 'approved', 'submitting', 'submitted',
+  'needs_you', 'submitted_by_you', 'skipped'
+));
+
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS auto_apply   BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS summary      BYTEA;        -- encrypted
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS summary_sha  TEXT;         -- sha256 of the summary, hex
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS approved_sha TEXT;         -- the summary the user approved
+ALTER TABLE apply_queue ADD COLUMN IF NOT EXISTS claimed_at   TIMESTAMPTZ;  -- when the extension took it
+
+-- The extension's next piece of work: one user's auto-apply items by status.
+CREATE INDEX IF NOT EXISTS idx_apply_queue_auto
+  ON apply_queue (user_id, status, updated_at) WHERE auto_apply;
+
+COMMIT;
