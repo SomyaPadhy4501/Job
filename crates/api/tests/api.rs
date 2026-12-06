@@ -5672,3 +5672,85 @@ async fn a_link_from_anywhere_joins_the_queue_and_greenhouse_lever_ashby_links_a
         .await;
     assert_eq!(board.json()["item"]["jobId"], job);
 }
+
+#[tokio::test]
+async fn edits_on_the_approval_page_are_kept_per_field_for_the_next_fill() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Edits")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    let edit = |answers: Value| json!({ "answers": answers });
+    // Two jobs in a work history share their labels: each edit keeps its place.
+    let res = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            edit(json!([
+                { "label": "Company name", "type": "text", "n": 0, "value": "Old Co" },
+                { "label": "Company name", "type": "text", "n": 1, "value": "Acme" },
+            ])),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let answers = |v: Value| {
+        v["item"]["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["ai"] != true)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(
+        answers(next),
+        vec![
+            json!({ "label": "Company name", "type": "text", "n": 0, "value": "Old Co" }),
+            json!({ "label": "Company name", "type": "text", "n": 1, "value": "Acme" }),
+        ]
+    );
+    // Changing the second one leaves the first alone.
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        edit(json!([{ "label": "Company name", "type": "text", "n": 1, "value": "Acme Labs" }])),
+    )
+    .await;
+    let open = ext
+        .get(&format!("/api/autofill/autoapply/{item}"))
+        .await
+        .json();
+    assert_eq!(
+        answers(open),
+        vec![
+            json!({ "label": "Company name", "type": "text", "n": 0, "value": "Old Co" }),
+            json!({ "label": "Company name", "type": "text", "n": 1, "value": "Acme Labs" }),
+        ]
+    );
+}

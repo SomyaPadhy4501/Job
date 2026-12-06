@@ -209,7 +209,6 @@ function AutoApplyHint() {
 
 function Item({ item }) {
   const qc = useQueryClient();
-  const [history, setHistory] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [picking, setPicking] = useState(false);
   const auto = useStartAutoApply();
@@ -261,7 +260,6 @@ function Item({ item }) {
         {approval && <AutoSummary item={item} />}
         {autoItem && item.status === 'needs_you' && item.hasSummary && <MissingAnswers item={item} />}
         {!approval && showSummary && item.hasSummary && <AutoSummary item={item} />}
-        {history && <History id={item.id} />}
       </div>
       <div className="row-actions">
         {href && ready && autoApplySupported(item.applyUrl) && !working && !DONE.includes(item.status) ? (
@@ -334,9 +332,6 @@ function Item({ item }) {
             Back to the queue
           </button>
         )}
-        <button className="btn btn-small btn-ghost" onClick={() => setHistory((h) => !h)}>
-          {history ? 'Hide history' : 'History'}
-        </button>
         {!working && (
           <button className="btn btn-small btn-danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
             Remove
@@ -344,34 +339,5 @@ function Item({ item }) {
         )}
       </div>
     </li>
-  );
-}
-
-const EVENT = {
-  auto: 'started auto-apply',
-  claim: 'picked it up',
-  summary: 'filled it in',
-  approve: 'approved it for submitting',
-};
-
-function History({ id }) {
-  const { data, isLoading, error } = usePrivateQuery(['queue', id, 'events'], `/api/me/queue/${id}/events`);
-  if (isLoading) return <div className="skeleton skeleton-row" />;
-  if (error) return <p className="error">{error.message}</p>;
-  return (
-    <ul className="match-list">
-      {data.events.map((e, i) => (
-        <li key={i} className="small">
-          {formatDate(e.createdAt)} · {e.actor === 'you' ? 'You' : e.actor}:{' '}
-          {e.action === 'refused'
-            ? `tried to set “${STATUS[e.toStatus] ?? e.toStatus}” (not allowed)`
-            : e.action === 'add'
-              ? 'added it'
-              : e.action === 'status'
-                ? `${STATUS[e.fromStatus] ?? e.fromStatus} → ${STATUS[e.toStatus] ?? e.toStatus}`
-                : (EVENT[e.action] ?? e.action)}
-        </li>
-      ))}
-    </ul>
   );
 }

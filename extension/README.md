@@ -298,6 +298,11 @@ an error, or no confirmation appears; after Submit, the window stays open
 signs in or creates an account, and the job board refuses a submission you
 didn't approve. One job at a time; at most 20 auto-apply starts a day.
 
+**Edit answers** on the approval page turns every answer into a box (or the
+form's own menu): change what you like and press **Save … and fill again**;
+the application is filled again with your answers in place of what it
+chose, and comes back for your approval.
+
 Filling a job again (Retry, Save and fill again, Fill again) keeps the AI
 answers from its last fill and asks the AI only about questions without
 one; **New AI answers** asks it again for all of them. "Resume: … · Change"

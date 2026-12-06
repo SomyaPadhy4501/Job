@@ -469,6 +469,82 @@ test('Greenhouse education: degree and discipline selects, month and year select
   assert.equal(endY.value, '2026');
 });
 
+// The employment section of a live job-boards.greenhouse.io form (2026-12-05),
+// trimmed: rows are ".employment-form" (one hyphen) in ".employment--container",
+// months are react-select comboboxes, years are text boxes.
+function greenhouseEmploymentRow(i) {
+  const text = (id, label, max = 255) =>
+    `<div class="text-input-wrapper"><div class="input-wrapper"><label id="${id}-${i}-label" for="${id}-${i}" class="label label">${label}</label>` +
+    `<input id="${id}-${i}" class="input input__single-line" aria-label="${label}" aria-required="false" type="text" maxLength="${max}"/></div></div>`;
+  const month = (id, label) =>
+    `<div class="select"><div class="select__container"><label id="${id}-${i}-label" for="${id}-${i}" class="label select__label">${label}</label>` +
+    `<div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div>` +
+    `<div class="select__input-container" data-value=""><input class="select__input" id="${id}-${i}" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="${id}-${i}-label" aria-required="false" role="combobox" value=""/></div></div></div></div></div></div>`;
+  return (
+    '<div class="employment-form"><hr/><div class="header-row"><p class="body body--medium">Employment</p></div>' +
+    text('company-name', 'Company name') +
+    text('title', 'Title') +
+    `<div class="date-row">${month('start-date-month', 'Start date month')}${text('start-date-year', 'Start date year', 4)}</div>` +
+    `<div class="date-row">${month('end-date-month', 'End date month')}${text('end-date-year', 'End date year', 4)}</div>` +
+    `<div class="checkbox" id="current-role-${i}"><div class="checkbox__wrapper"><div class="checkbox__input"><input aria-required="false" type="checkbox" id="current-role-${i}_1" name="current-role-${i}" value="1"/></div><label for="current-role-${i}_1">Current role</label></div></div>` +
+    '</div>'
+  );
+}
+
+test('Greenhouse employment (newer boards): each row is a job from your profile, its dates never your start date', async () => {
+  const { adapter, document, window } = fixture(
+    'greenhouse',
+    '<form id="application-form" class="application--form"><div class="employment--container">' +
+      greenhouseEmploymentRow(0) +
+      greenhouseEmploymentRow(1) +
+      '<button class="add-another-button" type="button">Add another</button></div><button type="submit">Submit application</button></form>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const byId = (id) => fields.find((d) => d.el.id === id);
+  for (const i of [0, 1]) {
+    const kinds = ['company-name', 'title', 'start-date-month', 'start-date-year', 'end-date-month', 'end-date-year', 'current-role'].map((id) => {
+      const d = byId(id === 'current-role' ? `current-role-${i}_1` : `${id}-${i}`);
+      assert.ok(d, `${id}-${i} collected`);
+      assert.deepEqual(d.row && [d.row.section, d.row.index], ['experience', i], `${id}-${i} is in row ${i}`);
+      return F.classify(d);
+    });
+    assert.deepEqual(
+      kinds.map((c) => c.field),
+      ['company', 'title', 'startDate', 'startDate', 'endDate', 'endDate', 'current']
+    );
+    assert.ok(kinds.every((c) => c.kind === 'row'));
+  }
+  // The months come from the same entries (June 2022, December 2023).
+  assert.ok(F.resolve(byId('start-date-month-0'), eduProfile).includes('06'));
+  assert.ok(F.resolve(byId('end-date-month-0'), eduProfile).includes('12'));
+  // The month dropdowns are react-select (opened with mouse events this test
+  // DOM lacks); their values are checked above.
+  for (const d of adapter.collect().filter((x) => x.type !== 'combo')) {
+    const values = F.resolve(d, eduProfile);
+    if (values.length) await adapter.write(d, values);
+  }
+  const value = (id) => document.getElementById(id).value;
+  assert.equal(value('company-name-0'), 'Old Co');
+  assert.equal(value('title-0'), 'Analyst');
+  assert.equal(value('start-date-year-0'), '2022');
+  assert.equal(value('end-date-year-0'), '2023');
+  assert.equal(value('company-name-1'), 'Acme');
+  assert.equal(value('title-1'), 'Software Engineer');
+  assert.equal(value('start-date-year-1'), '2024');
+  assert.equal(value('end-date-year-1'), '', 'a current job has no end');
+  assert.equal(document.getElementById('current-role-1_1').checked, true);
+  assert.equal(document.getElementById('current-role-0_1').checked, false);
+});
+
+test('outside a work history, "Start date year" is never your earliest start date, and the AI never picks a date', () => {
+  for (const label of ['Start date month', 'Start date year', 'End date month', 'End date year']) {
+    assert.notEqual(F.classify({ label, type: 'text' }).path, 'preferences.earliestStart', label);
+    assert.equal(F.choosable(label), false, label);
+  }
+  assert.equal(F.classify({ label: 'Earliest start date', type: 'text' }).path, 'preferences.earliestStart');
+});
+
 test('an empty profile fills no education or experience field', async () => {
   const { adapter, document } = fixture(
     'greenhouse',

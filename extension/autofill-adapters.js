@@ -142,10 +142,13 @@
   const rowSelectors = {
     // Workday tags a row "education-44--null"; each field box in it has a
     // data-fkit-id of its own ("education-44--schoolName"), which is no row.
+    // Greenhouse's newer boards (job-boards.greenhouse.io) name a row
+    // ".employment-form" inside ".employment--container" (seen on a live
+    // posting, 2026-12-05); the older ones ".employment--form".
     education:
-      '.education--form,[data-education-row],[data-automation-id^="education-"],[data-fkit-id^="education-"][data-fkit-id$="--null"]',
+      '.education--form,.education-form,[data-education-row],[data-automation-id^="education-"],[data-fkit-id^="education-"][data-fkit-id$="--null"]',
     experience:
-      '.employment--form,.experience--form,[data-experience-row],[data-automation-id^="workExperience-"],[data-fkit-id^="workExperience-"][data-fkit-id$="--null"]',
+      '.employment--form,.employment-form,.experience--form,.experience-form,[data-experience-row],[data-automation-id^="workExperience-"],[data-fkit-id^="workExperience-"][data-fkit-id$="--null"]',
   };
   // Workday's newer layout tags no row, but each control's id carries one
   // ("workExperience-12--companyName", "education-4--degree").

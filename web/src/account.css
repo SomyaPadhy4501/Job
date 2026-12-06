@@ -329,6 +329,8 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .auto-row dt { font-size: 12.5px; color: var(--text-muted); }
 .auto-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .auto-row dd.auto-long { white-space: pre-wrap; }
+.auto-row dd input, .auto-row dd select, .auto-row dd textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; white-space: normal; }
+.auto-row dd textarea { min-height: 96px; resize: vertical; }
 .auto-drafted { border-left: 3px solid var(--accent); padding-left: 10px; }
 .auto-missing { border-left: 3px solid var(--unknown-fg); padding-left: 10px; }
 .auto-agreements { border-left: 3px solid var(--border-strong); padding-left: 10px; }

@@ -1028,7 +1028,18 @@
         if (d.row && index >= 0 && index !== d.row.index) d.row = { ...d.row, index };
       }
       const mixed = new Set([...rowEntries].filter(([, index]) => index < 0).map(([row]) => row));
-      async function fillOne(d) {
+      // Auto-apply: answers you gave for this job on the Queue page (an
+      // edit, or a question an earlier fill couldn't answer) come first.
+      const mine = opts.answers?.length ? answerFinder(opts.answers) : null;
+      const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type }))) : [];
+      async function fillOne(d, key) {
+        const own = mine?.(d, key);
+        if (own && d.el.isConnected && adapter.blank(d)) {
+          try {
+            if (await adapter.write(d, [own], null, active, { own: true }))
+              return { d, group: 'Filled', reason: 'Your answer from the Queue page', values: [own], action: null };
+          } catch {}
+        }
         const kind = F.classify(d).kind;
         let values = F.resolve(d, profile, data.answers, companyName());
         // A question your tailored form answers cover, when your answer bank
@@ -1126,10 +1137,10 @@
         }
         return { d, group, reason, values, action };
       }
-      for (const d of fields) {
+      for (const [i, d] of fields.entries()) {
         if (!active()) return;
         try {
-          records.push(await fillOne(d));
+          records.push(await fillOne(d, fieldKeys[i]));
         } catch (err) {
           console.debug('[Job autofill]', err);
           records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
@@ -1520,6 +1531,18 @@
     const drafts = list.filter((a) => a.ai === true);
     return { own: list.filter((a) => a.ai !== true), drafts, keep: new Set(drafts.map((a) => F.clean(a.label).slice(0, 400).toLowerCase())) };
   }
+  // Finds an answer kept with the job for a control: by its exact place
+  // (its label, type and which of the same label it is, as the summary
+  // names it) when the answer carries one, else by its question alone.
+  function answerFinder(answers) {
+    const exact = new Map(),
+      loose = new Map();
+    for (const a of answers || []) {
+      if (a.type) exact.set(F.entryKey({ label: a.label, type: a.type, n: Number(a.n) || 0 }), a.value);
+      else loose.set(F.clean(a.label).slice(0, 400).toLowerCase(), a.value);
+    }
+    return (d, key) => (key && exact.get(key)) || loose.get(labelKey(d));
+  }
   // Answers you typed for this job on the Queue page, for the questions an
   // earlier fill couldn't answer: typed into the same question, whatever it
   // is (your own answer, never a guess). An AI draft there gives way.
@@ -1527,12 +1550,13 @@
   // listed as AI drafts) into the same questions, only where they're empty.
   async function applyAnswers(records, answers, { ai = false } = {}) {
     if (!answers?.length) return 0;
-    const want = new Map(answers.map((a) => [F.clean(a.label).slice(0, 400).toLowerCase(), a.value]));
+    const find = answerFinder(answers);
+    const keys = F.summaryKeys(records.map((r) => ({ label: itemLabel(freshField(r)), type: r.d.type })));
     let n = 0;
-    for (const r of records) {
-      const d = freshField(r);
+    for (const [i, r] of records.entries()) {
+      const d = r.d;
       if (isFile(d) || !d.el?.isConnected) continue;
-      const value = want.get(labelKey(d));
+      const value = find(d, keys[i]);
       if (!value) continue;
       let ok = shownValue(d) === F.clean(value);
       try {
@@ -1554,7 +1578,7 @@
     const { own, drafts, keep } = splitAnswers(answers);
     const resumeId = await autoStart(picked || undefined, { gone: PICKED_GONE });
     status.textContent = 'Auto-apply is filling this application. Nothing is submitted until you approve it on the job board.';
-    const out = await runFill({ auto: true, resumeId, keepDrafts: keep });
+    const out = await runFill({ auto: true, resumeId, keepDrafts: keep, answers: own });
     if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
     // The AI drafts, at most 2½ minutes.
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
@@ -1572,7 +1596,7 @@
     const { own, drafts, keep } = splitAnswers(answers);
     const resumeId = await autoStart(picked || undefined, { captcha: false, gone: PICKED_GONE });
     status.textContent = 'Filling this application from your profile…';
-    const out = await runFill({ auto: true, resumeId, keepDrafts: keep });
+    const out = await runFill({ auto: true, resumeId, keepDrafts: keep, answers: own });
     if (!out) throw new Error('The page changed while it was being filled. Fill it again from this panel.');
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
     await applyAnswers(out.records, drafts, { ai: true });

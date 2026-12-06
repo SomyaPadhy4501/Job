@@ -10,7 +10,7 @@ import { toast } from './Toasts.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.26.2';
+export const AUTO_APPLY_VERSION = '1.26.3';
 const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
 
 export function autoApplySupported(url) {
@@ -259,10 +259,37 @@ export function MissingAnswers({ item }) {
 }
 
 // Everything the extension filled in, as it will be sent.
+// One answer in "Edit answers": a menu of the form's own options when the
+// summary has them, a box otherwise.
+function AnswerInput({ f, value, onChange }) {
+  if (f.options?.length)
+    return (
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={f.label}>
+        {!f.options.includes(value) && <option value={value}>{value || 'Choose…'}</option>}
+        {f.options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+      </select>
+    );
+  if (f.type === 'textarea' || String(value).length > 80)
+    return <textarea rows={4} value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
+  return <input value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
+}
+
+const editable = (f) => f.type !== 'file' && f.type !== 'drop' && f.type !== 'checkbox';
+const fieldKey = (f) => `${f.label}|${f.type}|${f.n || 0}`;
+
 export function AutoSummary({ item }) {
   const qc = useQueryClient();
   const { data, isLoading, error } = useSummary(item);
   const [read, setRead] = useState(false);
+  // "Edit answers": your changes go with the job, and it's filled again with
+  // them (each in its own field), then comes back here for approval.
+  const [editing, setEditing] = useState(false);
+  const [edits, setEdits] = useState({});
+  const refill = useStartAutoApply();
   const approve = useMutation({
     mutationFn: () => api(`/api/me/queue/${item.id}/approve`, { method: 'POST', body: { summarySha: data.summarySha } }),
     onSuccess: () => {
@@ -279,13 +306,40 @@ export function AutoSummary({ item }) {
   const ticked = agreements.filter((a) => a.required && a.answer);
   const left = agreements.filter((a) => !(a.required && a.answer));
   const waiting = item.status === 'prepared' && !missing.length;
+  const canEdit = ['prepared', 'needs_you'].includes(item.status);
+  const valueOf = (f) => edits[fieldKey(f)] ?? f.value ?? '';
+  const changed = fields.filter((f) => editable(f) && edits[fieldKey(f)] !== undefined && edits[fieldKey(f)].trim() !== (f.value || ''));
+  const saveEdits = () =>
+    refill.mutate(
+      { id: item.id, answers: changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, value: valueOf(f).trim() })) },
+      {
+        onSuccess: () => {
+          setEditing(false);
+          setEdits({});
+        },
+      }
+    );
 
   return (
     <div className="auto-summary">
       <p className="small muted">
         {s.filledAt ? `Filled ${formatDate(s.filledAt)}` : 'Filled'}
         {s.resume?.name ? ` · resume “${s.resume.name}”` : ' · no resume attached'}
+        {canEdit && !editing && (
+          <>
+            {' · '}
+            <button type="button" className="link-button" onClick={() => setEditing(true)}>
+              Edit answers
+            </button>
+          </>
+        )}
       </p>
+      {editing && (
+        <p className="small">
+          Change any answer below, then press Save. Your browser fills the application again with your answers in place of
+          what it chose, and it comes back here for you to approve. The resume is changed with “Change” above.
+        </p>
+      )}
       {missing.length > 0 && (
         <div className="auto-group auto-missing">
           <h4>Still empty, and required</h4>
@@ -298,7 +352,9 @@ export function AutoSummary({ item }) {
       )}
       {GROUPS.map(([group, title, note]) => {
         // Required ones still empty are listed above instead.
-        const rows = fields.filter((f) => f.group === group && (group !== 'skipped' || f.value) && !(f.required && !f.value));
+        const rows = fields.filter(
+          (f) => f.group === group && (group !== 'skipped' || f.value || (editing && editable(f))) && !(f.required && !f.value && !editing)
+        );
         if (!rows.length) return null;
         return (
           <div key={group} className={`auto-group auto-${group}`}>
@@ -313,7 +369,13 @@ export function AutoSummary({ item }) {
                     {f.label}
                     {f.required ? <span className="muted"> · required</span> : null}
                   </dt>
-                  <dd className={f.type === 'textarea' ? 'auto-long' : ''}>{f.value || <span className="muted">empty</span>}</dd>
+                  <dd className={f.type === 'textarea' ? 'auto-long' : ''}>
+                    {editing && editable(f) ? (
+                      <AnswerInput f={f} value={valueOf(f)} onChange={(v) => setEdits((old) => ({ ...old, [fieldKey(f)]: v }))} />
+                    ) : (
+                      f.value || <span className="muted">empty</span>
+                    )}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -348,7 +410,28 @@ export function AutoSummary({ item }) {
           )}
         </div>
       )}
-      {waiting && (
+      {editing && (
+        <div className="auto-approve">
+          {refill.error && <p className="error">{refill.error.message}</p>}
+          <div className="row-actions">
+            <button type="button" className="btn btn-primary btn-small" disabled={!changed.length || refill.isPending} onClick={saveEdits}>
+              Save {changed.length || ''} {changed.length === 1 ? 'change' : 'changes'} and fill again
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              onClick={() => {
+                setEditing(false);
+                setEdits({});
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+          <p className="small muted">An answer you clear goes back to what your profile says.</p>
+        </div>
+      )}
+      {waiting && !editing && (
         <div className="auto-approve">
           <label className="check">
             <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> I read all of it, and it’s right

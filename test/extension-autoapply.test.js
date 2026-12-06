@@ -336,7 +336,7 @@ test('the summary keeps an empty choice question\'s options, so it can be answer
     { label: 'Pick a team', type: 'select', group: 'Filled', required: false, value: 'Video', options: ['Select...', 'Video', 'Infra'] },
   ]);
   assert.deepEqual(s.fields[0].options, ['Yes', 'No']);
-  assert.equal(s.fields[1].options, undefined, 'only for empty ones');
+  assert.deepEqual(s.fields[1].options, ['Video', 'Infra'], 'filled ones too, to change it');
   assert.deepEqual(s.missing, ['Do you have work authorization to work in that country?']);
 });
 

@@ -143,6 +143,7 @@
     'address.country': /\b(?:code|citizen|citizenship|nationality|birth|passport|issued|other than|outside)\b/,
     'address.city': /\b(?:birth|born)\b/,
     'links.website': /\b(?:company|employer|school)\b/,
+    'preferences.earliestStart': /^(?:start|end) (?:date )?(?:month|year|day)$/,
   };
   function keywordPath(plain) {
     if (!plain || plain.split(' ').length > 9 || SOMEONE_ELSE.test(plain)) return null;
@@ -202,9 +203,9 @@
       description: 'role description|job description|description|responsibilities|description of responsibilities',
     },
   };
-  const START_LABEL = /^(?:start date|from|start|date from|from date|start month|start year)$/;
+  const START_LABEL = /^(?:start date|from|start|date from|from date|start month|start year|start date (?:month|year))$/;
   const END_LABEL =
-    /^(?:end date|to|end|date to|to date|end month|end year|graduation date|expected graduation date|expected graduation|graduation|to \(actual or expected\)|completion date|end date \(or expected\))$/;
+    /^(?:end date|to|end|date to|to date|end month|end year|end date (?:month|year)|graduation date|expected graduation date|expected graduation|graduation|to \(actual or expected\)|completion date|end date \(or expected\))$/;
   const CURRENT_JOB =
     /^(?:i (?:currently )?work here|currently work here|i am currently working (?:here|in this role)|current(?:ly)? employed(?: here)?|current (?:job|role|position|employer)|present|still working here)$/;
   const protectedText =
@@ -861,7 +862,7 @@
     const label = key(d.label);
     const ids = [d.automationId, d.boxId].filter(Boolean).join(' ').toLowerCase();
     // `d.datePart`: one box of a date split in three, as the adapter found it.
-    const part = d.datePart || (/month/.test(ids) || /^(?:month|start month|end month)$/.test(label)
+    const part = d.datePart || (/month/.test(ids) || /^(?:month|start month|end month)$/.test(label) || (/\bmonth\b/.test(label) && !/\byear\b/.test(label))
       ? 'month'
       : /year/.test(ids) || /^(?:year|start year|end year|graduation year|grad year|class year)$/.test(label) || /\byear\b/.test(label) && !/month/.test(label)
         ? 'year'
@@ -2159,6 +2160,7 @@ ZW|Zimbabwe|ZWE|263`;
       'signature|certify|attest|i agree|\\bagree\\b|consent|acknowledg|terms|privacy|background check|drug test',
       'how did you (?:hear|find|learn)|where did you (?:hear|find|learn)|\\breferr(?:al|ed|er)',
       'years of (?:relevant |professional |work )?experience|how many years',
+      '\\b(?:start|end) (?:date )?(?:month|year|day)\\b|^(?:month|year|day)$',
     ].join('|'),
     'i'
   );
@@ -2236,9 +2238,9 @@ ZW|Zimbabwe|ZWE|263`;
       const entry = { label, type: it.type, n, value, group, required };
       if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
       if (it.attachment) entry.attachment = it.attachment;
-      // An empty choice question: its options, so you can answer it on the
+      // A choice question's options, so you can answer or change it on the
       // job board.
-      if (!value && ['select', 'radio', 'yesno', 'combo'].includes(it.type)) {
+      if (['select', 'radio', 'yesno', 'combo'].includes(it.type)) {
         const options = realOptions(it.options || []);
         if (options.length) entry.options = options;
       }

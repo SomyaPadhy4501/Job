@@ -558,6 +558,13 @@ pub struct AnswerIn {
     label: String,
     #[serde(default)]
     value: String,
+    /// Which control exactly, as the summary names it: its type, and which
+    /// of the controls with the same label and type (the second "Company
+    /// name" in a work history is 1). Without a type: any with that label.
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    n: u32,
 }
 
 #[derive(Deserialize, Default)]
@@ -664,10 +671,29 @@ pub fn merge_answers(kept: Vec<Value>, new: &[AnswerIn]) -> ApiResult<Vec<Value>
         if label.is_empty() {
             return Err(ApiError::bad("Each answer needs its question."));
         }
+        let kind: String = a
+            .kind
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(20)
+            .collect();
         let value = accounts::truncate_chars(a.value.trim(), MAX_ANSWER_CHARS).to_owned();
-        out.retain(|x| key(x["label"].as_str().unwrap_or("")) != key(&label));
+        // The same control: same label, and the same place when both say.
+        out.retain(|x| {
+            let same_place = x["type"]
+                .as_str()
+                .is_none_or(|t| kind.is_empty() || t == kind)
+                && (kind.is_empty()
+                    || x["type"].is_null()
+                    || x["n"].as_u64() == Some(u64::from(a.n)));
+            !(key(x["label"].as_str().unwrap_or("")) == key(&label) && same_place)
+        });
         if !value.is_empty() {
-            out.push(json!({ "label": label, "value": value }));
+            out.push(if kind.is_empty() {
+                json!({ "label": label, "value": value })
+            } else {
+                json!({ "label": label, "value": value, "type": kind, "n": a.n })
+            });
         }
     }
     if out.len() > MAX_ANSWERS {
