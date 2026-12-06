@@ -1752,12 +1752,21 @@
         status.textContent = 'Signing in with your job-site login…';
         globalThis.__jobAccountStep?.();
         globalThis.__jobWorkdayStep?.();
-        // 45 s to sign in; longer while it waits for a verification email.
+        // 45 s to sign in; longer while it waits for a verification email,
+        // or for you to sign in yourself (its window is brought to you).
         let deadline = Date.now() + 45000;
+        let told = false;
         await waitFor(() => {
-          const state = globalThis.__jobSignIn?.state;
-          if (state === 'verifying') deadline = Math.max(deadline, Date.now() + 30000);
-          return !passwordForm() || SIGN_IN_STOPS.includes(state) || Date.now() > deadline;
+          const s = globalThis.__jobSignIn;
+          if (s?.state === 'verifying') deadline = Math.max(deadline, Date.now() + 30000);
+          if (s?.state === 'your-turn') {
+            deadline = Math.max(deadline, Number(s.until) || 0);
+            if (!told) {
+              told = true;
+              report({ id: task.id, stage: 'your-turn' }).catch(() => {});
+            }
+          }
+          return !passwordForm() || SIGN_IN_STOPS.includes(s?.state) || Date.now() > deadline;
         }, 600000);
         await sendAccount();
         signInStop();

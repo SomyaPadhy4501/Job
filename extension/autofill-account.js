@@ -111,12 +111,33 @@
   // An account here that your job-site password didn't open: a different
   // password at this site. Never reset for you: you sign in once yourself.
   function existing(site, said) {
-    report('failed', {
-      message:
-        `You seem to have an account at ${site} already, and your job-site password didn’t sign in` +
-        (said ? ` (the site says: “${said}”)` : '') +
-        '. Sign in there yourself once (or use its Forgot password), then press Retry.',
+    yourTurn(
+      said
+        ? `You seem to have an account at ${site} already, and your job-site password didn’t sign in (the site says: “${said}”).`
+        : `Signing in at ${site} didn’t go through, and the site said nothing about why.`
+    );
+  }
+  // Auto-apply: you sign in yourself, in this window. The run waits (up to
+  // 8 minutes; its window flashes and a notification brings it forward)
+  // and goes on once you're in. `why`: what happened. Nothing here touches
+  // the form meanwhile (step()).
+  const YOUR_TURN_MS = 8 * 60_000;
+  function yourTurn(why) {
+    say(why + ' Sign in here yourself: auto-apply goes on once you’re in.');
+    report('your-turn', {
+      message: why + ' Sign in there yourself once (or use its Forgot password), then press Retry.',
+      until: Date.now() + YOUR_TURN_MS,
     });
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - started > YOUR_TURN_MS) return clearInterval(timer);
+      if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return;
+      clearInterval(timer);
+      hide();
+      // You're in: this site is remembered as one where you have an account.
+      await ask('loginResult', { result: 'you' }).catch(() => {});
+      report('signed-in');
+    }, 1000);
   }
   // A locked account or too many tries ("try again later"), where a new
   // account couldn't be made instead (`then`: what the site said to that).
@@ -322,7 +343,7 @@
     }
     if (form.captcha) return report('captcha', { message: 'The site asks to prove you’re a person before signing in. Use Open to do it yourself.' });
     if (!form.submit) return report('failed', { message: 'Couldn’t find the Sign in button here. Use Open to do it yourself.' });
-    if (!creds.auto) return report('failed', { message: 'Signing in failed here before. Check your job-site password on the Autofill page, then press Retry.' });
+    if (!creds.auto) return yourTurn('Signing in with your job-site password failed here before, so it isn’t tried again.');
     report('working', { action: 'sign-in', triedSignIn: true });
     await new Promise((r) => setTimeout(r, 300));
     press(form.submit);
@@ -402,11 +423,14 @@
         return;
       }
       if (Date.now() - started < 10000) return;
-      clearInterval(timer);
       // What the site said about it, shown as it is.
       const said = siteError(form.scope) || siteError(document);
+      // Nothing said yet: the site may still be at it, so up to 25 s in all.
+      if (!said && Date.now() - started < 25000) return;
+      clearInterval(timer);
       const needsVerify = !created && UNVERIFIED.test(said);
-      await ask('loginResult', { result: needsVerify ? 'verify' : 'failed', error: said }).catch(() => {});
+      // A sign-in with nothing said: the password isn't known to be wrong.
+      await ask('loginResult', { result: needsVerify ? 'verify' : said || created ? 'failed' : 'unclear', error: said }).catch(() => {});
       if (auto() && needsVerify) {
         if (!globalThis.__jobSignIn?.verifyRetried && (await awaitVerification(document))) {
           report('working', { action: 'sign-in', verifyRetried: true });
@@ -447,12 +471,10 @@
           return;
         }
         if (hint === 'locked') return locked(said);
+        if (!created) return yourTurn((said ? `The site says: “${said}” ` : '') + 'Couldn’t sign in here with your job-site login.');
         return report('failed', {
           message:
-            (said ? `The site says: “${said}” ` : '') +
-            (created
-              ? 'It didn’t create the account. You may already have one here, or your password doesn’t fit its rules.'
-              : 'Couldn’t sign in here. Check your job-site password, or use Open.'),
+            (said ? `The site says: “${said}” ` : '') + 'It didn’t create the account. You may already have one here, or your password doesn’t fit its rules.',
         });
       }
       say(
@@ -468,6 +490,8 @@
 
   function step() {
     if (busy) return;
+    // Your turn to sign in (yourTurn): the form is yours.
+    if (auto() && globalThis.__jobSignIn?.state === 'your-turn') return;
     const form = findForm();
     // An auto-apply run takes over a form handled before it started.
     const seen = auto() ? handledAuto : handled;

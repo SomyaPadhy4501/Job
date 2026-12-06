@@ -107,12 +107,33 @@
   // An account here that your job-site password didn't open: a different
   // password at this site. Never reset for you: you sign in once yourself.
   function existing(site, said) {
-    report('failed', {
-      message:
-        `You seem to have an account at ${site} already, and your job-site password didn’t sign in` +
-        (said ? ` (the site says: “${said}”)` : '') +
-        '. Sign in there yourself once (or use its Forgot password), then press Retry.',
+    yourTurn(
+      said
+        ? `You seem to have an account at ${site} already, and your job-site password didn’t sign in (the site says: “${said}”).`
+        : `Signing in at ${site} didn’t go through, and the site said nothing about why.`
+    );
+  }
+  // Auto-apply: you sign in yourself, in this window. The run waits (up to
+  // 8 minutes; its window flashes and a notification brings it forward)
+  // and goes on once you're in. `why`: what happened. Nothing here touches
+  // the form meanwhile (step()).
+  const YOUR_TURN_MS = 8 * 60_000;
+  function yourTurn(why) {
+    say(why + ' Sign in here yourself: auto-apply goes on once you’re in.');
+    report('your-turn', {
+      message: why + ' Sign in there yourself once (or use its Forgot password), then press Retry.',
+      until: Date.now() + YOUR_TURN_MS,
     });
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - started > YOUR_TURN_MS) return clearInterval(timer);
+      if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return;
+      clearInterval(timer);
+      hide();
+      // You're in: this site is remembered as one where you have an account.
+      await ask('loginResult', { result: 'you' }).catch(() => {});
+      report('signed-in');
+    }, 1000);
   }
   // A locked account or too many tries ("try again later"), where a new
   // account couldn't be made instead (`then`: what the site said to that).
@@ -254,8 +275,7 @@
       (auto() && creds.auto) ||
       (creds.auto && !userTyped && document.visibilityState === 'visible' && navigator.userActivation?.hasBeenActive);
     if (!button) return;
-    if (auto() && !creds.auto)
-      return report('failed', { message: 'Signing in to Workday failed here before. Check your job-site password on the Autofill page, then press Retry.' });
+    if (auto() && !creds.auto) return yourTurn('Signing in with your job-site password failed here before, so it isn’t tried again.');
     if (!mayPress) {
       outline(button);
       say(creds.auto ? 'Email and password are filled in. Click Sign In.' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then click Sign In.', [
@@ -282,12 +302,16 @@
         return;
       }
       if (Date.now() - started < 8000) return;
-      clearInterval(timer);
       // What Workday said ("Verify your account before you sign in…").
       const said = siteError(panel);
+      // Nothing said yet: Workday may still be at it (a slow site, or a
+      // background window), so up to 25 s in all.
+      if (!said && Date.now() - started < 25000) return;
+      clearInterval(timer);
       const needsVerify = UNVERIFIED.test(said);
-      // Not verified yet: the password is fine, so it isn't marked failed.
-      await ask('loginResult', { result: needsVerify ? 'verify' : 'failed', error: said }).catch(() => {});
+      // Not verified yet, or nothing said: the password isn't known to be
+      // wrong, so it isn't marked failed.
+      await ask('loginResult', { result: needsVerify ? 'verify' : said ? 'failed' : 'unclear', error: said }).catch(() => {});
       if (auto() && needsVerify) {
         if (!globalThis.__jobSignIn?.verifyRetried && (await awaitVerification(panel))) {
           report('working', { action: 'sign-in', verifyRetried: true });
@@ -315,12 +339,11 @@
           return;
         }
         if (hint === 'locked') return locked(said);
-        return report(auto().accounts === false ? 'needs-account' : 'failed', {
-          message:
-            auto().accounts === false
-              ? 'This company needs a Workday account. Turn on account creation in the extension, or sign in yourself with Open.'
-              : (said ? `Workday says: “${said}” ` : '') + 'Couldn’t sign in here, or create an account. Check your job-site password, or use Open.',
-        });
+        if (auto().accounts === false)
+          return report('needs-account', {
+            message: 'This company needs a Workday account. Turn on account creation in the extension, or sign in yourself with Open.',
+          });
+        return yourTurn((said ? `Workday says: “${said}” ` : '') + 'Couldn’t sign in here with your job-site password, or create an account.');
       }
       if (needsVerify)
         return say(`Workday says: “${said}” Open the verification email (check spam too), then sign in.`);
@@ -452,6 +475,8 @@
 
   function step() {
     if (busy) return;
+    // Your turn to sign in (yourTurn): the form is yours.
+    if (auto() && globalThis.__jobSignIn?.state === 'your-turn') return;
     const panel = $(document, 'signInContent');
     if (!visible(panel)) return;
     const email = panel.querySelector('input[data-automation-id="email"]');

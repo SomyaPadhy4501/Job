@@ -133,13 +133,33 @@ test('no account found: one is made, without asking', async () => {
   assert.equal(signUp.count, 1);
 });
 
-test('a wrong password where you have an account: never a second account', async () => {
+test('a wrong password where you have an account: never a second account; you sign in, and it goes on', async () => {
   const said = 'Incorrect email or password.';
-  const { document, sandbox } = page(SIGN_IN, { known: true, onPress: answers(said) });
+  const { document, sandbox, sent } = page(SIGN_IN, { known: true, onPress: answers(said) });
   const signUp = clicks(document);
-  const s = await settled(sandbox, (s) => s.state === 'failed');
+  const s = await settled(sandbox, (s) => s.state === 'your-turn' || s.state === 'failed');
+  assert.equal(s.state, 'your-turn', 'it waits for you instead of stopping');
   assert.match(s.message, /You seem to have an account at careers\.acme\.example already/);
   assert.match(s.message, /Incorrect email or password/);
+  assert.ok(s.until > Date.now(), 'for a while');
+  assert.equal(signUp.count, 0);
+  assert.equal(sent.filter((m) => m.type === 'autofill:loginResult').at(-1).result, 'failed');
+  // You sign in yourself: the form goes away, and the run goes on.
+  document.querySelector('form').setAttribute('hidden', '');
+  const after = await settled(sandbox, (s) => s.state === 'signed-in');
+  assert.equal(after.state, 'signed-in');
+  assert.equal(sent.filter((m) => m.type === 'autofill:loginResult').at(-1).result, 'you');
+});
+
+test('the site says nothing: it waits longer, never blames your password, and it’s your turn', async () => {
+  // Nothing on the page after Sign in, and this browser knows the account.
+  const { document, sandbox, sent } = page(SIGN_IN, { known: true });
+  const signUp = clicks(document);
+  const s = await settled(sandbox, (s) => s.state === 'your-turn' || s.state === 'failed');
+  assert.equal(s.state, 'your-turn');
+  assert.match(s.message, /^Signing in at careers\.acme\.example didn’t go through, and the site said nothing about why\./);
+  assert.doesNotMatch(s.message, /password didn’t sign in/);
+  assert.equal(sent.filter((m) => m.type === 'autofill:loginResult').at(-1).result, 'unclear', 'the password isn’t marked failed');
   assert.equal(signUp.count, 0);
 });
 

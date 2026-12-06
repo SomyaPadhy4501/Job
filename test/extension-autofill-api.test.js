@@ -686,6 +686,23 @@ test('sign-in: a job you pressed Retry on starts the count over, once per site i
   assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true);
 });
 
+test('sign-in results: nothing said doesn’t mark the password; signing in yourself remembers the site', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const pw = async () => (await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data;
+  assert.equal((await pw()).known, false);
+  await api.send({ type: 'autofill:loginResult', result: 'unclear', error: '' }, WORKDAY());
+  assert.equal((await pw()).autoSignIn, true, 'not marked failed');
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, WORKDAY());
+  // You signed in yourself (with whatever password): an account there, and
+  // the saved password stays marked.
+  await api.send({ type: 'autofill:loginResult', result: 'you' }, WORKDAY());
+  const after = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
+  assert.equal(after.ok, true, after.error);
+  assert.equal(after.data.known, true);
+  assert.equal(after.data.autoSignIn, false);
+});
+
 test('what a site\'s sign-in message says about your account there', () => {
   const hint = pages.signInHint;
   assert.equal(hint('Verify your account before you sign in or request a verification email.'), 'unverified');

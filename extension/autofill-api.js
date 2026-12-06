@@ -136,12 +136,15 @@
         // 'verify': the site wants the email verified first; the password
         // is fine, so automatic sign-in isn't stopped for it.
         // 'created': an account was just made here with this password.
-        entry.failed = msg.result === 'failed';
+        // 'unclear': the site said nothing, so the password isn't marked.
+        // 'you': you signed in yourself, with whatever password: the site is
+        // remembered as yours, and the password's mark stays as it was.
+        if (msg.result !== 'you') entry.failed = msg.result === 'failed';
         if (typeof msg.error === 'string' && msg.error.trim()) entry.lastError = msg.error.replace(/\s+/g, ' ').trim().slice(0, 300);
         else if (msg.result === 'ok' || msg.result === 'created') delete entry.lastError;
         ledger[tenant] = entry;
         await chrome.storage.session.set({ [LEDGER]: ledger });
-        if (msg.result === 'ok') await knownAccount(tenant, 'signedIn');
+        if (msg.result === 'ok' || msg.result === 'you') await knownAccount(tenant, 'signedIn');
         if (msg.result === 'created') await knownAccount(tenant, 'created');
         return {};
       }

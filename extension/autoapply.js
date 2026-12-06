@@ -322,6 +322,13 @@
       await save({ ...run, page: Number(msg.page) + 1 });
       return { ok: true };
     }
+    // The page waits for you to sign in yourself: its window flashes in the
+    // taskbar, and the notification brings it forward.
+    if (msg.stage === 'your-turn') {
+      await chrome.windows.update(run.windowId, { drawAttention: true }).catch(() => {});
+      notify(run.id, 'Sign in to go on', jobName(run) + ': sign in yourself in the auto-apply window (click here to open it). It goes on by itself once you’re in.');
+      return { ok: true };
+    }
     if (msg.stage === 'clicking' && run.task === 'submit' && run.stage !== 'clicked') {
       const clicked = { ...run, stage: 'clicked', clicked: Date.now() };
       await save(clicked);
@@ -398,6 +405,9 @@
   chrome.notifications?.onClicked.addListener(async (id) => {
     if (!id.startsWith('autoapply:')) return;
     chrome.notifications.clear(id);
+    // The job in progress (waiting for you to sign in): its window.
+    const run = await current();
+    if (run?.id === id.slice('autoapply:'.length) && (await chrome.windows.update(run.windowId, { focused: true }).catch(() => null))) return;
     const key = 'autoApplyKept:' + id.slice('autoapply:'.length);
     const kept = (await chrome.storage.session.get(key))[key];
     if (kept != null && (await chrome.windows.update(kept, { focused: true }).catch(() => null))) return;

@@ -174,7 +174,7 @@ function area(initial = {}) {
   };
 }
 function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true, statusOf = () => 'filling' } = {}) {
-  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [], injected: [] };
+  const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [], injected: [], updated: [] };
   const listeners = { message: null, removed: null, alarm: null, updated: null };
   let nextWindow = 10;
   const chrome = {
@@ -193,7 +193,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
         return { id, tabs: [{ id: id * 10 }] };
       },
       remove: async (id) => calls.closed.push(id),
-      update: async () => ({}),
+      update: async (id, props) => (calls.updated.push(JSON.parse(JSON.stringify({ id, props }))), {}),
       onRemoved: { addListener: (fn) => (listeners.removed = fn) },
     },
     tabs: {
@@ -208,7 +208,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       onUpdated: { addListener: (fn) => (listeners.updated = fn) },
       query: async ({ url }) => (url.some((u) => u.startsWith('https://board.example')) ? [{ id: 31 }, { id: 32 }] : []),
     },
-    notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener() {} } },
+    notifications: { create: (id, n) => calls.notes.push(n.title), clear() {}, onClicked: { addListener: (fn) => (listeners.clicked = fn) } },
     alarms: { get: async () => null, create() {}, onAlarm: { addListener: (fn) => (listeners.alarm = fn) } },
   };
   const AutofillAutoApply = {
@@ -292,6 +292,20 @@ test('worker: Retry pressed on the board marks that job’s next run fresh, once
   assert.equal((await w.run()).id, OTHER);
   assert.equal((await w.run()).fresh, false);
   assert.deepEqual((await w.chrome.storage.session.get('autoApplyFresh')).autoApplyFresh, {}, 'used up');
+});
+
+test('worker: when you sign in yourself, the window flashes and the notification brings it forward', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1', company: 'Acme' }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  const page = { id: 'ext', tab: { id: 100 }, frameId: 0 };
+  assert.deepEqual(await w.message({ type: 'autoapply:report', id: ID, stage: 'your-turn' }, page), { ok: true });
+  assert.deepEqual(w.calls.updated, [{ id: 10, props: { drawAttention: true } }]);
+  assert.deepEqual(w.calls.notes, ['Sign in to go on']);
+  assert.equal((await w.run()).id, ID, 'the run goes on, waiting');
+  await w.listeners.clicked('autoapply:' + ID);
+  assert.deepEqual(w.calls.updated.at(-1), { id: 10, props: { focused: true } });
+  assert.equal(w.calls.tabs.length, 0, 'not the Queue page');
 });
 
 test('worker: an approved job is submitted only after the page says it is pressing Submit, then confirmed', async () => {
