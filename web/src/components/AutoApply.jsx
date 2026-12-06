@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.8';
+export const AUTO_APPLY_VERSION = '1.27.9';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
@@ -298,7 +298,12 @@ export function MissingAnswers({ item }) {
       });
   }
   if (!questions.length) return null;
-  const valueOf = (q) => values[place(q)] ?? kept.get(q.label.toLowerCase()) ?? q.value ?? '';
+  // A dropdown keeps only one of its own options (an answer typed before
+  // its list was known is chosen again from the list).
+  const valueOf = (q) => {
+    const v = values[place(q)] ?? kept.get(q.label.toLowerCase()) ?? q.value ?? '';
+    return q.options?.length && !q.options.includes(v) ? '' : v;
+  };
   const set = (q, v) => setValues((old) => ({ ...old, [place(q)]: v }));
   const ready = questions.every((q) => String(valueOf(q)).trim());
   return (

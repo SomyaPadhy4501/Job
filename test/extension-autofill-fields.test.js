@@ -926,3 +926,22 @@ test('choices the profile answers in other words go to the AI; fact boxes are lo
   assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'eeo.gender'), []);
   assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'address.postalCode'), []);
 });
+
+test('the summary keeps a dropdown or search picker’s options for the job board, up to 250', () => {
+  const states = Array.from({ length: 60 }, (_, i) => 'State ' + i);
+  const s = F.autoSummary(
+    [
+      { label: 'State', type: 'combo', group: 'Needs you', required: true, value: '', options: ['Select One', ...states] },
+      { label: 'How Did You Hear About Us?', type: 'text', picker: true, group: 'Needs you', required: true, value: '', options: ['Job Board', 'Company Website'] },
+      { label: 'City', type: 'text', group: 'Needs you', required: true, value: '', options: ['ignored'] },
+    ],
+    { url: 'https://example.invalid' }
+  );
+  const by = Object.fromEntries(s.fields.map((f) => [f.label, f]));
+  assert.equal(by.State.options.length, 60);
+  assert.equal(by.State.options[0], 'State 0');
+  assert.deepEqual(by['How Did You Hear About Us?'].options, ['Job Board', 'Company Website']);
+  assert.equal(by.City.options, undefined);
+  assert.equal(F.realOptions(states).length, 30, 'the AI still gets 30');
+  assert.deepEqual(F.realOptions(['Yes', 'Yes', 'No']), ['Yes', 'No']);
+});

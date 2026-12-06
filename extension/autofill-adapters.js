@@ -697,6 +697,9 @@
           choiceSets.set(name, list);
         }
         if (buttons) d.members = all(el, 'button[data-option]');
+        // A Workday search picker ("How Did You Hear About Us?", Field of
+        // Study): a list to pick from, though it looks like a text box.
+        if (el.localName === 'input' && el.matches('[data-uxi-widget-type="selectinput"]')) d.picker = true;
         fields.push(d);
       }
       // Drop-only upload zones (no file input anywhere inside them).
@@ -1050,6 +1053,14 @@
     // chosen. Empty when there's nothing to read.
     async function peekOptions(d, active = () => true) {
       if (d.options?.length) return d.options;
+      if (d.picker) {
+        if (!available(d)) return [];
+        try {
+          return [...new Set((await openPrompt(d, active)).map((o) => F.clean(o.label)).filter(Boolean))];
+        } finally {
+          closePrompt(d);
+        }
+      }
       if (d.type !== 'combo' || !available(d)) return [];
       const values = Object.assign([], { peek: [] });
       // Nothing is typed while peeking (no `query`), so the box stays empty.
@@ -1101,6 +1112,93 @@
           el: o.closest('[role="option"],[data-automation-id="promptLeafNode"]') || o,
           label: F.clean(attr(o, 'data-automation-label') || text(o)),
         }));
+    }
+    // ─── Workday search pickers, by their list ──────────────────────────
+    // A press opens the list (its choices are promptResults); a choice may
+    // be a category ("Job Board") whose press shows choices of its own.
+    const promptChoices = (d) => promptResults(d).filter((o) => o.label && safeButton(o.el));
+    async function openPrompt(d, active) {
+      const el = d.el,
+        win = doc.defaultView;
+      for (const kind of ['mousedown', 'mouseup', 'click'])
+        el.dispatchEvent(new win.MouseEvent(kind, { button: 0, bubbles: true, cancelable: true, view: win }));
+      for (let n = 0; n < 40; n++) {
+        await pause(75);
+        if (!active() || !el.isConnected) return [];
+        const got = promptChoices(d);
+        if (got.length) return got;
+      }
+      return [];
+    }
+    function closePrompt(d) {
+      if (!d.el.isConnected) return;
+      if (attr(d.el, 'aria-expanded') !== 'false')
+        d.el.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      d.el.blur();
+    }
+    // After a press on `label`: the choices under it (a category), or none
+    // (it was picked, or nothing changed).
+    async function choicesUnder(d, before, label, active) {
+      for (let n = 0; n < 30; n++) {
+        await pause(75);
+        if (!active() || !d.el.isConnected) return [];
+        if (pickedItems(d).some((l) => F.clean(l) === label)) return [];
+        const now = promptChoices(d).map((o) => F.clean(o.label));
+        if (now.length && now.some((l) => !before.includes(l))) return now.filter((l) => l !== label);
+      }
+      return [];
+    }
+    // Your answer in a Workday search picker. Searched for first (the last
+    // part of "Job Board > LinkedIn"), else found in its list, category by
+    // category. A category with choices of its own isn't an answer: its
+    // choices go on `values.choices` ("Job Board > LinkedIn", …) for you to
+    // pick from on the job board.
+    async function pickerWrite(d, values, active) {
+      const path = F.clean(values[0]).split(/\s+>\s+/).filter(Boolean);
+      const nested = values.length === 1 && path.length > 1;
+      const target = nested ? [path[path.length - 1]] : values;
+      const holding = () => pickedItems(d).find((l) => F.pick([l], target) === 0);
+      const found = await search(d, target, active, {
+        queries: [...new Set([...target].map((v) => F.clean(v)).filter(Boolean))].slice(0, 3),
+        match: (labels) => F.pick(labels, target),
+      });
+      if (found) {
+        values.picked = holding() || F.clean(target[0]);
+        return true;
+      }
+      if (!active() || !available(d)) return false;
+      // The search may have opened a category ("Job Board"): from the top.
+      closePrompt(d);
+      await pause(150);
+      let list = await openPrompt(d, active);
+      try {
+        for (const step of nested ? path.slice(0, -1) : []) {
+          const o = list.find((x) => F.pick([x.label], [step]) === 0);
+          if (!o) return false;
+          const before = list.map((x) => F.clean(x.label));
+          press(o.el);
+          const under = await choicesUnder(d, before, F.clean(o.label), active);
+          if (!under.length) return false;
+          list = promptChoices(d);
+        }
+        const i = F.pick(list.map((x) => x.label), target);
+        if (i < 0) return false;
+        const label = F.clean(list[i].label);
+        const before = list.map((x) => F.clean(x.label));
+        press(list[i].el);
+        const under = await choicesUnder(d, before, label, active);
+        if (under.length) {
+          const prefix = [...(nested ? path.slice(0, -1) : []), label].join(' > ');
+          values.choices = under.map((l) => prefix + ' > ' + l).slice(0, 100);
+          return false;
+        }
+        await pause(50);
+        const got = pickedItems(d).find((l) => F.clean(l) === label) || holding();
+        if (got) values.picked = F.clean(got);
+        return !!got;
+      } finally {
+        closePrompt(d);
+      }
     }
     // A pick that isn't your own answer (the closest option, "Other"):
     // what the box should hold, and the panel says so.
@@ -1273,13 +1371,9 @@
       // "Country Phone Code"): type the country's name, pick its one option.
       if (values.country && d.type !== 'combo' && d.el.localName === 'input' && d.el.matches(searchBoxes))
         return search(d, values, active, { query: values.query, match: (labels) => F.pick(labels, values) });
-      // Workday's search pickers ("How Did You Hear About Us?"): searched for
-      // the answer, and only the one result that is it is picked.
-      if (d.el.localName === 'input' && d.el.matches('[data-uxi-widget-type="selectinput"]'))
-        return search(d, values, active, {
-          queries: [...new Set([...values].map((v) => F.clean(v)).filter(Boolean))].slice(0, 3),
-          match: (labels) => F.pick(labels, values),
-        });
+      // Workday's search pickers ("How Did You Hear About Us?"): only the
+      // choice that is your answer is picked (pickerWrite).
+      if (d.picker) return pickerWrite(d, values, active);
       if (d.type === 'combo') return combo(d, values, active);
       if (d.members) {
         let i = F.pick(d.options, values),

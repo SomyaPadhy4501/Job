@@ -1509,3 +1509,53 @@ test('Workday "How Did You Hear About Us?": searched, and the one result that na
   assert.equal(adapter.read(field), 'Job Board - LinkedIn');
   assert.ok(adapter.holds(field, values));
 });
+
+test('Workday search picker by its list: options read with nothing picked, a category lists its choices, "Job Board > LinkedIn" picks LinkedIn', async () => {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr>*</abbr></span></label>' +
+      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer">' +
+      '<input enterkeyhint="search" placeholder="Search" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source">' +
+      '</div></div></div></div>'
+  );
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('source--source');
+  const container = input.closest('[data-uxi-widget-type="multiselect"]');
+  const category = (l) => `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptOption" data-automation-label="${l}">${l}</div></div>`;
+  const leaf = (l) => `<div role="option" data-automation-id="promptLeafNode"><div data-automation-id="promptOption" data-automation-label="${l}">${l}</div></div>`;
+  const list = () => document.querySelector('[data-automation-id="activeListContainer"]');
+  const show = (html) => {
+    list()?.remove();
+    document.body.insertAdjacentHTML('beforeend', `<div role="listbox" data-automation-id="activeListContainer">${html}</div>`);
+    for (const o of list().querySelectorAll('[role="option"]'))
+      o.addEventListener('click', () => {
+        const label = o.textContent;
+        if (label === 'Job Board') return show(leaf('LinkedIn') + leaf('Indeed'));
+        container.insertAdjacentHTML(
+          'beforeend',
+          `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${label}</p></div></li></ul>`
+        );
+        list().remove();
+      });
+  };
+  // A press opens the top of the list; Escape closes it; searching finds nothing.
+  input.addEventListener('click', () => list() || show(category('Job Board') + leaf('Company Website')));
+  input.addEventListener('keydown', (e) => e.key === 'Escape' && list()?.remove());
+  const field = adapter.collect().find((d) => d.el === input);
+  assert.ok(field.picker);
+
+  assert.deepEqual(await adapter.peekOptions(field), ['Job Board', 'Company Website']);
+  assert.equal(adapter.read(field), '', 'reading the list picks nothing');
+  assert.equal(list(), null, 'and closes it');
+
+  const values = F.loosely(['Job Board']);
+  assert.equal(await adapter.write(field, values), false, 'a category is not an answer');
+  assert.deepEqual(values.choices, ['Job Board > LinkedIn', 'Job Board > Indeed']);
+  assert.equal(adapter.read(field), '');
+
+  const nested = F.loosely(['Job Board > LinkedIn']);
+  assert.ok(await adapter.write(field, nested));
+  assert.equal(adapter.read(field), 'LinkedIn');
+  assert.ok(adapter.holds(field, nested));
+});

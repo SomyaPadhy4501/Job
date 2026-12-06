@@ -2252,11 +2252,11 @@ ZW|Zimbabwe|ZWE|263`;
     return values;
   }
   // A dropdown's real options, without its prompt ("Select...", "Choose one").
-  function realOptions(options) {
-    return (options || [])
-      .map(clean)
+  // `max`: 30 for the AI; the job board's lists keep more (every state).
+  function realOptions(options, max = 30) {
+    return [...new Set((options || []).map(clean))]
       .filter((o) => o && !/^(?:select|choose|please select|pick|--|—)\b|^\.{3}$|^select\.\.\.$/i.test(o))
-      .slice(0, 30);
+      .slice(0, max);
   }
 
   // ─── Auto-apply summary (autofill.js, autoapply.js) ───────────────────
@@ -2333,8 +2333,8 @@ ZW|Zimbabwe|ZWE|263`;
       if (it.attachment) entry.attachment = it.attachment;
       // A choice question's options, so you can answer or change it on the
       // job board.
-      if (['select', 'radio', 'yesno', 'combo'].includes(it.type)) {
-        const options = realOptions(it.options || []);
+      if (['select', 'radio', 'yesno', 'combo'].includes(it.type) || it.picker) {
+        const options = realOptions(it.options || [], 250);
         if (options.length) entry.options = options;
       }
       fields.push(entry);
@@ -2366,6 +2366,9 @@ ZW|Zimbabwe|ZWE|263`;
   // The one final Submit button's wording on Greenhouse, Lever and Ashby.
   const SUBMIT_WORDS = /^(?:submit|submit (?:my |your )?application|send (?:my |your )?application|apply|apply now)$/i;
 
+  // Your own answer for a dropdown, also as part of an option that names
+  // it, when exactly one does (an answer typed before the list was known).
+  const loosely = (values) => loose([...values]);
   const api = {
     clean,
     classify,
@@ -2398,6 +2401,7 @@ ZW|Zimbabwe|ZWE|263`;
     choiceCandidates,
     lookupCandidates,
     lookupValues,
+    loosely,
     realOptions,
     agreementAnswer,
     autoSummary,

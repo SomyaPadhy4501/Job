@@ -574,7 +574,7 @@
       .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
       .map((r) => {
         const kind = F.classify(r.d).kind;
-        return { label: r.d.label, type: r.d.type, kind, retry: kind === 'profile' && !!r.values?.length, record: r };
+        return { label: r.d.label, type: r.d.picker ? 'combo' : r.d.type, kind, retry: kind === 'profile' && !!r.values?.length, record: r };
       });
     return F.choiceCandidates(items).map((item) => item.record);
   }
@@ -1148,6 +1148,8 @@
               // `values.note`: where a stand-in value came from (your
               // portfolio for "Website", your latest job for "Current company").
               reason = fromTailored ? 'From your tailored form answers, check it' : values.note || SENSITIVE[kind] || '';
+            } else if (values.choices?.length) {
+              reason = '“' + F.clean(values[0]).slice(0, 60) + '” has more choices under it: pick one';
             } else {
               reason = country ? 'Choose ' + country : 'Check the value or choose an option';
             }
@@ -1176,7 +1178,7 @@
                     ? 'Pick Yes or No for text messages in your profile to fill this'
                     : 'Not in your profile (add it there to fill this)';
         }
-        return { d, group, reason, values, action };
+        return { d, group, reason, values, action, ...(values.choices?.length ? { options: values.choices } : {}) };
       }
       for (const [i, d] of fields.entries()) {
         if (!active()) return;
@@ -1209,10 +1211,11 @@
           if (kept(r)) continue;
           let options = [];
           try {
-            options = F.realOptions(await adapter.peekOptions(r.d, active));
+            options = F.realOptions(await adapter.peekOptions(r.d, active), 250);
           } catch {}
           if (options.length >= 2) {
-            r.choice = options;
+            r.options = options;
+            r.choice = options.slice(0, 30);
             list.push(r);
           }
         }
@@ -1528,6 +1531,7 @@
       required: !!d.required,
       kind: F.classify(d).kind,
       options: d.options || [],
+      ...(d.picker ? { picker: true } : {}),
       single: (d.members?.length || 1) === 1,
       value: shownValue(d),
       ...(d.question ? { question: d.question } : {}),
@@ -1550,6 +1554,7 @@
     return records.map((r) => {
       const d = freshField(r);
       const item = summaryItem(d);
+      if (!item.options.length && r.options?.length) item.options = r.options;
       if (isFile(d)) {
         item.attachment = F.classify(d).kind;
         if (!item.value && r.group === 'Filled') item.value = F.clean(r.values?.[0]);
@@ -1623,10 +1628,16 @@
       const value = find(d, keys[i]);
       if (!value) continue;
       let ok = shownValue(d) === F.clean(value);
+      const values = F.loosely([value]);
       try {
-        if (!ok && adapter.blank(d)) ok = await adapter.write(d, [value], null, () => true, { own: !ai });
+        if (!ok && adapter.blank(d)) ok = await adapter.write(d, values, null, () => true, { own: !ai });
         else if (!ok && !ai && r.group === 'AI drafts' && r.draft) ok = await adapter.replace(d, r.draft, value, () => true);
       } catch {}
+      if (!ok && values.choices?.length) {
+        r.options = values.choices;
+        r.reason = '“' + F.clean(value).slice(0, 60) + '” has more choices under it: pick one of them on the Queue page';
+        continue;
+      }
       if (ok && ai) {
         Object.assign(r, { group: 'AI drafts', values: [value], draft: value, action: null, reason: 'AI draft from the last fill, read before submitting' });
         drafted.add(F.clean(r.d.label).slice(0, 500));
@@ -1847,6 +1858,21 @@
     throw new Error('This application has more steps than auto-apply goes through. Use Open to finish it.');
   }
 
+  // Dropdowns still to answer whose options show only once open (Workday's,
+  // its search pickers): opened, read and closed, nothing chosen, so the job
+  // board lists them for you to pick from.
+  async function peekChoices(records) {
+    for (const r of records) {
+      const d = freshField(r);
+      if (r.options?.length || d.options?.length || !(d.type === 'combo' || d.picker)) continue;
+      if (r.group !== 'Needs you' || !d.el?.isConnected || !adapter.blank(d)) continue;
+      try {
+        const options = F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected), 250);
+        if (options.length >= 2) r.options = options;
+      } catch {}
+      await pause(150);
+    }
+  }
   async function fillStep(task, page, final, title, items, steps, answers) {
     const resumeId = await ready(task.resumeId || undefined, PICKED_GONE);
     status.textContent = final ? 'Filling the last step…' : `Filling “${title}”…`;
@@ -1857,6 +1883,7 @@
     if (out.drafting) await Promise.race([out.drafting, pause(150_000)]);
     await applyAnswers(out.records, answers.drafts, { ai: true, page });
     await applyAnswers(out.records, own, { page });
+    await peekChoices(out.records);
     await pause(800);
     const mine = itemsOf(out.records, page, title);
     const check = F.autoSummary(mine);
