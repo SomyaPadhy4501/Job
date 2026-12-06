@@ -10,7 +10,7 @@ import { toast } from './Toasts.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.26.4';
+export const AUTO_APPLY_VERSION = '1.26.5';
 const HOSTS = ['greenhouse.io', 'lever.co', 'ashbyhq.com'];
 
 export function autoApplySupported(url) {
@@ -206,25 +206,59 @@ export function MissingAnswers({ item }) {
   const [values, setValues] = useState({});
   const s = data?.summary || {};
   const fields = Array.isArray(s.fields) ? s.fields : [];
-  const kept = new Map((data?.answers || []).map((a) => [String(a.label).toLowerCase(), a.value]));
-  const questions = fields.filter((f) => f.required && !f.value && f.type !== 'file' && f.type !== 'drop');
+  const place = (q) => `${q.label}|${q.type || ''}|${q.n || 0}`;
+  const kept = new Map((data?.answers || []).filter((a) => !a.ai).map((a) => [String(a.label).toLowerCase(), a.value]));
+  // Required questions nothing answered (`exact`: from the summary's own
+  // fields, so an answer goes to that one field).
+  const questions = fields
+    .filter((f) => f.required && !f.value && f.type !== 'file' && f.type !== 'drop')
+    .map((f) => ({ ...f, exact: true }));
   const stuck = questions.filter((q) => /Queue page/.test(q.reason || ''));
   for (const m of Array.isArray(s.missing) ? s.missing : [])
     if (!questions.some((q) => q.label.toLowerCase().startsWith(String(m).toLowerCase()))) questions.push({ label: m, type: 'text' });
+  // What a failed submit turned up: the site's own message for each field,
+  // with what it holds now.
+  const problems = Array.isArray(s.problems) ? s.problems : [];
+  for (const p of problems) {
+    const f = fields.find((x) => place(x) === place(p));
+    const q = questions.find((x) => place(x) === place(p));
+    if (q) q.error = p.error;
+    else
+      questions.push({
+        ...(f || {}),
+        label: p.label,
+        type: p.type || f?.type || 'text',
+        n: p.n || 0,
+        exact: !!p.type,
+        error: p.error,
+        value: p.value ?? f?.value ?? '',
+      });
+  }
   if (!questions.length) return null;
-  const valueOf = (q) => values[q.label] ?? kept.get(q.label.toLowerCase()) ?? '';
-  const set = (q, v) => setValues((old) => ({ ...old, [q.label]: v }));
+  const valueOf = (q) => values[place(q)] ?? kept.get(q.label.toLowerCase()) ?? q.value ?? '';
+  const set = (q, v) => setValues((old) => ({ ...old, [place(q)]: v }));
   const ready = questions.every((q) => String(valueOf(q)).trim());
   return (
     <form
       className="auto-answers"
       onSubmit={(e) => {
         e.preventDefault();
-        start.mutate({ id: item.id, answers: questions.map((q) => ({ label: q.label, value: String(valueOf(q)).trim() })) });
+        start.mutate({
+          id: item.id,
+          answers: questions.map((q) => ({
+            label: q.label,
+            ...(q.exact ? { type: q.type, n: q.n || 0 } : {}),
+            value: String(valueOf(q)).trim(),
+          })),
+        });
       }}
     >
-      <h4>Answer {questions.length === 1 ? 'this' : 'these'} here</h4>
-      <p className="small muted">Kept with this job only. Your browser fills the application again with your answers, and it comes back for your approval.</p>
+      <h4>{problems.length ? 'What went wrong' : `Answer ${questions.length === 1 ? 'this' : 'these'} here`}</h4>
+      <p className="small muted">
+        {problems.length
+          ? 'The application wasn’t sent. Fix the answers below (the site’s own message is under each), and your browser fills it again with them; it comes back for your approval.'
+          : 'Kept with this job only. Your browser fills the application again with your answers, and it comes back for your approval.'}
+      </p>
       {stuck.length > 0 && (
         <p className="small error">
           Your last answer couldn’t be put into {stuck.length === 1 ? 'this question' : 'these questions'} on the form. Pick one of the
@@ -232,8 +266,9 @@ export function MissingAnswers({ item }) {
         </p>
       )}
       {questions.map((q) => (
-        <label key={q.label} className="field">
+        <label key={place(q)} className="field">
           <span>{q.label}</span>
+          {q.error && <span className="small error">{q.error}</span>}
           {q.options?.length ? (
             <select value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required>
               <option value="">Choose…</option>
@@ -391,6 +426,7 @@ export function AutoSummary({ item }) {
               <ul>
                 {ticked.map((a, i) => (
                   <li key={i}>
+                    {a.question && <span className="auto-question">{a.question} </span>}
                     {a.label}
                     {a.answer !== 'Checked' && <span className="muted"> · answer “{a.answer}”</span>}
                   </li>
@@ -403,7 +439,10 @@ export function AutoSummary({ item }) {
               <p className="small muted">Optional, left unticked:</p>
               <ul className="muted">
                 {left.map((a, i) => (
-                  <li key={i}>{a.label}</li>
+                  <li key={i}>
+                    {a.question && <span className="auto-question">{a.question} </span>}
+                    {a.label}
+                  </li>
                 ))}
               </ul>
             </>

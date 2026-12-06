@@ -77,11 +77,12 @@
 
   // Ends the job in progress. `keep`: the window stays open for you (a
   // CAPTCHA or an error after Submit, which you can finish there).
-  async function finish(run, outcome, reason = '', keep = false) {
+  // `problems`: the fields the job board should ask you about.
+  async function finish(run, outcome, reason = '', keep = false, problems = []) {
     if ((await current())?.id !== run.id) return;
     await save(null);
     try {
-      await AutofillAutoApply.result(run.id, outcome, reason);
+      await AutofillAutoApply.result(run.id, outcome, reason, problems);
     } catch (err) {
       console.debug('[auto-apply]', err);
     }
@@ -137,7 +138,22 @@
       await finish(run, 'needs_you', 'Auto-apply took too long on this page. Press Retry to try again.');
   }
 
-  async function start(item) {
+  // The fields a page reported, as the job board takes them.
+  function cleanProblems(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((p) => p && typeof p.label === 'string' && p.label.trim())
+      .slice(0, 30)
+      .map((p) => ({
+        label: p.label.slice(0, 400),
+        type: String(p.type || '').slice(0, 20),
+        n: Math.max(0, Math.min(999, Number(p.n) || 0)),
+        error: String(p.error || '').slice(0, 300),
+        value: String(p.value || '').slice(0, 4000),
+      }));
+  }
+
+  // `retried`: this is the second try at submitting (see onReport).
+  async function start(item, { retried = false } = {}) {
     const url = applicationUrl((item.task === 'submit' && item.summary?.url) || item.url) || applicationUrl(item.url);
     if (!url) {
       await AutofillAutoApply.result(item.id, 'needs_you', 'Auto-apply can’t open this page. Use Open to apply yourself.');
@@ -154,6 +170,9 @@
       stage: 'opening',
       company: item.company || '',
       title: item.title || '',
+      retried,
+      // A submit keeps its approved summary, for one more try.
+      ...(item.task === 'submit' ? { item } : {}),
     };
     await save(run);
     const msg =
@@ -185,7 +204,8 @@
       if (r.confirmed) return finish(run, 'submitted');
       if (r.challenge)
         return finish(run, 'needs_you', 'The site asked to check you’re a person after Submit. Finish it in the open window, then mark it Submitted.', true);
-      if (r.error) return finish(run, 'needs_you', 'The site didn’t take the application: ' + r.error, true);
+      if (r.error)
+        return finish(run, 'needs_you', 'The site didn’t take the application: ' + r.error, true, cleanProblems(r.problems));
     }
     return finish(run, 'needs_you', 'Submit was pressed, but no confirmation showed up. Check the open window, then mark it.', true);
   }
@@ -196,7 +216,17 @@
     const run = await current();
     if (!run || sender.tab?.id !== run.tabId || sender.frameId !== 0 || msg.id !== run.id) return {};
     if (msg.stage === 'failed') {
-      await finish(run, 'needs_you', String(msg.reason || 'Auto-apply stopped on this page.').slice(0, 400));
+      // A submit that stopped before anything was sent, for something a
+      // fresh window may not run into (the page dropped a value, an
+      // agreement didn't take): one more try, then it's yours.
+      if (run.task === 'submit' && run.stage !== 'clicked' && msg.retry === true && !run.retried && run.item) {
+        await save(null);
+        await chrome.windows.remove(run.windowId).catch(() => {});
+        start(run.item, { retried: true }).catch(() => {});
+        return {};
+      }
+      const reason = String(msg.reason || 'Auto-apply stopped on this page.').slice(0, 300);
+      await finish(run, 'needs_you', run.retried ? reason + ' (It tried twice.)' : reason, false, cleanProblems(msg.problems));
       return {};
     }
     if (msg.stage === 'filled' && run.task === 'fill') {

@@ -5754,3 +5754,105 @@ async fn edits_on_the_approval_page_are_kept_per_field_for_the_next_fill() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_failed_submit_keeps_what_went_wrong_per_field_for_the_queue_page() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Failed")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    let sha = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/approve"),
+        json!({ "summarySha": sha }),
+    )
+    .await;
+    assert_eq!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]["task"],
+        "submit"
+    );
+
+    // The site turned it down: the reason, and each field with its message.
+    let failed = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({
+                "outcome": "needs_you",
+                "reason": "The site didn't take the application: Enter a valid email address",
+                "problems": [
+                    { "label": "Email", "type": "email", "n": 0, "error": "Enter a valid email address", "value": "jane@" },
+                    { "label": " ", "error": "no label: dropped" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        failed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&failed.body)
+    );
+    assert_eq!(failed.json()["status"], "needs_you");
+    let shown = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json();
+    assert_eq!(
+        shown["summary"]["problems"],
+        json!([{ "label": "Email", "type": "email", "n": 0, "error": "Enter a valid email address", "value": "jane@" }])
+    );
+    assert_eq!(
+        shown["summary"]["fields"][0]["value"], "Jane",
+        "the rest of the summary is as it was"
+    );
+    assert_ne!(shown["summarySha"], sha.as_str());
+
+    // Fixed on the Queue page: filled again with the answer.
+    let fixed = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Email", "type": "email", "n": 0, "value": "jane@example.com" }] }),
+        )
+        .await;
+    assert_eq!(fixed.json()["status"], "queued");
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert!(
+        next["item"]["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["value"] == "jane@example.com")
+    );
+}

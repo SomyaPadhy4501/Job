@@ -549,6 +549,16 @@
         const name = attr(el, 'name'),
           id = el.id || attr(box, 'data-field-path');
         const legend = el.closest('fieldset')?.querySelector('legend');
+        // A question asked with one checkbox (OpenAI on Ashby: "I hereby
+        // certify that…" over a single "I confirm I have read the above."):
+        // the question, and whether it's required, are on the group's title,
+        // not on the box. Groups of several boxes ("Select all that apply")
+        // aren't one question per box, so they're left as they were.
+        const boxGroup = type === 'checkbox' ? el.closest('.ashby-application-form-input-checkbox-group,fieldset') : null;
+        const groupTitle =
+          boxGroup && all(boxGroup, 'input[type="checkbox" i]').length === 1
+            ? [...boxGroup.children].find((c) => c.matches('legend,.ashby-application-form-question-title'))
+            : null;
         const boxLabel =
           box?.querySelector('.application-label,.ashby-application-form-question-title') ||
           // On company-built forms the question is the text that wraps no
@@ -623,6 +633,7 @@
             el.required ||
             el.hasAttribute('required') ||
             attr(el, 'aria-required') === 'true' ||
+            (groupTitle && (/(?:^|\s)_required_/.test(attr(groupTitle, 'class')) || /[✱*]\s*$/.test(text(groupTitle)))) ||
             attr(el.closest('fieldset'), 'aria-required') === 'true' ||
             aria.required ||
             /[✱*]/.test(label) ||
@@ -640,6 +651,7 @@
             '.eeoc__container,.eeoc__question__wrapper,[class*="demographic"],[data-qa*="eeo"]'
           ),
         };
+        if (groupTitle && text(groupTitle) && text(groupTitle) !== d.label) d.question = text(groupTitle).slice(0, 2000);
         if (/captcha|turnstile/i.test([d.label, d.safetyText, d.automationId].join(' '))) continue;
         if (ats === 'lever' && boxLabel?.classList.contains('application-label')) d.label = text(boxLabel);
         if (['smsConsent', 'whatsAppConsent'].includes(name))
@@ -1431,6 +1443,33 @@
       const d = collect().find((x) => x.el === invalid);
       return d?.label ? 'Check “' + F.clean(d.label).slice(0, 120) + '”.' : 'A field on the page is marked as invalid.';
     }
+    // After Submit: each field the site marked wrong, with its message
+    // ("This field is required"): [{ d, error }].
+    function fieldErrors() {
+      const out = [];
+      const errorish = /error|required|invalid|must|please|enter|select|choose|missing|too (?:long|short)/i;
+      for (const d of collect()) {
+        const marked = [d.el, ...(d.members || [])].some((m) => attr(m, 'aria-invalid') === 'true');
+        let message = '';
+        for (const id of [attr(d.el, 'aria-errormessage'), attr(d.el, 'aria-describedby')].join(' ').split(/\s+/).filter(Boolean)) {
+          const n = doc.getElementById(id);
+          if (n && visible(n) && text(n) && errorish.test(text(n)) && text(n).length <= 300) {
+            message = text(n);
+            break;
+          }
+        }
+        const zone = d.box || d.el.parentElement;
+        if (!message && zone)
+          message =
+            text(
+              all(zone, '[role="alert"],.error,.error-message,.field-error,.helper-text--error,[class*="error" i]').find(
+                (n) => visible(n) && text(n) && text(n).length <= 300 && !n.querySelector(controls)
+              )
+            ) || '';
+        if (marked || message) out.push({ d, error: message || 'The site marked this answer as wrong.' });
+      }
+      return out.slice(0, 30);
+    }
     return {
       collect,
       read,
@@ -1447,6 +1486,7 @@
       submitButton,
       challenge,
       formError,
+      fieldErrors,
     };
   }
 

@@ -2208,7 +2208,7 @@ ZW|Zimbabwe|ZWE|263`;
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
   // asks you to agree. '' otherwise (such a question is yours to answer).
   function agreementAnswer(item) {
-    const label = clean(item.label);
+    const label = clean([item.question, item.label].filter(Boolean).join(' '));
     if (!AGREE_LABEL.test(label) || NOT_AN_AGREEMENT.test(label)) return '';
     if (item.type === 'checkbox') return item.single === false ? '' : 'Checked';
     if (!['select', 'radio', 'yesno', 'combo'].includes(item.type)) return '';
@@ -2231,7 +2231,10 @@ ZW|Zimbabwe|ZWE|263`;
       const required = !!it.required;
       const answer = it.kind === 'protected' && !value ? agreementAnswer(it) : '';
       if (answer) {
-        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '' });
+        // `question`: the text a lone box sits under ("I hereby certify…"
+        // over "I confirm I have read the above."), shown with it.
+        const question = clean(it.question).slice(0, 2000);
+        agreements.push({ label, type: it.type, n, required, answer: required ? answer : '', ...(question ? { question } : {}) });
         continue;
       }
       const group = value && it.group === 'Needs you' ? 'filled' : SUMMARY_GROUPS[it.group] || 'needs';
