@@ -322,14 +322,23 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 /* Apply queue: grouped by what each job needs from you, one card per job,
    its left edge coloured by that (green: approve, amber: needs you, blue:
    your browser is on it). */
-.qcounts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.qcount { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 12px; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--panel); color: var(--text-muted); font-size: 12.5px; text-decoration: none; }
-.qcount:hover { border-color: var(--text-subtle); color: var(--text); }
-.qcount b { color: var(--text); font-family: var(--mono); font-weight: 600; }
-.qcount-approval { border-color: var(--accent); }
-.qcount-needs { border-color: var(--unknown-fg); }
-.qcount-working { border-color: var(--mid-fg); }
-.qgroup { margin: 26px 0 0; scroll-margin-top: 16px; }
+/* Tabs: one per group, its count beside it; sticks to the top while you scroll. */
+.qtabs { position: sticky; top: 0; z-index: 5; display: flex; gap: 2px; margin: 24px 0 0; padding: 8px 0 0; background: var(--bg); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.qtabs::-webkit-scrollbar { display: none; }
+.qtab { --tone: var(--text-subtle); flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px 10px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-muted); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.qtab:hover { color: var(--text); }
+.qtab.is-empty:not(.is-on) { opacity: 0.55; }
+.qtab.is-on { color: var(--text); border-bottom-color: var(--tone); }
+.qtab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-sm); }
+.qtab-approval { --tone: var(--accent); }
+.qtab-needs { --tone: var(--unknown-fg); }
+.qtab-working { --tone: var(--mid-fg); }
+.qtab-all, .qtab-todo { --tone: var(--text); }
+.qtab-count { min-width: 20px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--pill-bg); color: var(--pill-fg); font-family: var(--mono); font-size: 11px; font-weight: 500; line-height: 18px; text-align: center; }
+.qtab.is-on .qtab-count { background: var(--tone); color: var(--bg); }
+.qtab-all.is-on .qtab-count, .qtab-todo.is-on .qtab-count, .qtab-done.is-on .qtab-count { background: var(--text); color: var(--bg); }
+.qempty { margin: 20px 2px; }
+.qgroup { margin: 22px 0 0; }
 .qgroup-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin: 0 2px 10px; }
 .qgroup-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 650; color: var(--text); }
 .qgroup-head .count { font-family: var(--mono); font-size: 11.5px; font-weight: 500; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--pill-bg); color: var(--pill-fg); }

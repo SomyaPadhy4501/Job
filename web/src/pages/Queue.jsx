@@ -51,11 +51,18 @@ function stateOf(item) {
   return 'todo';
 }
 const GROUPS = [
-  { key: 'approval', title: 'Waiting for your approval', short: 'to approve', hint: 'Your browser filled these. Read each one, then press Submit to send it.' },
-  { key: 'needs', title: 'Needs you', short: 'need you', hint: 'Auto-apply stopped on these. Answer what it asks, or apply yourself.' },
-  { key: 'working', title: 'In progress', short: 'in progress', hint: 'Your browser is on these in a background window.' },
-  { key: 'todo', title: 'To apply', short: 'to apply', hint: 'Apply yourself, or let Auto-apply fill it for your approval.' },
+  { key: 'approval', title: 'Waiting for your approval', tab: 'To approve', hint: 'Your browser filled these. Read each one, then press Submit to send it.' },
+  { key: 'needs', title: 'Needs you', tab: 'Needs you', hint: 'Auto-apply stopped on these. Answer what it asks, or apply yourself.' },
+  { key: 'working', title: 'In progress', tab: 'In progress', hint: 'Your browser is on these in a background window.' },
+  { key: 'todo', title: 'To apply', tab: 'To apply', hint: 'Apply yourself, or let Auto-apply fill it for your approval.' },
 ];
+const DONE_GROUP = { key: 'done', title: 'Done', tab: 'Done', hint: 'Applied, sent or skipped.' };
+const TABS = [{ key: 'all', tab: 'All' }, ...GROUPS, DONE_GROUP];
+// The tab in the address (`/queue?tab=needs`), so a reload keeps it.
+const tabFromUrl = () => {
+  const t = new URLSearchParams(window.location.search).get('tab');
+  return TABS.some((x) => x.key === t) ? t : 'all';
+};
 
 export default function Queue() {
   return (
@@ -75,6 +82,51 @@ function QueuePage() {
   for (const item of items) byState[stateOf(item)].push(item);
   const open = items.length - byState.done.length;
   const autoWaiting = byState.working.length > 0;
+  const [tab, setTab] = useState(tabFromUrl);
+  const choose = (key) => {
+    setTab(key);
+    const url = new URL(window.location.href);
+    if (key === 'all') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', key);
+    window.history.replaceState(null, '', url.pathname + url.search);
+  };
+  const count = (key) => (key === 'all' ? items.length : byState[key].length);
+  const group = (g, { fold = false } = {}) => {
+    const list = (
+      <ul className="qlist">
+        {byState[g.key].map((item) => (
+          <Item key={item.id} item={item} state={g.key} />
+        ))}
+      </ul>
+    );
+    const head = (
+      <>
+        <h3>
+          {g.title} <span className="count">{byState[g.key].length}</span>
+        </h3>
+        <p className="muted small">{g.hint}</p>
+      </>
+    );
+    return fold ? (
+      <details key={g.key} className={`qgroup qgroup-${g.key}`}>
+        <summary className="qgroup-head">{head}</summary>
+        {list}
+      </details>
+    ) : (
+      <section key={g.key} className={`qgroup qgroup-${g.key}`}>
+        <header className="qgroup-head">{head}</header>
+        {list}
+      </section>
+    );
+  };
+  // What a tab with nothing in it says.
+  const EMPTY = {
+    approval: 'Nothing waits for your approval. Jobs your browser fills with Auto-apply show up here.',
+    needs: 'Nothing needs you right now.',
+    working: 'Your browser isn’t working on any job right now.',
+    todo: 'Nothing to apply to. Press “Add to queue” on any job on the board, or add a link above.',
+    done: 'Nothing applied, sent or skipped yet.',
+  };
 
   return (
     <>
@@ -83,58 +135,51 @@ function QueuePage() {
         <p className="muted">
           Jobs you mean to apply to. You submit each one yourself, or with Auto-apply your browser fills it and sends it once you approve it here.
         </p>
-        {open > 0 && (
-          <nav className="qcounts" aria-label="Queue summary">
-            {GROUPS.filter((g) => byState[g.key].length).map((g) => (
-              <a key={g.key} href={`#q-${g.key}`} className={`qcount qcount-${g.key}`}>
-                <b>{byState[g.key].length}</b> {g.short}
-              </a>
-            ))}
-          </nav>
-        )}
       </div>
       {autoWaiting && <AutoApplyHint />}
       <AddFromLink />
       <AddForm />
+      {items.length > 0 && (
+        <div className="qtabs" role="tablist" aria-label="Show jobs by what they need">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              id={`qtab-${t.key}`}
+              aria-selected={tab === t.key}
+              aria-controls="qpanel"
+              className={`qtab qtab-${t.key}${tab === t.key ? ' is-on' : ''}${count(t.key) ? '' : ' is-empty'}`}
+              onClick={() => choose(t.key)}
+            >
+              {t.tab}
+              <span className="qtab-count">{count(t.key)}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {isLoading ? (
         <div className="skeleton skeleton-row" />
       ) : error ? (
         <p className="error">{error.message}</p>
-      ) : open === 0 ? (
+      ) : items.length === 0 ? (
         <section className="card section">
           <p className="muted small">Nothing queued. Press “Add to queue” or “Auto-apply” on any job on the board, or add one from the Telegram bot or a link above.</p>
         </section>
       ) : (
-        GROUPS.filter((g) => byState[g.key].length).map((g) => (
-          <section key={g.key} id={`q-${g.key}`} className={`qgroup qgroup-${g.key}`}>
-            <header className="qgroup-head">
-              <h3>
-                {g.title} <span className="count">{byState[g.key].length}</span>
-              </h3>
-              <p className="muted small">{g.hint}</p>
-            </header>
-            <ul className="qlist">
-              {byState[g.key].map((item) => (
-                <Item key={item.id} item={item} state={g.key} />
-              ))}
-            </ul>
-          </section>
-        ))
-      )}
-      {byState.done.length > 0 && (
-        <details className="qgroup qgroup-done">
-          <summary className="qgroup-head">
-            <h3>
-              Done <span className="count">{byState.done.length}</span>
-            </h3>
-            <p className="muted small">Applied, sent or skipped.</p>
-          </summary>
-          <ul className="qlist">
-            {byState.done.map((item) => (
-              <Item key={item.id} item={item} state="done" />
-            ))}
-          </ul>
-        </details>
+        <div id="qpanel" role="tabpanel" aria-labelledby={`qtab-${tab}`}>
+          {tab === 'all' ? (
+            <>
+              {open === 0 && <p className="muted small qempty">Nothing left to do: everything is applied, sent or skipped.</p>}
+              {GROUPS.filter((g) => byState[g.key].length).map((g) => group(g))}
+              {byState.done.length > 0 && group(DONE_GROUP, { fold: true })}
+            </>
+          ) : byState[tab].length ? (
+            group(tab === 'done' ? DONE_GROUP : GROUPS.find((g) => g.key === tab))
+          ) : (
+            <p className="muted small qempty">{EMPTY[tab]}</p>
+          )}
+        </div>
       )}
     </>
   );
