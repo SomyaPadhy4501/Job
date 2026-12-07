@@ -1518,7 +1518,7 @@ test('Workday "How Did You Hear About Us?": searched, and the one result that na
 // scrolled; a press on a chosen row un-chooses it; Enter searches (results
 // may name one choice twice, from two categories); Escape does nothing, and
 // only a press elsewhere on the page closes the list.
-function liveWorkdayPicker({ tree, picked = [], searchable = true }) {
+function liveWorkdayPicker({ tree, picked = [], searchable = true, enterTakesLone = false }) {
   const { adapter, document, window } = fixture(
     'workday',
     '<div data-automation-id="applyFlowPage"><h2>My Information</h2><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr aria-hidden="true">*</abbr></span></label>' +
@@ -1601,6 +1601,12 @@ function liveWorkdayPicker({ tree, picked = [], searchable = true }) {
       Array.isArray(v) ? v.filter((l) => l.toLowerCase().includes(q)).map((l) => ({ label: l, category: false, path: k })) : k.toLowerCase().includes(q) ? [{ label: k, category: false }] : []
     );
     show('§search', found);
+    // Workday on Enter, with one result: takes it by itself (Vanguard's Skills).
+    if (enterTakesLone && found.length === 1) {
+      state.picked = [found[0].label];
+      pills();
+      draw();
+    }
   });
   document.addEventListener('click', (e) => {
     if (e.target.closest?.('[data-automation-id="backButton"]')) return show(null, levelRows(null));
@@ -1690,6 +1696,15 @@ test('Workday picker (live layout): "LinkedIn" found twice by the search is one 
   assert.equal(values.picked, 'LinkedIn');
   assert.equal(w.popup(), null);
   assert.equal(w.input.value, '', 'no search text left behind');
+});
+
+test('Workday picker (live layout): a search\'s one result taken by Workday on Enter counts, with nothing pressed', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, enterTakesLone: true });
+  const values = F.loosely(['The Muse']);
+  assert.equal(await w.adapter.write(w.field, values), true);
+  assert.deepEqual(w.state.picked, ['The Muse']);
+  assert.deepEqual(w.state.presses, [], 'a press would have un-chosen it');
+  assert.equal(w.popup(), null);
 });
 
 test('Workday picker (live layout): without a search, the answer is found in its category, scrolled to', async () => {

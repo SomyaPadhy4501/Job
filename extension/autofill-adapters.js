@@ -1432,6 +1432,9 @@
           for (let n = 0; n < (queries.length > 1 ? 40 : 60); n++) {
             await pause(50);
             if (!active() || !el.isConnected) return false;
+            // Workday takes a search's one result by itself on Enter (seen
+            // live on Vanguard's Skills): held, so nothing to press.
+            if (workdayPicker && pickedItems(d).some((l) => match([l]) === 0)) return (picked = true);
             const options = results();
             const index = match(options.map((o) => o.label));
             if (index >= 0) {
