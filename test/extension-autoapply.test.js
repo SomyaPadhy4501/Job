@@ -525,13 +525,20 @@ test('an agreement asked with one checkbox is required when its question is, and
   assert.deepEqual(s.missing, []);
 
   // A group of several boxes ("Select all that apply") isn't one required
-  // agreement per box.
+  // agreement per box: it's one question, required as its title says, that
+  // is yours to answer (never ticked as an agreement).
   const many = fixture(
     'ashby',
     '<div data-field-path="x"><fieldset class="ashby-application-form-input-checkbox-group"><label class="_required_1 ashby-application-form-question-title">I agree to be contacted by</label>' +
       '<div><input type="checkbox" id="a" name="Email"><label for="a">Email</label></div><div><input type="checkbox" id="b" name="Phone"><label for="b">Phone</label></div></fieldset></div>'
   );
-  assert.deepEqual(many.adapter.collect().map((d) => [d.label, d.required, d.question || '']), [['Email', false, ''], ['Phone', false, '']]);
+  const group = many.adapter.collect();
+  assert.deepEqual(group.map((d) => [d.label, d.required, d.options]), [['I agree to be contacted by', true, ['Email', 'Phone']]]);
+  const asked = F.autoSummary(
+    group.map((d) => ({ label: d.label, type: d.type, kind: F.classify(d).kind, required: d.required, single: false, options: d.options, value: '', group: 'Needs you' }))
+  );
+  assert.deepEqual(asked.agreements, []);
+  assert.equal(asked.fields[0].multiple, true);
 });
 
 test('after Submit, each field the site turned down is read with its own message', () => {

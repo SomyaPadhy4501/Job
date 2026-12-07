@@ -43,6 +43,64 @@ test('Workday\'s County box ("regionSubdivision1") is left for you, never given 
   assert.deepEqual(c('Postal Code*', 'postalCode'), { kind: 'profile', path: 'address.postalCode' });
 });
 
+test('questions as live Greenhouse, Lever and Ashby forms word them (2026-12-06)', () => {
+  const f1 = { ...profile, education: [{ school: 'Northeastern University', degree: 'M.S.', endDate: '2026-05' }], experience: [{ company: 'Acme', title: 'SWE' }] };
+  // Sponsorship: Robinhood (Greenhouse), Notion (Ashby), Spotify (Lever).
+  for (const label of [
+    'Will you now (or in the future) require visa sponsorship in order to work in the US?*',
+    'Will you now or in the future require Notion to sponsor an immigration case in order to employ you?',
+    'Would you now or in the future require work authorization to accept employment where this role is based?',
+  ]) {
+    assert.deepEqual(F.classify(field(label)), { kind: 'sponsorship', when: 'either' }, label);
+    assert.equal(answer(label, f1), 'Yes', label);
+  }
+  const spotify = {
+    label: 'Would you now or in the future require work authorization to accept employment where this role is based?',
+    type: 'select',
+    options: ['Select...', 'Yes, I will require work authorization now and/or in the future', 'No, I will not require work authorization now or in the future'],
+  };
+  assert.equal(F.pick(spotify.options, F.resolve(spotify, f1)), 1);
+  // A US citizen or permanent resident (Robinhood), from your visa status.
+  const citizen = 'Are you a US citizen or lawful permanent resident?';
+  assert.equal(answer(citizen, f1), 'No');
+  assert.equal(answer(citizen, { workAuth: { visaStatus: 'permanent_resident' } }), 'Yes');
+  assert.equal(answer(citizen, { workAuth: {} }), undefined);
+  // Worked here before, its options saying so (Robinhood), and with a note after the question.
+  const robinhood = {
+    label: 'Have you ever worked for Robinhood as an employee, intern or contractor? Note that providing false or misleading information may result in disqualification from the hiring process.',
+    type: 'combo',
+    options: [
+      'I currently work at Robinhood as a full-time employee or intern',
+      'I have previously worked at Robinhood as a full-time employee or intern (Hoodie Alumni)',
+      'I have never worked at Robinhood',
+    ],
+  };
+  assert.deepEqual(F.classify(robinhood), { kind: 'workedAt', names: ['robinhood'] });
+  assert.equal(robinhood.options[F.pick(robinhood.options, F.resolve(robinhood, f1))], 'I have never worked at Robinhood');
+  // Worked there: "Yes" names none of those options, so it's yours to pick.
+  assert.equal(F.pick(robinhood.options, F.resolve(robinhood, { experience: [{ company: 'Robinhood Markets' }] })), -1);
+  // The same asked with boxes (Spotify on Lever): the "No" box.
+  const boxes = { label: 'Have you ever been previously employed by Spotify?✱', type: 'checkbox', members: [{}, {}, {}], options: ['No', 'Yes - Intern', 'Yes - Full Time Employment'] };
+  assert.equal(F.classify(boxes).kind, 'workedAt');
+  assert.deepEqual([...F.resolve(boxes, f1)].slice(0, 1), ['No']);
+  // How you heard, asked with boxes, from your profile; any other group of boxes stays yours.
+  const heard = { label: 'How did you hear about this opportunity? (select all that apply)', type: 'checkbox', members: [{}, {}], options: ['LinkedIn', 'Glassdoor'] };
+  assert.deepEqual(F.classify(heard), { kind: 'profile', path: 'misc.howDidYouHear' });
+  assert.equal(F.classify({ ...heard, label: 'What technologies are you most comfortable with? (check all that apply)' }).kind, 'protected');
+  assert.equal(F.classify({ ...heard, members: undefined }).kind, 'protected', 'a single box is never answered this way');
+  // A university question with an instruction after it (Palantir on Lever).
+  assert.equal(
+    answer('Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if not listed', f1),
+    'Northeastern University'
+  );
+  // "What is your location?" over a list of countries (Spotify on Lever): your country.
+  const countries = ['Select...', 'Afghanistan', 'Albania', 'Algeria', 'Andorra', 'Angola', 'Korea, Republic of', 'Canada', 'Mexico', 'France', 'Germany', 'India', 'Japan', 'Brazil', 'Chile', 'China', 'Peru', 'Spain', 'Italy', 'Kenya', 'Nepal', 'United States'];
+  const home = { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } };
+  const where = { label: 'What is your location?', type: 'select', options: countries };
+  assert.equal(countries[F.pick(countries, F.resolve(where, home))], 'United States');
+  assert.deepEqual([...F.resolve({ ...where, type: 'text', options: undefined }, home)], ['Boston, Massachusetts, United States']);
+});
+
 test('sponsorship distinguishes present, future, either, and unknown', () => {
   for (const label of [
     'Do you now or will you in the future require immigration sponsorship to work at Cloudflare?',

@@ -1632,6 +1632,112 @@ function liveWorkdayPicker({ tree, picked = [], searchable = true, enterTakesLon
 const JOB_BOARDS = ['12twenty', 'AboveBoard', 'Brokerhunter.com', 'CFA Institute', 'CFP Board', 'Entelo', 'Glassdoor', 'Hackajob', 'Handshake', 'Indeed', 'LinkedIn', 'Naukri', 'Other', 'RecruitMilitary', 'Simply Hired', 'The Muse'];
 const VANGUARD_SOURCES = { 'Job Board': JOB_BOARDS, 'Social Media': ['Facebook', 'LinkedIn'], 'Company Website': null };
 
+test('Lever location (live, Spotify): searched on a key press, a place picked from its rows, and kept after the box loses focus', async () => {
+  const { adapter, document, window } = fixture(
+    'lever',
+    '<form id="application-form"><ul><li class="application-question" data-qa="structured-contact-location-question"><label><div class="application-label">Current location <span class="required">✱</span></div>' +
+      '<div class="application-field"><input class="location-input" data-qa="location-input" id="location-input" type="text" maxlength="100" name="location" required="">' +
+      '<input id="selected-location" type="hidden" name="selectedLocation">' +
+      '<div class="dropdown-container"><div class="dropdown-results"></div></div></div></label></li></ul></form>'
+  );
+  window.KeyboardEvent = window.Event;
+  window.MouseEvent = window.MouseEvent || window.Event;
+  // Lever's own script (retrieveLocations.js): a key press searches; a press
+  // on a row takes it; leaving the box with the list open empties it.
+  const input = document.getElementById('location-input');
+  const hidden = document.getElementById('selected-location');
+  const results = document.querySelector('.dropdown-results');
+  const searches = [];
+  input.addEventListener('keydown', () => {
+    searches.push(input.value);
+    setTimeout(() => {
+      results.innerHTML =
+        '<div class="dropdown-location" id="location-0">Boston, MA, USA</div><div class="dropdown-location" id="location-1">Boston, Lincolnshire, United Kingdom</div>';
+    }, 30);
+  });
+  document.addEventListener('mousedown', (e) => {
+    const row = e.target.closest?.('.dropdown-location');
+    if (!row) return;
+    input.value = row.textContent;
+    hidden.value = JSON.stringify({ name: row.textContent });
+    results.innerHTML = '';
+  });
+  input.addEventListener('blur', () => {
+    if (results.children.length) input.value = hidden.value = '';
+  });
+  const [d] = adapter.collect();
+  const values = F.resolve(d, { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.deepEqual(searches, ['Boston']);
+  assert.equal(input.value, 'Boston, MA, USA');
+  assert.equal(JSON.parse(hidden.value).name, 'Boston, MA, USA');
+  void window;
+});
+
+test('select2 over a hidden <select> (live, Spotify on Lever): the <select> is the field, picked by its own option', async () => {
+  const { adapter, document, window } = fixture(
+    'lever',
+    '<form id="application-form"><ul><li class="application-question custom-question"><div><div class="application-label full-width university"><div class="text">What University do you attend?<span class="required">✱</span></div></div>' +
+      '<div class="application-field full-width required-field"><div class="application-university">' +
+      '<select data-qa="university-dropdown" name="cards[0bb3][field2]" id="university-picker-0bb3-2" required="" tabindex="-1" class="select2-hidden-accessible" aria-hidden="true">' +
+      '<option value="">if you do not see your university listed, please select ‘other’</option><option value="Boston University">Boston University</option><option value="Northeastern University">Northeastern University</option><option value="Other">Other</option></select>' +
+      '<span class="select2 select2-container select2-container--default"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-u-container">' +
+      '<span class="select2-selection__rendered" id="select2-u-container"><span class="select2-selection__placeholder">if you do not see your university listed, please select ‘other’</span></span></span></span></span>' +
+      '</div></div></div></li></ul></form>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  assert.equal(fields.length, 1, 'the drawn box is not a second field');
+  const [d] = fields;
+  assert.equal(d.type, 'select');
+  assert.equal(d.label, 'What University do you attend?✱');
+  assert.ok(d.anchor.classList.contains('select2-container'));
+  const values = F.resolve(d, { education: [{ school: 'Northeastern University', degree: 'M.S.', endDate: '2026-05' }] });
+  assert.equal(await adapter.write(d, values), true);
+  assert.equal(document.querySelector('select').value, 'Northeastern University');
+});
+
+test('Ashby "select all that apply" (live, Notion): one question named by its title; your profile\'s answer ticks its box', async () => {
+  const box = (i, name) =>
+    `<div class="ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox"><input type="checkbox" id="q-${i}" name="${name}"></span><label for="q-${i}" class="ashby-application-form-input-checkbox-group-option-label">${name}</label></div>`;
+  const { adapter, document, window } = fixture(
+    'ashby',
+    '<div class="ashby-application-form-field-entry" data-field-path="hear"><fieldset class="_fieldEntry_1 ashby-application-form-input-checkbox-group">' +
+      '<label class="_heading_1 ashby-application-form-question-title" for="hear">How did you hear about this opportunity? (select all that apply)</label>' +
+      box(0, 'LinkedIn') + box(1, 'Glassdoor') + box(2, 'Notion Blog') +
+      '</fieldset></div>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  assert.equal(fields.length, 1, 'one question, not three boxes');
+  const [d] = fields;
+  assert.equal(d.label, 'How did you hear about this opportunity? (select all that apply)');
+  assert.deepEqual(d.options, ['LinkedIn', 'Glassdoor', 'Notion Blog']);
+  assert.equal(d.required, false);
+  const values = F.resolve(d, { misc: { howDidYouHear: 'LinkedIn' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.deepEqual([...document.querySelectorAll('input')].map((b) => b.checked), [true, false, false]);
+  assert.equal(adapter.read(d), 'LinkedIn');
+});
+
+test('the site\'s errors: a placeholder ("Select...") or a hint is not one, a message the field points to is', () => {
+  const { adapter } = fixture(
+    'greenhouse',
+    '<form id="application-form">' +
+      // react-select points at its placeholder.
+      '<div class="field-wrapper"><label for="pr">Pronouns</label><div class="select__control"><div id="react-select-pr-placeholder" class="select__placeholder">Select...</div><input id="pr" class="select__input" role="combobox" aria-describedby="react-select-pr-placeholder"></div></div>' +
+      // A hint under the question.
+      '<div class="field-wrapper"><label for="why">Why do you want to join Figma?</label><textarea id="why" aria-describedby="why-description"></textarea><p id="why-description">Please share 3-4 sentences on why you want to join Figma</p></div>' +
+      // Marked wrong: the error, not the placeholder before it.
+      '<div class="field-wrapper"><label for="hub">From which US hub do you prefer to work?</label><div class="select__control"><div id="react-select-hub-placeholder" class="select__placeholder">Select...</div><input id="hub" class="select__input" role="combobox" aria-invalid="true" aria-describedby="react-select-hub-placeholder hub-error"></div><p id="hub-error" class="helper-text helper-text--error">This field is required.</p></div>' +
+      '</form>'
+  );
+  assert.deepEqual(
+    adapter.fieldErrors().map((e) => [e.d.label, e.error]),
+    [['From which US hub do you prefer to work?', 'This field is required.']]
+  );
+});
+
 test('Workday "select all that apply" (live layout, Vanguard): one question with its options; only your answer ticks its boxes', async () => {
   const box = (id, label) =>
     `<div role="row"><div role="cell"><div><div><input id="${id}-Q1" type="checkbox" aria-checked="false" aria-required="true"><span></span></div><label for="${id}-Q1">${label}</label></div></div></div>`;

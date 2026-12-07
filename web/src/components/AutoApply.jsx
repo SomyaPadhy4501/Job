@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.12';
+export const AUTO_APPLY_VERSION = '1.27.13';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];

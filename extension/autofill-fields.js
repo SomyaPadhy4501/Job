@@ -261,7 +261,8 @@
   // you ever worked for Roche or a Roche subsidiary?", "Are you a former
   // employee of Acme?": checked against the companies in your work history.
   const WORKED_AT = [
-    /^(?:have|did) you (?:ever )?(?:previously )?(?:worked|been employed|interned|been an? (?:employee|intern|contractor)) (?:for|at|with|by) (.+)$/,
+    // Also "Have you ever been previously employed by Spotify?" (Lever).
+    /^(?:have|did) you (?:ever )?(?:previously )?(?:worked|been (?:previously )?employed|interned|been (?:previously )?an? (?:employee|intern|contractor)) (?:for|at|with|by) (.+)$/,
     /^do you (?:now|currently),? or have you (?:ever )?(?:previously )?(?:worked|been employed|interned) (?:for|at|with|by) (.+)$/,
     /^(?:are|were) you (?:a |an )?(?:current or former|former or current|former|previous|past) (?:employee|intern|contractor) (?:of|at|with) (.+)$/,
   ];
@@ -274,6 +275,8 @@
   const HISTORY_OTHER = /sponsor|visa|citizen|clearance|salary|compensation|\bpay\b|background|criminal|convict|relative|family|referr/;
   function companyNames(text) {
     const names = text
+      // "Robinhood as an employee, intern or contractor": the company alone.
+      .replace(/\s+as an? (?:full[- ]time |part[- ]time )?(?:employee|intern|contractor|consultant|contingent worker)\b.*$/, '')
       .split(/,|\bor\b|\band\b|\//)
       .map((s) =>
         s
@@ -289,8 +292,10 @@
   // "Are you a U.S. citizen or national, U.S. lawful permanent resident,
   // refugee or asylee?" (export control: a "U.S. person"): Yes for a citizen
   // or green card holder, No on a visa, from your visa status.
+  // Also "Are you a US citizen or lawful permanent resident?" (Robinhood on
+  // Greenhouse): the same two answers.
   const US_PERSON =
-    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b/;
+    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b|^are you an? (?:united states|us) citizen or (?:an? )?(?:lawful |legal )?permanent resident(?: of the (?:united states|us))?$/;
   // "If no, please identify your most recent country of citizenship or
   // permanent residency. If yes, select 'N/A'."
   const CITIZENSHIP_COUNTRY = /\bcountry of (?:citizenship|nationality)\b|\bcitizenship country\b|\bnationality\b/;
@@ -310,8 +315,11 @@
     if (SPONSOR_FOLLOW_UP.test(label)) return { kind: 'sponsorFollowUp' };
     if (RELOCATE.test(label) && !RELOCATE_OTHER.test(label)) return { kind: 'profile', path: 'preferences.relocate' };
     if (HISTORY_OTHER.test(label)) return null;
+    // The question, without a note after it ("…contractor? Note that
+    // providing false information…").
+    const asked = label.split('?')[0].trim();
     for (const re of WORKED_AT) {
-      const m = re.exec(label);
+      const m = re.exec(asked);
       if (m) {
         const names = companyNames(m[1]);
         return names.length ? { kind: 'workedAt', names } : null;
@@ -388,12 +396,28 @@
   // "Will you require Stripe to sponsor you for a US work permit now or in
   // the future?": the employer named in the middle. US (or no country) only;
   // the whole question must match, so another country's permit never does.
+  // "Will you now or in the future require Notion to sponsor an immigration
+  // case in order to employ you?" (Notion on Ashby) is the same question.
   const sponsorYou = new RegExp(
-    '^(?:do|will) you (?:' +
+    '^(?:do|will|would) you (?:' +
       time +
-      " )?(?:require|need) (?:[a-z0-9.&'-]+(?: [a-z0-9.&'-]+){0,3} )?to sponsor you" +
+      " )?(?:require|need) (?:[a-z0-9.&'-]+(?: [a-z0-9.&'-]+){0,3} )?to sponsor (?:you|an? (?:immigration |work |employment )?(?:case|petition|visa)(?: for you)?)" +
       '(?: for (?:an? )?(?:(?:us|united states) )?(?:work permit|work visa|employment visa|visa|work authorization))?' +
+      '(?: (?:in order )?to employ you)?' +
       '(?: to work in (?:the )?(?:us|united states))?(?: ' +
+      time +
+      ')?$'
+  );
+  // "Would you now or in the future require work authorization to accept
+  // employment where this role is based?" (Spotify on Lever, whose options
+  // say "Yes, I will require work authorization now and/or in the future"):
+  // needing an authorization you don't hold is needing sponsorship.
+  const needAuthorization = new RegExp(
+    '^(?:do|will|would) you (?:' +
+      time +
+      ' )?(?:require|need) (?:work|employment) authori[sz]ation(?: sponsorship)?' +
+      '(?: to (?:accept employment|work)(?: where (?:this|the) (?:role|job|position) is (?:based|located)| in (?:the )?(?:us|united states))?)?' +
+      '(?: ' +
       time +
       ')?$'
   );
@@ -402,8 +426,10 @@
   const APPLYING_COUNTRY = /\bthe country (?:that )?(?:you are|you're|youre|you're) applying (?:to|in|for)\b/g;
   function authQuestion(q) {
     q = q.replace(APPLYING_COUNTRY, 'this country');
+    // "Will you now (or in the future) require…" (Robinhood on Greenhouse).
+    q = q.replace(/\bnow \((or (?:at any time )?in the future)\)/, 'now $1');
     const prompt = q.replace(/\s*\(e\.g\.,? (?:h-?1b(?: visa)?(?: status)?)(?:,? etc\.?)?\)$/i, '').replace(/,\s+/g, ' ');
-    if (sponsor.test(prompt) || sponsorYou.test(prompt)) {
+    if (sponsor.test(prompt) || sponsorYou.test(prompt) || needAuthorization.test(prompt)) {
       const now = /\bnow\b|\bcurrently\b/.test(prompt);
       const future = /\bfuture\b/.test(prompt);
       return {
@@ -463,7 +489,7 @@
   const INTENTS = [
     {
       need: ['sponsor', 'need'],
-      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going'),
+      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going order'),
       result: (w) => {
         const now = w.includes('now'),
           future = w.includes('future');
@@ -527,7 +553,7 @@
       .replace(/\s+/g, ' ')
       // "now or in the future": one timeframe, not two questions.
       // ("now, or will you in the future,": Flatiron Health's wording.)
-      .replace(/\bnow,? or (?:will you |would you |do you )?(?:in the )?(?:near )?(?:future|later)\b/g, ' now future ')
+      .replace(/\bnow,? \(?or (?:will you |would you |do you )?(?:in the )?(?:near )?(?:future|later)\b\)?/g, ' now future ')
       .replace(/\bor (?:older|over|above)\b/g, ' older ')
       .replace(/['’]/g, '')
       .replace(/[^a-z0-9]+/g, ' ')
@@ -556,7 +582,7 @@
   const eduQuestions = [
     [
       'school',
-      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college) (?:do|did) you (?:attend|go to)|where (?:do|did) you (?:go to school|study))$/,
+      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college) (?:do|did) you (?:attend|go to)|(?:what|which) (?:school|university|college) (?:are you (?:currently )?attending|do you (?:currently )?attend)(?: or (?:did|have) you (?:last|most recently) attend(?:ed)?)?|where (?:do|did) you (?:go to school|study))$/,
     ],
     [
       'highest',
@@ -584,6 +610,9 @@
     ['company', /^(?:most recent (?:employer|company))$/],
   ];
   function eduQuestion(label) {
+    // Without an instruction after the question ("…attend? Please select
+    // 'Other' if not listed", Palantir on Lever).
+    label = label.replace(/\?\s+(?:please|if)\b.*$/, '');
     for (const [field, re] of eduQuestions) if (re.test(label)) return { kind: 'education', field };
     for (const [field, re] of jobQuestions) if (re.test(label)) return { kind: 'experience', field };
     return null;
@@ -1126,6 +1155,14 @@
     if (d.type === 'checkbox' && d.row?.section === 'experience' && CURRENT_JOB.test(label) && !protectedText.test(context))
       return { kind: 'row', field: 'current' };
     if (textConsent(d, context)) return { kind: 'textConsent' };
+    // Several boxes asking what your profile answers, with one box for it:
+    // "Have you ever been previously employed by Spotify?" No / Yes - Intern /
+    // Yes - Full Time (Lever), how you heard of the job (Notion on Ashby).
+    // Any other group of boxes stays yours.
+    if (d.type === 'checkbox' && (d.members?.length || 0) > 1 && !protectedText.test(context)) {
+      const asked = classify({ ...d, type: 'radio' });
+      if (asked.kind === 'workedAt' || (asked.kind === 'profile' && asked.path === 'misc.howDidYouHear')) return asked;
+    }
     if (
       protectedText.test(context) ||
       /\bshare (?:my|your) (?:resume|contact|personal)/i.test(context) ||
@@ -1484,6 +1521,12 @@
           values.note = 'Your first name (no preferred name in your profile)';
           return values;
         }
+        // "What is your location?" over a list of countries (Spotify on
+        // Lever): your country.
+        if (c.path === 'location' && d.type === 'select' && d.options?.length > 20 && d.options.filter((o) => countryNamed(o)).length > d.options.length / 2) {
+          const home = homeCountry(profile);
+          if (home && pickCountry(d.options, home) >= 0) return countryChoice(home, home.name);
+        }
         value = profileValue(profile, c.path);
         // A date split in three boxes (Rippling's MM / DD / YYYY): this box's part.
         if (c.path === 'preferences.earliestStart' && d.datePart && value) return datePart(value, d);
@@ -1550,6 +1593,15 @@
       case 'workedAt':
         value = workedAt(c.names, profile.experience);
         if (value === null) return [];
+        // Options that say it ("I have never worked at Robinhood"), when
+        // none is a plain No.
+        if (value === false) {
+          const n = c.names[0];
+          return tiered([
+            ['No'],
+            ['Never', ...['have never worked', 'have not worked', 'have never been employed'].flatMap((s) => ['at', 'for', 'with', 'by'].flatMap((p) => ['I ' + s + ' ' + p + ' ' + n, 'No, I ' + s + ' ' + p + ' ' + n]))],
+          ]);
+        }
         break;
       case 'currentEmployer': {
         const employed = currentlyEmployed(profile.experience);

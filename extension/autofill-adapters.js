@@ -494,6 +494,10 @@
         )
           continue;
         let type = typeOf(el);
+        // select2 (Spotify's university list on Lever) draws a box over a
+        // hidden <select>: the <select> is the field, the box where it shows.
+        if (el.matches('.select2-selection') && el.closest('.select2-container')?.previousElementSibling?.matches('select.select2-hidden-accessible'))
+          continue;
         const buttons = el.matches('.ashby-application-form-input-yesno');
         if (!buttons && el.closest('.ashby-application-form-input-yesno')) continue;
         if (buttons) type = 'yesno';
@@ -535,6 +539,7 @@
         // A hidden file input behind a visible upload widget is still a target.
         const upload = type === 'file' ? uploadWidget(el) : null;
         if (upload && !visible(anchor) && visible(upload)) anchor = upload;
+        if (el.matches('select.select2-hidden-accessible') && el.nextElementSibling?.matches('.select2-container')) anchor = el.nextElementSibling;
         // Rippling draws each choice as a <div role="radio"> over a hidden
         // (aria-hidden) input: the drawn choice is what's on screen.
         const choice = type === 'radio' ? el.closest('[role="radio"]') : null;
@@ -555,10 +560,14 @@
         // not on the box. Groups of several boxes ("Select all that apply")
         // aren't one question per box, so they're left as they were.
         const boxGroup = type === 'checkbox' ? el.closest('.ashby-application-form-input-checkbox-group,fieldset') : null;
+        const boxCount = boxGroup ? all(boxGroup, 'input[type="checkbox" i]').length : 0;
         const groupTitle =
-          boxGroup && all(boxGroup, 'input[type="checkbox" i]').length === 1
-            ? [...boxGroup.children].find((c) => c.matches('legend,.ashby-application-form-question-title'))
-            : null;
+          boxCount === 1 ? [...boxGroup.children].find((c) => c.matches('legend,.ashby-application-form-question-title')) : null;
+        // Ashby's "select all that apply" (Notion: how you heard of the job)
+        // names each box after its own option: the group is the question.
+        const ashbyBoxes =
+          boxCount > 1 && boxGroup.matches('.ashby-application-form-input-checkbox-group') ? boxGroup : null;
+        const ashbyTitle = ashbyBoxes ? [...ashbyBoxes.children].find((c) => c.matches('.ashby-application-form-question-title,legend')) : null;
         const boxLabel =
           box?.querySelector('.application-label,.ashby-application-form-question-title') ||
           // On company-built forms the question is the text that wraps no
@@ -608,6 +617,7 @@
           // A web component's own label attribute (<spl-input label="Email">).
           (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
           (ats === 'generic' ? nearbyLabel(el) || attr(el, 'placeholder') : '');
+        if (ashbyTitle && text(ashbyTitle)) label = text(ashbyTitle);
         // A box labelled only "month" / "day" / "year": the question above the
         // three boxes, plus which part this one is.
         const datePart = ats === 'generic' && ['text', 'number'].includes(type) ? datePartOf(el) : '';
@@ -634,6 +644,7 @@
             el.hasAttribute('required') ||
             attr(el, 'aria-required') === 'true' ||
             (groupTitle && (/(?:^|\s)_required_/.test(attr(groupTitle, 'class')) || /[✱*]\s*$/.test(text(groupTitle)))) ||
+            (ashbyTitle && /(?:^|\s)_required_/.test(attr(ashbyTitle, 'class'))) ||
             attr(el.closest('fieldset'), 'aria-required') === 'true' ||
             aria.required ||
             /[✱*]/.test(label) ||
@@ -684,7 +695,7 @@
         if (type === 'radio' || type === 'checkbox') {
           // Workday's "select all that apply" boxes (Vanguard's FINRA exams)
           // have no name: the ones in one question's box are one question.
-          const set = name || (type === 'checkbox' && ats === 'workday' && box) || '';
+          const set = ashbyBoxes || name || (type === 'checkbox' && ats === 'workday' && box) || '';
           const list = choiceSets.get(set) || [];
           const previous =
             set &&
@@ -1375,6 +1386,14 @@
         nativeSet(el, 'value', v);
         el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
       };
+      // Lever's location box searches on a key press, not on input; Workday's
+      // prompts on Enter.
+      const lever = el.matches('.location-input');
+      const ask = (q) => {
+        type(q);
+        if (ats === 'workday') enter(el);
+        else if (lever) el.dispatchEvent(new win.KeyboardEvent('keydown', { key: q.slice(-1) || 'a', bubbles: true, cancelable: true }));
+      };
       const before = new Set(all(doc, '[role="listbox"]').filter(visible));
       // react-select (Greenhouse) only opens its menu from a mouse press.
       if (el.matches('.select__input')) {
@@ -1392,6 +1411,11 @@
       const holding = (ok) => (el.matches('[data-uxi-widget-type="selectinput"]') ? pickedItems(d) : [read(d)]).some(ok);
       // The results now listed for this box.
       const results = () => {
+        // Lever lists its places as plain rows under the box, taken on a press.
+        if (lever)
+          return all(el.closest('.application-field') || doc, '.dropdown-location')
+            .filter(visible)
+            .map((o) => ({ el: o, label: text(o) }));
         let menu = menuFor(el);
         if (!menu) {
           const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
@@ -1422,9 +1446,7 @@
           // Results still listed from the last search belong to that one.
           const stale = new Set(results().map((o) => F.clean(o.label)));
           el.focus();
-          type(query);
-          // Workday prompts search on Enter.
-          if (ats === 'workday') enter(el);
+          ask(query);
           let near = null;
           // Suggestions come from the ATS's server: allow ~3 s (2 s a query
           // when there are several), and let a list left over from an
@@ -1463,8 +1485,7 @@
         // The weaker result, searched for again.
         if (weaker) {
           query = weaker.query;
-          type(query);
-          if (ats === 'workday') enter(el);
+          ask(query);
           for (let n = 0; n < 40; n++) {
             await pause(50);
             if (!active() || !el.isConnected) return false;
@@ -1726,9 +1747,21 @@
       for (const d of collect()) {
         const marked = [d.el, ...(d.members || [])].some((m) => attr(m, 'aria-invalid') === 'true');
         let message = '';
-        for (const id of [attr(d.el, 'aria-errormessage'), attr(d.el, 'aria-describedby')].join(' ').split(/\s+/).filter(Boolean)) {
-          const n = doc.getElementById(id);
-          if (n && visible(n) && text(n) && errorish.test(text(n)) && text(n).length <= 300) {
+        // Text the field points to: its error message, or, once the site
+        // marked the field, other text that reads like one. A placeholder
+        // (Greenhouse's "Select...") or a hint ("Please share 3-4 sentences
+        // on why…") is neither. Nodes that say they're errors come first.
+        const ids = (name) => attr(d.el, name).split(/\s+/).filter(Boolean);
+        const said = [...ids('aria-errormessage').map((id) => [id, true]), ...ids('aria-describedby').map((id) => [id, false])]
+          .map(([id, own]) => {
+            const n = doc.getElementById(id);
+            const looks = !!n && (own || /error|invalid|alert/i.test([id, attr(n, 'class'), attr(n, 'role')].join(' ')));
+            return { n, id, looks };
+          })
+          .filter(({ n, id }) => n && visible(n) && text(n) && text(n).length <= 300 && !/placeholder/i.test(id + ' ' + attr(n, 'class')))
+          .sort((a, b) => Number(b.looks) - Number(a.looks));
+        for (const { n, looks } of said) {
+          if ((looks || marked) && errorish.test(text(n))) {
             message = text(n);
             break;
           }
