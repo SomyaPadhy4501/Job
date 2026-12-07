@@ -60,7 +60,21 @@
         bestScore = score;
       }
     }
-    return bestScore >= 3 ? best : null;
+    if (bestScore >= 3) return best;
+    // No <form> or <main> around it (Gem's application is plain <div>s): the
+    // smallest element holding every field on the page, when it reads like
+    // an application.
+    const loose = all(doc, controls).filter((c) => fillable(c) && visible(c) && !c.closest(pageChrome) && !c.closest('form'));
+    if (loose.length < 3) return null;
+    let common = loose[0].parentElement;
+    while (common && !loose.every((c) => common.contains(c))) common = common.parentElement;
+    return common &&
+      common !== doc.body &&
+      common !== doc.documentElement &&
+      !common.querySelector('input[type="password"]') &&
+      /(?:first name|last name|resume|cv|apply|application)/i.test(text(common).slice(0, 4000))
+      ? common
+      : null;
   }
   // The text next to a control on a form whose labels aren't linked to it:
   // the closest ancestor (a few levels up) that holds only this control.
@@ -86,6 +100,10 @@
         (c) =>
           c !== el &&
           fillable(c) &&
+          // A hidden copy of a field (Pinpoint's <select> for small screens
+          // beside each dropdown) is no other question; styled radios and
+          // boxes are hidden on purpose, so they still count.
+          (visible(c) || ['radio', 'checkbox'].includes(typeOf(c))) &&
           !together(c) &&
           !(c.name && c.name === el.name && ['radio', 'checkbox'].includes(typeOf(c)))
       );
@@ -99,6 +117,9 @@
           (n) =>
             !n.contains(el) &&
             !n.querySelector(controls) &&
+            // What a dropdown shows ("United States" in Pinpoint's Country)
+            // is its answer, not its question.
+            !n.closest('[class*="value-container" i],[class*="ValueContainer"],[class*="singleValue" i],[class*="single-value" i],[class*="placeholder" i]') &&
             n.compareDocumentPosition(el) & 4 && // n comes before the control
             text(n).length >= 2 &&
             text(n).length <= 300 &&
@@ -115,6 +136,8 @@
   function datePartOf(el) {
     const words = F.clean([attr(el, 'aria-label'), attr(el, 'placeholder')].join(' ')).toLowerCase();
     const id = (el.id || '').toLowerCase();
+    // "dd/mm/yyyy" (BambooHR's Date Available) is a whole date's format.
+    if (/\b(?:dd|mm)\s*[/.-]\s*(?:mm|dd)\b/.test(words)) return '';
     if (/^(?:month|mm)\b/.test(words) || /[-_]month$/.test(id)) return 'month';
     if (/^(?:day|dd)\b/.test(words) || /[-_]day$/.test(id)) return 'day';
     if (/^(?:year|yyyy|yy)\b/.test(words) || /[-_]year$/.test(id)) return 'year';
@@ -263,7 +286,10 @@
       const box = node === el ? node.parentElement?.closest(uploadBox) : node.closest(uploadBox);
       if (box) return box;
     }
-    return null;
+    // react-dropzone's own box (Gem: "Click to upload or drag and drop
+    // here"), named by nothing but its role.
+    const parent = el.parentElement;
+    return parent?.matches('[role="presentation"]') && parent.querySelectorAll('input').length === 1 ? parent : null;
   }
   // The heading, legend or titled section nearest before an upload control
   // ("Resume/CV" above Workday's drop zone), and the element that holds it.
@@ -347,6 +373,33 @@
       d.el.matches('[aria-autocomplete="list"],.location-input') &&
       placePaths.includes(F.classify(d).path)
     );
+  }
+  // What an upload box's own button says ("Choose file" on Workable,
+  // "file-input" on BambooHR, "Choose a file or drop it here"): no question.
+  const UPLOAD_ONLY =
+    /^(?:(?:choose|select|browse(?: for)?|add|attach|upload)(?: an?| your)? files?\*?(?: or drag (?:and|&) drop(?: (?:it|them))? here| or drop (?:it|them) here)?|choose a file or drop it here|(?:or )?drag (?:and|&) drop.*|or drop .*|click to upload.*|file-?input|file input|no file (?:selected|chosen))$/i;
+  // The question above an upload box: the nearest text before it, in the
+  // wrappers holding no other field.
+  function uploadQuestion(el) {
+    for (let p = el.parentElement, depth = 0; p && depth < 6 && !p.matches('form,main,body'); p = p.parentElement, depth++) {
+      if (all(p, controls).some((c) => c !== el && fillable(c) && visible(c))) return '';
+      const before = all(p, questionText + ',label')
+        .filter(
+          (n) =>
+            !n.contains(el) &&
+            !n.querySelector(controls) &&
+            !n.querySelector('button,[role="button"]') &&
+            !n.closest('button,[role="button"]') &&
+            n.compareDocumentPosition(el) & 4 &&
+            text(n).length >= 2 &&
+            text(n).length <= 120 &&
+            !UPLOAD_ONLY.test(text(n)) &&
+            ![...n.children].some((c) => text(c) === text(n))
+        )
+        .pop();
+      if (before) return text(before);
+    }
+    return '';
   }
   // react-datepicker inputs take typed MM/DD/YYYY text.
   const datePicker = (el) =>
@@ -484,6 +537,25 @@
       const shadowFiles = shadows.flatMap((r) => all(r, 'input[type="file" i]'));
       // Web-component forms (SmartRecruiters) keep every field in a shadow root.
       const shadowControls = shadows.flatMap((r) => all(r, controls));
+      // Several radios (or boxes) with no name, alone under one question's
+      // text: that text and the box holding them; null for anything else.
+      function unnamedChoices(el, type) {
+        for (let p = el.parentElement, depth = 0; p && depth < 8 && !p.matches('form,main,body'); p = p.parentElement, depth++) {
+          const inside = all(p, controls).filter(fillable);
+          if (inside.some((c) => typeOf(c) !== type || attr(c, 'name'))) return null;
+          const own = inside.flatMap((c) => [labels.get(c.id), c.closest('label')]).filter(Boolean);
+          const question = all(p, questionText).find(
+            (n) =>
+              text(n) &&
+              text(n).length <= 300 &&
+              !n.querySelector(controls) &&
+              !own.some((l) => l.contains(n) || n.contains(l)) &&
+              ![...n.children].some((c) => text(c) === text(n))
+          );
+          if (question) return inside.length > 1 ? { box: p, question: text(question) } : null;
+        }
+        return null;
+      }
       for (const el of [...all(doc, controls), ...shadowControls]) {
         if (
           widgetPart(el) ||
@@ -616,8 +688,31 @@
           text(el.closest('label')) ||
           // A web component's own label attribute (<spl-input label="Email">).
           (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
-          (ats === 'generic' ? nearbyLabel(el) || attr(el, 'placeholder') : '');
+          // A dropdown sits deeper under its label (Pinpoint's react-select: five
+          // wrappers down from "Country").
+          (ats === 'generic' ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || attr(el, 'placeholder') : '');
         if (ashbyTitle && text(ashbyTitle)) label = text(ashbyTitle);
+        // Radios and boxes with no name on a company-built form (Gem): the
+        // choices under one question are that question, titled by its text.
+        const unnamed = ats === 'generic' && (type === 'radio' || type === 'checkbox') && !name ? unnamedChoices(el, type) : null;
+        if (unnamed) label = unnamed.question;
+        // An upload box named only by its button: the question names it
+        // (Workable's aria-labelledby holds both; BambooHR's is a <p> above).
+        if (type === 'file' && UPLOAD_ONLY.test(F.clean(label))) {
+          const said = attr(el, 'aria-labelledby')
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((ref) => text(doc.getElementById(ref)))
+            .filter((t) => t && !UPLOAD_ONLY.test(t))
+            .join(' ');
+          label = said || uploadQuestion(el) || label;
+        }
+        // SmartRecruiters: its resume box sits under the "Resume" title with
+        // no label of its own; its "Easy Apply" box fills the form from a
+        // resume and is left alone (like Ashby's "Autofill from resume").
+        const dropzone = type === 'file' ? hostChain(el).find((h) => h.localName === 'spl-dropzone') : null;
+        if (dropzone && attr(dropzone, 'data-test') === 'apply-with-resume-container') continue;
+        if (dropzone && attr(dropzone, 'data-test') === 'resume-upload') label = 'Resume';
         // A box labelled only "month" / "day" / "year": the question above the
         // three boxes, plus which part this one is.
         const datePart = ats === 'generic' && ['text', 'number'].includes(type) ? datePartOf(el) : '';
@@ -677,7 +772,11 @@
         if (type === 'file') attachment(d, upload);
         // The country picker of a phone field ("Country" next to "Phone")
         // chooses the calling code, not where you live.
-        if (el.closest('.phone-input__country')) d.label = 'Phone country code';
+        // Also Rippling's ("Search", in data-testid="phone_number-code") and
+        // Recruitee's ("Select country calling code: Poland", which changes
+        // with the country picked).
+        if (el.closest('.phone-input__country,[data-testid="phone_number-code"]') || /^select country (?:calling |dialing |phone )?code\b/i.test(d.label))
+          d.label = 'Phone country code';
         else if (
           type !== 'tel' &&
           !el.matches(phoneInput) &&
@@ -695,7 +794,7 @@
         if (type === 'radio' || type === 'checkbox') {
           // Workday's "select all that apply" boxes (Vanguard's FINRA exams)
           // have no name: the ones in one question's box are one question.
-          const set = ashbyBoxes || name || (type === 'checkbox' && ats === 'workday' && box) || '';
+          const set = ashbyBoxes || name || (type === 'checkbox' && ats === 'workday' && box) || unnamed?.box || '';
           const list = choiceSets.get(set) || [];
           const previous =
             set &&
@@ -837,8 +936,8 @@
       if (d.type === 'combo' || el.matches('[data-automation-id="searchBox"]')) {
         const selected =
           el
-            .closest('.select__control')
-            ?.querySelector('.select__single-value,.select__multi-value,[class*="-singleValue"]') ||
+            .closest('.select__control,.react-select__control')
+            ?.querySelector('.select__single-value,.select__multi-value,.react-select__single-value,.react-select__multi-value,[class*="-singleValue"]') ||
           d.box?.querySelector('[data-automation-id="selectedItem"],[data-automation-id="selectedItemList"]');
         // A button or <div> combobox shows its choice as its own text; its
         // value is no answer (Workday's is an id: "0c40f6bd…").
@@ -900,7 +999,7 @@
       }
       d = again(d);
       if (!d.el.isConnected) return false;
-      if (placeSearch(d)) return F.pickPlace([read(d)], values[0]) === 0;
+      if (placeSearch(d)) return F.pickPlace([read(d)], values.place || values[0]) === 0;
       if (d.type === 'checkbox') {
         if (!boxGroup(d)) return read(d) === values[0];
         const picks = groupPicks(d, values[0]);
@@ -965,7 +1064,11 @@
     }
     function menuFor(el) {
       const id = attr(el, 'aria-controls') || attr(el, 'aria-owns');
-      const owned = id && (el.getRootNode?.().getElementById?.(id) || doc.getElementById(id));
+      // The list may sit in an outer shadow root (SmartRecruiters' City: the
+      // box inside <spl-input>, its list inside <spl-autocomplete>).
+      const owned =
+        id &&
+        ([...hostChain(el)].reverse().map((n) => n.getRootNode?.().getElementById?.(id)).find(Boolean) || doc.getElementById(id));
       if (owned) return owned;
       const nearby = el
         .closest('.select-shell,[data-automation-id^="formField"]')
@@ -977,6 +1080,13 @@
     function menuOptions(menu) {
       const own = all(menu, '[role="option"]');
       if (own.length) return own.map((o) => ({ el: o, label: text(o) }));
+      // An older react-select (Pinpoint's State) names its options only by class.
+      const classed = all(menu, '.react-select__option,.select__option');
+      if (classed.length) return classed.map((o) => ({ el: o, label: text(o) }));
+      // SmartRecruiters' City list: <spl-select-option>s, each drawing its
+      // option inside its own shadow root.
+      const drawn = [...menu.children].filter((o) => o.localName === 'spl-select-option');
+      if (drawn.length) return drawn.map((o) => ({ el: o, label: text(o) || attr(o, 'label') }));
       return all(menu, 'slot')
         .flatMap((slot) => slot.assignedElements?.({ flatten: true }) || [])
         .filter((o) => attr(o, 'role') === 'option' || o.shadowRoot?.querySelector('[role="option"]'))
@@ -989,7 +1099,9 @@
       // A long country list may show only part of itself: after a moment,
       // type the country's name to narrow it (text comboboxes only).
       let typed = false,
-        picked = false;
+        picked = false,
+        scroller,
+        scrolls = 0;
       const type = (v) => {
         nativeSet(el, 'value', v);
         el.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
@@ -1070,6 +1182,27 @@
               typed = true;
               type(values.query);
               n = Math.min(n, 4);
+            }
+            // A list a button opens that draws only part of itself (Recruitee's
+            // calling codes: the seven countries around the one chosen):
+            // scrolled through from the top while it moves.
+            if (n >= 3 && el.localName === 'button') {
+              if (scroller === undefined) {
+                scroller = [menu, ...all(menu, '*')].find((s) => s.scrollHeight > s.clientHeight + 4) || null;
+                if (scroller) {
+                  scroller.scrollTop = 0;
+                  scroller.dispatchEvent(new win.Event('scroll'));
+                  n = Math.min(n, 4);
+                }
+              } else if (scroller && scrolls < 120) {
+                const top = scroller.scrollTop;
+                scroller.scrollTop = top + Math.max(40, scroller.clientHeight * 0.8);
+                scroller.dispatchEvent(new win.Event('scroll'));
+                if (scroller.scrollTop !== top) {
+                  scrolls++;
+                  n = Math.min(n, 4);
+                }
+              }
             }
           }
           await pause(typed ? 60 : 35);
@@ -1376,7 +1509,7 @@
         // `how.queries`: searches to try in turn (a field of study, then
         // shorter wordings of it), each kept while its results come in.
         queries = [...new Set([...(how.queries || [how.query ?? F.placeQuery(value)]), ...(values.near?.other ? ['Other'] : [])])].filter(Boolean),
-        match = how.match || ((labels) => F.pickPlace(labels, value));
+        match = how.match || ((labels) => F.pickPlace(labels, values.place || value));
       let query = queries[0];
       if (!query || !available(d)) return false;
       const workdayPicker = ats === 'workday' && el.matches('[data-uxi-widget-type="selectinput"]');
@@ -1583,8 +1716,15 @@
           if (d.el.multiple || !d.el.contains(m) || !m.value || (how === 'exact' && F.pick([text(m)], values) !== 0)) return false;
           nativeSet(d.el, 'value', m.value);
           changed(d.el);
-        } else if (safeButton(target)) target.click();
-        else return false;
+        } else if (safeButton(target)) {
+          target.click();
+          // Workable draws its choices too, but takes the answer from the
+          // hidden input inside: pressed there when the drawn one didn't take.
+          if (target !== m) {
+            await pause(0);
+            if (!m.checked && attr(target, 'aria-checked') !== 'true' && safeButton(m)) m.click();
+          }
+        } else return false;
         await pause(0);
         if (how === 'exact') return F.pick([read(d)], values) === 0;
         const label = F.clean(d.options[i]);

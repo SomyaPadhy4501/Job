@@ -20,6 +20,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
@@ -29,6 +30,10 @@ if (!url || !out) {
   console.error('usage: node scripts/live-form/inspect.mjs <url> <out.json> [shot.png|-] [probe file]');
   process.exit(1);
 }
+// Where the extension would open it: the system's application page
+// (Lever /apply, Workable /apply/, Pinpoint /applications/new, …).
+const Flows = createRequire(import.meta.url)(path.join(REPO, 'extension', 'apply-flows.js'));
+const entry = Flows.entryUrl(url) || url;
 const port = 9300 + Math.floor(Math.random() * 500);
 const dir = mkdtempSync(path.join(tmpdir(), 'live-form-'));
 const chrome = spawn(
@@ -101,13 +106,31 @@ const evaluate = async (expression, timeout = 120000) => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Page.setBypassCSP', { enabled: true });
-await send('Page.navigate', { url });
+await send('Page.navigate', { url: entry });
 for (let i = 0; i < 80 && !events.some((e) => e.method === 'Page.loadEventFired'); i++) await sleep(250);
 // Greenhouse and Lever show the form below the posting; Ashby on its
 // /application tab. Give client-drawn forms a moment.
 await sleep(5000);
-for (const f of ['application-pages.js', 'autofill-fields.js', 'autofill-adapters.js', 'apply-flows.js'])
-  await evaluate(readFileSync(path.join(REPO, 'extension', f), 'utf8') + '\n;0');
+const load = async () => {
+  for (const f of ['application-pages.js', 'autofill-fields.js', 'autofill-adapters.js', 'apply-flows.js'])
+    await evaluate(readFileSync(path.join(REPO, 'extension', f), 'utf8') + '\n;0');
+};
+await load();
+// A posting with no form yet: its Apply / "I'm interested" button, as the
+// extension presses it (ApplyFlows.startButton).
+const started = await evaluate(`(() => {
+  const ats = JobApplicationPages.ats(location.hostname) || 'generic';
+  if (AutofillAdapters.create(document, ats).collect().length >= 3) return '';
+  const b = ApplyFlows.startButton(document);
+  if (!b) return '';
+  const said = (b.innerText || b.textContent || '').trim().slice(0, 40);
+  b.click();
+  return said || 'start';
+})()`);
+if (started) {
+  await sleep(7000);
+  await load();
+}
 
 let result;
 try {
@@ -115,6 +138,7 @@ try {
 } catch (e) {
   result = { error: String(e.message || e).slice(0, 2000) };
 }
+if (result && !result.error) Object.assign(result, { entry, started: started || undefined });
 writeFileSync(out, JSON.stringify(result, null, 1));
 if (shot && shot !== '-') {
   const m = await send('Page.getLayoutMetrics');

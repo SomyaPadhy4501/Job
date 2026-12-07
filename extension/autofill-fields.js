@@ -914,6 +914,15 @@
     return [`${mo}/${y}`];
   }
 
+  // "2027-01-15" as "15/01/2027" for a box whose placeholder is
+  // "dd/mm/yyyy" (or "01/15/2027" for "mm/dd/yyyy"); '' for any other.
+  function dateAsShown(value, placeholder) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean(value));
+    const ph = /^(dd|mm)\s*([/.-])\s*(dd|mm)\s*\2\s*yyyy$/i.exec(clean(placeholder));
+    if (!m || !ph || ph[1].toLowerCase() === ph[3].toLowerCase()) return '';
+    const [, y, mo, day] = m;
+    return (ph[1].toLowerCase() === 'dd' ? [day, mo, y] : [mo, day, y]).join(ph[2]);
+  }
   const dateKey = (s) => {
     const m = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(clean(s));
     return m ? `${m[1]}-${m[2] || '00'}-${m[3] || '00'}` : '';
@@ -1228,7 +1237,9 @@
       keywordPath(plain) ||
       // Unlabelled-looking fields named for what they hold ("phoneNumber").
       (label.split(' ').length <= 2 && ids.map((id) => aliases.get(id) || keywordPath(id)).find(Boolean));
-    if (path && d.type !== 'textarea') return { kind: 'profile', path };
+    // A text area asks an open question, except for a link (Gem's "Github
+    // URL" and "Website" are text areas).
+    if (path && (d.type !== 'textarea' || /^links\./.test(path))) return { kind: 'profile', path };
     return { kind: label ? 'question' : 'manual' };
   }
 
@@ -1527,9 +1538,23 @@
           const home = homeCountry(profile);
           if (home && pickCountry(d.options, home) >= 0) return countryChoice(home, home.name);
         }
+        // A city, with the whole place behind it (`place`) for a box that
+        // searches places: SmartRecruiters' City lists "Boston, MA, US" and
+        // "Boston, NY, US", which the city alone can't choose between.
+        if (c.path === 'address.city') {
+          const city = clean(profile.address?.city);
+          if (!city) return [];
+          const place = profileValue(profile, 'location');
+          return place && place !== city ? Object.defineProperty([city], 'place', { value: place }) : [city];
+        }
         value = profileValue(profile, c.path);
         // A date split in three boxes (Rippling's MM / DD / YYYY): this box's part.
         if (c.path === 'preferences.earliestStart' && d.datePart && value) return datePart(value, d);
+        // A whole date typed as its placeholder shows it ("dd/mm/yyyy" on BambooHR).
+        if (c.path === 'preferences.earliestStart' && value) {
+          const typed = dateAsShown(value, d.placeholder);
+          if (typed) return [typed];
+        }
         // Nothing in the profile: a saved answer to the same question, if any.
         if ((value == null || value === '') && /^(?:preferences|misc)\./.test(c.path)) value = savedAnswer(d.label, answers, company);
         if (c.path === 'preferences.workMode') return workModeLabels[value] || [];

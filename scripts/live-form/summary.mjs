@@ -11,7 +11,7 @@ if (r.error) {
 }
 const rows = r.rows;
 const took = (x) => x.wrote === true && x.kept === true;
-console.log(
+console.log(r.started ? '(pressed "' + r.started + '")' : '',
   r.url,
   '\n  fields', r.count,
   '| from the profile', rows.filter((x) => took(x) && !x.probe).length,
