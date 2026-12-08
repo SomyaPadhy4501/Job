@@ -187,7 +187,9 @@
       }
       proto = Object.getPrototypeOf(proto);
     }
-    for (const type of ['input', 'change', 'blur']) el.dispatchEvent(new Event(type, { bubbles: true }));
+    for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }));
+    // Left as a person leaves it, so the site checks and keeps it.
+    JobApplicationPages.leaveField(el);
     return el.value === value;
   }
 

@@ -3,6 +3,8 @@
 (function (root) {
   const F =
     typeof module !== 'undefined' && module.exports ? require('./autofill-fields') : root.AutofillFields;
+  const Pages =
+    typeof module !== 'undefined' && module.exports ? require('./application-pages') : root.JobApplicationPages;
   const all = (el, selector) => [...el.querySelectorAll(selector)];
   const text = (el) => F.clean(el?.textContent);
   const attr = (el, name) => el?.getAttribute(name) || '';
@@ -404,9 +406,11 @@
   // react-datepicker inputs take typed MM/DD/YYYY text.
   const datePicker = (el) =>
     el.matches('.ashby-application-form-input-date,.react-datepicker__input-container input');
+  // Typed in, then left as a person leaves it (Pages.leaveField).
   function changed(el) {
-    for (const event of ['input', 'change', 'blur'])
+    for (const event of ['input', 'change'])
       el.dispatchEvent(new el.ownerDocument.defaultView.Event(event, { bubbles: true, composed: true }));
+    Pages.leaveField(el);
   }
   // What a control shows, including text slotted into it from outside its
   // shadow root (SmartRecruiters' picker shows "+1" that way).

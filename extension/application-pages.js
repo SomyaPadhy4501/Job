@@ -320,6 +320,29 @@
       return 'wrong';
     return '';
   }
+  // Leaves a box the way a person does, by moving focus on: a site checks,
+  // formats and keeps what was typed when you leave the box (Workday's
+  // "Enter a valid format for Phone Number."), and React hears that as
+  // focusout, never as the plain "blur" event sent before. The box loses
+  // focus for real when it has it; else (a background window) the same
+  // events are sent. Never Enter or Tab keys: Enter sends a form.
+  function leaveField(el) {
+    if (!el?.isConnected) return;
+    const doc = el.ownerDocument,
+      win = doc.defaultView;
+    let left = false;
+    const heard = () => (left = true);
+    el.addEventListener('focusout', heard);
+    try {
+      const focused = (el.getRootNode?.() || doc).activeElement === el || doc.activeElement === el;
+      if (focused && typeof el.blur === 'function') el.blur();
+    } catch {}
+    el.removeEventListener('focusout', heard);
+    if (left) return;
+    const Focus = typeof win.FocusEvent === 'function' ? win.FocusEvent : win.Event;
+    el.dispatchEvent(new Focus('blur', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Focus('focusout', { bubbles: true, composed: true }));
+  }
   // What to press for a Workday button: its transparent "click_filter"
   // overlay (beside it, the same size). The <button> under it is
   // aria-hidden and does nothing when pressed (Stevens, 2026-12-07: no
@@ -351,6 +374,7 @@
     publicResponse,
     signInHint,
     pressTarget,
+    leaveField,
     siteDomain,
     workdayTenant,
   });

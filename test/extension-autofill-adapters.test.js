@@ -2078,3 +2078,16 @@ test("Workday's phone number: the national number only, a filled-in \"+1 (…)\"
   input.insertAdjacentHTML('afterend', '<p data-automation-id="inputAlert">Error: Enter a valid format for Phone Number.</p>');
   assert.match(adapter.formError(), /^Phone Number\*?: Enter a valid format for Phone Number\.$/);
 });
+
+test('a typed box is left as a person leaves it: focusout, which React forms listen for, and never Enter', async () => {
+  // Live on Ashby (Ramp, 2026-12-07): every field's onBlur heard focusout,
+  // none heard the plain "blur" event sent before.
+  const { adapter, document } = fixture('greenhouse', '<form id="application-form"><label for="n">First Name</label><input id="n" name="first_name"></form>');
+  const heard = [];
+  for (const name of ['input', 'change', 'focusout', 'keydown', 'keyup', 'submit']) document.addEventListener(name, (e) => heard.push(e.type));
+  const [name] = adapter.collect();
+  assert.ok(await adapter.write(name, ['Pat']));
+  assert.ok(heard.includes('focusout'), heard.join(','));
+  assert.ok(heard.indexOf('input') < heard.indexOf('focusout'));
+  assert.ok(!heard.some((t) => ['keydown', 'keyup', 'submit'].includes(t)), heard.join(','));
+});
