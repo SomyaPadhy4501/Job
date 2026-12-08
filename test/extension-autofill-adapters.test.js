@@ -2044,3 +2044,37 @@ test('Workday picker (live layout): "Social Media > LinkedIn" picks that one; a 
   assert.deepEqual(w.state.picked, []);
   assert.equal(w.popup(), null);
 });
+
+test("Workday's phone number: the national number only, a filled-in \"+1 (…)\" replaced, and Workday's own error read", async () => {
+  // Workday checks the number with /^[\d\s\-().]{3,20}$/ ("Enter a valid
+  // format for Phone Number.", Stevens 2026-12-07) and asks the code in
+  // its own Country Phone Code box.
+  const page = (value = '') =>
+    fixture(
+      'workday',
+      '<div data-automation-id="applicationForm"><div data-automation-id="formField-phoneNumber">' +
+        '<label for="phoneNumber--phoneNumber">Phone Number*</label>' +
+        `<input id="phoneNumber--phoneNumber" data-automation-id="phone-number" type="text" aria-required="true" value="${value}">` +
+        '</div></div>'
+    );
+  const { adapter, document } = page('+1 (617) 555-0123');
+  const [phone] = adapter.collect();
+  assert.equal(F.classify(phone).path, 'contact.phone');
+  assert.equal(phone.phoneSplit, true);
+  // Filled in from the account with a "+": Workday refuses it, so it's no answer.
+  assert.equal(adapter.blank(phone), true);
+  const values = F.resolve(phone, { contact: { phone: '+1 617 555 0123' } });
+  assert.equal(values[0], '617 555 0123');
+  assert.ok(await adapter.write(phone, values));
+  assert.equal(document.getElementById('phoneNumber--phoneNumber').value, '617 555 0123');
+  assert.equal(adapter.blank(phone), false);
+  // Another country's number: still without its "+code".
+  const india = page();
+  const [other] = india.adapter.collect();
+  assert.equal(F.resolve(other, { contact: { phone: '+91 98765 43210' } })[0], '98765 43210');
+  // What Workday said under the field it marked, with the field's name.
+  const input = document.getElementById('phoneNumber--phoneNumber');
+  input.setAttribute('aria-invalid', 'true');
+  input.insertAdjacentHTML('afterend', '<p data-automation-id="inputAlert">Error: Enter a valid format for Phone Number.</p>');
+  assert.match(adapter.formError(), /^Phone Number\*?: Enter a valid format for Phone Number\.$/);
+});

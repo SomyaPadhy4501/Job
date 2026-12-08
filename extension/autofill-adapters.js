@@ -440,6 +440,17 @@
     }
     return null;
   }
+  // Workday's check of a phone number (candidate-experience-apply-flow).
+  const WORKDAY_PHONE = '[\\d\\s().-]{3,20}';
+  // Whether a value passes a field's pattern (none: it does).
+  function fitsPattern(d, value) {
+    if (!d.pattern) return true;
+    try {
+      return new RegExp('^(?:' + d.pattern + ')$', 'u').test(value);
+    } catch {
+      return true;
+    }
+  }
   function create(doc, ats, schema = new Map()) {
     const scope = roots[ats];
     let generic = null;
@@ -880,7 +891,12 @@
       for (const d of fields) {
         if (F.classify(d).path !== 'contact.phone') continue;
         d.iti = d.el.closest('.iti') || null;
-        d.phoneSplit = !!(d.iti || codeField);
+        // Workday always asks the code in its own Country Phone Code box,
+        // and takes the number only as digits, spaces, dashes, dots and
+        // brackets, 3 to 20 of them (its page's own check: "Enter a valid
+        // format for Phone Number."): never a "+".
+        d.phoneSplit = !!(d.iti || codeField || ats === 'workday');
+        if (ats === 'workday' && !d.pattern) d.pattern = WORKDAY_PHONE;
       }
       for (const d of fields) {
         if (d.type === 'select') d.members = all(d.el, 'option');
@@ -952,7 +968,9 @@
     function blank(d) {
       const value = read(d);
       if (!value) return true;
-      if (isPhone(d)) return /^\+\s?\d{1,4}$/.test(F.clean(value));
+      // A calling code alone, or a number the field's own rule refuses (one
+      // Workday filled in from your account as "+1 (617) …"), is no answer.
+      if (isPhone(d)) return /^\+\s?\d{1,4}$/.test(F.clean(value)) || !fitsPattern(d, F.clean(value));
       // A country list still on its first option and naming no country
       // ("International", "Choose a country") has no answer yet.
       if (d.type === 'select' && d.el.selectedIndex <= 0 && ['address.country', 'contact.phoneCountryCode'].includes(F.classify(d).path)) {
@@ -1865,9 +1883,19 @@
     // The first error the site shows after Submit ("This field is
     // required"), '' when there's none.
     function formError() {
+      // Workday's own words under the field it marked ("Error: Enter a valid
+      // format for Phone Number."), with the field's name.
+      for (const el of all(doc, '[aria-invalid="true"]').filter(visible)) {
+        const box = el.closest('[data-automation-id^="formField"]');
+        const said = box && all(box, '[data-automation-id="inputAlert"],[data-automation-id="errorMessage"]').map((n) => F.clean(text(n))).find(Boolean);
+        if (!said) continue;
+        const d = collect().find((x) => x.el === el);
+        const message = said.replace(/^error:\s*/i, '');
+        return (d?.label ? F.clean(d.label).slice(0, 120) + ': ' : '') + message.slice(0, 300);
+      }
       const notes = all(
         doc,
-        '[role="alert"],.error,.error-message,.field-error,.helper-text--error,.application-error,[class*="error" i]'
+        '[role="alert"],.error,.error-message,.field-error,.helper-text--error,.application-error,[class*="error" i],[data-automation-id="inputAlert"],[data-automation-id="errorMessage"]'
       );
       for (const el of notes) {
         if (!visible(el) || el.closest(captcha) || el.closest(pageChrome)) continue;
