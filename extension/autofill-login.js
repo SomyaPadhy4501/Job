@@ -52,13 +52,19 @@
   // address or password"), shown to you as they are.
   const UNVERIFIED =
     /verify (?:your )?(?:account|email|e-mail)|not (?:yet )?verified|verification (?:email|link)|activate your account|confirm your (?:email|account)/i;
+  // Workday's own boxes: "errorMessage", and "inputAlert" paragraphs under
+  // a field ("Error: Please enter your password"), in the sign-in panel or
+  // on the application page around it.
+  const ERROR_BOXES =
+    '[data-automation-id="errorMessage"],[data-automation-id="inputAlert"],[data-automation-id*="error" i],[data-automation-id*="alert" i],[role="alert"],[aria-live="assertive"],[class*="error" i]';
   function siteError(scope) {
-    const boxes = [
-      ...(scope || document).querySelectorAll('[data-automation-id="errorMessage"],[role="alert"],[aria-live="assertive"],[class*="error" i]'),
-    ];
-    for (const el of boxes) {
-      const words = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (words && words.length <= 300 && visible(el)) return words;
+    const page = document.querySelector('[data-automation-id="applyFlowPage"]');
+    for (const where of [scope || document, ...(scope && page && page !== scope ? [page] : [])]) {
+      for (const el of where.querySelectorAll(ERROR_BOXES)) {
+        if (el.matches('input,textarea,select')) continue;
+        const words = (el.textContent || '').replace(/\s+/g, ' ').replace(/^error:\s*/i, '').trim();
+        if (words && words.length <= 300 && visible(el)) return words;
+      }
     }
     return '';
   }
@@ -180,14 +186,18 @@
     return el.value === value;
   }
 
-  // Workday puts a transparent "click_filter" over its buttons: press what is
-  // actually at the button's centre, as long as it's inside the same panel.
+  // Workday puts a transparent "click_filter" over its buttons, and only it
+  // answers a press (JobApplicationPages.pressTarget): the button under it
+  // does nothing, which looked like "the site said nothing" whenever the
+  // button was off-screen. Brought into view first, as a person would.
   function press(button, panel) {
-    const r = button.getBoundingClientRect();
+    try {
+      button.scrollIntoView({ block: 'center' });
+    } catch {}
+    const target = JobApplicationPages.pressTarget(button, panel) || button;
+    const r = target.getBoundingClientRect();
     const x = r.left + r.width / 2,
       y = r.top + r.height / 2;
-    let target = document.elementFromPoint(x, y);
-    if (!target || !panel.contains(target)) target = button;
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
       const Ctor = type.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
       target.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 }));

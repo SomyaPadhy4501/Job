@@ -736,3 +736,23 @@ test('sign-in: sites where you have an account are remembered (signed in, or mad
   assert.equal(Object.keys(kept).length, 2);
   for (const v of Object.values(kept)) for (const k of Object.keys(v)) assert.ok(['signedIn', 'created'].includes(k), k);
 });
+
+test('a Workday button is pressed through its click_filter overlay, never the dead button under it', () => {
+  const { parseHTML } = require('linkedom');
+  // Stevens's sign-in panel as it is (2026-12-07): the <button> is aria-hidden
+  // and ignores presses; the overlay beside it is what Workday listens to.
+  const { document } = parseHTML(`<div data-automation-id="signInContent"><form>
+    <div data-automation-id="noCaptchaWrapper"><div>
+      <div aria-label="Sign In" role="button" tabindex="0" data-automation-id="click_filter"></div>
+      <button type="submit" data-automation-id="signInSubmitButton" tabindex="-2" aria-hidden="true">Sign In</button>
+    </div></div>
+    <div><button data-automation-id="createAccountLink">Create Account</button></div>
+  </form></div>`);
+  const panel = document.querySelector('[data-automation-id="signInContent"]');
+  const signIn = document.querySelector('[data-automation-id="signInSubmitButton"]');
+  assert.equal(pages.pressTarget(signIn, panel).getAttribute('data-automation-id'), 'click_filter');
+  // No overlay: the button itself.
+  const link = document.querySelector('[data-automation-id="createAccountLink"]');
+  assert.equal(pages.pressTarget(link, panel), link);
+  assert.equal(pages.pressTarget(null, panel), null);
+});

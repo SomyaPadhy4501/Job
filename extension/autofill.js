@@ -1757,7 +1757,9 @@
     const items = submit ? [] : Array.isArray(task.sections) ? [...task.sections] : [];
     const steps = Array.isArray(task.steps) ? [...task.steps] : [];
     const answers = splitAnswers(task.answers);
-    const started = Date.now();
+    // Since the page last moved on (a sign-in, a start button): the form
+    // gets 25 s from then to show.
+    let started = Date.now();
     let first = true;
     for (let turn = 0; turn < 80; turn++) {
       await settle(() => true);
@@ -1789,6 +1791,7 @@
           const said = globalThis.__jobSignIn?.message;
           throw new Error(said || 'Signing in didn’t finish here. Use Open to sign in yourself.');
         }
+        started = Date.now();
         await pause(1500);
         continue;
       }
@@ -1831,11 +1834,13 @@
             );
           await pause(9000);
           if (task.entry) return void location.assign(task.entry);
+          started = Date.now();
           continue;
         }
         const start = Flows.startButton(document);
         if (start) {
           start.click();
+          started = Date.now();
           await pause(3000);
           continue;
         }

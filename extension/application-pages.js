@@ -320,6 +320,24 @@
       return 'wrong';
     return '';
   }
+  // What to press for a Workday button: its transparent "click_filter"
+  // overlay (beside it, the same size). The <button> under it is
+  // aria-hidden and does nothing when pressed (Stevens, 2026-12-07: no
+  // sign-in, no error). Found by its place, not by what's at the button's
+  // centre, which is nothing when the button is off-screen (a small or
+  // background window). Else the element at the centre, inside `panel`,
+  // else the button itself.
+  function pressTarget(button, panel) {
+    if (!button) return null;
+    const overlay = [...(button.parentElement?.children || [])].find(
+      (el) => el !== button && el.getAttribute('data-automation-id') === 'click_filter'
+    );
+    if (overlay) return overlay;
+    const doc = button.ownerDocument;
+    const r = button.getBoundingClientRect?.();
+    const at = r && typeof doc?.elementFromPoint === 'function' ? doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+    return at && (!panel || panel.contains(at)) ? at : button;
+  }
   const api = Object.freeze({
     aggregator,
     ats,
@@ -332,6 +350,7 @@
     privatePage,
     publicResponse,
     signInHint,
+    pressTarget,
     siteDomain,
     workdayTenant,
   });
