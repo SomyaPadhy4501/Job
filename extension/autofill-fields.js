@@ -245,6 +245,260 @@
     if (d.type === 'text' && /\bhow many\b|\bwhich\b|\bwhat\b|\bwhen\b/.test(label)) return null;
     return { kind: 'office', scope: OFFICE_FULL.test(label) ? 'full' : OFFICE_HYBRID.test(label) ? 'hybrid' : 'any' };
   }
+  // ─── Qualifications in your profile ───────────────────────────────────
+  // Languages, licenses and certifications, a security clearance, a
+  // driver's license, travel and notice period: a question about one of
+  // them alone is answered from your profile. Mixed with anything else
+  // (sponsorship, relocation, an interview trip) it stays yours. `ask`: when
+  // your profile doesn't settle it, the AI may pick from the options, with
+  // the same facts (never for a clearance).
+  const QUAL_OTHER = /sponsor|visa|relocat|salary|compensation|\bpay\b|reimburs|expense|interview|onboarding|orientation|background|drug|criminal|polygraph/;
+  const CHOICE_TYPES = ['radio', 'select', 'combo', 'yesno'];
+  // Spoken languages forms ask about (a programming language is never one).
+  const LANGUAGE_NAMES = [
+    'english', 'spanish', 'french', 'german', 'italian', 'portuguese', 'dutch', 'russian', 'ukrainian', 'polish', 'czech',
+    'slovak', 'hungarian', 'romanian', 'bulgarian', 'serbian', 'croatian', 'bosnian', 'slovenian', 'macedonian', 'albanian',
+    'greek', 'turkish', 'arabic', 'hebrew', 'persian', 'farsi', 'hindi', 'urdu', 'bengali', 'bangla', 'punjabi', 'gujarati',
+    'marathi', 'tamil', 'telugu', 'kannada', 'malayalam', 'odia', 'nepali', 'sinhala', 'chinese', 'mandarin', 'cantonese',
+    'japanese', 'korean', 'vietnamese', 'thai', 'indonesian', 'malay', 'tagalog', 'filipino', 'burmese', 'khmer', 'lao',
+    'mongolian', 'kazakh', 'uzbek', 'armenian', 'georgian', 'azerbaijani', 'swahili', 'amharic', 'somali', 'yoruba', 'igbo',
+    'hausa', 'zulu', 'xhosa', 'afrikaans', 'swedish', 'norwegian', 'danish', 'finnish', 'icelandic', 'estonian', 'latvian',
+    'lithuanian', 'catalan', 'basque', 'galician', 'irish', 'welsh', 'haitian creole', 'american sign language',
+  ];
+  const LANGUAGE_SAME = { farsi: 'persian', mandarin: 'chinese', bangla: 'bengali', filipino: 'tagalog', asl: 'american sign language' };
+  const LANGUAGE_RE = new RegExp('\\b(?:' + [...LANGUAGE_NAMES, 'asl'].join('|') + ')\\b', 'g');
+  // The languages a text names, each once, as one spelling ("Farsi" is Persian).
+  function languagesIn(text) {
+    return [...new Set((key(text).match(LANGUAGE_RE) || []).map((n) => LANGUAGE_SAME[n] || n))];
+  }
+  const LANGUAGE_RANK = { basic: 1, conversational: 2, professional: 3, fluent: 4, native: 5 };
+  const LANGUAGE_TEXT = { native: 'native', fluent: 'fluent', professional: 'professional working proficiency', conversational: 'conversational', basic: 'basic' };
+  // A form's own wording for each level.
+  const LANGUAGE_OPTIONS = {
+    native: [['Native', 'Native speaker', 'Native or bilingual', 'Native or bilingual proficiency', 'Native/Bilingual', 'Native / Bilingual', 'Bilingual', 'Mother tongue'], ['Fluent/Native', 'Native/Fluent', 'Fluent / Native', 'Fluent']],
+    fluent: [['Fluent', 'Full professional proficiency', 'Advanced'], ['Fluent/Native', 'Native/Fluent', 'Fluent / Native']],
+    professional: [['Professional working proficiency', 'Professional', 'Business', 'Business level', 'Business fluent', 'Advanced'], ['Proficient']],
+    conversational: [['Conversational', 'Intermediate', 'Limited working proficiency', 'Working knowledge']],
+    basic: [['Basic', 'Beginner', 'Elementary', 'Elementary proficiency']],
+  };
+  const LANGUAGE_LIST = /^(?:languages?|languages? spoken|spoken languages?|language skills|languages? (?:you|i) (?:speak|know)|(?:what|which) languages? (?:do|can) you (?:speak|read|write|understand)(?: fluently)?|(?:what|which) languages? are you (?:fluent|proficient) in|(?:other )?languages? (?:you are )?(?:fluent|proficient) in|languages? and (?:proficiency|fluency)(?: levels?)?)$/;
+  const LANGUAGE_ASK = /\b(?:speak|spoken|fluent|fluency|fluently|proficien\w*|bilingual|native|conversational|language|read|write|working knowledge|command of)\b/;
+  function languageQuestion(d, label, plain) {
+    if (/\b(?:programming|coding|code|software|scripting|query)\b/.test(label)) return null;
+    if (d.type === 'text' && (LANGUAGE_LIST.test(plain) || LANGUAGE_LIST.test(label))) return { kind: 'profile', path: 'languages', mode: 'text' };
+    if (!CHOICE_TYPES.includes(d.type)) return null;
+    const names = languagesIn(label.split('?')[0]);
+    if (!names.length || !LANGUAGE_ASK.test(label)) return null;
+    // "What is your level of Spanish?", "Spanish proficiency": the level.
+    if (!YES_NO_ASK.test(label) && names.length === 1 && /\b(?:proficiency|level|fluency|how well|ability)\b/.test(label))
+      return { kind: 'profile', path: 'languages', mode: 'scale', languages: names, ask: true };
+    if (!YES_NO_ASK.test(label)) return null;
+    const need = /\bnative\b/.test(label)
+      ? 'native'
+      : /\b(?:fluent|fluency|fluently|bilingual|business|professional|proficien\w*|advanced|full)\b/.test(label)
+        ? 'professional'
+        : /\b(?:conversational|working knowledge|intermediate)\b/.test(label)
+          ? 'conversational'
+          : 'any';
+    return { kind: 'profile', path: 'languages', mode: 'yesno', languages: names, need, any: /\bor\b|\beither\b/.test(label), ask: true };
+  }
+  function languageValues(c, profile) {
+    const list = (profile.languages || []).filter((l) => l && clean(l.name));
+    if (!list.length) return [];
+    if (c.mode !== 'yesno' && c.mode !== 'scale')
+      return [list.map((l) => clean(l.name) + (LANGUAGE_TEXT[l.level] ? ' (' + LANGUAGE_TEXT[l.level] + ')' : '')).join(', ')];
+    const held = (name) => list.find((l) => languagesIn(l.name).includes(name));
+    if (c.mode === 'scale') {
+      const l = held(c.languages[0]);
+      if (!l) return tiered([['None', 'No proficiency', 'Not proficient', 'No knowledge']]);
+      return LANGUAGE_OPTIONS[l.level] ? tiered(LANGUAGE_OPTIONS[l.level]) : [];
+    }
+    // true, false, or null when the level isn't said.
+    const meets = (name) => {
+      const l = held(name);
+      if (!l) return false;
+      if (c.need === 'any') return true;
+      if (!LANGUAGE_RANK[l.level]) return null;
+      return LANGUAGE_RANK[l.level] >= LANGUAGE_RANK[c.need];
+    };
+    const all = c.languages.map(meets);
+    const value = c.any
+      ? all.includes(true) || (all.includes(null) ? null : false)
+      : all.includes(false) ? false : all.includes(null) ? null : true;
+    return value === null ? [] : [value ? 'Yes' : 'No'];
+  }
+
+  // Licenses and certifications: "Do you hold an active FINRA Series 7
+  // license?", "Are you a CFA charterholder?", "Do you have any
+  // certifications?". Your list is every one you hold: one the question
+  // names is Yes, one that shares no word with any of yours is No, and
+  // anything between goes to the AI with your list.
+  const CREDENTIAL = /\b(?:licen[cs]e[ds]?|licensure|certif(?:ied|ications?|icates?)|credentials?|designations?|charter ?holder|finra|series \d+)\b/;
+  const CREDENTIAL_NOT = /\b(?:driver'?s?|driving|certify|attest|agree|accurate|true|correct|acknowledg|hereby|understand|degree|bachelor|master|phd|doctorate|software|business licen[cs]e|marriage|plan to|planning to|pursu\w*|working (?:on|towards?)|obtain|willing|within \d+|in the (?:next|future))\b/;
+  const CREDENTIAL_LIST = /^(?:(?:any|relevant|professional|industry|current|active) )*(?:certifications?|licen[cs]es? (?:and|&|or|\/) certifications?|certifications? (?:and|&|or|\/) licen[cs]es?|professional licen[cs]es?|licen[cs]es and certificates|certificates)(?: (?:you )?(?:hold|have|held|earned))?$/;
+  const CREDENTIAL_GENERIC = /\b(?:licen[cs]e[ds]?|licensure|certif\w*|credentials?|designations?|registered|registration|exams?|examination|active|valid|current|currently|professional|holder|finra|the|an?|in|of|for|and)\b/g;
+  const credentialWords = (text) =>
+    key(text).replace(/[^a-z0-9+#]+/g, ' ').replace(CREDENTIAL_GENERIC, ' ').replace(/\s+/g, ' ').trim();
+  const ASK_WORDS = new Set('do you have hold possess are a any currently or is your did pass passed earn earned obtained'.split(' '));
+  function credentialQuestion(d, label, plain) {
+    if (d.type === 'text' && (CREDENTIAL_LIST.test(plain) || CREDENTIAL_LIST.test(label))) return { kind: 'profile', path: 'certifications', mode: 'text' };
+    if (!CHOICE_TYPES.includes(d.type)) return null;
+    const asked = label.split('?')[0];
+    if (!CREDENTIAL.test(asked) || CREDENTIAL_NOT.test(asked) || !YES_NO_ASK.test(asked)) return null;
+    const general = /\bany (?:(?:relevant|professional|industry|other|active|current) )*(?:licen|certif|credential)/.test(asked);
+    return { kind: 'profile', path: 'certifications', mode: 'yesno', general, relevant: /\b(?:relevant|related|applicable)\b/.test(asked), ask: true };
+  }
+  // true, false, or null (the AI, or you).
+  function credentialAnswer(c, label, profile) {
+    const list = profile.certifications;
+    if (!Array.isArray(list)) return null;
+    const held = list.map(clean).filter(Boolean);
+    if (c.general) return held.length ? (c.relevant ? null : true) : false;
+    if (!held.length) return false;
+    const asked = key(label).split('?')[0];
+    const words = ' ' + credentialWords(asked) + ' ';
+    const several = /\b(?:and|both|all|as well as)\b|&|\/|,/.test(asked.replace(/\band\/or\b/g, 'or'));
+    if (held.some((h) => credentialWords(h) && words.includes(' ' + credentialWords(h) + ' '))) return several ? null : true;
+    const mine = new Set(held.flatMap((h) => credentialWords(h).split(' ')).filter((w) => w.length >= 2 && !/^\d+$/.test(w)));
+    const theirs = credentialWords(asked).split(' ').filter((w) => !ASK_WORDS.has(w));
+    return theirs.some((w) => mine.has(w)) ? null : false;
+  }
+
+  // A security clearance: held now (at the level asked, or higher), or
+  // "Are you able to obtain one?", which needs U.S. citizenship.
+  const CLEARANCE_RANK = { none: 0, confidential: 1, secret: 2, top_secret: 3, ts_sci: 4 };
+  const CLEARANCE_OPTIONS = {
+    none: [['None', 'No clearance', 'No', 'I do not have a clearance', 'I do not have a security clearance', 'No active clearance'], ['N/A', 'Not applicable']],
+    confidential: [['Confidential']],
+    secret: [['Secret']],
+    top_secret: [['Top Secret', 'TS']],
+    ts_sci: [['TS/SCI', 'TS / SCI', 'Top Secret/SCI', 'Top Secret / SCI', 'TS/SCI with polygraph'], ['Top Secret']],
+  };
+  function clearanceQuestion(d, label) {
+    if (!/\bclearance\b/.test(label) || !CHOICE_TYPES.includes(d.type)) return null;
+    if (/\b(?:customs|export|medical|credit|financial|cash|inventory)\b/.test(label)) return null;
+    const asked = label.split('?')[0];
+    if (YES_NO_ASK.test(asked)) {
+      if (/\b(?:obtain|eligible|eligibility|able to get|qualify|acquire)\b/.test(asked)) return { kind: 'clearance', mode: 'eligible' };
+      const level = /\bts ?\/ ?sci\b|\btop secret ?\/ ?sci\b|\bsci\b/.test(asked)
+        ? 4
+        : /\btop secret\b|\bts\b/.test(asked) ? 3 : /\bsecret\b/.test(asked) ? 2 : 1;
+      return { kind: 'clearance', mode: 'holds', level };
+    }
+    if (/\b(?:level|type|status|current|active|what|which)\b/.test(asked)) return { kind: 'clearance', mode: 'level' };
+    return null;
+  }
+  function clearanceValues(c, profile) {
+    const held = profile.workAuth?.clearance;
+    const rank = CLEARANCE_RANK[held];
+    if (c.mode === 'eligible') {
+      if (rank > 0) return ['Yes'];
+      const v = profile.workAuth?.visaStatus;
+      if (['permanent_resident', 'h1b', 'f1_opt', 'f1_stem_opt', 'f1_cpt'].includes(v)) {
+        const values = ['No'];
+        values.note = 'A U.S. security clearance needs U.S. citizenship (your visa status)';
+        return values;
+      }
+      return [];
+    }
+    if (rank === undefined) return [];
+    if (c.mode === 'holds') return [rank >= c.level ? 'Yes' : 'No'];
+    return tiered(CLEARANCE_OPTIONS[held]);
+  }
+
+  // "Do you have a valid driver's license?": yes or no alone.
+  const DRIVERS = /\b(?:driver'?s?'?|drivers'|driving) licen[cs]e\b/;
+  const DRIVERS_OTHER = /\b(?:number|no|#|state|class|expir\w*|issued|copy|upload|clean|record|points|violations?|commercial|cdl|insurance|insured|vehicle|car|transportation|reliable|and|or)\b/;
+  function driversQuestion(d, label, plain) {
+    if (!CHOICE_TYPES.includes(d.type) || !DRIVERS.test(label)) return null;
+    const asked = label.split('?')[0];
+    if (DRIVERS_OTHER.test(asked.replace(DRIVERS, ' '))) return null;
+    if (YES_NO_ASK.test(asked) || /^(?:valid |current )?(?:driver'?s?'?|drivers'|driving) licen[cs]e$/.test(plain))
+      return { kind: 'profile', path: 'misc.driversLicense' };
+    return null;
+  }
+
+  // Travel: "Are you willing to travel up to 25%?", "How much can you
+  // travel?". Your profile says at most how much (0, 10, 25, 50, 75, 100%).
+  const TRAVEL = /\btravel(?:l?ing|l?ed)?\b/;
+  const TRAVEL_OTHER = /\b(?:office|on-?site|commut\w*|history|visited|countries you|travel(?:l?ed)? to (?:the )?(?:united states|us)|have you (?:ever )?travel)/;
+  function travelQuestion(d, label) {
+    if (!TRAVEL.test(label) || QUAL_OTHER.test(label) || TRAVEL_OTHER.test(label)) return null;
+    const asked = label.split('?')[0];
+    const pct = (asked.match(/(\d{1,3})\s*(?:%|percent)/g) || []).map((m) => parseInt(m, 10)).filter((n) => n <= 100);
+    if (CHOICE_TYPES.includes(d.type) && YES_NO_ASK.test(asked))
+      return { kind: 'profile', path: 'preferences.travel', mode: 'yesno', percent: pct.length ? Math.max(...pct) : null, ask: true };
+    if (/\b(?:how much|percent|percentage|%|amount|willingness|frequency|how often|extent)\b/.test(asked))
+      return { kind: 'profile', path: 'preferences.travel', mode: CHOICE_TYPES.includes(d.type) ? 'scale' : d.type === 'text' ? 'text' : null, ask: true };
+    return null;
+  }
+  const TRAVEL_OPTIONS = {
+    0: [['None', 'No travel', '0%', 'Not willing to travel', 'No']],
+    10: [['Up to 10%', '10%', '0-10%', '0 - 10%', '0% - 10%', '1-10%', '<10%', 'Less than 10%', 'Minimal']],
+    25: [['Up to 25%', '25%', '0-25%', '0 - 25%', '0% - 25%', '10-25%', '10% - 25%', '<25%', 'Less than 25%']],
+    50: [['Up to 50%', '50%', '25-50%', '25% - 50%', '0-50%', '<50%', 'Less than 50%']],
+    75: [['Up to 75%', '75%', '50-75%', '50% - 75%']],
+    100: [['100%', 'Up to 100%', '75-100%', '75% - 100%', '75%+', 'More than 75%', 'Over 75%', 'Any', 'Any amount', 'Unlimited']],
+  };
+  function travelValues(c, prefs = {}) {
+    const most = prefs.travel;
+    if (typeof most !== 'number') return [];
+    if (c.mode === 'yesno') {
+      const q = c.label || '';
+      let yes;
+      if (c.percent != null) yes = most >= c.percent;
+      else if (/\b(?:international\w*|overseas|abroad|overnight)\b/.test(q)) yes = most === 0 ? false : null;
+      else if (/\b(?:frequent\w*|extensive\w*|significant\w*|heavy|regular\w*|often|majority|most of)\b/.test(q)) yes = most >= 50 ? true : most <= 10 ? false : null;
+      else if (/\b(?:occasional\w*|some|limited|minimal|periodic\w*|infrequent\w*|time to time|as (?:needed|required)|when (?:needed|required)|if (?:needed|required))\b/.test(q)) yes = most >= 10;
+      else yes = most === 0 ? false : most >= 25 ? true : null;
+      return yes === null ? [] : [yes ? 'Yes' : 'No'];
+    }
+    if (c.mode === 'scale') return tiered(TRAVEL_OPTIONS[most] || [[]]);
+    return [most === 0 ? 'None' : most === 100 ? 'Any amount (up to 100%)' : 'Up to ' + most + '%'];
+  }
+
+  // Notice period: "What is your notice period?", a list of periods, or
+  // "Do you have a notice period?".
+  const NOTICE = /\bnotice period\b|\bhow much notice\b|\bnotice (?:do|would|will|must) you (?:need to )?(?:give|provide|serve)\b|\bweeks?'? notice\b/;
+  function noticeQuestion(d, label) {
+    if (!NOTICE.test(label) || QUAL_OTHER.test(label) || /\b(?:serving|currently on|bought out|buy ?out|negotiable)\b/.test(label)) return null;
+    const asked = label.split('?')[0];
+    if (CHOICE_TYPES.includes(d.type) && /^(?:do|does|will|would|are|is) (?:you|your)\b/.test(asked)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'yesno' };
+    if (CHOICE_TYPES.includes(d.type)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'scale', ask: true };
+    if (d.type === 'text') return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'text' };
+    return null;
+  }
+  const LESS_THAN_A_MONTH = ['Less than 1 month', 'Less than a month', 'Within 1 month', 'Within a month', 'Up to 1 month', '< 1 month', '0-30 days', '1-4 weeks', '2-4 weeks'];
+  const ONE_TO_TWO_MONTHS = ['1-2 months', 'Up to 2 months', 'Less than 2 months', '30-60 days'];
+  const NOTICE_OPTIONS = {
+    0: [['Immediately', 'Immediate', 'Immediately available', 'Available immediately', 'None', 'No notice period', 'No notice', '0 days', '0 weeks'], ['Less than 1 week', 'Less than a week', '< 1 week', 'N/A', 'Not applicable']],
+    1: [['1 week', 'One week', '7 days'], ['Less than 2 weeks', '< 2 weeks', 'Up to 2 weeks', ...LESS_THAN_A_MONTH]],
+    2: [['2 weeks', 'Two weeks', '14 days', '15 days'], LESS_THAN_A_MONTH],
+    3: [['3 weeks', 'Three weeks', '21 days'], LESS_THAN_A_MONTH],
+    4: [['1 month', 'One month', 'A month', '4 weeks', '30 days'], ONE_TO_TWO_MONTHS],
+    6: [['6 weeks', 'Six weeks', '45 days', '1.5 months'], ONE_TO_TWO_MONTHS],
+    8: [['2 months', 'Two months', '8 weeks', '60 days'], ['Up to 2 months', '1-2 months', '30-60 days']],
+    12: [['3 months', 'Three months', '12 weeks', '90 days'], ['3+ months', '2-3 months', 'Up to 3 months', '60-90 days']],
+  };
+  const NOTICE_TEXT = { 0: 'None (available immediately)', 1: '1 week', 2: '2 weeks', 3: '3 weeks', 4: '1 month', 6: '6 weeks', 8: '2 months', 12: '3 months' };
+  function noticeValues(c, prefs = {}) {
+    const weeks = prefs.noticeWeeks;
+    if (typeof weeks !== 'number' || !NOTICE_TEXT[weeks]) return [];
+    if (c.mode === 'yesno') return [weeks > 0 ? 'Yes' : 'No'];
+    if (c.mode === 'scale') return tiered(NOTICE_OPTIONS[weeks]);
+    return [NOTICE_TEXT[weeks]];
+  }
+  // One of the above, or null.
+  function qualificationQuestion(d, label, plain) {
+    if (d.row || sensitive.test(label) || eeoText.test(label)) return null;
+    const c = clearanceQuestion(d, label) || driversQuestion(d, label, plain) || languageQuestion(d, label, plain) ||
+      credentialQuestion(d, label, plain) || noticeQuestion(d, label) || travelQuestion(d, label);
+    if (c && c.path === 'preferences.travel' && !c.mode) return null;
+    // The words travel answers depend on ("occasionally", "overnight").
+    if (c && c.path === 'preferences.travel') c.label = label;
+    return c;
+  }
+
   // ─── Questions your profile settles without asking them outright ───────
   // Each company words these its own way; these cover the common shapes, and
   // an AI pick (autofill.js) covers the rest of the choice questions.
@@ -1172,6 +1426,9 @@
       const asked = classify({ ...d, type: 'radio' });
       if (asked.kind === 'workedAt' || (asked.kind === 'profile' && asked.path === 'misc.howDidYouHear')) return asked;
     }
+    // "Do you hold an AWS certification?" is a question, not an agreement.
+    const qualification = qualificationQuestion(d, label, plain);
+    if (qualification) return qualification;
     if (
       protectedText.test(context) ||
       /\bshare (?:my|your) (?:resume|contact|personal)/i.test(context) ||
@@ -1521,6 +1778,19 @@
         if (c.path === 'address.country') return addressCountryValues(profile);
         if (c.path === 'currentCompany') return companyNow(profile);
         if (c.path === 'links.website') return websiteLink(profile);
+        if (c.path === 'languages') return languageValues(c, profile);
+        if (c.path === 'certifications') {
+          const list = profile.certifications;
+          if (c.mode === 'yesno') {
+            const yes = credentialAnswer(c, d.label, profile);
+            return yes === null ? [] : [yes ? 'Yes' : 'No'];
+          }
+          if (!Array.isArray(list)) return [];
+          const held = list.map(clean).filter(Boolean);
+          return [held.length ? held.join(', ') : 'None'];
+        }
+        if (c.path === 'preferences.travel') return travelValues(c, profile.preferences);
+        if (c.path === 'preferences.noticeWeeks') return noticeValues(c, profile.preferences);
         // "Preferred first name": yours, else your first name (said so),
         // except where it's asked only "if different".
         if (c.path === 'identity.preferredName') {
@@ -1608,6 +1878,8 @@
         const target = countryNamed(name);
         return target ? countryChoice(target, target.name) : [name];
       }
+      case 'clearance':
+        return clearanceValues(c, profile);
       case 'ifDifferent':
         return [];
       case 'sponsorFollowUp': {
@@ -2310,6 +2582,8 @@ ZW|Zimbabwe|ZWE|263`;
     ['address.country', 'country'], ['location', 'location'], ['links.linkedin', 'LinkedIn'], ['links.github', 'GitHub'],
     ['links.portfolio', 'portfolio'], ['links.website', 'website'], ['currentCompany', 'current company'],
     ['misc.howDidYouHear', '“How did you hear about us?” answer'],
+    ['languages', 'languages'], ['certifications', 'licenses and certifications'],
+    ['preferences.noticeWeeks', 'notice period'], ['preferences.travel', 'travel'],
   ]);
   const MAX_LOOKUPS = 8;
   function lookupable(label) {

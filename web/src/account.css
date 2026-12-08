@@ -247,6 +247,11 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .segmented button.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .segmented em { font-style: normal; }
 
+.languages .language-row { display: flex; gap: 8px; align-items: center; }
+.languages .language-row input { flex: 1 1 auto; min-width: 0; }
+.languages .language-row select { flex: 0 0 auto; }
+.languages .language-add { align-self: flex-start; }
+
 .address-search { position: relative; }
 .address-search .suggestions {
   position: absolute; z-index: 20; top: 62px; left: 0; right: 0; margin: 0; padding: 4px; list-style: none;

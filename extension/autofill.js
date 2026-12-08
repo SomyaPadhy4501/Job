@@ -518,6 +518,7 @@
     currentEmployer: 'From your work history (no current job listed), check it',
     usPerson: 'From your visa status, check it',
     citizenship: 'From your country of citizenship, check it',
+    clearance: 'From your security clearance in your profile, check it',
   };
   async function fileFor(resume, binding) {
     const file = await api('getResume', { id: resume.id, binding });
@@ -573,8 +574,11 @@
     const items = records
       .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
       .map((r) => {
-        const kind = F.classify(r.d).kind;
-        return { label: r.d.label, type: r.d.picker ? 'combo' : r.d.type, kind, retry: kind === 'profile' && !!r.values?.length, record: r };
+        // `ask`: a question your profile answers (a language, a license,
+        // travel) that it didn't settle this time: the AI may, with the same facts.
+        const c = F.classify(r.d);
+        const retry = c.kind === 'profile' && (!!r.values?.length || c.ask === true);
+        return { label: r.d.label, type: r.d.picker ? 'combo' : r.d.type, kind: c.kind, retry, record: r };
       });
     return F.choiceCandidates(items).map((item) => item.record);
   }

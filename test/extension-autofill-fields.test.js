@@ -1029,3 +1029,92 @@ test('the summary keeps a dropdown or search picker’s options for the job boar
   assert.equal(F.realOptions(states).length, 30, 'the AI still gets 30');
   assert.deepEqual(F.realOptions(['Yes', 'Yes', 'No']), ['Yes', 'No']);
 });
+
+test('languages, licenses, a clearance, a driver\'s license, travel and notice period come from the profile', () => {
+  const radio = (label, options = ['Yes', 'No']) => ({ label, type: 'radio', options });
+  const select = (label, options) => ({ label, type: 'select', options });
+  const p = {
+    workAuth: { visaStatus: 'f1_opt', clearance: 'none' },
+    languages: [
+      { name: 'English', level: 'fluent' },
+      { name: 'Hindi', level: 'native' },
+      { name: 'Farsi', level: 'conversational' },
+    ],
+    certifications: ['FINRA Series 7', 'AWS Certified Solutions Architect'],
+    preferences: { travel: 25, noticeWeeks: 2 },
+    misc: { driversLicense: true },
+  };
+  const one = (d, profile = p) => F.resolve(d, profile)[0] ?? null;
+
+  // Languages: yes/no by name and level, a level list, a typed list.
+  assert.equal(one(radio('Do you speak Hindi?')), 'Yes');
+  assert.equal(one(radio('Are you fluent in English?')), 'Yes');
+  assert.equal(one(radio('Are you a native English speaker?')), 'No');
+  assert.equal(one(radio('Do you speak Spanish?')), 'No');
+  assert.equal(one(radio('Are you fluent in Persian?')), 'No');
+  assert.equal(one(radio('Do you have conversational Persian?')), 'Yes');
+  assert.equal(one(radio('Do you speak Spanish or Hindi?')), 'Yes');
+  assert.equal(one(radio('Are you proficient in Python?')), null);
+  assert.equal(F.classify(radio('Are you proficient in Python?')).path, undefined);
+  const level = select('Hindi proficiency', ['Select...', 'Basic', 'Conversational', 'Fluent', 'Native or bilingual']);
+  assert.equal(level.options[F.pick(level.options, F.resolve(level, p))], 'Native or bilingual');
+  assert.equal(one({ label: 'What languages do you speak?', type: 'text' }), 'English (fluent), Hindi (native), Farsi (conversational)');
+  // Nothing listed: left for you.
+  assert.equal(one(radio('Do you speak Spanish?'), {}), null);
+
+  // Licenses and certifications.
+  assert.equal(one(radio('Do you hold an active FINRA Series 7 license?')), 'Yes');
+  assert.equal(one(radio('Are you Series 7 registered?')), 'Yes');
+  assert.equal(one(radio('Are you a CFA charterholder?')), 'No');
+  assert.equal(one(radio('Do you have any certifications?')), 'Yes');
+  // Shares a word with one of yours: the AI decides, with your list.
+  assert.equal(one(radio('Do you hold an AWS certification?')), null);
+  assert.equal(F.classify(radio('Do you hold an AWS certification?')).ask, true);
+  assert.equal(one(radio('Do you hold your Series 7 and Series 63 licenses?')), null);
+  // None held; not filled in.
+  assert.equal(one(radio('Do you have any professional certifications?'), { certifications: [] }), 'No');
+  assert.equal(one(radio('Are you a CFA charterholder?'), { certifications: [] }), 'No');
+  assert.equal(one(radio('Are you a CFA charterholder?'), {}), null);
+  assert.equal(one({ label: 'Certifications', type: 'text' }), 'FINRA Series 7, AWS Certified Solutions Architect');
+  assert.equal(one({ label: 'Certifications', type: 'text' }, { certifications: [] }), 'None');
+  // Agreements and plans stay what they were.
+  assert.equal(F.classify({ label: 'I certify that the information above is true', type: 'checkbox' }).kind, 'protected');
+  assert.notEqual(F.classify(radio('Are you willing to obtain your Series 7 within 90 days?')).path, 'certifications');
+
+  // A security clearance: none held, and on a visa it can't be had.
+  assert.equal(one(radio('Do you have an active security clearance?')), 'No');
+  assert.equal(one(radio('Are you able to obtain a security clearance?')), 'No');
+  assert.equal(one(radio('Are you able to obtain a security clearance?'), { workAuth: { visaStatus: 'citizen' } }), null);
+  assert.equal(one(radio('Do you hold an active TS/SCI clearance?'), { workAuth: { clearance: 'secret' } }), 'No');
+  assert.equal(one(radio('Do you hold an active Secret clearance?'), { workAuth: { clearance: 'ts_sci' } }), 'Yes');
+  const levels = select('What is your current security clearance level?', ['None', 'Secret', 'Top Secret', 'TS/SCI']);
+  assert.equal(levels.options[F.pick(levels.options, F.resolve(levels, { workAuth: { clearance: 'top_secret' } }))], 'Top Secret');
+  assert.equal(F.choosable('Do you have an active security clearance?', true), false);
+
+  // A driver's license, alone.
+  assert.equal(one(radio("Do you have a valid driver's license?")), 'Yes');
+  assert.equal(one(radio("Do you have a valid driver's license and reliable transportation?")), null);
+  assert.notEqual(F.classify({ label: "Driver's license number", type: 'text' }).path, 'misc.driversLicense');
+
+  // Travel: at most 25%.
+  assert.equal(one(radio('Are you willing to travel up to 25% of the time?')), 'Yes');
+  assert.equal(one(radio('Are you willing to travel up to 50% of the time?')), 'No');
+  assert.equal(one(radio('Are you willing to travel?')), 'Yes');
+  assert.equal(one(radio('Are you comfortable with frequent travel?')), null);
+  assert.equal(one(radio('Are you willing to travel?'), { preferences: { travel: 0 } }), 'No');
+  assert.equal(one(radio('Are you willing to travel to our New York office for an onsite interview?')), null);
+  const travel = select('How much are you willing to travel?', ['0%', 'Up to 25%', 'Up to 50%', '75%+']);
+  assert.equal(travel.options[F.pick(travel.options, F.resolve(travel, p))], 'Up to 25%');
+
+  // Notice period: two weeks.
+  assert.equal(one({ label: 'What is your notice period?', type: 'text' }), '2 weeks');
+  const notice = select('Notice period', ['Immediately', '2 weeks', '1 month', '2 months', '3 months']);
+  assert.equal(notice.options[F.pick(notice.options, F.resolve(notice, p))], '2 weeks');
+  assert.equal(one(radio('Do you have a notice period?')), 'Yes');
+  assert.equal(one({ label: 'What is your notice period?', type: 'text' }, { preferences: { noticeWeeks: 0 } }), 'None (available immediately)');
+
+  // A field lookup may name them; a choice the profile didn't settle may go to the AI.
+  assert.equal(F.lookupValues({ label: 'Spoken languages and level', type: 'text' }, p, 'languages')[0], 'English (fluent), Hindi (native), Farsi (conversational)');
+  assert.equal(F.lookupValues({ label: 'Required notice', type: 'text' }, p, 'preferences.noticeWeeks')[0], '2 weeks');
+  assert.deepEqual(F.choiceCandidates([{ label: 'Do you hold an AWS certification?', type: 'radio', kind: 'profile', retry: true }]).length, 1);
+});
