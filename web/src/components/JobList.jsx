@@ -6,7 +6,25 @@ import { STATUS_LABEL } from '../hooks/useTracking.js';
 // The board's left column: job cards, either one per job (newest first) or
 // one group per company with its newest role on top.
 
-export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany = false, tracking = true }) {
+// A job's match score on its card: the AI fit (colored by band) where the
+// user has a saved review, else the rule estimate, muted with a "~".
+function FitPill({ fit }) {
+  if (!fit) return null;
+  if (fit.source === 'ai') {
+    return (
+      <span className={`fit-pill fit-${fit.band}`} title={`AI match ${fit.score} of 100${fit.eligible ? '' : ' · not eligible'}`}>
+        {fit.score} <span className="fit-pill-src">AI</span>
+      </span>
+    );
+  }
+  return (
+    <span className="fit-pill fit-rules" title="Estimated from skills, keywords and meaning. Open the job for the AI score.">
+      ~{fit.score}
+    </span>
+  );
+}
+
+export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany = false, tracking = true, fit }) {
   const href = webHref(job.apply_url);
   const marked = status && status !== 'new';
   return (
@@ -18,6 +36,7 @@ export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany
         <span className="job-card-top">
           <span className="job-title" lang={job.lang && !job.title_en ? job.lang : undefined}>{shownTitle(job)}</span>
           {marked && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
+          <FitPill fit={fit} />
         </span>
         {!hideCompany && <span className="job-company">{job.company_name}</span>}
         <span className="job-meta">

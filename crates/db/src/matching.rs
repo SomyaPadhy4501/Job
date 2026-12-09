@@ -28,6 +28,16 @@ pub struct MatchJob {
 const MATCH_JOB_COLUMNS: &str = "id, company_name, job_title, apply_url, description, role_type,
      sponsorship, restriction, yoe_min, is_entry_level, is_mid_level, country";
 
+/// These jobs, in no particular order (a missing id is left out).
+pub async fn jobs(db: impl PgExecutor<'_>, ids: &[i32]) -> Result<Vec<MatchJob>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {MATCH_JOB_COLUMNS} FROM jobs WHERE id = ANY($1)"
+    ))
+    .bind(ids)
+    .fetch_all(db)
+    .await?)
+}
+
 pub async fn job(db: impl PgExecutor<'_>, id: i32) -> Result<Option<MatchJob>> {
     Ok(sqlx::query_as(&format!(
         "SELECT {MATCH_JOB_COLUMNS} FROM jobs WHERE id = $1"

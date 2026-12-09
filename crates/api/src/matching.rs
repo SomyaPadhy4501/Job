@@ -183,6 +183,119 @@ async fn corpus(state: &AppState) -> Arc<Corpus> {
     corpus
 }
 
+/// Whether the user needs visa sponsorship, from their profile.
+pub(crate) fn needs_sponsorship(profile: &accounts::profile::Profile) -> Option<bool> {
+    let auth = &profile.work_auth;
+    match (
+        auth.requires_sponsorship_now,
+        auth.requires_sponsorship_future,
+    ) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) | (Some(false), None) => Some(false),
+        _ => None,
+    }
+}
+
+/// The first hard stop among a job's checks (citizenship, clearance, no
+/// sponsorship when it's needed), as its sentence.
+pub(crate) fn knockout(
+    job: &db::matching::MatchJob,
+    needs: Option<bool>,
+    years: f32,
+) -> Option<String> {
+    checks(
+        &JobFacts {
+            sponsorship: &job.sponsorship,
+            restriction: &job.restriction,
+            yoe_min: job.yoe_min,
+            country: &job.country,
+        },
+        &PersonFacts {
+            needs_sponsorship: needs,
+            years,
+        },
+    )
+    .into_iter()
+    .find(|c| c.status == accounts::matching::checks::Status::Block)
+    .map(|c| c.text)
+}
+
+/// A board job's rule score for the list: the best resume's score (skills,
+/// lines, role, focus, and meaning from stored vectors only: nothing is
+/// sent anywhere), and the hard stop if there is one.
+pub(crate) struct Quick {
+    pub score: u8,
+    pub resume_id: Uuid,
+    pub knockout: Option<String>,
+}
+
+/// [`Quick`] scores for these jobs. Resumes are read once; vectors are the
+/// stored ones (a job or resume without one is scored without meaning).
+pub(crate) async fn quick_scores(
+    state: &AppState,
+    user_id: Uuid,
+    profile: &accounts::profile::Profile,
+    jobs: &[db::matching::MatchJob],
+    vectors: &HashMap<i32, Vec<f32>>,
+    resume_vectors: &HashMap<Uuid, Vec<f32>>,
+) -> ApiResult<HashMap<i32, Quick>> {
+    let loaded = load_resumes(state, user_id, 0).await?;
+    let corpus = corpus(state).await;
+    let candidates: Vec<Candidate<'_>> = loaded
+        .iter()
+        .map(|l| Candidate {
+            id: l.resume.id,
+            title: &l.resume.title,
+            is_default: l.resume.is_default,
+            profile: l.profile.as_ref(),
+        })
+        .collect();
+    if !candidates.iter().any(|c| c.profile.is_some()) {
+        return Ok(HashMap::new());
+    }
+    let needs = needs_sponsorship(profile);
+    let mut out = HashMap::new();
+    for job in jobs {
+        let semantic: HashMap<Uuid, f32> = match vectors.get(&job.id) {
+            Some(jv) => resume_vectors
+                .iter()
+                .map(|(id, rv)| (*id, accounts::matching::semantic::cosine(jv, rv)))
+                .collect(),
+            None => HashMap::new(),
+        };
+        // All or nothing, as on the card.
+        let semantic = if candidates
+            .iter()
+            .filter(|c| c.profile.is_some())
+            .all(|c| semantic.contains_key(&c.id))
+        {
+            semantic
+        } else {
+            HashMap::new()
+        };
+        let result = score_with(
+            &job_profile(job),
+            &candidates,
+            &corpus,
+            &profile.skills,
+            &Weights::default(),
+            &semantic,
+        );
+        let Some(best) = result.resumes.iter().find(|r| r.readable) else {
+            continue;
+        };
+        out.insert(
+            job.id,
+            Quick {
+                score: best.score,
+                resume_id: best.id,
+                knockout: knockout(job, needs, best.years),
+            },
+        );
+    }
+    Ok(out)
+}
+
 pub(crate) fn job_profile(job: &db::matching::MatchJob) -> JobProfile {
     JobProfile::read(&JobInput {
         title: &job.job_title,
@@ -331,15 +444,7 @@ async fn evaluate(
         &semantic,
     );
 
-    let auth = &stored.profile.work_auth;
-    let needs = match (
-        auth.requires_sponsorship_now,
-        auth.requires_sponsorship_future,
-    ) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), Some(false)) | (Some(false), None) => Some(false),
-        _ => None,
-    };
+    let needs = needs_sponsorship(&stored.profile);
     let best_years = result.resumes.first().map_or(0.0, |r| r.years);
     let job_checks = match &target.job {
         Some(job) => checks(

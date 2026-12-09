@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { webHref } from '../safe-url.js';
 import { api, useAccount } from '../account.js';
 import { Link } from '../router.jsx';
@@ -56,8 +56,23 @@ function MatchRing({ score, label }) {
 
 const CHECK_MARK = { ok: '✓', warn: '!', block: '✕' };
 
-const FIT_LABEL = (fit) => (fit >= 85 ? 'strong' : fit >= 70 ? 'good' : fit >= 50 ? 'fair' : 'weak');
-const LABEL_TEXT = { strong: 'Strong match', good: 'Good match', fair: 'Fair match', weak: 'Weak match' };
+// The rule score's labels (strong/good/fair/weak) and the AI fit's bands
+// (strong/good/partial/limited/poor, after Greenhouse's five).
+const LABEL_TEXT = {
+  strong: 'Strong match',
+  good: 'Good match',
+  fair: 'Fair match',
+  weak: 'Weak match',
+  partial: 'Partial match',
+  limited: 'Limited match',
+  poor: 'Poor match',
+};
+const STATUS_MARK = {
+  met: ['✓', 'good', 'Shown'],
+  partial: ['½', 'part', 'Partly shown'],
+  notMet: ['✕', 'miss', 'Not shown'],
+  unknown: ['?', 'unknown', 'Can’t tell'],
+};
 
 // Gemini's read of the user's best resumes for this job. Asked for when the
 // card opens (the server caches it, so a second look costs nothing). One
@@ -104,6 +119,7 @@ function AiReview({ q }) {
   const r = q.data;
   const best = reviewPick(q);
   if (!best) return null;
+  const others = r.resumes.filter((x) => x !== best);
   return (
     <div className="ai-review">
       <div className="ai-review-head">
@@ -111,36 +127,43 @@ function AiReview({ q }) {
         <span className="muted small"> · Gemini{r.cached ? ' · saved' : ''}</span>
       </div>
       <p className="small">{best.verdict}</p>
-      {r.why && r.resumes.length > 1 && <p className="muted small">{r.why}</p>}
-      {best.strengths.length > 0 && (
+      {!best.eligible && <p className="ai-cap"><strong>Not eligible:</strong> {best.blocked}</p>}
+      {best.eligible && best.caps?.length > 0 && (
+        <p className="ai-cap">Held at {best.caps[0].limit}: {best.caps[0].reason}.</p>
+      )}
+      {r.why && others.length > 0 && <p className="muted small">{r.why}</p>}
+      {best.requirements?.length > 0 && (
         <ul className="ai-points">
-          {best.strengths.map((p, i) => (
-            <li key={i}>
-              <span className="ai-mark ai-mark-good" aria-hidden="true">✓</span>
-              {p.point}
-              {p.evidence && <q className="ai-quote">{p.evidence}</q>}
-            </li>
-          ))}
+          {best.requirements.map((q, i) => {
+            const [mark, tone, label] = STATUS_MARK[q.status] || STATUS_MARK.unknown;
+            return (
+              <li key={i}>
+                <span className={`ai-mark ai-mark-${tone}`} title={label} aria-label={label}>{mark}</span>
+                {q.text}
+                {q.tier === 'must' && <span className="ai-tier">must</span>}
+                {q.evidence && <q className="ai-quote">{q.evidence}</q>}
+              </li>
+            );
+          })}
         </ul>
       )}
-      {best.gaps.length > 0 && (
-        <div className="chip-row">
-          <span className="chip-label">Gaps</span>
-          {best.gaps.map((g) => (
-            <span key={g} className="chip">{g}</span>
-          ))}
-        </div>
+      {best.years != null && best.years < 1 && (
+        <p className="muted small">{best.years >= 0.8 ? 'Slightly under the years asked for; that costs only a little.' : 'Well under the years asked for.'}</p>
       )}
-      {r.resumes.length > 1 && (
+      {others.length > 0 && (
         <ul className="match-others">
-          {r.resumes.filter((x) => x !== best).map((x) => (
+          {others.map((x) => (
             <li key={x.id}>
               <span className="mono">{x.fit}</span> {x.title} · {x.verdict}
             </li>
           ))}
         </ul>
       )}
-      <p className="muted small">Quotes are checked against your resume. Gaps aren’t added anywhere; tailor only with what’s true.</p>
+      <p className="muted small">
+        The AI checks each requirement against a quote from your resume (a claim with no real quote doesn’t count). The
+        score is worked out from those checks: must-haves 70%, nice-to-haves 20%, how close in meaning 10%, held down for
+        a missing must-have, far fewer years, or a hard stop like citizenship.
+      </p>
     </div>
   );
 }
@@ -191,6 +214,12 @@ function MatchCard({ job, data }) {
   const reviewable = data.resumes.filter((r) => r.readable).slice(0, 3);
   const review = useAiReview(job, reviewable, !!(data.ai?.allowed && data.job?.id && reviewable.length));
   const pick = reviewPick(review);
+  // A new review changes this job's score on the list.
+  const qc = useQueryClient();
+  const fresh = review.data?.status === 'ok' && !review.data.cached;
+  useEffect(() => {
+    if (fresh) qc.invalidateQueries({ queryKey: ['job-fit'] });
+  }, [fresh, qc]);
   // With an AI review its score leads, for the resume it picked; the rule
   // score (skills, keywords, meaning) stays below as the second opinion.
   const best = (pick && data.resumes.find((r) => r.id === pick.id)) || data.resumes[0];
@@ -202,14 +231,14 @@ function MatchCard({ job, data }) {
       <h3>Resume match</h3>
       <div className="match-head">
         {pick ? (
-          <span className={`ring ring-${FIT_LABEL(pick.fit)}`} aria-label={`AI match ${pick.fit} of 100`}>{pick.fit}</span>
+          <span className={`ring ring-${pick.band}`} aria-label={`AI match ${pick.fit} of 100`}>{pick.fit}</span>
         ) : (
           <MatchRing score={best.score} label={best.label} />
         )}
         <div>
           <div className="match-resume">{pick ? pick.title || best.title : best.title}</div>
           <div className="muted small">
-            {pick ? `${LABEL_TEXT[FIT_LABEL(pick.fit)]} · AI` : LABEL_TEXT[best.label] || 'Weak match'}
+            {pick ? `${LABEL_TEXT[pick.band] || 'Match'} · AI` : LABEL_TEXT[best.label] || 'Weak match'}
             {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
             {data.job?.titleOnly ? ' · from the title only' : ''}
           </div>

@@ -6045,14 +6045,22 @@ async fn fake_ai_match() -> (String, GeminiSeen) {
                     json!({ "embeddings": vectors })
                 } else {
                     let review = json!({
+                        "requirements": [
+                            { "id": "q1", "text": "Go payment services", "tier": "must", "weight": 3 },
+                            { "id": "q2", "text": "Kafka", "tier": "must", "weight": 2 },
+                            { "id": "q3", "text": "Kubernetes", "tier": "nice", "weight": 1 },
+                        ],
                         "resumes": [
-                            { "id": "r1", "fit": 88, "verdict": "A clear fit for the payments work.",
-                              "strengths": [
-                                { "point": "Go payment services", "evidence": "Built payment services in Go handling 2M requests" },
-                                { "point": "Kafka", "evidence": "Ran Kafka clusters at a bank for five years" },
-                              ],
-                              "gaps": ["Kafka"] },
-                            { "id": "r2", "fit": 35, "verdict": "Mostly machine learning.", "strengths": [], "gaps": ["Go"] },
+                            { "id": "r1", "verdict": "A clear fit for the payments work.", "checks": [
+                                { "req": "q1", "evidence": "Built payment services in Go handling 2M requests", "status": "met" },
+                                { "req": "q2", "evidence": "Ran Kafka clusters at a bank for five years", "status": "met" },
+                                { "req": "q3", "evidence": "", "status": "not_met" },
+                            ] },
+                            { "id": "r2", "verdict": "Mostly machine learning.", "checks": [
+                                { "req": "q1", "evidence": "", "status": "not_met" },
+                                { "req": "q2", "evidence": "", "status": "not_met" },
+                                { "req": "q3", "evidence": "", "status": "not_met" },
+                            ] },
                         ],
                         "pick": "r1",
                         "why": "It shows the backend work this job asks for.",
@@ -6167,16 +6175,25 @@ async fn the_ai_match_embeds_reviews_and_searches() {
     assert_eq!(r["pick"], backend.as_str());
     assert_eq!(r["resumes"][0]["id"], backend.as_str());
     assert_eq!(r["resumes"][0]["title"], "Backend SWE");
-    assert_eq!(r["resumes"][0]["fit"], 88);
+    // The fit is made from the judgments, not given by the model: one
+    // must-have only partly met (its quote was invented) and the years
+    // asked (1) not shown keep it well under "good".
+    let fit = r["resumes"][0]["fit"].as_u64().unwrap();
+    assert!(fit > 0 && fit < 70, "{r:#}");
+    assert!(r["resumes"][1]["fit"].as_u64().unwrap() < fit, "{r:#}");
+    let reqs = &r["resumes"][0]["requirements"];
+    assert_eq!(reqs[0]["status"], "met");
     assert_eq!(
-        r["resumes"][0]["strengths"][0]["evidence"],
+        reqs[0]["evidence"],
         "Built payment services in Go handling 2M requests"
     );
+    assert_eq!(reqs[1]["tier"], "must");
     assert_eq!(
-        r["resumes"][0]["strengths"][1]["evidence"],
-        Value::Null,
-        "an invented quote is dropped"
+        reqs[1]["status"], "partial",
+        "an invented quote doesn't count as met"
     );
+    assert_eq!(reqs[1]["evidence"], Value::Null);
+    assert_eq!(r["resumes"][0]["eligible"], true);
     {
         let log = seen.lock().unwrap();
         let (_, _, body) = log
@@ -6240,6 +6257,26 @@ async fn the_ai_match_embeds_reviews_and_searches() {
         .await
         .unwrap();
     assert_eq!(embedded, 1);
+
+    // The job list: the reviewed job shows its AI fit, the other the rule
+    // score; nothing new goes to the AI.
+    let before = seen.lock().unwrap().len();
+    let list = web
+        .get(&format!("/api/me/jobs/fit?ids={job},{other},999999999"))
+        .await;
+    assert_eq!(
+        list.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&list.body)
+    );
+    let list = list.json();
+    let scores = &list["scores"];
+    assert_eq!(scores[job.to_string()]["source"], "ai", "{list:#}");
+    assert_eq!(scores[job.to_string()]["score"].as_u64(), Some(fit));
+    assert_eq!(scores[other.to_string()]["source"], "rules", "{list:#}");
+    assert!(scores["999999999"].is_null());
+    assert_eq!(seen.lock().unwrap().len(), before);
 
     // Replacing a resume's text forgets its vector and the reviews.
     let reviews: i64 = sqlx::query_scalar(

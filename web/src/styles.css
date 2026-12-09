@@ -481,7 +481,8 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 }
 .ring-strong, .ring-good { border-color: var(--accent); color: var(--accent-fg); }
 .ring-fair { border-color: var(--unknown-fg); color: var(--unknown-fg); }
-.ring-weak { border-color: var(--no-fg); color: var(--no-fg); }
+.ring-weak, .ring-limited, .ring-poor { border-color: var(--no-fg); color: var(--no-fg); }
+.ring-partial { border-color: var(--unknown-fg); color: var(--unknown-fg); }
 .match-resume { font-weight: 600; }
 .match-others { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12.5px; color: var(--text-muted); display: flex; flex-direction: column; gap: 2px; }
 .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 10px; }
@@ -499,6 +500,22 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .ai-points li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
 .ai-mark { flex: 0 0 14px; font-weight: 700; text-align: center; }
 .ai-mark-good { color: var(--accent-fg); }
+.ai-mark-part { color: var(--unknown-fg); }
+.ai-mark-miss { color: var(--no-fg); }
+.ai-mark-unknown { color: var(--text-subtle); }
+.ai-tier { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-subtle); }
+.ai-cap { margin: 0; font-size: 12.5px; color: var(--no-fg); }
+/* The match score on a job card. */
+.fit-pill {
+  flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: baseline; gap: 3px; padding: 0 7px;
+  border-radius: var(--radius-pill); border: 1px solid currentColor; font-size: 11px; font-weight: 700;
+  line-height: 17px; font-variant-numeric: tabular-nums; cursor: help;
+}
+.fit-pill-src { font-size: 8.5px; letter-spacing: 0.06em; }
+.fit-strong, .fit-good { color: var(--accent-fg); }
+.fit-partial { color: var(--unknown-fg); }
+.fit-limited, .fit-poor { color: var(--no-fg); }
+.fit-rules { color: var(--text-subtle); border-style: dashed; font-weight: 600; }
 .ai-quote { flex-basis: 100%; margin-left: 22px; font-size: 12px; color: var(--text-muted); font-style: italic; }
 .fit-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .fit-list li { display: flex; gap: 10px; align-items: baseline; }

@@ -430,6 +430,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/me/jobs/{id}/match", get(matching::for_board))
         .route("/api/me/jobs/{id}/match/review", post(semantic::review))
+        .route("/api/me/jobs/fit", get(semantic::fit_for_list))
         .route("/api/me/resumes/{id}/jobs", get(semantic::jobs_for_resume))
         .route(
             "/api/me/jobs/{id}/match/choice",

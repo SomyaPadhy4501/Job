@@ -198,3 +198,61 @@ pub async fn clear_reviews(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<u64
         .await?
         .rows_affected())
 }
+
+/// The current vectors of these jobs for `model`, in text form.
+pub async fn job_vectors(
+    db: impl PgExecutor<'_>,
+    job_ids: &[i32],
+    model: &str,
+) -> Result<Vec<(i32, String)>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT e.job_id, e.embedding::text FROM job_embeddings e JOIN jobs j ON j.id = e.job_id
+         WHERE e.job_id = ANY($1) AND e.model = $2 AND e.text_md5 = {JOB_TEXT_MD5}"
+    ))
+    .bind(job_ids)
+    .bind(model)
+    .fetch_all(db)
+    .await?)
+}
+
+/// The user's cached reviews of these jobs (encrypted), by job id.
+pub async fn reviews(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    job_ids: &[i32],
+) -> Result<Vec<(i32, Vec<u8>)>> {
+    Ok(sqlx::query_as(
+        "SELECT job_id, review FROM match_reviews WHERE user_id = $1 AND job_id = ANY($2)",
+    )
+    .bind(user_id)
+    .bind(job_ids)
+    .fetch_all(db)
+    .await?)
+}
+
+/// How similar the board's jobs are to `query` (text form): the cosine at
+/// each twentieth of the way through them (21 numbers, lowest first), so a
+/// job's cosine can be read as a percentile. `None` with fewer than
+/// `min_jobs` embedded.
+pub async fn similarity_quantiles(
+    db: impl PgExecutor<'_>,
+    query: &str,
+    model: &str,
+    min_jobs: i64,
+) -> Result<Option<Vec<f64>>> {
+    let row: (i64, Option<Vec<f64>>) = sqlx::query_as(
+        "SELECT COUNT(*),
+                percentile_cont(ARRAY[0,0.05,0.1,0.15,0.2,0.25,0.3,0.35,0.4,0.45,0.5,
+                                      0.55,0.6,0.65,0.7,0.75,0.8,0.85,0.9,0.95,1])
+                  WITHIN GROUP (ORDER BY (1 - (embedding <=> $1::vector))::float8)
+         FROM job_embeddings WHERE model = $2",
+    )
+    .bind(query)
+    .bind(model)
+    .fetch_one(db)
+    .await?;
+    Ok(match row {
+        (n, Some(q)) if n >= min_jobs && q.len() == 21 => Some(q),
+        _ => None,
+    })
+}

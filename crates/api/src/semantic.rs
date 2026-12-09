@@ -40,7 +40,7 @@ use accounts::cloudflare::{self, CloudflareClient};
 use accounts::crypto::Field;
 use accounts::drafting::{private_bits, redact};
 use accounts::gemini::{self, EmbedInput, GeminiClient, GeminiError, MAX_EMBED_BATCH};
-use accounts::match_review::{self, Review, ReviewJob, ReviewResume};
+use accounts::match_review::{self, Fit, FitInputs, ResumeReview, Review, ReviewJob, ReviewResume};
 use accounts::matching::semantic::{self, DIMS, Side, Stored};
 use accounts::matching::{JobProfile, Weights};
 use accounts::profile::Profile;
@@ -498,14 +498,27 @@ pub async fn forget_resume(state: &AppState, user_id: Uuid, resume_id: Option<Uu
 // ---------------------------------------------------------------------------
 // The AI review
 
-/// A review as cached (encrypted): what it was made from, and which resume
-/// each short id stood for.
+/// A review as cached (encrypted): what it was made from, which resume each
+/// short id stood for, and each resume's fit as scored when it was made.
 #[derive(Serialize, Deserialize)]
 struct CachedReview {
     key: String,
     model: String,
     ids: Vec<(String, Uuid)>,
     review: Review,
+    fits: Vec<(String, Fit)>,
+}
+
+impl CachedReview {
+    /// The resume to send: the best fit (the model's pick breaks a tie),
+    /// with its fit.
+    fn best(&self) -> Option<(&str, &Fit)> {
+        let pick = self.review.pick.as_str();
+        self.fits
+            .iter()
+            .max_by_key(|(k, f)| (f.score, k == pick))
+            .map(|(k, f)| (k.as_str(), f))
+    }
 }
 
 fn busy(e: &GeminiError) -> ApiError {
@@ -529,30 +542,158 @@ fn review_body(c: &CachedReview, loaded: &[Loaded], cached: bool) -> Value {
             .map(|l| l.resume.title.clone())
             .unwrap_or_default()
     };
+    let best = c.best();
+    let mut resumes: Vec<(&ResumeReview, &Fit)> = c
+        .review
+        .resumes
+        .iter()
+        .filter_map(|r| {
+            let f = c.fits.iter().find(|(k, _)| *k == r.key)?;
+            Some((r, &f.1))
+        })
+        .collect();
+    resumes.sort_by_key(|(_, f)| std::cmp::Reverse(f.score));
+    let requirement = |id: &str| c.review.requirements.iter().find(|q| q.id == id);
+    // The model's reason, when its pick is the one shown.
+    let why = if best.map(|(k, _)| k) == Some(c.review.pick.as_str()) {
+        c.review.why.as_str()
+    } else {
+        ""
+    };
     json!({
         "status": "ok",
+        "version": match_review::VERSION,
         "model": c.model,
         "cached": cached,
-        "pick": uuid(c.review.pick.as_str()),
-        "why": c.review.why,
-        "resumes": c.review.resumes.iter().map(|r| {
-            let id = uuid(r.key.as_str());
+        "pick": best.and_then(|(k, _)| uuid(k)),
+        "why": why,
+        "resumes": resumes.iter().map(|(r, f)| {
+            let id = uuid(&r.key);
             json!({
                 "id": id,
                 "title": title(id),
-                "fit": r.fit,
+                "fit": f.score,
+                "band": f.band,
+                "must": (f.must * 100.0).round(),
+                "nice": (f.nice * 100.0).round(),
+                "years": f.years,
+                "eligible": f.eligible,
+                "blocked": f.blocked,
+                "caps": f.caps,
                 "verdict": r.verdict,
-                "strengths": r.strengths,
-                "gaps": r.gaps,
+                "requirements": r.checks.iter().filter_map(|j| {
+                    let q = requirement(&j.req)?;
+                    Some(json!({
+                        "text": q.text,
+                        "tier": q.tier,
+                        "weight": q.weight,
+                        "status": j.status,
+                        "evidence": j.evidence,
+                    }))
+                }).collect::<Vec<_>>(),
             })
         }).collect::<Vec<_>>(),
     })
 }
 
-/// `POST /api/me/jobs/{id}/match/review`: Gemini's review of the user's
-/// best resumes (the scorer's top few) for a board job. Cached until the
-/// job or one of those resumes changes; `{"status":"off"}` when the user
-/// turned AI match off, `{"status":"none"}` with no readable resume.
+/// Resumes need this many embedded board jobs before a job's meaning can
+/// be read as a percentile.
+const MIN_RANKED_JOBS: i64 = 200;
+const QUANTILES_TTL: Duration = Duration::from_secs(6 * 3600);
+
+/// The board's similarity spread for each resume vector, by the vector's
+/// fingerprint (one full scan of the board each, so kept a while).
+type Spread = HashMap<String, (Instant, Vec<f64>)>;
+static QUANTILES: std::sync::LazyLock<std::sync::Mutex<Spread>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Where `cosine` falls among `q` (21 cosines, lowest first): 0–1.
+fn percentile(q: &[f64], cosine: f64) -> f32 {
+    if q.len() < 2 {
+        return 0.5;
+    }
+    let step = 1.0 / (q.len() - 1) as f64;
+    if cosine <= q[0] {
+        return 0.0;
+    }
+    for (i, pair) in q.windows(2).enumerate() {
+        if cosine <= pair[1] {
+            let span = (pair[1] - pair[0]).max(1e-9);
+            return ((i as f64 + (cosine - pair[0]) / span) * step) as f32;
+        }
+    }
+    1.0
+}
+
+/// How each resume ranks this job in meaning among the board's jobs, 0–1,
+/// by resume id. Best effort: empty without embeddings or enough jobs.
+async fn meaning_ranks(state: &AppState, user_id: Uuid, job_id: i32) -> HashMap<Uuid, f32> {
+    let (Some(embedder), Ok(pool)) = (state.embedder.as_ref(), state.pool()) else {
+        return HashMap::new();
+    };
+    let model = embedder.model();
+    let Some(job) = db::semantic::job_vector(pool, job_id, model)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|t| semantic::parse_literal(&t))
+    else {
+        return HashMap::new();
+    };
+    let Ok(stored) = stored_vectors(state, user_id).await else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for (id, s) in stored {
+        if s.model != model || s.vector.len() != DIMS {
+            continue;
+        }
+        let key = semantic::fingerprint(model, &s.key);
+        let cached = QUANTILES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < QUANTILES_TTL)
+            .map(|(_, q)| q.clone());
+        let q = match cached {
+            Some(q) => q,
+            None => {
+                match db::semantic::similarity_quantiles(
+                    pool,
+                    &semantic::literal(&s.vector),
+                    model,
+                    MIN_RANKED_JOBS,
+                )
+                .await
+                {
+                    Ok(Some(q)) => {
+                        QUANTILES
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key, (Instant::now(), q.clone()));
+                        q
+                    }
+                    Ok(None) => continue,
+                    Err(e) => {
+                        eprintln!("meaning rank: {e}");
+                        continue;
+                    }
+                }
+            }
+        };
+        let cos = semantic::cosine(&job, &s.vector) as f64;
+        out.insert(id, percentile(&q, cos));
+    }
+    out
+}
+
+/// `POST /api/me/jobs/{id}/match/review`: the AI review of the user's best
+/// resumes (the scorer's top few) for a board job. Gemini judges each of
+/// the job's requirements with evidence; the fit is computed from those
+/// judgments, the years asked for, any hard stop and where the job ranks
+/// in meaning ([`match_review::fit`]). Cached until the job or one of
+/// those resumes changes; `{"status":"off"}` when the user turned AI match
+/// off, `{"status":"none"}` with no readable resume.
 pub async fn review(
     State(state): State<AppState>,
     signed: Signed,
@@ -658,17 +799,158 @@ pub async fn review(
         eprintln!("match review: {model}: answer wasn't the JSON asked for");
         busy(&GeminiError::BadResponse)
     })?;
+
+    // The number: from the judgments, the years, any hard stop, meaning.
+    let needs = crate::matching::needs_sponsorship(&stored.profile);
+    let ranks = meaning_ranks(&state, user_id, job.id).await;
+    let fits: Vec<(String, Fit)> = review
+        .resumes
+        .iter()
+        .filter_map(|r| {
+            let id = picked.iter().find(|(_, s)| s.key == r.key)?.0;
+            let years = scored
+                .result
+                .resumes
+                .iter()
+                .find(|s| s.id == id)
+                .map_or(0.0, |s| s.years);
+            let inputs = FitInputs {
+                years: (job.yoe_min > 0).then_some((years, job.yoe_min as f32)),
+                knockout: crate::matching::knockout(job, needs, years),
+                meaning: ranks.get(&id).copied(),
+            };
+            Some((
+                r.key.clone(),
+                match_review::fit(&review.requirements, r, &inputs),
+            ))
+        })
+        .collect();
     let c = CachedReview {
         key,
         model,
         ids: picked.iter().map(|(id, r)| (r.key.clone(), *id)).collect(),
         review,
+        fits,
     };
     let enc = keys.encrypt_json(Field::MatchReview, &user_id, &c);
     if let Err(e) = db::semantic::set_review(pool, user_id, job.id, &enc).await {
         eprintln!("match review not cached: {e}");
     }
     Ok(Json(review_body(&c, &scored.loaded, false)))
+}
+
+// ---------------------------------------------------------------------------
+// Scores for the job list
+
+/// The most jobs one list request scores.
+const MAX_LIST_JOBS: usize = 60;
+
+#[derive(Deserialize)]
+pub struct FitQuery {
+    /// Comma-separated board job ids.
+    #[serde(default)]
+    ids: String,
+}
+
+/// `GET /api/me/jobs/fit?ids=1,2,3`: a score for each listed job. A job
+/// with a saved AI review gets its AI fit (`source: "ai"`); the others get
+/// the rule score from the same scorer as the card, with stored vectors
+/// only and capped at 39 for a hard stop (`source: "rules"`). Nothing is
+/// sent to an AI here, so the list costs no quota.
+pub async fn fit_for_list(
+    State(state): State<AppState>,
+    signed: Signed,
+    Query(q): Query<FitQuery>,
+) -> ApiResult<Json<Value>> {
+    let user_id = signed.user.id;
+    let mut ids: Vec<i32> = q
+        .ids
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(MAX_LIST_JOBS);
+    if ids.is_empty() {
+        return Ok(Json(json!({ "scores": {} })));
+    }
+    let pool = state.pool()?;
+    let keys = state.keyring()?;
+    let stored = crate::profile::load(&state, user_id).await?;
+    let ai_on = allowed(&state, &stored.profile);
+
+    // Saved AI reviews (none before migration 020, or with AI match off).
+    let mut ai: HashMap<i32, Value> = HashMap::new();
+    if ai_on && let Ok(rows) = db::semantic::reviews(pool, user_id, &ids).await {
+        for (job_id, enc) in rows {
+            let Ok(c) = keys.decrypt_json::<CachedReview>(Field::MatchReview, &user_id, &enc)
+            else {
+                continue; // an older review's shape: made again when opened
+            };
+            if let Some((k, f)) = c.best() {
+                let id = c.ids.iter().find(|(key, _)| key == k).map(|(_, id)| *id);
+                ai.insert(
+                    job_id,
+                    json!({ "score": f.score, "band": f.band, "source": "ai",
+                            "resumeId": id, "eligible": f.eligible }),
+                );
+            }
+        }
+    }
+
+    let rest: Vec<i32> = ids
+        .iter()
+        .copied()
+        .filter(|id| !ai.contains_key(id))
+        .collect();
+    let mut scores: serde_json::Map<String, Value> =
+        ai.into_iter().map(|(id, v)| (id.to_string(), v)).collect();
+    if !rest.is_empty() {
+        let jobs = db::matching::jobs(pool, &rest).await?;
+        let (vectors, resume_vectors) = match state.embedder.as_ref().filter(|_| ai_on) {
+            Some(e) => {
+                let model = e.model();
+                let vectors: HashMap<i32, Vec<f32>> = db::semantic::job_vectors(pool, &rest, model)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(id, t)| Some((id, semantic::parse_literal(&t)?)))
+                    .filter(|(_, v)| v.len() == DIMS)
+                    .collect();
+                let resume_vectors: HashMap<Uuid, Vec<f32>> = stored_vectors(&state, user_id)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(_, s)| s.model == model && s.vector.len() == DIMS)
+                    .map(|(id, s)| (id, s.vector))
+                    .collect();
+                (vectors, resume_vectors)
+            }
+            None => (HashMap::new(), HashMap::new()),
+        };
+        let quick = crate::matching::quick_scores(
+            &state,
+            user_id,
+            &stored.profile,
+            &jobs,
+            &vectors,
+            &resume_vectors,
+        )
+        .await?;
+        for (id, s) in quick {
+            let score = if s.knockout.is_some() {
+                s.score.min(39)
+            } else {
+                s.score
+            };
+            scores.insert(
+                id.to_string(),
+                json!({ "score": score, "band": match_review::Band::of(score), "source": "rules",
+                        "resumeId": s.resume_id, "eligible": s.knockout.is_none() }),
+            );
+        }
+    }
+    Ok(Json(json!({ "scores": scores })))
 }
 
 // ---------------------------------------------------------------------------

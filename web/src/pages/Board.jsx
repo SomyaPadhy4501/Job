@@ -233,7 +233,18 @@ export default function Board() {
     if (grouped) companiesQuery.refetch();
   };
 
+  // Match scores for the jobs on screen (signed in): the AI fit where a
+  // review is saved, else the rule estimate. Costs no AI quota.
+  const fitIds = tracking.signedIn ? visible.map((j) => j.id).filter((id) => Number.isInteger(id)).slice(0, 60) : [];
+  const fitKey = fitIds.join(',');
+  const fits = usePrivateQuery(['job-fit', fitKey], `/api/me/jobs/fit?ids=${fitKey}`, {
+    enabled: fitIds.length > 0,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
   const cardProps = (job) => ({
+    fit: fits.data?.scores?.[job.id],
     selected: filters.job === job.id,
     onSelect: select,
     status: tracking.signedIn ? tracking.statusFor(job) : 'new',
