@@ -351,3 +351,21 @@ test('a numeric level 3+ is read like III: in range only when the posting puts i
     assert.strictEqual(run(title, 'Build things.').is_senior, 0, title);
   }
 });
+
+test('a Workday "DE" country prefix is Germany, not Delaware', () => {
+  const { countryOf } = require('../src/services/normalize');
+  for (const loc of ['DE Bundesweit', 'DE-Berlin', 'DE - Bundesweit']) {
+    assert.strictEqual(looksUS(loc), false, loc);
+    assert.strictEqual(countryOf(loc), 'DE', loc);
+  }
+  for (const loc of ['Wilmington, DE', 'Dover, DE', 'Newark, DE, USA', 'Hanover, NH', 'Hamburg, NY']) {
+    assert.strictEqual(countryOf(loc), 'US', loc);
+  }
+});
+
+test('a gender tag missing its closing bracket is still removed', () => {
+  const { stripGenderTag } = require('../src/services/normalize');
+  assert.strictEqual(stripGenderTag('Software Engineer – Algorithms Engineering (m/w/d'), 'Software Engineer – Algorithms Engineering');
+  assert.strictEqual(stripGenderTag('Backend Entwickler (m/w/d)'), 'Backend Entwickler');
+  assert.strictEqual(stripGenderTag('Software Engineer, D'), 'Software Engineer, D');
+});

@@ -251,6 +251,11 @@ function looksUS(location) {
   // Pure "remote" with no foreign marker → assume US for a US-centric board.
   if (/\bremote\b/.test(l)) return true;
 
+  // Workday leads with an ISO alpha-2 country code: "DE Bundesweit",
+  // "DE-Berlin". "de" is also Delaware's code, so a German place after it
+  // would otherwise pass on the state token below.
+  if (/^de(?:\s*[-,]\s*|\s+)/.test(l.trim()) && GERMAN_PLACES.test(l)) return false;
+
   // US state mentions.
   for (const name of US_STATE_NAMES) if (l.includes(name)) return true;
   const tokens = l.split(/[\s,;/|()\-]+/).filter(Boolean);
@@ -319,8 +324,10 @@ function countryOf(location, countries) {
 // stored and shown is the employer's, gender tag removed; the translator adds
 // an English one (src/scripts/translate-jobs.js).
 const GENDER_TAG = /\s*[([]\s*(?:[mwfdxi*]\s*[/|,]\s*){1,3}[mwfdxi*]\s*[)\]]|\s*\((?:all|alle)\s+gender[s]?\)|\s*\(gn\)|\s*\(w\/m\/divers\)|\s*\(m\/w\/divers\)/gi;
+// Some boards cut the closing bracket: "Software Engineer (m/w/d".
+const OPEN_GENDER_TAG = /\s*[([]\s*(?:[mwfdxi*]\s*[/|,]\s*){1,3}[mwfdxi*]\s*$/i;
 function stripGenderTag(title) {
-  return String(title || '').replace(GENDER_TAG, '').replace(/\s{2,}/g, ' ').trim();
+  return String(title || '').replace(GENDER_TAG, '').replace(OPEN_GENDER_TAG, '').replace(/\s{2,}/g, ' ').trim();
 }
 
 // Prefixes on "-entwickler" that name something other than software.
