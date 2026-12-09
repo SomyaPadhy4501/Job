@@ -171,3 +171,33 @@ test('a posting\'s Apply button, codes, waiting for a verification email, confir
   doc = page(url, '<main><h2>Engineer</h2><p>Apply to join us.</p></main>');
   assert.equal(A.confirmed(doc), false);
 });
+
+
+test('Oracle on its own branded address, Greenhouse inside a company page, a PIN box, a form-footer Next (live 2026-12-09)', () => {
+  // careers.oracle.com and careers.americanexpress.com are Oracle Recruiting.
+  assert.equal(A.system('https://careers.americanexpress.com/en/sites/CX_1/job/26016937'), 'oracle');
+  assert.equal(A.entryUrl('https://careers.oracle.com/en/sites/jobsearch/job/353368'), 'https://careers.oracle.com/en/sites/jobsearch/job/353368/apply/email');
+  assert.equal(A.system('https://careers.example.com/jobs/42'), '');
+  // A link naming its Greenhouse board and job: Greenhouse's own form.
+  assert.equal(
+    A.entryUrl('https://coreweave.com/careers/job?gh_jid=4733366006&board=coreweave'),
+    'https://job-boards.greenhouse.io/embed/job_app?for=coreweave&token=4733366006'
+  );
+  // The form in a frame (Stripe): its page, by board and job number, never
+  // the frame's page-bound signature.
+  const stripe = page(
+    'https://stripe.com/careers/apply/android-engineer-terminal-us/8465328',
+    '<iframe title="Greenhouse application for Android Engineer" height="2124" src="https://job-boards.greenhouse.io/embed/job_app?for=stripe&token=8465328&validityToken=abc"></iframe><iframe width="4" height="4" src="https://b.stripecdn.com/privacy.html"></iframe>'
+  );
+  assert.equal(A.applicationFrame(stripe), 'https://job-boards.greenhouse.io/embed/job_app?for=stripe&token=8465328');
+  assert.equal(A.applicationFrame(page('https://acme.com/x', '<iframe height="4" src="https://ads.example.com/a"></iframe>')), '');
+  // "Enter your PIN" is an emailed code (a stray backspace hid "pin" before).
+  assert.ok(A.codeBox(page('https://acme.com/x', '<label for="c">Enter your PIN</label><input id="c">')));
+  // Oracle's Next sits in a <footer> inside its <form>: the form's, so usable.
+  const oracle = page(
+    'https://careers.oracle.com/en/sites/jobsearch/job/353368/apply/email',
+    '<form><input type="email" name="primary-email"><footer class="apply-flow-pagination__buttons"><button type="button" class="button apply-flow-pagination__button">Cancel</button><button type="submit" class="button apply-flow-pagination__button">Next</button></footer></form><footer><button>Next</button></footer>'
+  );
+  assert.equal(A.nextButton(oracle)?.textContent, 'Next');
+  assert.ok(A.nextButton(oracle).closest('form'));
+});

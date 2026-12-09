@@ -2091,3 +2091,32 @@ test('a typed box is left as a person leaves it: focusout, which React forms lis
   assert.ok(heard.indexOf('input') < heard.indexOf('focusout'));
   assert.ok(!heard.some((t) => ['keydown', 'keyup', 'submit'].includes(t)), heard.join(','));
 });
+
+
+test('upload boxes named by a format hint or "or", a title over help text, a "honey-pot" trap, and a redrawn dropdown', async () => {
+  // Eightfold: "Upload your resume" above a box labelled by its formats.
+  const ef = fixture(
+    'generic',
+    '<form><div><div><h4>Upload your resume</h4><div><label for="f">Accepted file format: .pdf, .doc, .docx, .txt</label><input type="file" id="f"></div></div></div>' +
+      '<label for="first">First Name</label><input id="first"><label for="last">Last Name</label><input id="last">' +
+      '<label id="vl" for="v"><span>Veteran Status<br>If you believe you belong to any of the categories of protected veterans listed above, please indicate it below.</span></label>' +
+      '<select id="v" aria-labelledby="vl"><option>I AM NOT A VETERAN</option><option>I DO NOT WISH TO SELF-IDENTIFY</option></select>' +
+      '<label for="hp">honeypot</label><input id="hp" name="honey-pot"></form>'
+  );
+  const fields = ef.adapter.collect();
+  const file = fields.find((d) => d.type === 'file');
+  assert.equal(file.label, 'Upload your resume');
+  assert.equal(F.classify(file).kind, 'resume');
+  const veteran = fields.find((d) => d.el.id === 'v');
+  assert.equal(veteran.labelLead, 'Veteran Status');
+  assert.deepEqual(F.classify(veteran), { kind: 'eeo', field: 'veteran' });
+  // Oracle's "honey-pot" is a bot trap: never a field.
+  assert.ok(!fields.some((d) => d.el.id === 'hp'));
+  // A dropdown the page drew again (a country change redraws the fields
+  // under it): found again by its id, with its new options.
+  const hpe = fixture('generic', '<form><label for="s">State</label><select id="s"><option value="">Please Select</option></select><label for="a">City</label><input id="a"><label for="b">Postal Code</label><input id="b"></form>');
+  const state = hpe.adapter.collect().find((d) => d.el.id === 's');
+  hpe.document.getElementById('s').outerHTML = '<select id="s"><option value="">Please Select</option><option value="USA-MA">Massachusetts</option></select>';
+  assert.ok(await hpe.adapter.write(state, ['Massachusetts', 'MA']));
+  assert.equal(hpe.document.getElementById('s').value, 'USA-MA');
+});

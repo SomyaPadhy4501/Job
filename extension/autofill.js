@@ -1193,6 +1193,19 @@
           records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
         }
       }
+      // What the page cleared again after it was filled (a postal code that
+      // looks up the address resets State; a country redraws the fields
+      // under it): filled once more, else it's yours.
+      await pause(600);
+      for (const r of records) {
+        if (!active()) return;
+        if (r.group !== 'Filled' || !r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
+        if (['resume', 'coverLetter', 'protected'].includes(F.classify(r.d).kind)) continue;
+        if (!(await adapter.write(r.d, r.values, null, active).catch(() => false))) {
+          r.group = 'Needs you';
+          r.reason = 'The page cleared this after it was filled: check it';
+        }
+      }
       if (app) offerDrafts(records, app);
       // AI drafts for the open questions still empty (not with a tailored
       // application, whose answers come from Claude above). Asked now, typed
@@ -1677,6 +1690,29 @@
   // Where the page is: its address, step title and first fields.
   const signature = () =>
     [location.href, Flows.stepTitle(document), appFields().slice(0, 3).map((d) => d.el?.id || d.label).join(',')].join('|');
+  // Oracle Recruiting's first step: your email and its terms, then Next.
+  // The terms are the site's own, ticked only when you allowed accounts
+  // (Workday's are the same); its honey-pot box is never filled. True once
+  // Next was pressed.
+  async function oracleEmailStep() {
+    if (Flows.system(location.href) !== 'oracle') return false;
+    const email = [...document.querySelectorAll('input[name="primary-email"],input[type="email"]')].find(shows);
+    if (!email) return false;
+    const account = await api('getProfile').catch(() => null);
+    const own = F.clean(account?.profile?.contact?.email || account?.user?.email || '');
+    if (!own) throw new Error('Oracle asks for your email first, and your profile has none. Add it on the Profile page.');
+    const terms = document.querySelector('#legal-disclaimer-checkbox');
+    if (terms && !terms.checked && globalThis.__jobAutoRun?.accounts === false)
+      throw new Error('Oracle asks you to agree to its terms first. Turn on account creation in the extension, or use Open.');
+    if (!(await adapter.write({ el: email, type: 'email', label: 'Email' }, [own], null, () => true))) return false;
+    if (terms && !terms.checked) (terms.closest('label') || terms).click();
+    if (terms && !terms.checked) throw new Error('Couldn’t tick Oracle’s terms. Use Open to do it yourself.');
+    const next = Flows.nextButton(document);
+    if (!next) return false;
+    next.click();
+    await pause(4000);
+    return true;
+  }
   // Presses a step's button and waits for the next step (on this page; a
   // new page ends this script, and the worker sends the run on to it).
   async function goOn(button, step) {
@@ -1842,6 +1878,17 @@
           start.click();
           started = Date.now();
           await pause(3000);
+          continue;
+        }
+        // The form is another system's page in a frame here: open that page.
+        const framed = Flows.applicationFrame(document);
+        if (framed && framed !== location.href) {
+          status.textContent = 'Opening the application form…';
+          return void location.assign(framed);
+        }
+        // Oracle's first step asks only your email (and its terms).
+        if (await oracleEmailStep()) {
+          started = Date.now();
           continue;
         }
         if (Date.now() - started < 25000) {

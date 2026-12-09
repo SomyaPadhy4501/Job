@@ -131,6 +131,18 @@ if (started) {
   await sleep(7000);
   await load();
 }
+// The form inside another system's frame (Greenhouse in Stripe's page): its
+// page, opened as the extension opens it (ApplyFlows.applicationFrame).
+const framed = await evaluate(`(() => {
+  const ats = JobApplicationPages.ats(location.hostname) || 'generic';
+  if (AutofillAdapters.create(document, ats).collect().length >= 3) return '';
+  return ApplyFlows.applicationFrame(document);
+})()`);
+if (framed) {
+  await send('Page.navigate', { url: framed });
+  await sleep(8000);
+  await load();
+}
 
 let result;
 try {

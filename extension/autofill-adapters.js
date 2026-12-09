@@ -55,7 +55,7 @@
       );
       if (inputs.length < 2) continue;
       const score = inputs.length + (el.querySelector('input[type="file"]') ? 6 : 0) +
-        (/(?:first name|last name|resume|cv|apply|application)/i.test(text(el).slice(0, 4000)) ? 3 : 0);
+        (/\b(?:first name|last name|resume|cv|apply|application)\b/i.test(text(el).slice(0, 4000)) ? 3 : 0);
       // A form inside a larger candidate wins ties: it is the tighter scope.
       if (score > bestScore || (score === bestScore && best?.contains(el))) {
         best = el;
@@ -187,7 +187,7 @@
   // Bot traps ("Enter website. This input is for robots only"): never filled.
   function honeypot(el) {
     const id = [attr(el, 'data-automation-id'), el.id, attr(el, 'name')].join(' ');
-    if (/beecatcher|honeypot|hp_?field/i.test(id)) return true;
+    if (/beecatcher|honey-?pot|hp_?field/i.test(id)) return true;
     const label = [attr(el, 'aria-label'), text(el.closest('label')), text(el.labels?.[0])].join(' ');
     if (/for robots only|leave (?:this )?(?:field )?(?:blank|empty)|do not (?:fill|enter)|if you(?:'re| are) (?:a )?human/i.test(label))
       return true;
@@ -379,7 +379,19 @@
   // What an upload box's own button says ("Choose file" on Workable,
   // "file-input" on BambooHR, "Choose a file or drop it here"): no question.
   const UPLOAD_ONLY =
-    /^(?:(?:choose|select|browse(?: for)?|add|attach|upload)(?: an?| your)? files?\*?(?: or drag (?:and|&) drop(?: (?:it|them))? here| or drop (?:it|them) here)?|choose a file or drop it here|(?:or )?drag (?:and|&) drop.*|or drop .*|click to upload.*|file-?input|file input|no file (?:selected|chosen))$/i;
+    /^(?:(?:choose|select|browse(?: for)?|add|attach|upload)(?: an?| your)? files?\*?(?: or drag (?:and|&) drop(?: (?:it|them))? here| or drop (?:it|them) here)?|choose a file or drop it here|(?:or )?drag (?:and|&) drop.*|or drop .*|click to upload.*|file-?input|file input|no file (?:selected|chosen)|or|select file|(?:accepted|supported|allowed) file (?:formats?|types?)\b.*|drag (?:&|and) drop files?.*|(?!.*\b(?:resume|résumé|cv|cover letter|transcript|portfolio)\b).*\b(?:pdf|docx?|txt|rtf|html?|odt)\b.*\b(?:pdf|docx?|txt|rtf|html?|odt)\b.*)$/i;
+  // A label's first line, when a line break parts a short title from long
+  // help text after it ("Veteran Status<br>If you believe…"); else ''.
+  function leadLine(node) {
+    if (!node?.innerHTML) return '';
+    const at = node.innerHTML.search(/<br\s*\/?>/i);
+    if (at < 0) return '';
+    const head = node.ownerDocument.createElement('div');
+    head.innerHTML = node.innerHTML.slice(0, at);
+    const first = F.clean(head.textContent);
+    const rest = F.clean(node.textContent).slice(first.length);
+    return first && first.length <= 100 && rest.length >= 40 ? first : '';
+  }
   // The question above an upload box: the nearest text before it, in the
   // wrappers holding no other field.
   function uploadQuestion(el) {
@@ -707,6 +719,7 @@
           // wrappers down from "Country").
           (ats === 'generic' ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || attr(el, 'placeholder') : '');
         if (ashbyTitle && text(ashbyTitle)) label = text(ashbyTitle);
+        const labelLead = leadLine(linked) || leadLine(attr(el, 'aria-labelledby') ? doc.getElementById(attr(el, 'aria-labelledby').split(/\s+/)[0]) : null);
         // Radios and boxes with no name on a company-built form (Gem): the
         // choices under one question are that question, titled by its text.
         const unnamed = ats === 'generic' && (type === 'radio' || type === 'checkbox') && !name ? unnamedChoices(el, type) : null;
@@ -746,6 +759,7 @@
           name,
           id,
           label: label || meta.label || '',
+          labelLead: labelLead && labelLead !== F.clean(label) ? labelLead : '',
           datePart,
           automationId:
             attr(el, 'data-automation-id') || attr(box, 'data-automation-id').replace(/^formField-/, ''),
@@ -920,16 +934,18 @@
     const boxGroup = (d) => d.type === 'checkbox' && (d.members?.length || 0) > 1;
     const ticked = (m) => !!m.checked || attr(m, 'aria-checked') === 'true';
     // The boxes an answer names (by place), or null when a part names none.
-    function groupPicks(d, value) {
-      const v = F.clean(value);
+    function groupPicks(d, values) {
+      const list = Array.isArray(values) ? values : [values];
+      const v = F.clean(list[0]);
       if (!v) return null;
-      const whole = F.pick(d.options, [v]);
+      const whole = F.pick(d.options, list);
       if (whole >= 0) return [whole];
       const parts = v.split(/\s*;\s*/).filter(Boolean);
       const picks = parts.map((p) => F.pick(d.options, [p]));
       return parts.length && picks.every((i) => i >= 0) ? [...new Set(picks)] : null;
     }
     function read(d) {
+      refresh(d);
       const el = d.el;
       if (d.type === 'file' || d.type === 'drop') {
         if (d.type === 'file' && (el.files?.[0]?.name || el.value)) return el.files?.[0]?.name || el.value;
@@ -1024,7 +1040,7 @@
       if (placeSearch(d)) return F.pickPlace([read(d)], values.place || values[0]) === 0;
       if (d.type === 'checkbox') {
         if (!boxGroup(d)) return read(d) === values[0];
-        const picks = groupPicks(d, values[0]);
+        const picks = groupPicks(d, values);
         return !!picks && d.members.every((m, i) => ticked(m) === picks.includes(i));
       }
       if (datePicker(d.el)) return !!values[0] && read(d) === F.usDate(values[0]);
@@ -1073,6 +1089,20 @@
     }
     // The same box after the page drew it again (Workday redraws a row on
     // each change), found by its id; `d` itself while it's on the page.
+    // A field the page drew again (choosing a country redraws the fields
+    // under it: HPE's State and Phone Device Type): the same field by its
+    // id, in place, a dropdown with its new options.
+    function refresh(d) {
+      if (!d?.el || d.el.isConnected || !d.el.id || ['file', 'drop', 'radio', 'checkbox'].includes(d.type)) return d;
+      const el = doc.getElementById(d.el.id);
+      if (!el || el.localName !== d.el.localName) return d;
+      Object.assign(d, { el, anchor: el, box: el.closest(wrapper) || d.box });
+      if (d.type === 'select') {
+        d.members = all(el, 'option');
+        d.options = d.members.map((m) => text(m));
+      }
+      return d;
+    }
     function again(d) {
       if (d.el.isConnected || !d.el.id || d.members || ['file', 'drop'].includes(d.type)) return d;
       const el = doc.getElementById(d.el.id);
@@ -1666,6 +1696,7 @@
     // authorization worded its own way, an agreement). Hidden, disabled,
     // CAPTCHA, password and trap fields stay refused either way.
     async function write(d, values, getFile, active = () => true, { own = false } = {}) {
+      refresh(d);
       if (!active() || !available(d)) return false;
       const kind = F.classify(d).kind;
       if (!own && (kind === 'protected' || kind === 'manual')) return false;
@@ -1689,7 +1720,7 @@
       if (!values.length) return false;
       if (d.type === 'checkbox' && boxGroup(d)) {
         // Only ever your own answer (a group is never answered for you).
-        const picks = groupPicks(d, values[0]);
+        const picks = groupPicks(d, values);
         if (!picks) return false;
         for (const i of picks) {
           const m = d.members[i];

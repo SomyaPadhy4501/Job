@@ -66,11 +66,15 @@
     return true;
   }
   const words = (b) => clean(b.textContent || b.value || b.getAttribute?.('aria-label') || '');
-  const usable = (b) =>
-    visible(b) &&
-    !b.disabled &&
-    b.getAttribute('aria-disabled') !== 'true' &&
-    !b.closest('header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"],[role="dialog"][aria-label*="cookie" i]');
+  // The site's own header, menus and footer, never the form's: a <header>
+  // or <footer> inside a <form> is the form's (Oracle's Next and Submit sit
+  // in <footer class="apply-flow-pagination__buttons"> in its form).
+  const CHROME = 'header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"],[role="dialog"][aria-label*="cookie" i]';
+  function inPageChrome(b) {
+    const c = b.closest(CHROME);
+    return !!c && !(['header', 'footer'].includes(c.localName) && c.closest('form'));
+  }
+  const usable = (b) => visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !inPageChrome(b);
   function buttons(doc) {
     return deep(doc, 'button,input[type="submit"],input[type="button"],[role="button"],spl-button').filter(usable);
   }
@@ -188,7 +192,44 @@
   function system(url) {
     const h = hostOf(url);
     const name = h && P?.applySystem?.(h);
-    return name && SYSTEMS[name] ? name : '';
+    if (name && SYSTEMS[name]) return name;
+    // Oracle Recruiting on the employer's own address (careers.oracle.com,
+    // careers.americanexpress.com): its page paths say so.
+    try {
+      if (ORACLE_PATH.test(new URL(url).pathname)) return 'oracle';
+    } catch {}
+    return '';
+  }
+  // A Greenhouse application by its board and job number.
+  const greenhouseEmbed = (board, job) =>
+    `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(board)}&token=${encodeURIComponent(job)}`;
+  const ORACLE_PATH = /^\/(?:hcmUI\/CandidateExperience\/)?[a-z]{2}(?:-[a-z]{2})?\/sites\/[^/]+\/(?:job|jobs|requisitions)\/[^/]+/i;
+  // An application shown inside another system's frame (Greenhouse's form
+  // in Stripe's or CoreWeave's page): the frame's own address, to open
+  // instead. Only a large, shown frame on a known system or worded as an
+  // application.
+  function applicationFrame(doc) {
+    for (const f of doc.querySelectorAll('iframe[src]')) {
+      let u;
+      try {
+        u = new URL(f.src, doc.location?.href);
+      } catch {
+        continue;
+      }
+      if (u.protocol !== 'https:' || blocked(u.href)) continue;
+      // Greenhouse's embed, signed for the page around it (CoreWeave's
+      // validityToken): the same form by its board and job number, which
+      // opens on its own even where the board's job page sends you back to
+      // the company's site.
+      const board = u.searchParams.get('for');
+      const job = u.searchParams.get('token') || new URL(doc.location?.href || u.href).searchParams.get('gh_jid');
+      if (/(?:^|\.)greenhouse\.io$/i.test(u.hostname) && /\/embed\/job_app\b/.test(u.pathname) && board && /^\d+$/.test(job || ''))
+        return greenhouseEmbed(board, job);
+      const big = (f.offsetHeight || Number(f.getAttribute('height')) || 0) >= 300 || /application|apply/i.test(f.title || '');
+      const known = !!P?.applySystem?.(u.hostname) || /\/embed\/job_app\b|\/application\b|\/apply\b/i.test(u.pathname);
+      if (big && known && visible(f)) return u.href;
+    }
+    return '';
   }
   const label = (url) => SYSTEMS[system(url)]?.label || '';
   // Where the application starts: the posting's apply page on a known
@@ -197,6 +238,9 @@
     if (blocked(url)) return '';
     const u = new URL(url);
     u.hash = '';
+    const gh = u.searchParams.get('gh_jid'),
+      board = u.searchParams.get('board') || u.searchParams.get('for');
+    if (!system(url) && /^\d+$/.test(gh || '') && /^[a-z0-9_-]+$/i.test(board || '')) return greenhouseEmbed(board, gh);
     const sys = SYSTEMS[system(url)];
     return (sys?.entry ? sys.entry(u) : u).href;
   }
@@ -258,7 +302,7 @@
         visible(el) &&
         !el.disabled &&
         (el.getAttribute('autocomplete') === 'one-time-code' ||
-          /verification|security|one[- ]time|otp|passcode|pin|confirmation/i.test(
+          /verification|security|one[- ]time|otp|passcode|\bpin\b|confirmation/i.test(
             [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), labelOf(el)].join(' ')
           ) ||
           (el.getAttribute('maxlength') === '1' && /^(?:tel|text|number)$/.test(el.getAttribute('type') || 'text')))
@@ -292,6 +336,7 @@
     stepTitle,
     confirmed,
     startButton,
+    applicationFrame,
     codeBox,
     codeButton,
     waitingForEmail,

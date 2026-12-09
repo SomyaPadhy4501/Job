@@ -1118,3 +1118,37 @@ test('languages, licenses, a clearance, a driver\'s license, travel and notice p
   assert.equal(F.lookupValues({ label: 'Required notice', type: 'text' }, p, 'preferences.noticeWeeks')[0], '2 weeks');
   assert.deepEqual(F.choiceCandidates([{ label: 'Do you hold an AWS certification?', type: 'radio', kind: 'profile', retry: true }]).length, 1);
 });
+
+
+test('Eightfold and Phenom wordings: a title over help text, race as boxes, the employer named at the end, declines, preferred-name Yes/No, a resume sentence', () => {
+  // "Veteran Status<br>If you believe you belong to … by selecting the box":
+  // the first line decides; the whole reads like an agreement.
+  const veteran = { label: 'Veteran StatusIf you believe you belong to any of the categories of protected veterans listed above, please indicate by selecting the appropriate box below.', labelLead: 'Veteran Status', safetyText: 'please indicate by selecting the appropriate box below', type: 'combo' };
+  assert.deepEqual(F.classify(veteran), { kind: 'eeo', field: 'veteran' });
+  assert.equal(F.classify({ ...veteran, labelLead: '' }).kind, 'protected');
+  // A first line that is no known question changes nothing.
+  assert.equal(F.classify({ label: 'Terms I agree to the terms of this application', labelLead: 'Terms', type: 'checkbox' }).kind, 'protected');
+  // Race as a group of boxes named only by its section.
+  const race = { label: 'Application questions', type: 'checkbox', members: [1, 2, 3, 4, 5, 6, 7], options: ['American Indian or Alaskan Native', 'Asian', 'Black or African American', 'Hispanic or Latino', 'Native Hawaiian or Other Pacific Islander', 'White (Not of Hispanic Origin)', 'Do not wish to identify'] };
+  assert.deepEqual(F.classify(race), { kind: 'eeo', field: 'race' });
+  const declined = F.resolve(race, { eeo: { race: 'decline' } });
+  assert.equal(race.options[F.pick(race.options, declined)], 'Do not wish to identify');
+  // "… for PayPal?", "… by PayPal?": the employer at the end changes nothing.
+  assert.deepEqual(F.classify({ label: 'Are you legally authorized to work in the United States for PayPal?', type: 'combo' }), { kind: 'authorizedUS' });
+  assert.deepEqual(F.classify({ label: 'Will you now or in the future require work sponsorship by PayPal?', type: 'combo' }), { kind: 'sponsorship', when: 'either' });
+  // A place still isn't stripped as if it were an employer.
+  assert.equal(F.classify({ label: 'Are you legally authorized to work in the United States for the next 3 years?', type: 'combo' }).kind, 'manual');
+  // Eightfold's decline wordings.
+  const vet = ['I IDENTIFY AS ONE OR MORE OF THE CLASSIFICATIONS OF PROTECTED VETERANS LISTED ABOVE', 'I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN', 'I AM NOT A VETERAN', 'I DO NOT WISH TO SELF-IDENTIFY'];
+  assert.equal(vet[F.pick(vet, F.resolve({ label: 'Veteran Status', type: 'select', options: vet }, { eeo: { veteran: 'decline' } }))], 'I DO NOT WISH TO SELF-IDENTIFY');
+  const gender = ['Female', 'Male', 'Non binary', 'Not declared'];
+  assert.equal(gender[F.pick(gender, F.resolve({ label: 'Gender:', type: 'select', options: gender }, { eeo: { gender: 'decline' } }))], 'Not declared');
+  // "I have a preferred name": Yes / No, never the name typed in.
+  const preferred = { label: 'I have a preferred name', type: 'select', options: ['Please Select', 'Yes', 'No'] };
+  assert.deepEqual(F.resolve(preferred, { identity: { firstName: 'Pat' } }), ['No']);
+  assert.deepEqual(F.resolve(preferred, { identity: { firstName: 'Patricia', preferredName: 'Pat' } }), ['Yes']);
+  // A sentence that says to upload your resume is the resume box; one that
+  // names another document isn't.
+  assert.equal(F.classify({ label: '* Make completing your job application easier by uploading your resume or CV.', type: 'file' }).kind, 'resume');
+  assert.equal(F.classify({ label: 'Please upload your transcript and resume', type: 'file' }).kind, 'protected');
+});

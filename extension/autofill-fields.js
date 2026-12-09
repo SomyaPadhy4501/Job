@@ -1336,6 +1336,12 @@
   const TAIL = '(?: (?:upload|file|document|attachment))?(?: here)?';
   const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\/|or|and|&) ?(?:${DOC}))?${TAIL}$`);
   const COVER_LABEL = new RegExp(`^${VERB}cover(?:ing)? ?letter${TAIL}$`);
+  // A sentence that says to upload your resume ("Make completing your job
+  // application easier by uploading your resume or CV.", Phenom's upload
+  // box): a resume, when nothing else is named (NOT_RESUME is checked first).
+  const RESUME_SENTENCE = new RegExp(
+    `\\b(?:upload(?:ing)?|attach(?:ing)?|add(?:ing)?|submit(?:ting)?) (?:a |an |your |the |my )?(?:most recent |recent |current |latest |updated )?(?:${DOC})(?: (?:or|and|/) (?:${DOC}))?\\b`
+  );
   const PROMPT_WORDS = new Set(
     'attach attached upload browse choose select add drop drag and or & a an your the file files document documents here to click tap no chosen from computer device my this enter manually dropbox google drive'.split(' ')
   );
@@ -1358,7 +1364,7 @@
     if (cover && resume) return 'excluded';
     if (cover) return NOT_RESUME.test(raw.replace(COVER_WORD, ' ')) ? 'excluded' : COVER_LABEL.test(n) ? 'coverLetter' : '';
     if (NOT_RESUME.test(raw)) return 'excluded';
-    return resume && RESUME_LABEL.test(n) ? 'resume' : '';
+    return resume && (RESUME_LABEL.test(n) || RESUME_SENTENCE.test(n)) ? 'resume' : '';
   }
   // A label that only says how to upload ("Attach", "Choose file", "Drop
   // files here", "Drop or select (.doc / .docx / .pdf)"), naming no document.
@@ -1410,7 +1416,20 @@
   }
 
   const PHONE_TYPE = /^(?:phone|telephone|contact number)(?: device| number| line)? type$|^(?:phone )?device type$|^type of (?:phone|telephone|phone number|number)$/;
+  // A label whose first line is the question ("Veteran Status") and the
+  // rest help text that reads like an agreement ("…by selecting the box"):
+  // the first line decides, when it is a question the rules know.
   function classify(d) {
+    const whole = classifyLabel(d);
+    if (!d.labelLead || !['protected', 'question', 'manual'].includes(whole.kind)) return whole;
+    // Without the help text around it (`safetyText`), which is what read as an agreement.
+    const lead = classifyLabel({ ...d, label: d.labelLead, labelLead: '', safetyText: '' });
+    return ['protected', 'question', 'manual'].includes(lead.kind) ? whole : lead;
+  }
+  // Race and ethnicity as a group of boxes, named only by its section
+  // ("Application questions" on Eightfold): known by its choices.
+  const RACE_CHOICE = /american indian|alaska|\basian\b|black|african american|hispanic|latin[oax]|native hawaiian|pacific islander|\bwhite\b|two or more races/i;
+  function classifyLabel(d) {
     const label = key(d.label);
     const plain = labelKey(d.label);
     const ids = [d.automationId, d.name, d.id].filter(Boolean).map(idKey);
@@ -1422,6 +1441,8 @@
     // "Have you ever been previously employed by Spotify?" No / Yes - Intern /
     // Yes - Full Time (Lever), how you heard of the job (Notion on Ashby).
     // Any other group of boxes stays yours.
+    if (d.type === 'checkbox' && (d.members?.length || 0) > 2 && (d.options || []).filter((o) => RACE_CHOICE.test(o)).length >= 3)
+      return { kind: 'eeo', field: 'race' };
     if (d.type === 'checkbox' && (d.members?.length || 0) > 1 && !protectedText.test(context)) {
       const asked = classify({ ...d, type: 'radio' });
       if (asked.kind === 'workedAt' || (asked.kind === 'profile' && asked.path === 'misc.howDidYouHear')) return asked;
@@ -1456,9 +1477,10 @@
     }
     // A list of skills to pick from (Workday's "Type to Add Skills").
     if (/^(?:(?:type )?to add |add |your )?skills$/.test(plain) || /^type to add skills$/.test(label)) return { kind: 'skills' };
-    const auth = authQuestion(label);
+    const employer = clean(d.label).replace(/\s+(?:for|by|at|with)\s+[A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*){0,3}(?=[\s?*:.]*$)/, '');
+    const auth = authQuestion(label) || (employer !== clean(d.label) ? authQuestion(key(employer)) : null);
     if (auth) return auth;
-    const meant = d.type !== 'textarea' && d.type !== 'file' && reworded(label);
+    const meant = d.type !== 'textarea' && d.type !== 'file' && (reworded(label) || (employer !== clean(d.label) ? reworded(key(employer)) : null));
     if (meant) return meant;
     const settled = d.type !== 'textarea' && d.type !== 'file' && settledByProfile(label);
     if (settled) return settled;
@@ -1701,6 +1723,16 @@
     // Rippling and others.
     'Choose not to disclose',
     'I choose not to disclose',
+    'Do not wish to identify',
+    'I do not wish to identify',
+    'I do not wish to self-identify',
+    "I don't wish to self-identify",
+    'Do not wish to self-identify',
+    'Not declared',
+    'Prefer not to declare',
+    'I prefer not to declare',
+    "I don't wish to identify",
+    'Do not wish to answer',
     'Prefer not to disclose',
     'I prefer not to disclose',
   ];
@@ -1795,6 +1827,8 @@
         // except where it's asked only "if different".
         if (c.path === 'identity.preferredName') {
           const own = clean(profile.identity?.preferredName);
+          const yesNo = (d.options || []).filter((o) => /^(?:yes|no)$/i.test(clean(o))).length === 2;
+          if (yesNo) return [own && own !== clean(profile.identity?.firstName) ? 'Yes' : 'No'];
           if (own || c.strict) return own ? [own] : [];
           const first = clean(profile.identity?.firstName);
           if (!first) return [];
