@@ -5994,185 +5994,6 @@ async fn siri_lists_jobs_queues_them_by_time_and_number_and_answers_the_agent() 
 }
 
 // ---------------------------------------------------------------------------
-// Muse: a cloud agent over MCP, for when the computer is off (muse.rs)
-
-fn rpc(id: i64, method: &str, params: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
-}
-
-fn tool(id: i64, name: &str, arguments: Value) -> Value {
-    rpc(
-        id,
-        "tools/call",
-        json!({ "name": name, "arguments": arguments }),
-    )
-}
-
-#[tokio::test]
-async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
-    let Some(app) = app() else { return };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let mut profile = a.get("/api/me/profile").await.json();
-    profile["profile"]["identity"]["firstName"] = json!("Ada");
-    let saved = a
-        .json(
-            Method::PUT,
-            "/api/me/profile",
-            json!({ "profile": profile["profile"], "version": 0 }),
-        )
-        .await;
-    assert_eq!(saved.status, StatusCode::OK);
-
-    let res = a.json(Method::POST, "/api/me/muse-tokens", json!({})).await;
-    assert_eq!(res.status, StatusCode::CREATED);
-    let made = res.json();
-    assert!(made["mcpUrl"].as_str().unwrap().ends_with("/api/mcp"));
-    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
-
-    // The MCP handshake.
-    let init = muse
-        .json(
-            Method::POST,
-            "/api/mcp",
-            rpc(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
-        )
-        .await;
-    let init = ok_json(&init);
-    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-    assert!(
-        init["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("NEVER press")
-    );
-    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    let res = muse.json(Method::POST, "/api/mcp", note).await;
-    assert_eq!(res.status, StatusCode::ACCEPTED);
-    let list = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", rpc(2, "tools/list", json!({})))
-            .await,
-    );
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
-    let unknown = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", rpc(3, "nope", json!({})))
-            .await,
-    );
-    assert_eq!(unknown["error"]["code"], -32601);
-
-    // Each token reaches only its own routes.
-    let agent = agent_token(&mut a).await;
-    let mut pc = bearer_browser(&app, &agent);
-    assert_eq!(
-        muse.get("/api/agent/queue").await.status,
-        StatusCode::UNAUTHORIZED
-    );
-
-    // Nothing queued yet.
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(4, "get_next_job", json!({})))
-            .await,
-    );
-    assert!(next["result"]["structuredContent"]["job"].is_null());
-
-    let job = insert_job(&app.pool, &unique("Acme"), "Engineer").await;
-    let res = a
-        .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
-        .await;
-    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
-
-    // The computer hasn't checked in: Muse takes the job.
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(5, "get_next_job", json!({})))
-            .await,
-    );
-    let got = &next["result"]["structuredContent"]["job"];
-    assert_eq!(got["itemId"], item.as_str(), "{next}");
-    assert_eq!(next["result"]["isError"], false);
-
-    // While Muse holds it, the computer can't start it.
-    let claim = pc
-        .json(
-            Method::POST,
-            &format!("/api/agent/queue/{item}/claim"),
-            json!({}),
-        )
-        .await;
-    assert_eq!(claim.status, StatusCode::CONFLICT);
-
-    // Values for what the user told the board; the rest is left empty.
-    let fields = json!({
-        "itemId": item,
-        "fields": [
-            { "label": "First name", "required": true },
-            { "label": "Will you require sponsorship?", "options": ["Yes", "No"], "required": true },
-            { "label": "I certify that this is true", "type": "checkbox", "required": true },
-        ],
-    });
-    let ans = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(6, "answer_fields", fields))
-            .await,
-    );
-    let sc = &ans["result"]["structuredContent"];
-    assert_eq!(sc["answers"][0]["value"], "Ada", "{ans}");
-    assert!(sc["answers"][1]["value"].is_null());
-    assert!(sc["answers"][2]["value"].is_null());
-    assert_eq!(sc["leaveEmptyAndAskUser"].as_array().unwrap().len(), 2);
-
-    // Muse never submits.
-    let bad = json!({ "itemId": item, "status": "submitted_by_agent" });
-    let bad = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(7, "report_result", bad))
-            .await,
-    );
-    assert_eq!(bad["result"]["isError"], true);
-
-    let done = json!({
-        "itemId": item,
-        "status": "needs_you",
-        "note": "Stopped at the sponsorship question.",
-        "questions": [{ "label": "Will you require sponsorship?", "required": true }],
-    });
-    let done = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(8, "report_result", done))
-            .await,
-    );
-    assert_eq!(
-        done["result"]["structuredContent"]["status"], "needs_you",
-        "{done}"
-    );
-    let queue = a.get("/api/me/queue").await.json();
-    let row = queue["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == item.as_str())
-        .unwrap()
-        .clone();
-    assert!(row["note"].as_str().unwrap().starts_with("Muse: "), "{row}");
-    assert_eq!(row["questions"].as_array().unwrap().len(), 1);
-
-    // Once the computer checks in, Muse steps aside.
-    let job2 = insert_job(&app.pool, &unique("Globex"), "Engineer").await;
-    a.json(Method::POST, "/api/me/queue", json!({ "jobId": job2 }))
-        .await;
-    assert_eq!(pc.get("/api/agent/queue").await.status, StatusCode::OK);
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(9, "get_next_job", json!({})))
-            .await,
-    );
-    let sc = &next["result"]["structuredContent"];
-    assert!(sc["job"].is_null(), "{next}");
-    assert!(sc["reason"].as_str().unwrap().contains("computer"));
-
 // AI resume match (Gemini embeddings in pgvector, and the AI review)
 
 /// A fake Gemini for the AI match. A text's vector says what it's about
@@ -6493,4 +6314,185 @@ async fn the_ai_match_is_left_out_without_a_key() {
             .status,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+// ---------------------------------------------------------------------------
+// Muse: a cloud agent over MCP, for when the computer is off (muse.rs)
+
+fn rpc(id: i64, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+fn tool(id: i64, name: &str, arguments: Value) -> Value {
+    rpc(
+        id,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+}
+
+#[tokio::test]
+async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let mut profile = a.get("/api/me/profile").await.json();
+    profile["profile"]["identity"]["firstName"] = json!("Ada");
+    let saved = a
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({ "profile": profile["profile"], "version": 0 }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+
+    let res = a.json(Method::POST, "/api/me/muse-tokens", json!({})).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let made = res.json();
+    assert!(made["mcpUrl"].as_str().unwrap().ends_with("/api/mcp"));
+    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
+
+    // The MCP handshake.
+    let init = muse
+        .json(
+            Method::POST,
+            "/api/mcp",
+            rpc(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
+        )
+        .await;
+    let init = ok_json(&init);
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("NEVER press")
+    );
+    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let res = muse.json(Method::POST, "/api/mcp", note).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED);
+    let list = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", rpc(2, "tools/list", json!({})))
+            .await,
+    );
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+    let unknown = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", rpc(3, "nope", json!({})))
+            .await,
+    );
+    assert_eq!(unknown["error"]["code"], -32601);
+
+    // Each token reaches only its own routes.
+    let agent = agent_token(&mut a).await;
+    let mut pc = bearer_browser(&app, &agent);
+    assert_eq!(
+        muse.get("/api/agent/queue").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Nothing queued yet.
+    let next = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(4, "get_next_job", json!({})))
+            .await,
+    );
+    assert!(next["result"]["structuredContent"]["job"].is_null());
+
+    let job = insert_job(&app.pool, &unique("Acme"), "Engineer").await;
+    let res = a
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+        .await;
+    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
+
+    // The computer hasn't checked in: Muse takes the job.
+    let next = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(5, "get_next_job", json!({})))
+            .await,
+    );
+    let got = &next["result"]["structuredContent"]["job"];
+    assert_eq!(got["itemId"], item.as_str(), "{next}");
+    assert_eq!(next["result"]["isError"], false);
+
+    // While Muse holds it, the computer can't start it.
+    let claim = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{item}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(claim.status, StatusCode::CONFLICT);
+
+    // Values for what the user told the board; the rest is left empty.
+    let fields = json!({
+        "itemId": item,
+        "fields": [
+            { "label": "First name", "required": true },
+            { "label": "Will you require sponsorship?", "options": ["Yes", "No"], "required": true },
+            { "label": "I certify that this is true", "type": "checkbox", "required": true },
+        ],
+    });
+    let ans = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(6, "answer_fields", fields))
+            .await,
+    );
+    let sc = &ans["result"]["structuredContent"];
+    assert_eq!(sc["answers"][0]["value"], "Ada", "{ans}");
+    assert!(sc["answers"][1]["value"].is_null());
+    assert!(sc["answers"][2]["value"].is_null());
+    assert_eq!(sc["leaveEmptyAndAskUser"].as_array().unwrap().len(), 2);
+
+    // Muse never submits.
+    let bad = json!({ "itemId": item, "status": "submitted_by_agent" });
+    let bad = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(7, "report_result", bad))
+            .await,
+    );
+    assert_eq!(bad["result"]["isError"], true);
+
+    let done = json!({
+        "itemId": item,
+        "status": "needs_you",
+        "note": "Stopped at the sponsorship question.",
+        "questions": [{ "label": "Will you require sponsorship?", "required": true }],
+    });
+    let done = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(8, "report_result", done))
+            .await,
+    );
+    assert_eq!(
+        done["result"]["structuredContent"]["status"], "needs_you",
+        "{done}"
+    );
+    let queue = a.get("/api/me/queue").await.json();
+    let row = queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item.as_str())
+        .unwrap()
+        .clone();
+    assert!(row["note"].as_str().unwrap().starts_with("Muse: "), "{row}");
+    assert_eq!(row["questions"].as_array().unwrap().len(), 1);
+
+    // Once the computer checks in, Muse steps aside.
+    let job2 = insert_job(&app.pool, &unique("Globex"), "Engineer").await;
+    a.json(Method::POST, "/api/me/queue", json!({ "jobId": job2 }))
+        .await;
+    assert_eq!(pc.get("/api/agent/queue").await.status, StatusCode::OK);
+    let next = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(9, "get_next_job", json!({})))
+            .await,
+    );
+    let sc = &next["result"]["structuredContent"];
+    assert!(sc["job"].is_null(), "{next}");
+    assert!(sc["reason"].as_str().unwrap().contains("computer"));
 }
