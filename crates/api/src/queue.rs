@@ -99,7 +99,25 @@ pub const AUTO_APPLY_KNOWN: &[(&str, &str)] = &[
     ("pinpointhq.com", "Pinpoint"),
     ("gem.com", "Gem"),
     ("smartrecruiters.com", "SmartRecruiters"),
+    ("bamboohr.com", "BambooHR"),
 ];
+/// The application systems auto-apply takes jobs from for now: the ones
+/// whose live forms fill completely (scripts/live-form, 2026-12-06/07).
+/// Workday, Oracle and every other site come back once they're proven too.
+pub const AUTO_APPLY_READY: &[&str] = &[
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "gem.com",
+    "smartrecruiters.com",
+    "workable.com",
+    "rippling.com",
+    "rippling-ats.com",
+    "pinpointhq.com",
+    "recruitee.com",
+    "bamboohr.com",
+];
+pub const AUTO_APPLY_NOT_YET: &str = "Auto-apply works on Greenhouse, Lever, Ashby, Gem, SmartRecruiters, Workable, Rippling, Pinpoint, Recruitee and BambooHR for now. Apply to this one yourself.";
 /// The longest a summary may be, as stored.
 pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
 /// A browser that took an item this long ago and never finished has stopped
@@ -200,10 +218,22 @@ fn on_host(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
-/// Whether auto-apply may fill and submit this application: any https job
-/// link, but not through the job boards that forbid it.
+/// Whether auto-apply may fill and submit this application: an https link
+/// on one of the systems it's ready for ([`AUTO_APPLY_READY`]), never
+/// through the job boards that forbid it.
 pub fn auto_apply_supported(url: &str) -> bool {
-    https_host(url).is_some_and(|host| !AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&host, d)))
+    https_host(url).is_some_and(|host| {
+        !AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&host, d))
+            && AUTO_APPLY_READY.iter().any(|d| on_host(&host, d))
+    })
+}
+
+/// Why auto-apply won't take this link.
+pub fn auto_apply_refusal(url: &str) -> &'static str {
+    match https_host(url) {
+        Some(host) if AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&host, d)) => AUTO_APPLY_REFUSED,
+        _ => AUTO_APPLY_NOT_YET,
+    }
 }
 
 /// The application system auto-apply knows precisely for this link, if any.
@@ -482,7 +512,7 @@ pub async fn add_web(
         .as_ref()
         .map_or(body.url.trim(), |j| j.apply_url.as_str());
     if body.auto && !auto_apply_supported(apply_url) {
-        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
+        return Err(ApiError::bad(auto_apply_refusal(apply_url)));
     }
     // Over the daily limit, or a resume that isn't theirs: refused before
     // anything is added.
@@ -764,7 +794,7 @@ pub async fn auto_web(
         .find(|r| r.id == id)
         .ok_or(ApiError::NotFound)?;
     if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
+        return Err(ApiError::bad(auto_apply_refusal(&row.apply_url)));
     }
     let resume = picked_resume(&state, user_id, body.resume_id.as_deref()).await?;
     if !body.answers.is_empty() {
@@ -1195,7 +1225,7 @@ pub async fn auto_item(
         .find(|r| r.id == id)
         .ok_or(ApiError::NotFound)?;
     if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
+        return Err(ApiError::bad(auto_apply_refusal(&row.apply_url)));
     }
     Ok(Json(json!({ "item": {
         "id": row.id,
@@ -1494,16 +1524,32 @@ mod tests {
     }
 
     #[test]
-    fn auto_apply_runs_on_any_https_link_but_the_boards_that_forbid_it() {
+    fn auto_apply_runs_on_the_ten_ready_systems_only() {
         for ok in [
             "https://job-boards.greenhouse.io/anthropic/jobs/123",
             "https://jobs.lever.co/acme/abc-123",
-            "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/X_R1",
-            "https://stripe.com/jobs/listing/123?gh_jid=1",
-            "https://careers.example.com/jobs/42",
+            "https://jobs.ashbyhq.com/ramp/f564dcf9/application",
+            "https://jobs.gem.com/retool/am9icG9zdDox",
+            "https://jobs.smartrecruiters.com/AbbVie/744000",
+            "https://apply.workable.com/mindex/j/ABC123/",
+            "https://ats.rippling.com/opendoor/jobs/123",
+            "https://confluence.pinpointhq.com/en/postings/1",
+            "https://addepto.recruitee.com/o/data-engineer",
+            "https://billigence.bamboohr.com/careers/123",
         ] {
             assert!(auto_apply_supported(ok), "{ok}");
         }
+        // Not yet: Workday, Oracle, company sites and every other system.
+        for later in [
+            "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/X_R1",
+            "https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/1/job/1",
+            "https://stripe.com/jobs/listing/123?gh_jid=1",
+            "https://careers.example.com/jobs/42",
+        ] {
+            assert!(!auto_apply_supported(later), "{later}");
+            assert_eq!(auto_apply_refusal(later), AUTO_APPLY_NOT_YET);
+        }
+        assert_eq!(auto_apply_refusal("https://www.linkedin.com/jobs/view/1"), AUTO_APPLY_REFUSED);
         for no in [
             "http://jobs.lever.co/acme/abc",
             "https://www.linkedin.com/jobs/view/1",

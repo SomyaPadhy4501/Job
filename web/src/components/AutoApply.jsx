@@ -16,13 +16,28 @@ export const AUTO_APPLY_VERSION = '1.27.18';
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
 
-// Any https job link but those boards. On the systems the extension knows
-// (Workday, Oracle, Greenhouse, Lever, Ashby, Workable, …: the item's
-// `autoSystem`) it works precisely; elsewhere carefully, asking you more.
+// The application systems auto-apply takes jobs from for now: the ones whose
+// live forms fill completely (the server checks the same list,
+// AUTO_APPLY_READY in crates/api/src/queue.rs). Workday, Oracle and every
+// other site wait until they're proven too.
+const READY = [
+  'greenhouse.io',
+  'lever.co',
+  'ashbyhq.com',
+  'gem.com',
+  'smartrecruiters.com',
+  'workable.com',
+  'rippling.com',
+  'rippling-ats.com',
+  'pinpointhq.com',
+  'recruitee.com',
+  'bamboohr.com',
+];
+const on = (host, domain) => host === domain || host.endsWith('.' + domain);
 export function autoApplySupported(url) {
   try {
     const u = new URL(url);
-    return u.protocol === 'https:' && u.hostname.includes('.') && !BLOCKED.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
+    return u.protocol === 'https:' && !BLOCKED.some((h) => on(u.hostname, h)) && READY.some((h) => on(u.hostname, h));
   } catch {
     return false;
   }
