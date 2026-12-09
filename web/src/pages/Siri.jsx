@@ -263,18 +263,95 @@ function SiriPage() {
       <div className="page-head">
         <h2>Siri &amp; voice</h2>
         <p className="muted">
-          Ask Siri what's new on the board, then say "queue the past hour's jobs". They go to your{' '}
-          <Link to="/queue">apply queue</Link>, and the <Link to="/auto-apply">apply agent</Link> on your computer
-          picks each one up, matches your best resume, fills the application and submits it when it's a full match.
-          You hear about each one on Telegram.
+          Say <strong>"Hey Siri, Job Board"</strong> to hear new jobs and queue them. The{' '}
+          <Link to="/auto-apply">apply agent</Link> on your computer does the applying.
         </p>
       </div>
 
       <section className="card section">
-        <h3>Try it here</h3>
+        <h3>How it works</h3>
+        <div className="siri-flow" aria-label="You, then Siri, then your shortcut, then the board, then the apply agent">
+          <span className="pill">You speak</span>
+          <span className="siri-arrow">→</span>
+          <span className="pill">Siri</span>
+          <span className="siri-arrow">→</span>
+          <span className="pill">Your “Job Board” shortcut</span>
+          <span className="siri-arrow">→</span>
+          <span className="pill">This board</span>
+          <span className="siri-arrow">→</span>
+          <span className="pill">Apply agent</span>
+        </div>
         <p className="muted small">
-          The same conversation Siri has. Type, or press Speak where your browser can listen.
+          Siri doesn't know the board on its own. You make a shortcut once (below) and give it a name. Saying that name
+          runs it: it sends what you say to the board with your key and reads the answer out.
         </p>
+      </section>
+
+      <h3 className="steps-title">Set it up once (iPhone, iPad or Mac)</h3>
+      <ol className="steps">
+        <li className="card">
+          <h3>Create your key</h3>
+          <p className="muted small">
+            It can list jobs, queue them and answer the agent's questions, nothing else. Revoke it any time in{' '}
+            <Link to="/settings">Settings</Link>.
+          </p>
+          <VoiceToken onToken={setToken} />
+        </li>
+
+        <li className="card">
+          <h3>Make the shortcut</h3>
+          <p>
+            In the <strong>Shortcuts</strong> app tap <strong>+</strong> and add the actions below. Your address and key
+            are filled in.
+          </p>
+          <details className="siri-actions">
+            <summary>Show the actions</summary>
+            <ol className="substeps">
+              <li>
+                <strong>Text</strong> (leave empty), then <strong>Set Variable</strong> <code>Said</code> to it.
+              </li>
+              <li>
+                <strong>Repeat</strong> 15 times, with everything below inside.
+              </li>
+              <li>
+                <strong>Get Contents of URL</strong>, method <strong>POST</strong>:
+                <Field name="URL" value={endpoint} />
+                Header <code>Authorization</code>:
+                <Field name="Value" value={header} />
+                Body <strong>JSON</strong>: <code>text</code> = <code>Said</code>, <code>now</code> ={' '}
+                <strong>Current Date</strong> (ISO 8601).
+              </li>
+              <li>
+                <strong>Get Dictionary Value</strong> <code>speech</code>, and again for <code>next</code>.
+              </li>
+              <li>
+                <strong>If</strong> <code>next</code> is <code>done</code>: <strong>Speak Text</strong>{' '}
+                <code>speech</code>, then <strong>Stop This Shortcut</strong>.
+              </li>
+              <li>
+                <strong>Otherwise</strong>: <strong>Ask for Input</strong> with prompt <code>speech</code>, then{' '}
+                <strong>Set Variable</strong> <code>Said</code> to Provided Input.
+              </li>
+            </ol>
+          </details>
+        </li>
+
+        <li className="card">
+          <h3>Name it “Job Board” and talk</h3>
+          <p>
+            Say <strong>"Hey Siri, Job Board"</strong>. Siri reads what's new, then listens: "queue the past hour's
+            jobs", "what's in my queue". Say "stop" to finish.
+          </p>
+          <p className="muted small">
+            To share it: <strong>Share → Copy iCloud Link</strong>, after clearing your key from it. Each person makes
+            their own key here.
+          </p>
+        </li>
+      </ol>
+
+      <section className="card section">
+        <h3>Try it here</h3>
+        <p className="muted small">Same conversation as Siri. Type, or press Speak.</p>
         <TalkBox />
       </section>
 
@@ -282,153 +359,33 @@ function SiriPage() {
         <h3>What you can say</h3>
         <ul className="substeps">
           <li>
-            <strong>See jobs:</strong> "show me the jobs", "what's new", "jobs from the past 2 hours", "new grad ML jobs in
-            Seattle from today", "remote backend jobs at Stripe", "data engineer jobs without sponsorship".
+            <strong>Find:</strong> "what's new", "jobs from the past 2 hours", "new grad ML jobs in Seattle today".
           </li>
           <li>
-            <strong>Hear more:</strong> "more", "tell me about number 3".
+            <strong>Queue:</strong> "queue number 2", "queue them all", "queue the past 1 hour jobs".
           </li>
           <li>
-            <strong>Queue them:</strong> "queue number 2", "queue the first three", "queue them all", or straight from a
-            time window: "queue the past 1 hour jobs", "queue every new grad job from today". Over 10 jobs at once, it
-            asks you to say yes first.
+            <strong>Check:</strong> "tell me about number 3", "more", "what's in my queue".
           </li>
           <li>
-            <strong>Follow up:</strong> "what's in my queue", "how's it going", "what did you apply to".
-          </li>
-          <li>
-            <strong>Answer the agent:</strong> "questions". It reads out what the agent couldn't answer from your
-            profile; say your answer, or "skip". Answers go to your saved answers, and the job goes back to the agent.
-          </li>
-          <li>
-            <strong>Alerts:</strong> "pause my alerts", "resume my alerts". Say "stop" or "that's all" to finish.
+            <strong>Answer the agent:</strong> "questions", then say your answer or "skip".
           </li>
         </ul>
-        <p className="muted small">
-          With no filters, "the jobs" means jobs matching your <Link to="/alerts">alerts</Link>, or the board's default
-          view (confirmed sponsors) if you have none. Time windows go up to the board's 30 days.
-        </p>
       </section>
 
-      <h3 className="steps-title">Set up Siri (iPhone, iPad or Mac)</h3>
-      <ol className="steps">
-        <li className="card">
-          <h3>Create a voice token</h3>
-          <p>
-            The token lets the shortcut talk to the board for you: list jobs, add them to your queue, read your queue and
-            answer the agent's questions. It can't read your profile, resumes or saved answers. It lasts a year, and you
-            can revoke it in <Link to="/settings">Settings</Link>.
-          </p>
-          <VoiceToken onToken={setToken} />
-        </li>
-
-        <li className="card">
-          <h3>Build the shortcut</h3>
-          <p>
-            Open the <strong>Shortcuts</strong> app, tap <strong>+</strong>, and add these actions in order (search for
-            each by name):
-          </p>
-          <ol className="substeps">
-            <li>
-              <strong>Text</strong>: leave it empty. Then <strong>Set Variable</strong>: name it <code>Said</code>, set
-              to the Text.
-            </li>
-            <li>
-              <strong>Repeat</strong> 15 times. Put everything below inside the repeat.
-            </li>
-            <li>
-              <strong>Get Contents of URL</strong>:
-              <Field name="URL" value={endpoint} />
-              Show More → Method <strong>POST</strong>. Headers → add <code>Authorization</code>:
-              <Field name="Value" value={header} />
-              Request Body <strong>JSON</strong>, two Text fields: <code>text</code> = the <code>Said</code> variable,
-              and <code>now</code> = <strong>Current Date</strong> (tap it, set Date Format to <strong>ISO 8601</strong>).
-            </li>
-            <li>
-              <strong>Get Dictionary Value</strong>: Value for key <code>speech</code> in Contents of URL.
-            </li>
-            <li>
-              <strong>Get Dictionary Value</strong>: Value for key <code>next</code> in Contents of URL.
-            </li>
-            <li>
-              <strong>If</strong> that Dictionary Value <strong>is</strong> <code>done</code>:{' '}
-              <strong>Speak Text</strong> the <code>speech</code> value, then <strong>Stop This Shortcut</strong>.
-            </li>
-            <li>
-              <strong>Otherwise</strong>: <strong>Ask for Input</strong> (Text) with the prompt set to the{' '}
-              <code>speech</code> value, then <strong>Set Variable</strong> <code>Said</code> to Provided Input.
-            </li>
-            <li>
-              <strong>End If</strong>, <strong>End Repeat</strong> (Shortcuts adds these for you).
-            </li>
-          </ol>
-          <p className="muted small">
-            When Siri runs it, "Ask for Input" reads the answer out and listens for your next sentence, so it's one
-            conversation. Optional: after the Dictionary Values, add <strong>If</strong> <code>openUrl</code> has any value →{' '}
-            <strong>Open URLs</strong>, to open a job when you say "tell me about number 2".
-          </p>
-        </li>
-
-        <li className="card">
-          <h3>Name it and talk</h3>
-          <ol className="substeps">
-            <li>
-              Name the shortcut what you'll say, for example <strong>Job Board</strong>.
-            </li>
-            <li>
-              Say <strong>"Hey Siri, Job Board"</strong>. Siri tells you what's new, then listens: "show me the jobs from
-              the past hour", "queue them", "what's in my queue". Say "stop" when you're done.
-            </li>
-            <li>
-              Want one phrase to do it all? Duplicate the shortcut, name it <strong>Queue new jobs</strong>, and set the
-              first Text to <code>queue the jobs from the past hour</code>.
-            </li>
-          </ol>
-        </li>
-
-        <li className="card">
-          <h3>Share it with others</h3>
-          <p>
-            In the shortcut's menu choose <strong>Share → Copy iCloud Link</strong>. Before you share it, clear your token
-            from the Authorization header, or set it up as an import question, so each person pastes their own voice
-            token from this page. A token only ever reaches its own account.
-          </p>
-        </li>
-      </ol>
-
       <section className="card section">
-        <h3>What happens after you queue</h3>
-        <ol className="substeps">
-          <li>
-            The <strong>apply agent</strong> on your computer checks your queue every two minutes. Set it up once on the{' '}
-            <Link to="/auto-apply">Auto-apply page</Link>, then keep it running in the background:
-            <div className="copy-row">
-              <code>npm run watch</code>
-              <Copy value="npm run watch" />
-            </div>
-            and have it start when you sign in to your computer:
-            <div className="copy-row">
-              <code>npm run startup:on</code>
-              <Copy value="npm run startup:on" />
-            </div>
-          </li>
-          <li>
-            For each job it gets this site's resume match and picks your best-fitting resume, opens the application in its
-            own browser window, and fills every page from your profile and saved answers.
-          </li>
-          <li>
-            When every auto-submit rule passes (strong match, simple form, nothing for you to decide) and its config says{' '}
-            <code>"mode": "submit"</code>, it submits. Otherwise the job waits on the <Link to="/queue">Queue page</Link>{' '}
-            as <em>Ready for you to submit</em> or <em>Needs you</em>.
-          </li>
-          <li>
-            If you linked Telegram on the <Link to="/alerts">Alerts page</Link>, you get a message for each one, with
-            buttons to answer its questions. Or ask Siri: "questions".
-          </li>
-        </ol>
+        <h3>After you queue</h3>
         <p className="muted small">
-          Siri says whether your agent is running when you queue: it counts as running when it checked in within the
-          last 15 minutes. To stop the voice side, revoke the "Siri" token in <Link to="/settings">Settings</Link>.
+          The apply agent picks up each job within two minutes, fills it with your best resume, and submits only full
+          matches when its mode is <code>submit</code>. Keep it running:
+        </p>
+        <div className="copy-row">
+          <code>npm run watch</code>
+          <Copy value="npm run watch" />
+        </div>
+        <p className="muted small">
+          Set it up on the <Link to="/auto-apply">Auto-apply page</Link>. Updates come to Telegram if it's linked on{' '}
+          <Link to="/alerts">Alerts</Link>.
         </p>
       </section>
     </>
