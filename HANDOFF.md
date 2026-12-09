@@ -5,6 +5,16 @@ this codebase. It exists so you don't have to re-derive context.
 
 ---
 
+### Done 2026-12-09 (Muse: the apply queue while the computer is off; agent 1.2.0) — needs migration 021
+- **Owner's call:** Muse (Meta's personal agent, with a browser on its own cloud computer) works the queue when the user's computer is off. Either agent, never both on one job; the computer goes first; Muse fills only.
+- **Server** (`crates/api/src/muse.rs`): `POST /api/me/muse-tokens` (scope `muse`), `POST /api/mcp` (MCP over plain JSON-RPC POST: `initialize`, `ping`, `tools/list`, `tools/call`), `GET /api/muse/resume` (signed link, 15 min). Tools: `get_next_job`, `answer_fields`, `get_resume_link`, `report_result` (prepared / needs_you only), `release_job`, `queue_status`. 800 calls a day.
+- **Claims** (migration `021_agent_claims.sql`, `crates/db/src/claims.rs`): `apply_queue.claimed_by` (`pc` | `muse`) and `claimed_until`. Muse claims only while no agent token was used for 8 minutes (`PC_FRESH_MINUTES`); 30-minute hold, renewed per call. `POST /api/agent/queue/{id}/claim` for the runner (20 minutes; 409 while Muse holds it). Any agent status move releases the claim.
+- **Field answers** (`crates/accounts/src/fields.rs`): labels in, values out, from the profile and the answer bank only; nothing guessed (work auth from the user's answers, EEO from explicit choices, agreements and essays left empty). Unit tests there.
+- **Agent 1.2.0:** `portal.claim()` before each job in `run.js` and `run_queue` (a board without the route lets it through). `test/agent-rules.test.mjs` now logs to a temporary agent home (it was writing `/api/agent/queue/i1` lines into the real `agent.log`).
+- **Web:** Auto-apply page "When your computer is off: Muse" (token, the message to paste into Muse); Queue history names Muse's steps; Privacy entry.
+- **Not verified:** the real Muse. Its MCP client is written by Muse itself; if it wants something else (an event stream, OAuth), `muse.rs` is where to add it.
+- **Owner steps:** apply migration 021 before deploying; then create the Muse token on the Auto-apply page and send Muse the message there.
+
 ### Done 2026-12-09 (Gmail connector: several accounts) — needs migration 019
 - A user can connect up to 5 Gmail accounts (`db::connectors::MAX_GMAIL`) in Alerts & Connectors, see each by address, and Reconnect or Disconnect each one (`web/src/components/GmailConnector.jsx`). The card and the privacy page say each account is read the same way.
 - `migrations/019_gmail_accounts.sql`: `gmail_connections` gets its own `id` primary key (was `user_id`) and an index on `(user_id, created_at)`. Idempotent. An existing connection stays as the user's first account; nothing is re-encrypted (grants are still bound to the user id). The Google account stays encrypted: a reconnect finds its row by decrypting and comparing `sub`, so no address is stored in the clear. Apply it right before deploying: between the two, the old API still reads codes but a new connect fails.
