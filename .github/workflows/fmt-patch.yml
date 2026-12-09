@@ -1,0 +1,34 @@
+name: fmt-patch
+
+# Temporary, for the muse-remote-agent branch only (removed before merging):
+# the author's computer can't run rustfmt or cargo, so this formats the code,
+# uploads the change as a patch, and still runs clippy and the unit tests on
+# the formatted code so every error shows in one run.
+
+on:
+  push:
+    branches: ['muse-remote-agent']
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: |
+          cargo fmt --all
+          git diff > fmt.patch
+          wc -l fmt.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fmt-patch
+          path: fmt.patch
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace --lib

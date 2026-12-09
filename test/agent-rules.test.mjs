@@ -2,9 +2,15 @@
 // client's pacing (agent/lib/portal.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, applicationUrl, atsOf } from '../agent/lib/rules.js';
-import { DEFAULTS } from '../agent/lib/config.js';
-import { Portal } from '../agent/lib/portal.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// The agent logs to its home folder: a temporary one, never yours.
+process.env.JOBBOARD_AGENT_HOME = mkdtempSync(join(tmpdir(), 'agent-rules-'));
+const { decide, applicationUrl, atsOf } = await import('../agent/lib/rules.js');
+const { DEFAULTS } = await import('../agent/lib/config.js');
+const { Portal } = await import('../agent/lib/portal.js');
 
 const config = { ...DEFAULTS, mode: 'submit' };
 const field = (over) => ({ label: 'First name', kind: 'profile', type: 'text', required: true, group: 'Filled', reason: '', value: 'Pat', blank: false, ...over });
@@ -158,4 +164,23 @@ test('the portal client spaces requests to the live site and caches board reads'
 test('the portal client refuses agent calls without a token', async () => {
   const portal = new Portal({ portalUrl: 'https://board.example', agentToken: '', minIntervalMs: 0 }, { fetchImpl: async () => assert.fail('no request') });
   await assert.rejects(portal.queue(), /agent token/i);
+});
+
+test('the runner claims a job before starting and skips one Muse is filling', async () => {
+  const replies = [
+    [200, { claimed: true }],
+    [409, { error: 'Muse is filling this one while your computer was off.', code: 'conflict' }],
+    [404, { error: 'Not found.', code: 'not_found' }],
+  ];
+  const urls = [];
+  const fetchImpl = async (url, init) => {
+    urls.push([init.method, url]);
+    const [status, body] = replies.shift();
+    return { ok: status < 400, status, statusText: '', text: async () => JSON.stringify(body) };
+  };
+  const portal = new Portal({ portalUrl: 'https://board.example', agentToken: 'tok', minIntervalMs: 0 }, { fetchImpl });
+  assert.deepEqual(await portal.claim('a'), { claimed: true });
+  assert.deepEqual(await portal.claim('b'), { claimed: false, reason: 'Muse is filling this one while your computer was off.' });
+  assert.deepEqual(await portal.claim('c'), { claimed: true }, 'a board without claims lets it through');
+  assert.deepEqual(urls[0], ['POST', 'https://board.example/api/agent/queue/a/claim']);
 });

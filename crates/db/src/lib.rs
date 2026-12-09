@@ -17,6 +17,7 @@ pub use sqlx;
 
 pub mod alerts;
 pub mod chat;
+pub mod claims;
 pub mod connectors;
 pub mod matching;
 pub mod queue;

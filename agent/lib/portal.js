@@ -99,6 +99,20 @@ export class Portal {
       body: { status, ...(note !== undefined ? { note } : {}), ...(questions?.length ? { questions } : {}) },
     });
   }
+  // Takes a queued job before starting on it, so Muse (the cloud agent that
+  // works the queue while this computer is off) never fills the same one.
+  // { claimed: false, reason } when Muse holds it or it isn't queued any
+  // more; a board without claims (404) lets every job through.
+  async claim(itemId) {
+    try {
+      await this.request('/api/agent/queue/' + encodeURIComponent(itemId) + '/claim', { method: 'POST', auth: true, body: {} });
+      return { claimed: true };
+    } catch (err) {
+      if (err.status === 404) return { claimed: true };
+      if (err.status === 409) return { claimed: false, reason: err.message.replace(/^409:\s*/, '') };
+      throw err;
+    }
+  }
   // A message to your linked Telegram chat, for problems not tied to one job.
   notify(text) {
     return this.request('/api/agent/notify', { method: 'POST', auth: true, body: { text: String(text).slice(0, 600) } });

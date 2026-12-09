@@ -7,6 +7,7 @@
 pub mod answers;
 pub mod crypto;
 pub mod drafting;
+pub mod fields;
 pub mod gemini;
 pub mod gmail;
 pub mod google;

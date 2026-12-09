@@ -180,6 +180,8 @@ pub enum Actor {
     Chat(Channel),
     Extension,
     Agent,
+    /// Muse, the user's cloud agent (muse.rs): fills only.
+    Muse,
 }
 
 impl Actor {
@@ -189,6 +191,7 @@ impl Actor {
             Actor::Chat(c) => c.as_str(),
             Actor::Extension => "extension",
             Actor::Agent => "agent",
+            Actor::Muse => "muse",
         }
     }
 }
@@ -216,6 +219,13 @@ pub fn may_move(actor: Actor, from: &str, to: &str) -> Result<(), &'static str> 
             Err("This job is no longer waiting for the agent.")
         }
         Actor::Agent => Ok(()),
+        Actor::Muse if !AGENT_TARGETS.contains(&to) => {
+            Err("Muse fills applications; only you submit them.")
+        }
+        Actor::Muse if !AGENT_OPEN.contains(&from) => {
+            Err("This job is no longer waiting for the agent.")
+        }
+        Actor::Muse => Ok(()),
         // Questions answered in the chat: back to the agent.
         Actor::Chat(_) if from == "needs_you" && to == "queued" => Ok(()),
         Actor::Chat(_) | Actor::Extension => Err("Change the status on the queue page."),
@@ -729,10 +739,42 @@ pub async fn agent_set(
         questions,
     )
     .await?;
+    // Done with it (or handing it to you): it's free again.
+    db::claims::release(state.pool()?, who.user.id, id, None).await?;
     if !body.quiet && NOTIFIED.contains(&row.status.as_str()) {
         crate::telegram::agent_update(&state, who.user.id, &row).await;
     }
     Ok(Json(item_json(&state, who.user.id, &row)?))
+}
+
+/// How long the computer's agent holds a job it starts.
+pub const PC_CLAIM_MINUTES: i64 = 20;
+
+/// `POST /api/agent/queue/{id}/claim`: the agent on the user's computer
+/// takes a queued job before it starts on it (migration 021). 409 while
+/// Muse holds it, or when it isn't queued any more.
+pub async fn agent_claim(
+    State(state): State<AppState>,
+    who: AgentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let pool = state.pool()?;
+    let user_id = who.user.id;
+    let claimed = db::claims::claim(pool, user_id, id, crate::muse::PC, PC_CLAIM_MINUTES).await?;
+    if let Some(until) = claimed {
+        return Ok(Json(json!({ "claimed": true, "until": rfc(until) })));
+    }
+    let row = db::queue::get_item(pool, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let holder = db::claims::holder(pool, user_id, id).await?;
+    Err(ApiError::Conflict(match holder {
+        Some(c) if c.claimed_by == crate::muse::MUSE => {
+            "Muse is filling this one while your computer was off.".to_owned()
+        }
+        _ => format!("This job is {}, not queued.", row.status),
+    }))
 }
 
 /// What went wrong, for the agent's error notes, in the order they're
@@ -912,6 +954,12 @@ mod tests {
         assert!(may_move(chat, "needs_you", "submitted_by_you").is_err());
         assert!(may_move(Actor::You, "needs_you", "queued").is_ok());
         assert!(may_move(Actor::Extension, "needs_you", "queued").is_err());
+        // Muse fills, never submits.
+        assert!(may_move(Actor::Muse, "queued", "prepared").is_ok());
+        assert!(may_move(Actor::Muse, "queued", "needs_you").is_ok());
+        assert!(may_move(Actor::Muse, "prepared", AGENT_SUBMITTED).is_err());
+        assert!(may_move(Actor::Muse, "queued", "submitted_by_you").is_err());
+        assert!(may_move(Actor::Muse, "skipped", "prepared").is_err());
     }
 
     fn ask(label: &str, required: bool) -> QuestionIn {
