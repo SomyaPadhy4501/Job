@@ -424,11 +424,13 @@ portal needs `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` (see HANDOFF.md).
   cookies and refusing redirects. Employer pages never see the token, and an
   ATS tab can request profile data but cannot change the connection.
 
-## The apply agent (1.26.0)
+## The apply agent (1.26.0, accounts 1.27.0)
 
 `agent/` is an MCP server for Claude Code that works your apply queue (see `agent/README.md`). It runs its own Chromium window with this extension loaded. To fill a form it calls `agentFill` in the extension's worker (`agent-bridge.js`), which runs the same Fill as the panel's button in the frame holding the form. It answers with every field: the group (Filled, Needs you, Skipped, AI drafts), the reason, the value, and whether the field is required. The agent asks for no AI drafts unless told to.
 
 Only a program that already controls the browser can call these worker functions. They aren't message handlers, so no web page, content script or other extension can reach them. The extension itself still never presses submit. Under its own rules, the agent may press Submit on a full match, and leaves everything else to you.
+
+**Job-site accounts (1.27.0).** `agentAccounts({hosts, minutes})` approves a few application hosts for a while (at most 2 hours), in session storage. A content script can only ask whether its own top page is approved (`autofill:agentAccounts`), and only over https. On an approved page the sign-in helpers act without a click: `autofill-login.js` (Workday) and `autofill-account.js` (everything else, including email-first logins like iCIMS) sign in once with the saved job-site login; when that fails they create the account once, ticking only the boxes the sign-up form requires, and when that fails they sign in once more. The ledger's limits still hold (3 grants per company per 10 minutes, none after a failure until the password changes). Emailed codes are filled from Gmail as before. `agentProbe` says which frame holds the form and which step a multi-page form is on.
 
 ## What listing capture sees
 

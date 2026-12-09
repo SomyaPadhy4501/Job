@@ -13,6 +13,14 @@
 //! messages, so that adapter would deliver alerts only on the user's request.
 //!
 //! Chat ids are personal: stored encrypted, found by a keyed hash.
+//!
+//! From a phone: browse and search the board (`/jobs`, `/search`, with
+//! "More ▶" paging), queue a job with its "Queue" button, see the queue
+//! (`/queue`), and answer the questions the apply agent left on an
+//! application: an "Answer" tap remembers the question (`chat_pending`, 30
+//! minutes), the next plain message is saved to the answer bank, and once
+//! every required question is answered the item goes back to `queued` for
+//! the agent.
 
 use axum::Json;
 use axum::extract::State;
@@ -21,8 +29,10 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use accounts::answers::{AnswerEntry, Scope};
 use accounts::crypto::Field;
 use accounts::token::{hex, hmac_sha256, random_bytes, sha256_parts};
+use db::chat::Pending;
 
 use crate::AppState;
 use crate::alerts::{self, Filters, safe_url};
@@ -31,6 +41,14 @@ use crate::error::{ApiError, ApiResult};
 use crate::queue::{self, Actor};
 
 pub const CODE_MINUTES: i64 = 15;
+/// Jobs per page in a chat list.
+pub const PAGE: i64 = 8;
+/// How far "More ▶" pages go.
+pub const MAX_OFFSET: i64 = 200;
+/// How long an "Answer" or "Search" tap waits for the next message.
+pub const PENDING_MINUTES: i64 = 30;
+/// Telegram's limit for `callback_data`.
+pub const TAP_DATA_BYTES: usize = 64;
 /// Commands one chat may send a day.
 pub const COMMANDS_PER_DAY: i64 = 300;
 /// Wrong link codes one chat may send a day.
@@ -48,6 +66,13 @@ impl Channel {
     pub fn as_str(self) -> &'static str {
         match self {
             Channel::Telegram => "telegram",
+        }
+    }
+
+    /// For notes on the Queue page: "Answered in Telegram".
+    pub fn place(self) -> &'static str {
+        match self {
+            Channel::Telegram => "in Telegram",
         }
     }
 }
@@ -69,6 +94,9 @@ pub enum Command {
     Pause,
     Resume,
     Apply(String),
+    /// `/search <words>` or `/jobs <words>`; empty asks for the words.
+    Search(String),
+    Queue,
     Unlink,
     Help,
 }
@@ -79,8 +107,114 @@ pub const JOBS_BUTTON: &str = "🔎 New jobs";
 pub const ALERTS_BUTTON: &str = "🔔 My alerts";
 pub const PAUSE_BUTTON: &str = "⏸ Pause alerts";
 pub const RESUME_BUTTON: &str = "▶️ Resume alerts";
+pub const SEARCH_BUTTON: &str = "🔍 Search jobs";
+pub const QUEUE_BUTTON: &str = "📋 My queue";
 /// The menu, row by row.
-pub const MENU: [[&str; 2]; 2] = [[JOBS_BUTTON, ALERTS_BUTTON], [PAUSE_BUTTON, RESUME_BUTTON]];
+pub const MENU: [[&str; 2]; 3] = [
+    [JOBS_BUTTON, SEARCH_BUTTON],
+    [QUEUE_BUTTON, ALERTS_BUTTON],
+    [PAUSE_BUTTON, RESUME_BUTTON],
+];
+
+fn is_menu_label(text: &str) -> bool {
+    MENU.iter().flatten().any(|label| *label == text)
+}
+
+/// An inline button under a reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Button {
+    /// Sends `data` back as a tap (see [`TapData`]).
+    Tap { text: String, data: String },
+    Link { text: String, url: String },
+}
+
+/// What a tapped button's `callback_data` asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TapData {
+    /// `queue:<job id>`
+    Queue(i32),
+    /// `ans:<item id, 32 hex>:<question>`
+    Answer(Uuid, i32),
+    /// `skip`: don't answer the pending question now.
+    Skip,
+    /// `jobs:<offset>`: the next page of /jobs.
+    Jobs(i64),
+    /// `find:<offset>:<words>`: the next page of a search.
+    Find(i64, String),
+}
+
+impl TapData {
+    pub fn parse(data: &str) -> Option<TapData> {
+        if data == "skip" {
+            return Some(TapData::Skip);
+        }
+        let (kind, rest) = data.split_once(':')?;
+        match kind {
+            "queue" => rest.parse().ok().map(TapData::Queue),
+            "ans" => {
+                let (item, n) = rest.split_once(':')?;
+                let item = Uuid::try_parse(item).ok()?;
+                let n: i32 = n.parse().ok()?;
+                (0..queue::MAX_QUESTIONS as i32)
+                    .contains(&n)
+                    .then_some(TapData::Answer(item, n))
+            }
+            "jobs" => rest
+                .parse()
+                .ok()
+                .filter(|o| (0..=MAX_OFFSET).contains(o))
+                .map(TapData::Jobs),
+            "find" => {
+                let (offset, words) = rest.split_once(':')?;
+                let offset: i64 = offset
+                    .parse()
+                    .ok()
+                    .filter(|o| (0..=MAX_OFFSET).contains(o))?;
+                Some(TapData::Find(offset, words.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The `callback_data`; `None` when it won't fit Telegram's 64 bytes.
+    pub fn data(&self) -> Option<String> {
+        let data = match self {
+            TapData::Queue(id) => format!("queue:{id}"),
+            TapData::Answer(item, n) => format!("ans:{}:{n}", item.simple()),
+            TapData::Skip => "skip".into(),
+            TapData::Jobs(offset) => format!("jobs:{offset}"),
+            TapData::Find(offset, words) => format!("find:{offset}:{words}"),
+        };
+        (data.len() <= TAP_DATA_BYTES).then_some(data)
+    }
+}
+
+/// The words of a search: at most 6, lower case, punctuation trimmed, and
+/// only as many as fit a "More ▶" button's `callback_data`.
+pub fn search_words(raw: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for w in raw.split_whitespace() {
+        let w: String = w
+            .trim_matches(|c: char| !c.is_alphanumeric() && !"+#".contains(c))
+            .to_lowercase();
+        if w.is_empty() || w.chars().count() > 40 || words.contains(&w) {
+            continue;
+        }
+        let mut joined = words.join(" ");
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(&w);
+        if TapData::Find(MAX_OFFSET, joined).data().is_none() {
+            break;
+        }
+        words.push(w);
+        if words.len() == 6 {
+            break;
+        }
+    }
+    words
+}
 
 /// One job in a reply, for apps that can show it richer than plain text.
 #[derive(Debug, Clone)]
@@ -101,8 +235,16 @@ pub struct Reply {
     pub head: String,
     pub jobs: Vec<JobCard>,
     pub foot: String,
+    /// Rows of inline buttons, after the jobs' own "Queue" buttons.
+    pub buttons: Vec<Vec<Button>>,
     /// What happens to the menu ([`MENU`]) under the message box.
     pub menu: Menu,
+}
+
+/// What a button tap gets back: a short notice over the chat, or a message.
+pub enum Tapped {
+    Notice(String),
+    Reply(Reply),
 }
 
 /// The menu stays once shown, so a reply shows it, hides it, or leaves it.
@@ -165,6 +307,8 @@ pub fn parse(text: &str) -> Command {
         ALERTS_BUTTON => return Command::Alerts,
         PAUSE_BUTTON => return Command::Pause,
         RESUME_BUTTON => return Command::Resume,
+        SEARCH_BUTTON => return Command::Search(String::new()),
+        QUEUE_BUTTON => return Command::Queue,
         _ => {}
     }
     let (head, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
@@ -172,11 +316,14 @@ pub fn parse(text: &str) -> Command {
     let arg = rest.trim().to_owned();
     match name.as_str() {
         "/start" | "/link" if !arg.is_empty() => Command::Link(arg),
+        "/jobs" if !arg.is_empty() => Command::Search(arg),
         "/jobs" => Command::Jobs,
         "/alerts" => Command::Alerts,
         "/pause" | "/stop" => Command::Pause,
         "/resume" => Command::Resume,
         "/apply" => Command::Apply(arg),
+        "/search" | "/find" => Command::Search(arg),
+        "/queue" => Command::Queue,
         "/unlink" => Command::Unlink,
         _ => Command::Help,
     }
@@ -226,18 +373,24 @@ pub async fn address_of(
 
 const HELP: &str = "Use the buttons below, or these commands:\n\
 /jobs – the newest jobs for your alerts\n\
+/search <words> – search every job on the board\n\
+/apply <number> – add a job to your apply queue (or tap “Queue” under it)\n\
+/queue – your apply queue, and the questions the apply agent has for you\n\
 /alerts – your alerts\n\
 /pause – stop all alerts (/resume to restart)\n\
-/apply <number> – add a job to your apply queue\n\
 /unlink – disconnect this chat";
 
 const NOT_LINKED: &str = "This chat isn’t linked to an account yet. On the job board, open Alerts, \
 press “Link Telegram”, and send the code here.";
 
-/// Answers one message.
-pub async fn handle(state: &AppState, msg: &Incoming<'_>) -> ApiResult<Reply> {
-    let pool = state.pool()?;
-    let hash = address_hash(state, msg.channel, msg.address)?;
+/// Counts the message against the chat's daily limit; the chat's hash and
+/// rate-limit subject.
+async fn counted(
+    state: &AppState,
+    channel: Channel,
+    address: &str,
+) -> ApiResult<([u8; 32], String)> {
+    let hash = address_hash(state, channel, address)?;
     let subject = format!("chat:{}", hex(&hash[..12]));
     rate_limit(
         state,
@@ -247,6 +400,13 @@ pub async fn handle(state: &AppState, msg: &Incoming<'_>) -> ApiResult<Reply> {
         "Too many messages today.",
     )
     .await?;
+    Ok((hash, subject))
+}
+
+/// Answers one message.
+pub async fn handle(state: &AppState, msg: &Incoming<'_>) -> ApiResult<Reply> {
+    let pool = state.pool()?;
+    let (hash, subject) = counted(state, msg.channel, msg.address).await?;
 
     let command = parse(msg.text);
     if let Command::Link(code) = &command {
@@ -255,11 +415,37 @@ pub async fn handle(state: &AppState, msg: &Incoming<'_>) -> ApiResult<Reply> {
     let Some(user) = db::chat::chat_user(pool, msg.channel.as_str(), &hash).await? else {
         return Ok(NOT_LINKED.into());
     };
+    // A plain message after "Answer" or "Search": that's what it is for.
+    let text = msg.text.trim();
+    if !text.starts_with('/')
+        && !is_menu_label(text)
+        && let Some(pending) = db::chat::take_pending(pool, user.id, msg.channel.as_str()).await?
+    {
+        return match pending {
+            Pending::Search => search_reply(state, text, 0).await,
+            Pending::Answer { item_id, question } => {
+                save_answer(state, user.id, msg.channel, item_id, question, text).await
+            }
+        };
+    }
     let site = &state.config.notify.site_url;
     Ok(match command {
         Command::Link(_) => unreachable!("handled above"),
         Command::Help => Reply::from(HELP).with_menu(Menu::Show),
-        Command::Jobs => jobs_reply(state, user.id).await?,
+        Command::Jobs => jobs_reply(state, user.id, 0).await?,
+        Command::Search(words) if search_words(&words).is_empty() => {
+            db::chat::put_pending(
+                pool,
+                user.id,
+                msg.channel.as_str(),
+                &Pending::Search,
+                OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
+            )
+            .await?;
+            "What are you looking for? Send a few words, like: backend new grad".into()
+        }
+        Command::Search(words) => search_reply(state, &words, 0).await?,
+        Command::Queue => queue_reply(state, user.id).await?,
         Command::Alerts => alerts_reply(state, user.id).await?.into(),
         Command::Pause => {
             let n = db::alerts::set_all_paused(pool, user.id, true).await?;
@@ -283,7 +469,8 @@ pub async fn handle(state: &AppState, msg: &Incoming<'_>) -> ApiResult<Reply> {
                     "Already in your apply queue"
                 };
                 format!(
-                    "{first}: {} — {}.\nYou submit the application yourself: {site}/queue\nStatus: {}",
+                    "{first}: {} — {}.\nStatus: {}. The apply agent picks it up when it runs on \
+                     your computer; without it, apply from your queue: {site}/queue",
                     item.company, item.title, item.status
                 )
                 .into()
@@ -339,7 +526,40 @@ async fn link(
     .with_menu(Menu::Show))
 }
 
-async fn jobs_reply(state: &AppState, user_id: Uuid) -> ApiResult<Reply> {
+/// A job as a chat card.
+pub fn card(job: &db::alerts::JobRow, site: &str) -> JobCard {
+    JobCard {
+        id: job.id,
+        company: job.company_name.clone(),
+        title: job.job_title.clone(),
+        place: job
+            .location
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned),
+        url: safe_url(&job.apply_url, site).to_owned(),
+    }
+}
+
+pub const QUEUE_HINT: &str =
+    "Tap “Queue” under a job, or send /apply <number>, to add it to your apply queue.";
+
+fn more_button(next: TapData) -> Vec<Vec<Button>> {
+    next.data()
+        .map(|data| {
+            vec![vec![Button::Tap {
+                text: "More ▶".into(),
+                data,
+            }]]
+        })
+        .unwrap_or_default()
+}
+
+/// The newest jobs for the user's alerts (the board's defaults without
+/// any), a page at a time.
+pub async fn jobs_reply(state: &AppState, user_id: Uuid, offset: i64) -> ApiResult<Reply> {
+    let offset = offset.clamp(0, MAX_OFFSET);
     let site = state.config.notify.site_url.clone();
     let rows = db::alerts::list_alerts(state.pool()?, user_id).await?;
     let mut filters: Vec<Filters> = Vec::new();
@@ -351,45 +571,357 @@ async fn jobs_reply(state: &AppState, user_id: Uuid) -> ApiResult<Reply> {
     }
     let mut jobs = Vec::new();
     for f in filters.iter().take(5) {
-        for job in alerts::newest(state, f, 8).await? {
+        for job in alerts::newest_page(state, f, offset + PAGE + 1, 0).await? {
             if !jobs.iter().any(|j: &db::alerts::JobRow| j.id == job.id) {
                 jobs.push(job);
             }
         }
     }
-    jobs.sort_by(|a, b| b.first_seen_at.cmp(&a.first_seen_at));
-    jobs.truncate(8);
-    if jobs.is_empty() {
-        return Ok(
-            format!("Nothing new matches your alerts this week. Browse the board: {site}/").into(),
-        );
+    jobs.sort_by(|a, b| (&b.first_seen_at, b.id).cmp(&(&a.first_seen_at, a.id)));
+    let mut page: Vec<_> = jobs.into_iter().skip(offset as usize).collect();
+    let more = page.len() as i64 > PAGE;
+    page.truncate(PAGE as usize);
+    if page.is_empty() {
+        return Ok(if offset > 0 {
+            format!("That’s all for now. Browse the board: {site}/").into()
+        } else {
+            format!("Nothing new matches your alerts this week. Browse the board: {site}/").into()
+        });
     }
-    let head = if rows.is_empty() {
+    let head = if offset > 0 {
+        "More jobs for your alerts:\n"
+    } else if rows.is_empty() {
         "Newest jobs (you have no alerts yet, so these are the board’s defaults):\n"
     } else {
         "Newest jobs for your alerts:\n"
     };
-    let cards = jobs
-        .iter()
-        .map(|job| JobCard {
-            id: job.id,
-            company: job.company_name.clone(),
-            title: job.job_title.clone(),
-            place: job
-                .location
-                .as_deref()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned),
-            url: safe_url(&job.apply_url, &site).to_owned(),
-        })
-        .collect();
     Ok(Reply {
         head: head.into(),
-        jobs: cards,
-        foot: "Tap “Queue” under a job, or send /apply <number>, to add it to your apply queue."
-            .into(),
+        jobs: page.iter().map(|j| card(j, &site)).collect(),
+        foot: QUEUE_HINT.into(),
+        buttons: if more {
+            more_button(TapData::Jobs(offset + PAGE))
+        } else {
+            Vec::new()
+        },
         menu: Menu::Leave,
+    })
+}
+
+/// Every job on the board whose title or company has all the words (the
+/// board's default view: confirmed sponsors, barred roles hidden), newest
+/// first, a page at a time.
+pub async fn search_reply(state: &AppState, raw: &str, offset: i64) -> ApiResult<Reply> {
+    let offset = offset.clamp(0, MAX_OFFSET);
+    let site = state.config.notify.site_url.clone();
+    let words = search_words(raw);
+    if words.is_empty() {
+        return Ok("Send a few words to search, like /search backend new grad".into());
+    }
+    let shown = words.join(" ");
+    let mut jobs = alerts::search(state, words, PAGE + 1, offset).await?;
+    let more = jobs.len() as i64 > PAGE;
+    jobs.truncate(PAGE as usize);
+    if jobs.is_empty() {
+        return Ok(if offset > 0 {
+            format!("That’s every job matching “{shown}”.").into()
+        } else {
+            format!("No jobs on the board match “{shown}”. Try fewer or other words.").into()
+        });
+    }
+    Ok(Reply {
+        head: format!("Jobs matching “{shown}”:\n"),
+        jobs: jobs.iter().map(|j| card(j, &site)).collect(),
+        foot: QUEUE_HINT.into(),
+        buttons: if more {
+            more_button(TapData::Find(offset + PAGE, shown))
+        } else {
+            Vec::new()
+        },
+        menu: Menu::Leave,
+    })
+}
+
+pub(crate) fn status_words(status: &str) -> &'static str {
+    match status {
+        "queued" => "waiting for the apply agent",
+        "prepared" => "filled, waiting for your Submit",
+        "needs_you" => "needs you",
+        "submitted_by_agent" => "submitted by the agent",
+        "submitted_by_you" => "submitted",
+        "skipped" => "skipped",
+        _ => "in your queue",
+    }
+}
+
+/// At most `max` characters, with "…" when cut.
+pub fn short(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_owned()
+    } else {
+        format!(
+            "{}…",
+            accounts::truncate_chars(text, max.saturating_sub(1)).trim_end()
+        )
+    }
+}
+
+/// The open part of the apply queue, with an "Answer" button for each
+/// application whose questions wait for the user.
+pub async fn queue_reply(state: &AppState, user_id: Uuid) -> ApiResult<Reply> {
+    let site = state.config.notify.site_url.clone();
+    let open: Vec<String> = queue::AGENT_OPEN.iter().map(|s| s.to_string()).collect();
+    let rows = db::queue::list_queue(state.pool()?, user_id, Some(&open), 20).await?;
+    if rows.is_empty() {
+        return Ok(
+            "Your apply queue is empty. Tap “Queue” under a job in /jobs or /search to add one."
+                .into(),
+        );
+    }
+    let mut head = String::from("Your apply queue:\n");
+    let mut buttons: Vec<Vec<Button>> = Vec::new();
+    for row in rows.iter().take(12) {
+        let questions = queue::questions_of(state, user_id, row)?;
+        let open_questions = questions.iter().filter(|q| !q.answered).count();
+        let extra = if row.status == "needs_you" && open_questions > 0 {
+            format!(
+                " ({open_questions} question{})",
+                if open_questions == 1 { "" } else { "s" }
+            )
+        } else {
+            String::new()
+        };
+        head.push_str(&format!(
+            "\n• {} — {}: {}{extra}",
+            row.company,
+            row.title,
+            status_words(&row.status)
+        ));
+        if row.status == "needs_you"
+            && buttons.len() < 6
+            && let Some(n) = queue::next_question(&questions)
+            && let Some(data) = TapData::Answer(row.id, n as i32).data()
+        {
+            buttons.push(vec![Button::Tap {
+                text: format!("✍️ Answer: {}", short(&row.company, 28)),
+                data,
+            }]);
+        }
+    }
+    if site.starts_with("https://") {
+        buttons.push(vec![Button::Link {
+            text: "📋 Open the queue".into(),
+            url: format!("{site}/queue"),
+        }]);
+    }
+    Ok(Reply {
+        head,
+        buttons,
+        ..Reply::default()
+    })
+}
+
+/// "Answer" tapped: the next message answers this question.
+async fn answer_prompt(
+    state: &AppState,
+    user_id: Uuid,
+    channel: Channel,
+    item_id: Uuid,
+    n: i32,
+) -> ApiResult<Tapped> {
+    let pool = state.pool()?;
+    let Some(item) = db::queue::get_item(pool, user_id, item_id).await? else {
+        return Ok(Tapped::Notice(
+            "That application isn’t in your queue any more.".into(),
+        ));
+    };
+    if item.status != "needs_you" {
+        return Ok(Tapped::Notice(
+            "That application doesn’t need you any more.".into(),
+        ));
+    }
+    let questions = queue::questions_of(state, user_id, &item)?;
+    let Some(q) = questions.get(n as usize) else {
+        return Ok(Tapped::Notice(
+            "That question has changed. Send /queue to see the new ones.".into(),
+        ));
+    };
+    db::chat::put_pending(
+        pool,
+        user_id,
+        channel.as_str(),
+        &Pending::Answer {
+            item_id,
+            question: n,
+        },
+        OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
+    )
+    .await?;
+    Ok(Tapped::Reply(prompt(&item, q)))
+}
+
+fn prompt(item: &db::queue::QueueRow, q: &queue::Question) -> Reply {
+    let again = if q.answered {
+        "\n(You answered it already; a new answer replaces it.)"
+    } else {
+        ""
+    };
+    Reply {
+        head: format!(
+            "Reply with your answer to:\n\n{}\n\n{} — {}{}{again}",
+            q.label,
+            item.company,
+            item.title,
+            if q.required { " (required)" } else { "" }
+        ),
+        buttons: vec![vec![Button::Tap {
+            text: "⏭ Skip".into(),
+            data: "skip".into(),
+        }]],
+        ..Reply::default()
+    }
+}
+
+/// The user's answer to a pending question: into the answer bank, then the
+/// next question, or the item back to the agent once every required one is
+/// answered.
+async fn save_answer(
+    state: &AppState,
+    user_id: Uuid,
+    channel: Channel,
+    item_id: Uuid,
+    n: i32,
+    text: &str,
+) -> ApiResult<Reply> {
+    let pool = state.pool()?;
+    let Some(item) = db::queue::get_item(pool, user_id, item_id).await? else {
+        return Ok("That application isn’t in your queue any more, so nothing was saved.".into());
+    };
+    if item.status != "needs_you" {
+        return Ok("That application doesn’t need you any more, so nothing was saved.".into());
+    }
+    let mut questions = queue::questions_of(state, user_id, &item)?;
+    let Some(q) = questions.get_mut(n as usize) else {
+        return Ok(
+            "That question has changed, so nothing was saved. Send /queue to see the new ones."
+                .into(),
+        );
+    };
+    // Global, like the extension's own saves: the extension finds it by the
+    // question's text on any application.
+    let entry = AnswerEntry {
+        question: q.label.clone(),
+        answer: text.to_owned(),
+        company: String::new(),
+    };
+    if let Err(err) = crate::answers::upsert(state, user_id, Scope::Global, entry).await {
+        let why = match err {
+            ApiError::BadRequest(why) | ApiError::Forbidden(why) => why,
+            other => return Err(other),
+        };
+        // Ask again.
+        db::chat::put_pending(
+            pool,
+            user_id,
+            channel.as_str(),
+            &Pending::Answer {
+                item_id,
+                question: n,
+            },
+            OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
+        )
+        .await?;
+        return Ok(format!("Not saved: {why}").into());
+    }
+    q.answered = true;
+    if queue::questions_done(&questions) {
+        return back_to_agent(state, user_id, channel, &item, "Saved.").await;
+    }
+    queue::save_questions(state, user_id, item_id, &questions).await?;
+    let next = queue::next_question(&questions).unwrap_or(0);
+    db::chat::put_pending(
+        pool,
+        user_id,
+        channel.as_str(),
+        &Pending::Answer {
+            item_id,
+            question: next as i32,
+        },
+        OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
+    )
+    .await?;
+    let mut reply = prompt(&item, &questions[next]);
+    reply.head = format!("Saved to your answers. Next question.\n\n{}", reply.head);
+    Ok(reply)
+}
+
+pub(crate) async fn back_to_agent(
+    state: &AppState,
+    user_id: Uuid,
+    channel: Channel,
+    item: &db::queue::QueueRow,
+    first: &str,
+) -> ApiResult<Reply> {
+    queue::change(
+        state,
+        user_id,
+        item.id,
+        Actor::Chat(channel),
+        Some("queued"),
+        Some(&format!("Answered {}", channel.place())),
+        None,
+    )
+    .await?;
+    Ok(format!(
+        "{first} Every question for {} — {} is answered and saved to your answers. \
+         The apply agent picks it up again the next time it runs.",
+        item.company, item.title
+    )
+    .into())
+}
+
+/// "Skip": the pending question stays open; an application whose required
+/// questions are all answered goes back to the agent anyway.
+async fn skip(state: &AppState, user_id: Uuid, channel: Channel) -> ApiResult<Tapped> {
+    let pool = state.pool()?;
+    let Some(Pending::Answer { item_id, .. }) =
+        db::chat::take_pending(pool, user_id, channel.as_str()).await?
+    else {
+        return Ok(Tapped::Notice("Nothing to skip.".into()));
+    };
+    let Some(item) = db::queue::get_item(pool, user_id, item_id).await? else {
+        return Ok(Tapped::Notice("Skipped.".into()));
+    };
+    let questions = queue::questions_of(state, user_id, &item)?;
+    if item.status == "needs_you" && questions.iter().all(|q| !q.required || q.answered) {
+        let reply = back_to_agent(state, user_id, channel, &item, "Skipped.").await?;
+        return Ok(Tapped::Reply(reply));
+    }
+    Ok(Tapped::Notice(
+        "Skipped. It’s still needed: answer it later from /queue.".into(),
+    ))
+}
+
+/// A button tap other than "Queue" (which runs `/apply`).
+pub async fn tap(
+    state: &AppState,
+    channel: Channel,
+    address: &str,
+    data: TapData,
+) -> ApiResult<Tapped> {
+    let pool = state.pool()?;
+    let (hash, _) = counted(state, channel, address).await?;
+    let Some(user) = db::chat::chat_user(pool, channel.as_str(), &hash).await? else {
+        return Ok(Tapped::Notice(
+            accounts::truncate_chars(NOT_LINKED, 180).to_owned(),
+        ));
+    };
+    Ok(match data {
+        TapData::Jobs(offset) => Tapped::Reply(jobs_reply(state, user.id, offset).await?),
+        TapData::Find(offset, words) => Tapped::Reply(search_reply(state, &words, offset).await?),
+        TapData::Answer(item, n) => answer_prompt(state, user.id, channel, item, n).await?,
+        TapData::Skip => skip(state, user.id, channel).await?,
+        TapData::Queue(_) => Tapped::Notice(String::new()),
     })
 }
 
@@ -505,6 +1037,65 @@ mod tests {
         assert_eq!(parse(ALERTS_BUTTON), Command::Alerts);
         assert_eq!(parse(PAUSE_BUTTON), Command::Pause);
         assert_eq!(parse(RESUME_BUTTON), Command::Resume);
+        assert_eq!(
+            parse("/search backend  intern"),
+            Command::Search("backend  intern".into())
+        );
+        assert_eq!(parse("/jobs rust"), Command::Search("rust".into()));
+        assert_eq!(parse("/search"), Command::Search(String::new()));
+        assert_eq!(parse(SEARCH_BUTTON), Command::Search(String::new()));
+        assert_eq!(parse("/queue"), Command::Queue);
+        assert_eq!(parse(QUEUE_BUTTON), Command::Queue);
+        assert!(MENU.iter().flatten().all(|l| is_menu_label(l)));
+        assert!(!is_menu_label("Referral from a friend"));
+    }
+
+    #[test]
+    fn tap_data_round_trips_and_fits_telegram() {
+        let item = Uuid::new_v4();
+        for t in [
+            TapData::Queue(42),
+            TapData::Answer(item, 9),
+            TapData::Skip,
+            TapData::Jobs(16),
+            TapData::Find(8, "backend new grad".into()),
+        ] {
+            let data = t.data().expect("fits");
+            assert!(data.len() <= TAP_DATA_BYTES, "{data}");
+            assert_eq!(TapData::parse(&data), Some(t));
+        }
+        assert_eq!(TapData::parse("ans:nope:1"), None);
+        assert_eq!(
+            TapData::parse(&format!("ans:{}:10", item.simple())),
+            None,
+            "at most 10 questions"
+        );
+        assert_eq!(TapData::parse("jobs:-8"), None);
+        assert_eq!(TapData::parse("jobs:9999"), None);
+        assert_eq!(TapData::parse("find:8"), None);
+        assert_eq!(TapData::parse("other:1"), None);
+        assert!(TapData::Find(0, "x".repeat(80)).data().is_none());
+    }
+
+    #[test]
+    fn search_words_are_few_clean_and_fit_a_button() {
+        assert_eq!(
+            search_words("  Backend, NEW-grad!! c++ C# "),
+            vec!["backend", "new-grad", "c++", "c#"]
+        );
+        assert_eq!(search_words("a b c d e f g h").len(), 6);
+        assert!(search_words("!!! ...").is_empty());
+        assert_eq!(
+            search_words(&"abcdefghij ".repeat(10)),
+            vec!["abcdefghij"],
+            "repeats dropped"
+        );
+        let many: String = (0..6).map(|i| format!("word{i}xxxxxxxxx ")).collect();
+        let w = search_words(&many);
+        assert!(TapData::Find(MAX_OFFSET, w.join(" ")).data().is_some());
+        assert!(w.len() < 6, "only as many as fit: {w:?}");
+        assert_eq!(short("Hewlett Packard Enterprise", 10), "Hewlett P…");
+        assert_eq!(short("HPE", 10), "HPE");
     }
 
     #[test]
@@ -519,7 +1110,7 @@ mod tests {
                 url: "https://acme.example/7".into(),
             }],
             foot: "Bye.".into(),
-            menu: Menu::Leave,
+            ..Reply::default()
         };
         assert_eq!(
             reply.plain(),

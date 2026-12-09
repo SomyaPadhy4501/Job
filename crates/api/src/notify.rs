@@ -2,7 +2,7 @@
 //! Without a bot token the sender does nothing and says so in the log, so a
 //! server without one still runs.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::AppState;
 
@@ -71,21 +71,68 @@ pub enum Sent {
 /// Sends a plain-text Telegram message. The bot token is part of the URL, so
 /// errors are logged without it.
 pub async fn send_telegram(state: &AppState, chat_id: &str, text: &str) -> Sent {
-    let s = &state.config.notify;
-    let Some(token) = &s.telegram_bot_token else {
-        eprintln!("alerts: TELEGRAM_BOT_TOKEN is unset; Telegram message skipped");
-        return Sent::Skipped;
-    };
-    let res = state
-        .http
-        .post(format!("{}/bot{token}/sendMessage", s.telegram_base))
-        .json(&json!({
+    call_telegram(
+        state,
+        "sendMessage",
+        json!({
             "chat_id": chat_id,
             "text": text,
             "disable_web_page_preview": true,
-        }))
-        .send()
-        .await;
+        }),
+    )
+    .await
+}
+
+/// Sends a Telegram message in HTML mode (every piece of text already
+/// escaped, see `telegram::escape`), with inline buttons when given.
+pub async fn send_telegram_html(
+    state: &AppState,
+    chat_id: &str,
+    html: &str,
+    markup: Option<Value>,
+) -> Sent {
+    let mut body = json!({
+        "chat_id": chat_id,
+        "text": html,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": true,
+    });
+    if let Some(markup) = markup {
+        body["reply_markup"] = markup;
+    }
+    call_telegram(state, "sendMessage", body).await
+}
+
+/// Answers a button tap with a short notice (best effort).
+pub async fn answer_callback(state: &AppState, tap_id: &str, text: &str) -> Sent {
+    call_telegram(
+        state,
+        "answerCallbackQuery",
+        json!({ "callback_query_id": tap_id, "text": text }),
+    )
+    .await
+}
+
+/// One Bot API call, at most 8 s. Never fails the caller: the result says
+/// what happened.
+async fn call_telegram(state: &AppState, method: &str, body: Value) -> Sent {
+    let s = &state.config.notify;
+    let Some(token) = &s.telegram_bot_token else {
+        eprintln!("alerts: TELEGRAM_BOT_TOKEN is unset; Telegram {method} skipped");
+        return Sent::Skipped;
+    };
+    let call = state
+        .http
+        .post(format!("{}/bot{token}/{method}", s.telegram_base))
+        .json(&body)
+        .send();
+    let res = match tokio::time::timeout(std::time::Duration::from_secs(8), call).await {
+        Ok(res) => res,
+        Err(_) => {
+            eprintln!("alerts: Telegram timed out");
+            return Sent::Failed;
+        }
+    };
     match res {
         Ok(r) if r.status().is_success() => Sent::Yes,
         Ok(r) => {

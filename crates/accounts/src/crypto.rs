@@ -62,6 +62,8 @@ pub enum Field {
     ResumeText,
     /// The user's story documents (USER, SOUL, STORIES, NOTES) for AI drafts.
     UserStory,
+    /// The open questions of a queue item the agent left for the user.
+    QueueQuestions,
 }
 
 impl Field {
@@ -80,6 +82,7 @@ impl Field {
             Field::WorkdayLogin => "workday_logins.login_data",
             Field::ResumeText => "resumes.text",
             Field::UserStory => "user_stories.story_data",
+            Field::QueueQuestions => "apply_queue.questions",
         }
     }
 }

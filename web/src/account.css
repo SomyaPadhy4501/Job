@@ -321,3 +321,16 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 /* Auto-apply page */
 .code-block { background: var(--pill-bg); padding: 10px 12px; border-radius: var(--radius-sm); font-size: 13px; overflow-x: auto; white-space: pre; margin: 8px 0; }
 .seg { display: flex; gap: 6px; margin-top: 10px; }
+
+/* A checkbox with its sentence (Auto-apply settings). */
+.check-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 600;
+  margin: 4px 0 6px;
+  cursor: pointer;
+}
+.check-row input {
+  margin-top: 3px;
+}

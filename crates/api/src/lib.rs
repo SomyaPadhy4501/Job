@@ -17,7 +17,8 @@
 //!   scope `agent`): the queue (list, add, move; `submitted_by_agent` only
 //!   from `prepared` and within `AGENT_SUBMITS_PER_DAY`) and match scores
 //!   with the job's text and the picked resume's text
-//!   (`GET /api/agent/jobs/{id}/match`).
+//!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
+//!   short note to the user's linked Telegram chat (20 a day).
 //!
 //! Every response is `Cache-Control: private, no-store`. The Node routes
 //! (`/jobs`, `/companies`, …) are edge-cached for 30 s; nothing under `/api`
@@ -470,6 +471,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
+        .route("/api/agent/notify", post(queue::agent_notify))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
         .route("/api/cron/alerts", post(alerts::run));

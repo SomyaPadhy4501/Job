@@ -20,13 +20,14 @@ pub struct QueueRow {
     pub apply_url: String,
     pub status: String,
     pub note: Option<Vec<u8>>,
+    /// Encrypted JSON: the questions the agent left for the user.
+    pub questions: Option<Vec<u8>>,
     pub added_via: String,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
 
-const QUEUE_COLUMNS: &str =
-    "id, job_id, company, title, apply_url, status, note, added_via, created_at, updated_at";
+pub(crate) const QUEUE_COLUMNS: &str = "id, job_id, company, title, apply_url, status, note, questions, added_via, created_at, updated_at";
 
 /// The user's queue, most recently changed first. `statuses` narrows it.
 pub async fn list_queue(
@@ -101,20 +102,27 @@ pub async fn lock_item(
     .await?)
 }
 
-/// Sets the status, and the note when `note` is `Some` (`Some(None)` clears it).
+/// Sets the status, and the note and questions when they are `Some`
+/// (`Some(None)` clears one).
 pub async fn update_item(
     tx: &mut Transaction<'_, Postgres>,
     user_id: Uuid,
     id: Uuid,
     status: &str,
     note: Option<Option<&[u8]>>,
+    questions: Option<Option<&[u8]>>,
 ) -> Result<QueueRow> {
     let (set_note, value) = match note {
         Some(v) => (true, v),
         None => (false, None),
     };
+    let (set_questions, asked) = match questions {
+        Some(v) => (true, v),
+        None => (false, None),
+    };
     Ok(sqlx::query_as(&format!(
-        "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END, updated_at = now()
+        "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END,
+                questions = CASE WHEN $6 THEN $7 ELSE questions END, updated_at = now()
          WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
     ))
     .bind(id)
@@ -122,8 +130,44 @@ pub async fn update_item(
     .bind(status)
     .bind(set_note)
     .bind(value)
+    .bind(set_questions)
+    .bind(asked)
     .fetch_one(&mut **tx)
     .await?)
+}
+
+/// One item of the user's queue.
+pub async fn get_item(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<Option<QueueRow>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {QUEUE_COLUMNS} FROM apply_queue WHERE id = $1 AND user_id = $2"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Replaces an item's questions (encrypted), without touching its status.
+pub async fn set_questions(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+    questions: Option<&[u8]>,
+) -> Result<bool> {
+    Ok(
+        sqlx::query("UPDATE apply_queue SET questions = $3 WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .bind(questions)
+            .execute(db)
+            .await?
+            .rows_affected()
+            == 1,
+    )
 }
 
 pub async fn delete_item(db: impl PgExecutor<'_>, user_id: Uuid, id: Uuid) -> Result<bool> {

@@ -18,7 +18,6 @@ function clean(over = {}) {
       resumes: [{ id: 'r1', readable: true, score: 88 }],
       pick: { resumeId: 'r1', weak: false },
     },
-    review: { verdict: 'strong', concerns: [] },
     fill: {
       ok: true,
       ats: 'greenhouse',
@@ -59,12 +58,9 @@ test('every rule can stop it', () => {
     'blocking check': { match: { ...clean().match, checks: [{ kind: 'restriction', status: 'block', text: 'Citizens only.' }] } },
     'warning': { match: { ...clean().match, checks: [{ kind: 'sponsorship', status: 'warn', text: 'Unknown.' }] } },
     'match for another job': { match: { ...clean().match, job: { id: 8 } } },
-    'no review': { review: null },
-    'ok review': { review: { verdict: 'ok', concerns: [] } },
-    'a concern': { review: { verdict: 'strong', concerns: ['Wants Go'] } },
-    'workday': { page: { ...clean().page, ats: 'workday' } },
+    'not a submit system': { page: { ...clean().page, ats: 'generic' }, fill: { ...clean().fill, ats: 'generic' } },
     'two buttons': { page: { ...clean().page, submitButtons: 2 } },
-    'multi-step': { page: { ...clean().page, steps: 2 } },
+    'multi-step not finished by the agent': { page: { ...clean().page, steps: 2 } },
     'already submitted': { item: { id: 'i1', status: 'submitted_by_you', jobId: 7 } },
     'cap reached': { submitsLeft: 0 },
     'run cap': { submittedThisRun: 5 },
@@ -96,6 +92,14 @@ test('what the user must supply sends it to needs_you, not just a review', () =>
   }
 });
 
+test('a multi-page form the agent went through to Submit can be submitted', () => {
+  const over = { page: { ...clean().page, ats: 'workday', steps: 2 }, fill: { ...clean().fill, ats: 'workday', pages: 4, complete: true } };
+  assert.deepEqual(decide(clean(over)).reasons, []);
+  assert.equal(decide(clean({ ...over, fill: { ...over.fill, complete: false } })).submit, false);
+  assert.equal(decide(clean({ ...over, config: { ...config, submitAts: ['greenhouse'] } })).submit, false);
+  assert.deepEqual(decide(clean({ page: { ...clean().page, ats: 'generic' }, fill: { ...clean().fill, ats: 'generic' }, config: { ...config, submitAts: ['*'] } })).reasons, []);
+});
+
 test('allowed warnings are only the kinds the config names', () => {
   const over = { match: { ...clean().match, checks: [{ kind: 'years', status: 'warn', text: 'Asks 3 years.' }] } };
   assert.equal(decide(clean(over)).submit, false);
@@ -111,6 +115,21 @@ test('application addresses and systems', () => {
   assert.equal(atsOf('https://jobs.lever.co/acme/1'), 'lever');
   assert.equal(atsOf('https://acme.wd5.myworkdayjobs.com/x'), 'workday');
   assert.equal(atsOf('https://careers.acme.com/x'), 'generic');
+  // Workday: the posting's manual application (sign-in comes first).
+  assert.equal(
+    applicationUrl('https://hpe.wd5.myworkdayjobs.com/en-US/Jobsathpe/job/Sunnyvale-California/Cloud-Engineer-Graduate_1218395'),
+    'https://hpe.wd5.myworkdayjobs.com/en-US/Jobsathpe/job/Sunnyvale-California/Cloud-Engineer-Graduate_1218395/apply/applyManually'
+  );
+  assert.equal(applicationUrl('https://acme.wd1.myworkdayjobs.com/site/job/X_1/apply'), 'https://acme.wd1.myworkdayjobs.com/site/job/X_1/apply');
+  assert.equal(applicationUrl('https://apply.workable.com/acme/j/ABC123/'), 'https://apply.workable.com/acme/j/ABC123/apply/');
+  assert.equal(
+    applicationUrl('https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/12345'),
+    'https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/12345/apply/email'
+  );
+  assert.equal(applicationUrl('https://acme.recruitee.com/o/backend-dev'), 'https://acme.recruitee.com/o/backend-dev/c/new');
+  assert.equal(applicationUrl('https://acme.pinpointhq.com/postings/abc'), 'https://acme.pinpointhq.com/postings/abc/applications/new');
+  assert.equal(atsOf('https://wd3.myworkdaysite.com/recruiting/acme/x'), 'workday');
+  assert.equal(atsOf('https://jobs.smartrecruiters.com/Acme/1'), 'smartrecruiters');
 });
 
 test('the portal client spaces requests to the live site and caches board reads', async () => {

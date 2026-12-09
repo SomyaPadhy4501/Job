@@ -465,6 +465,13 @@
       if (!here) return;
       agentFill(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
       return true;
+    } else if (msg?.type === 'autofill:agentProbe') {
+      // Whether this frame holds an application form (nothing is filled).
+      let count = 0;
+      try {
+        count = adapter.collect().length;
+      } catch {}
+      if (count) reply({ ok: true, url: location.href, ats, framed, count, step: step() });
     }
   });
   // Started from the popup (older path, scripts injected on demand): only

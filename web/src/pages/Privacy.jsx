@@ -63,12 +63,16 @@ export default function Privacy() {
           third-party access page.
         </li>
         <li>
-          <strong>Apply agent (Auto-apply).</strong> If you set it up, it runs in Claude Code on your own computer with an
-          agent token. Through that token this site gives it your apply queue, each job's match scores and description,
-          and the text of the resume that best matches the job, so Claude can read them. They then go to Claude as part
-          of your Claude Code conversation, under Anthropic's terms. The token can't read your profile, answers or resume
-          files. The agent fills forms with the extension in its own browser window, and submits an application only when
-          every auto-submit rule passes and you've said yes to that run. Each move it makes is in the queue's history.
+          <strong>Apply agent (Auto-apply).</strong> If you set it up, it runs on your own computer with an agent
+          token: as a background program that needs no AI, and optionally in Claude Code. Through that token this site
+          gives it your apply queue, each job's match scores and description, and the text of the resume that best
+          matches the job. In Claude Code these go to Claude as part of your conversation, under Anthropic's terms. The
+          token can't read your profile, answers or resume files. The agent fills forms with the extension in its own
+          browser window. If you turn on job-site accounts, the extension signs in or creates the account with your
+          job-site login; the agent itself never sees the password. It submits an application only when every
+          auto-submit rule passes and you've set it to submit. The questions it couldn't answer (the form's labels, not
+          your answers) are stored encrypted on the queue item and sent to your linked Telegram chat; what you reply is
+          saved to your answer bank. Each move it makes is in the queue's history.
           Revoke the token in Settings to stop it.
         </li>
         <li>

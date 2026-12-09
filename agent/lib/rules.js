@@ -5,6 +5,8 @@
 // must pass; any one failing means the application is left filled in its tab
 // for the user (`prepared`, or `needs_you` when something is missing).
 // In dry-run mode the same decision is made and reported as "would submit".
+// The fit is the server's resume match (precomputed, no tokens); Claude's own
+// read of each job was dropped at the owner's request.
 
 // Field kinds a person must decide, even when the extension filled them.
 const PERSONAL_KINDS = new Set(['protected', 'manual', 'question', 'skills']);
@@ -18,14 +20,13 @@ const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
  * @param {object} a.config      loadConfig() result
  * @param {object} a.item        queue item ({ id, status, jobId })
  * @param {object} a.match       GET /api/agent/jobs/{id}/match body
- * @param {object} a.review      Claude's own read: { verdict: 'strong'|'ok'|'weak', concerns: string[] }
- * @param {object} a.fill        the extension's agentFill report
+ * @param {object} a.fill        the extension's agentFill report (every page's fields, `pages` filled)
  * @param {object} a.page        controller's look at the page: { ats, captcha, submitButtons, steps, passwordFields }
  * @param {number} a.submitsLeft from GET /api/agent/queue
  * @param {number} a.submittedThisRun
  * @returns {{ submit: boolean, mode: string, reasons: string[], next: 'submit'|'prepared'|'needs_you' }}
  */
-export function decide({ config, item, match, review, fill, page, submitsLeft, submittedThisRun = 0 }) {
+export function decide({ config, item, match, fill, page, submitsLeft, submittedThisRun = 0 }) {
   const reasons = []; // why not
   const missing = []; // why it needs the user (not only a review)
 
@@ -51,19 +52,16 @@ export function decide({ config, item, match, review, fill, page, submitsLeft, s
       reasons.push('The resume attached is not the one the match picked.');
   }
 
-  // Claude's own read of the job against the resume.
-  if (!review) reasons.push('No review from Claude yet.');
-  else {
-    if (review.verdict !== 'strong') reasons.push(`Claude's read: ${review.verdict || 'none'}, not strong.`);
-    for (const c of review.concerns || []) if (clean(c)) reasons.push(`Concern: ${clean(c)}`);
-  }
 
   // The page.
   const ats = page?.ats || fill?.ats || 'generic';
-  if (!(config.submitAts || []).includes(ats)) reasons.push(`Auto-submit is only for ${config.submitAts.join(', ')}; this is ${ats}.`);
+  const systems = config.submitAts || [];
+  if (!systems.includes('*') && !systems.includes(ats)) reasons.push(`Auto-submit is only for ${systems.join(', ')}; this is ${ats}.`);
   if (page?.captcha) missing.push('The page shows a CAPTCHA: you complete it.');
   if (page?.passwordFields) missing.push('The page asks for a password or an account.');
-  if ((page?.steps || 1) > 1) reasons.push('A multi-step application: review each step.');
+  // A multi-page form counts only when the agent went through every page
+  // itself (fill.pages) and stopped on the one with Submit.
+  if ((page?.steps || 1) > 1 && !(fill?.pages >= 1 && fill?.complete)) reasons.push('A multi-step application the agent did not finish: review each step.');
   if (page && page.submitButtons !== 1) reasons.push(`Found ${page.submitButtons || 0} submit buttons, not exactly one.`);
 
   // The fill.
@@ -118,6 +116,26 @@ export function applicationUrl(url) {
     if (parts.length === 2) u.pathname = '/' + parts.join('/') + '/apply';
   } else if (u.hostname === 'jobs.ashbyhq.com') {
     if (parts.length === 2) u.pathname = '/' + parts.join('/') + '/application';
+  } else if (/(^|\.)(myworkdayjobs|myworkdaysite)\.com$/.test(u.hostname)) {
+    // A posting (/…/job/<place>/<title>_<req>) → its manual application,
+    // which starts with Workday's sign-in or create-account step.
+    const applying = parts.some((p) => /^(apply|applyManually|autofillWithResume|useMyLastApplication)$/i.test(p));
+    if (parts.includes('job') && !applying) u.pathname = '/' + parts.join('/') + '/apply/applyManually';
+  } else if (u.hostname === 'apply.workable.com') {
+    if (parts.length === 3 && parts[1] === 'j') u.pathname = '/' + parts.join('/') + '/apply/';
+  } else if (u.hostname === 'jobs.jobvite.com') {
+    if (parts.length === 3 && parts[1] === 'job') u.pathname = '/' + parts.join('/') + '/apply';
+  } else if (/\.oraclecloud\.com$/.test(u.hostname) && /\/job\/\d+\/?$/.test(u.pathname)) {
+    // Oracle Recruiting: the application starts with your email and an emailed code.
+    u.pathname = u.pathname.replace(/\/$/, '') + '/apply/email';
+  } else if (/(^|\.)pinpointhq\.com$/.test(u.hostname) && /^\/postings\/[^/]+\/?$/.test(u.pathname)) {
+    u.pathname = u.pathname.replace(/\/$/, '') + '/applications/new';
+  } else if (/(^|\.)recruitee\.com$/.test(u.hostname) && /^\/o\/[^/]+\/?$/.test(u.pathname)) {
+    u.pathname = u.pathname.replace(/\/$/, '') + '/c/new';
+  } else if (/(^|\.)teamtailor\.com$/.test(u.hostname) && /^\/jobs\/[^/]+\/?$/.test(u.pathname)) {
+    u.pathname = u.pathname.replace(/\/$/, '') + '/applications/new';
+  } else if (/(^|\.)breezy\.hr$/.test(u.hostname) && /^\/p\/[^/]+\/?$/.test(u.pathname)) {
+    u.pathname = u.pathname.replace(/\/$/, '') + '/apply';
   }
   return u.toString();
 }
@@ -130,6 +148,10 @@ export function atsOf(url) {
   if (/(^|\.)greenhouse\.io$/.test(host)) return 'greenhouse';
   if (/(^|\.)lever\.co$/.test(host)) return 'lever';
   if (host === 'jobs.ashbyhq.com') return 'ashby';
-  if (/myworkdayjobs\.com$|myworkday\.com$/.test(host)) return 'workday';
+  if (/myworkdayjobs\.com$|myworkdaysite\.com$|myworkday\.com$/.test(host)) return 'workday';
+  if (/(^|\.)smartrecruiters\.com$/.test(host)) return 'smartrecruiters';
+  if (/(^|\.)icims\.com$/.test(host)) return 'icims';
+  if (host === 'apply.workable.com') return 'workable';
+  if (/\.oraclecloud\.com$/.test(host)) return 'oracle';
   return 'generic';
 }

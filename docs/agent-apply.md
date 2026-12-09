@@ -1,22 +1,38 @@
 # The apply agent
 
-Status: built (2026-12-09). The agent is `agent/`, an MCP server for Claude
-Code (see agent/README.md). This note says what an agent may do, through
-which interface, and where the human steps sit.
+Status: built (2026-12-09). The agent is `agent/`: a background runner
+(`npm run watch`, no Claude, no tokens) and an optional MCP server for
+Claude Code, both driving one Chromium window with the Job Board extension
+(see agent/README.md). This note says what an agent may do, through which
+interface, and where the human steps sit.
 
 ## The rule
 
 **Changed by the owner on 2026-12-09.** The agent may submit an application
 itself only when it's a full match with nothing for a person to look at.
-Every rule in `agent/lib/rules.js` must pass: a strong server score and a
-strong read from Claude with no concerns, no blocking or warning fit checks,
-Greenhouse/Lever/Ashby, one page, one submit button, no CAPTCHA or password
-box, every required field filled from the profile, the resume attached, no
-AI-written or Claude-typed answers, and under the daily caps. The config's
-mode must be `submit` (the default is `dry_run`, which only reports "would
-submit"). Before a run that submits, Claude lists the jobs and waits for the
-user's yes in chat. Everything else stays a human click: the agent leaves it
-filled in its tab as `prepared` or `needs_you`.
+Every rule in `agent/lib/rules.js` must pass:
+
+- a strong server score with no blocking or warning fit checks (Claude's own
+  read of each job was dropped on 2026-12-09: the server match decides fit);
+- an application system in the config's `submitAts` (Greenhouse, Lever,
+  Ashby, Workday, SmartRecruiters, Workable by default);
+- one submit button, no CAPTCHA, and on a multi-page form every page
+  walked by the agent itself;
+- every required field filled from the profile or saved answers, the
+  resume attached, no AI-written or hand-typed answers;
+- under the daily caps.
+
+The config's mode must be `submit` (the default is `dry_run`, which only
+reports "would submit"). In Claude Code, Claude lists the jobs and waits for
+the user's yes in chat before it submits; the runner submits on the
+standing `submit` setting. Everything else stays a human click: the agent
+leaves it filled in its tab as `prepared` or `needs_you`.
+
+Job-site accounts: only when the config's `accounts` is on (or the user says
+yes in Claude Code). The extension then signs in or creates the account with
+the job-site login saved on the board, and fills emailed codes from Gmail;
+neither the runner nor Claude ever sees the password. Never Apple, Google,
+Microsoft, LinkedIn or other identity-provider sign-ins, never a CAPTCHA.
 
 The server enforces its part: an agent may set `submitted_by_agent` only on
 an item it already `prepared`, at most `AGENT_SUBMITS_PER_DAY` (default 10,
@@ -56,8 +72,9 @@ item id is simply not found.
 |---|---|
 | `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`), at most 50, `maySet` (`prepared`, `needs_you`, and `submitted_by_agent` while the cap is above 0) and `submitsLeft` today. Logged as a `list` event. |
 | `POST /api/agent/queue` `{"jobId": 123}` or `{"url": "…"}` | Adds a board job to the queue (201 new, 200 already there). |
-| `POST /api/agent/queue/{id}` `{"status": "prepared" \| "needs_you" \| "submitted_by_agent", "note": "…"}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitted_by_agent` only from `prepared` and within the daily cap (429 over it, 403 when the cap is 0); `submitted_by_agent` → `needs_you` corrects an unconfirmed submit. Any other move answers 403 and is logged as `refused`. |
-| `GET /api/agent/jobs/{id}/match` | The resume match for a board job (as on the board) plus the job's description and the picked resume's stored text, for Claude's own read. Logged as a `match` event. |
+| `POST /api/agent/queue/{id}` `{"status": "prepared" \| "needs_you" \| "submitted_by_agent", "note": "…", "questions": [{"label", "required"}]}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitted_by_agent` only from `prepared` and within the daily cap (429 over it, 403 when the cap is 0); `submitted_by_agent` → `needs_you` corrects an unconfirmed submit. With `needs_you`, `questions` (at most 10, encrypted) are the form's open questions; the queue read returns them. Any other move answers 403 and is logged as `refused`. Each move is sent to the user's Telegram chat. |
+| `POST /api/agent/notify` `{"text": "…"}` | A message about the agent itself ("the extension isn't connected") to the user's Telegram chat, at most 600 characters and 20 a day. Answers `{sent}`. |
+| `GET /api/agent/jobs/{id}/match` | The resume match for a board job (as on the board) plus the job's description and the picked resume's stored text. Logged as a `match` event. |
 
 There's no endpoint for the agent to delete items, read the profile or
 answers, or download resume files: the extension in the agent's browser
@@ -66,21 +83,32 @@ fills the form with its own (autofill) token.
 ## Where the human approval sits
 
 ```
-user queues a job ──▶ agent matches, reviews, fills ──▶ decide_submit
- (web / Telegram /      (server score + Claude's read,     │
-  agent queue_add)       extension Fill, no AI drafts)     │
-                                                           ├─ every rule passes, mode submit,
-                                                           │  user said yes to this run in chat
-                                                           │      ──▶ submitted_by_agent
-                                                           ├─ passes in dry_run, or only a review
-                                                           │  is wanted ──▶ prepared (user submits)
-                                                           └─ something missing ──▶ needs_you
+user queues a job ──▶ runner (or Claude Code) matches, opens the application,
+ (web / Telegram        signs in if allowed, fills every page ──▶ decide
+  Queue button)                                                   │
+                         ├─ every rule passes, mode submit ──▶ submitted_by_agent
+                         ├─ passes in dry_run ──▶ prepared (user submits)
+                         └─ something missing ──▶ needs_you + questions
 ```
 
 For `prepared` and `needs_you` the approval is still the user's own click on
-the employer's page, then "I applied" on the Queue page.
+the employer's page, then "I applied" on the Queue page or in Telegram.
 
-Answers the agent can't find in the profile go to `needs_you` with the
-question in the note; the user answers, never the agent guessing (never
-sponsorship, qualifications, EEO or pay). Claude may type an answer the user
-gave it (`set_field`), but that application is then never auto-submitted.
+## Telegram
+
+Notifications go only to the user's linked Telegram chat (the user links it
+on the Account page). The bot shows jobs with a Queue button beside each
+(`/jobs`, `/search`, and job alerts), so the whole flow works from a phone:
+
+- **queued:** the runner picks it up within a couple of minutes;
+- **needs_you:** the message lists the questions with an Answer button each.
+  The user's reply is saved to the answer bank (encrypted), and when the
+  required questions are answered the item goes back to `queued` and the
+  runner fills it again, now from the saved answer;
+- **prepared / submitted_by_agent:** the message says so, with a link to the
+  application.
+
+Answers the agent can't find in the profile are always the user's, never
+the agent's guess (never sponsorship, qualifications, EEO or pay). Claude may
+type an answer the user gave it in chat (`answer_field`), but that
+application is then never auto-submitted.

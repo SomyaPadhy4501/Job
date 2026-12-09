@@ -15,6 +15,14 @@
 // - Never ticks a terms or consent box, never touches a CAPTCHA, never fills
 //   a field you already typed in, stops after a failed sign-in until the
 //   password changes on the job board. Top frame only.
+// - Pages that ask for the email first (iCIMS and others: email, then Next,
+//   then the password or a sign-up form): the email is filled; Next is
+//   pressed after you've interacted with the page.
+// - The apply agent (agent/ in the repo), when you approved in chat that its
+//   run may sign in and create accounts on this site (autofill:agentAccounts):
+//   the same steps run without a click, once each per page: Sign in, and
+//   after a failed sign-in the site's sign-up link; Create account, ticking
+//   only the boxes the sign-up form requires (its terms), never optional ones.
 (() => {
   if (window !== window.top || globalThis.__jobAccount) return;
   globalThis.__jobAccount = true;
@@ -30,6 +38,19 @@
   let note = null;
   let busy = false;
   let typed = false;
+  const agentTried = { signIn: false, create: false, email: false, signUpLink: false };
+  // The agent's approval for this page; asked again for a few seconds, since
+  // the page can draw its form before the approval is stored.
+  async function agentApproval(ms = 8000) {
+    const until = Date.now() + ms;
+    for (;;) {
+      try {
+        if ((await ask('agentAccounts')).allowed) return true;
+      } catch {}
+      if (Date.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
   document.addEventListener('input', (e) => e.isTrusted && e.target?.matches?.('input') && (typed = true), true);
 
   async function ask(type, params = {}) {
@@ -192,12 +213,19 @@
       if (form.captcha || !form.submit)
         return say('Email and password are filled in. Finish the check on the page (if any), then create the account yourself.');
       if (form.submit) form.submit.style.outline = '3px solid #0a65cc';
-      return say(
+      say(
         terms.length
           ? 'Email and password are filled in. Tick the terms box if you agree, then Create account.'
           : 'Email and password are filled in with your job-site login. Create the account?',
         [['Create account', create, true]]
       );
+      if (!agentTried.create && !typed && (await agentApproval()) && form.submit.isConnected) {
+        agentTried.create = true;
+        for (const box of form.scope.querySelectorAll('input[type="checkbox"][required],input[type="checkbox"][aria-required="true"]'))
+          if (visible(box) && !box.checked) box.click();
+        create();
+      }
+      return;
     }
     const mayPress =
       known &&
@@ -208,15 +236,73 @@
       document.visibilityState === 'visible' &&
       navigator.userActivation?.hasBeenActive;
     if (!form.submit || form.captcha) return say('Email and password are filled in. Sign in yourself.');
-    if (!mayPress) {
-      form.submit.style.outline = '3px solid #0a65cc';
-      return say(
-        creds.auto ? 'Email and password are filled in. Sign in?' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then sign in.',
-        [['Sign in', () => { hide(); press(form.submit); watch(form, false); }, true]]
-      );
-    }
-    press(form.submit);
-    watch(form, false);
+    const go = () => {
+      hide();
+      press(form.submit);
+      watch(form, false);
+    };
+    if (mayPress) return go();
+    form.submit.style.outline = '3px solid #0a65cc';
+    say(
+      creds.auto ? 'Email and password are filled in. Sign in?' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then sign in.',
+      [['Sign in', go, true]]
+    );
+    if (creds.auto && !agentTried.signIn && !typed && (await agentApproval()) && form.submit.isConnected) {
+      agentTried.signIn = true;
+      go();
+    } else if (!creds.auto && (await agentApproval(1000))) signUpInstead();
+  }
+
+  // The site's own link to its sign-up form, beside a sign-in form.
+  function signUpInstead() {
+    if (agentTried.signUpLink) return false;
+    const link = [...document.querySelectorAll('a,button,[role="button"]')].find(
+      (el) => visible(el) && SIGN_UP.test(text(el)) && text(el).length < 60 && !/google|linkedin|apple|facebook|microsoft|indeed/i.test(text(el))
+    );
+    if (!link) return false;
+    agentTried.signUpLink = true;
+    hide();
+    link.click();
+    return true;
+  }
+
+  // An email-only first step: one email box and one Next / Continue button.
+  const NEXT = /^(?:next|continue|proceed|sign ?in|log ?in)$/i;
+  const NOT_ACCOUNT = /talent (?:community|network|pool)|newsletter|subscribe|job alerts?|stay (?:connected|in touch)|refer a friend/i;
+  function emailFirst() {
+    if (agentTried.email) return;
+    const boxes = [...document.querySelectorAll('input')].filter(
+      (el) => visible(el) && !el.disabled && !el.readOnly && /^(?:text|email|)$/i.test(el.getAttribute('type') || '')
+    );
+    const emails = boxes.filter((el) => el.type === 'email' || /e-?mail/.test(describe(el)));
+    if (emails.length !== 1 || boxes.length > 2 || emails[0].value) return;
+    const scope = emails[0].closest('form') || emails[0].closest('[role="dialog"],main,section') || document.body;
+    const words = text(scope).slice(0, 2000);
+    if (NOT_ACCOUNT.test(words)) return;
+    if (!SIGN_IN.test(words) && !/\/(?:login|logon|signin|sign-in|register)\b/i.test(location.pathname)) return;
+    const next = [...scope.querySelectorAll('button,input[type="submit"],[role="button"]')].filter(
+      (b) => visible(b) && NEXT.test(text(b) || b.value || '')
+    );
+    if (next.length !== 1 || scope.querySelector(CAPTCHA)) return;
+    agentTried.email = true;
+    busy = true;
+    (async () => {
+      const agent = known || (await agentApproval(3000));
+      if (!agent) return;
+      let profile = null, secret = null;
+      try {
+        secret = await ask('sitePassword', { confirmed: true });
+      } catch {}
+      try {
+        profile = await ask('getProfile');
+      } catch {}
+      const email = secret?.email || profile?.profile?.contact?.email || profile?.user?.email || '';
+      if (!email || !set(emails[0], email)) return;
+      if (navigator.userActivation?.hasBeenActive || (await agentApproval(1000))) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (next[0].isConnected) press(next[0]);
+      } else say('Your job-site email is filled in. Press Next to continue.');
+    })().finally(() => (busy = false));
   }
 
   // Signed in or created: the password boxes go away. Still there after
@@ -235,6 +321,8 @@
       if (Date.now() - started < 10000) return;
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
+      // The agent: no account here yet, so open the sign-up form (once).
+      if (!created && (await agentApproval(1000)) && signUpInstead()) return;
       say(
         created
           ? 'The site didn’t create the account. You may already have one here, or the password doesn’t fit its rules.'
@@ -246,7 +334,8 @@
   function step() {
     if (busy) return;
     const form = findForm();
-    if (!form || handled.has(form.passwords[0])) return;
+    if (!form) return emailFirst();
+    if (handled.has(form.passwords[0])) return;
     handled.add(form.passwords[0]);
     if (form.passwords.some((el) => el.value) || form.emails.some((el) => el.value)) return;
     if (known) {
@@ -254,22 +343,19 @@
       fill(form, false).finally(() => (busy = false));
       return;
     }
+    const fillHere = () => {
+      hide();
+      busy = true;
+      fill(form, true).finally(() => (busy = false));
+    };
     say(
       form.signUp
         ? 'Create your account here with your job-site email and password?'
         : 'Sign in here with your job-site email and password?',
-      [
-        [
-          'Fill',
-          () => {
-            hide();
-            busy = true;
-            fill(form, true).finally(() => (busy = false));
-          },
-          true,
-        ],
-      ]
+      [['Fill', fillHere, true]]
     );
+    // The agent's approved run: no notice to press.
+    agentApproval().then((ok) => ok && !busy && form.scope.isConnected && fillHere());
   }
 
   let pending = 0;

@@ -90,12 +90,18 @@ export class Portal {
   addToQueue({ jobId, url }) {
     return this.request('/api/agent/queue', { method: 'POST', auth: true, body: jobId ? { jobId } : { url } });
   }
-  setStatus(itemId, status, note) {
+  // questions: [{ label, required }] the application left for you (needs_you
+  // only); the server shows them on the Queue page and in Telegram.
+  setStatus(itemId, status, note, questions) {
     return this.request('/api/agent/queue/' + encodeURIComponent(itemId), {
       method: 'POST',
       auth: true,
-      body: { status, ...(note !== undefined ? { note } : {}) },
+      body: { status, ...(note !== undefined ? { note } : {}), ...(questions?.length ? { questions } : {}) },
     });
+  }
+  // A message to your linked Telegram chat, for problems not tied to one job.
+  notify(text) {
+    return this.request('/api/agent/notify', { method: 'POST', auth: true, body: { text: String(text).slice(0, 600) } });
   }
   match(jobId) {
     return this.request('/api/agent/jobs/' + encodeURIComponent(jobId) + '/match', { auth: true, cache: true });

@@ -41,6 +41,39 @@
     }
   };
 
+  // Whether the page holds an application form (in any frame), without
+  // filling anything: { ok, url, ats, count, step } from the frame that has it.
+  globalThis.agentProbe = async ({ url } = {}) => {
+    const tab = await tabFor(url);
+    if (!tab) return { ok: false, error: 'no_tab' };
+    try {
+      return (await chrome.tabs.sendMessage(tab.id, { type: 'autofill:agentProbe' })) || { ok: false, error: 'no_form' };
+    } catch (err) {
+      return { ok: false, error: 'no_script', message: String(err?.message || err) };
+    }
+  };
+
+  // You approved, in chat, that this run may sign in to and create accounts
+  // on these sites (the applications' hosts) with the job-site login saved on
+  // the board. The sign-in helpers (autofill-login.js, autofill-account.js)
+  // then press Sign in or Create account themselves, as they do after a click
+  // of yours; the password never leaves the extension. Kept in session
+  // storage (gone when this browser closes; content scripts can't read it,
+  // they can only ask yes or no for their own page: autofill:agentAccounts).
+  // No hosts: the approval is withdrawn.
+  globalThis.agentAccounts = async ({ hosts = [], minutes = 30 } = {}) => {
+    const list = [
+      ...new Set((Array.isArray(hosts) ? hosts : []).map((h) => String(h).toLowerCase().trim()).filter((h) => /^[a-z0-9.-]{3,253}$/.test(h))),
+    ].slice(0, 20);
+    if (!list.length) {
+      await chrome.storage.session.remove('agentAccounts');
+      return { hosts: [] };
+    }
+    const until = Date.now() + Math.min(Math.max(Number(minutes) || 30, 1), 120) * 60_000;
+    await chrome.storage.session.set({ agentAccounts: { hosts: list, until } });
+    return { hosts: list, until };
+  };
+
   // Whether this profile's extension is connected to the portal (never the
   // token itself), and the version, for the controller's checks.
   globalThis.agentStatus = async () => {

@@ -9,7 +9,10 @@ import { webHref } from '../safe-url.js';
 // board's "Add to queue" button, the Telegram bot (/apply) or a pasted
 // link. Nothing here submits an application: the user opens the job and
 // submits it, then marks it applied. The apply agent (agent/) may submit one
-// itself under its auto-submit rules; it shows as "Agent applied".
+// itself under its auto-submit rules; it shows as "Agent applied". When the
+// agent is stuck ("Needs you") it lists the questions it couldn't answer:
+// answer them in Telegram (back to the agent on its own) or in Settings, then
+// "Try again" hands the job back to the agent.
 
 const DONE = ['submitted_by_you', 'submitted_by_agent', 'skipped'];
 
@@ -171,6 +174,7 @@ function Item({ item }) {
         <strong>{item.title}</strong> <span className="muted">· {item.company}</span>{' '}
         <span className={`pill queue-${item.status}`}>{STATUS[item.status] ?? item.status}</span>
         {item.note && <p className="small">{item.note}</p>}
+        {item.status === 'needs_you' && item.questions?.length > 0 && <Questions questions={item.questions} />}
         <p className="muted small">
           Added {formatDate(item.createdAt)}
           {item.addedVia !== 'you' ? ` from ${item.addedVia}` : ''}
@@ -185,6 +189,16 @@ function Item({ item }) {
         {item.status !== 'submitted_by_you' && item.status !== 'submitted_by_agent' && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('submitted_by_you')}>
             I applied
+          </button>
+        )}
+        {item.status === 'needs_you' && (
+          <button
+            className="btn btn-small"
+            disabled={set.isPending}
+            onClick={() => set.mutate('queued')}
+            title="Back to the apply agent, once you’ve answered what it asked"
+          >
+            Try again
           </button>
         )}
         {!DONE.includes(item.status) && (
@@ -205,6 +219,28 @@ function Item({ item }) {
         </button>
       </div>
     </li>
+  );
+}
+
+// What the apply agent couldn't answer from the profile or saved answers.
+function Questions({ questions }) {
+  return (
+    <div className="small">
+      <p>The agent needs these answered:</p>
+      <ul>
+        {questions.map((q, i) => (
+          <li key={i}>
+            {q.label}
+            {q.required && <span className="muted"> (required)</span>}
+            {q.answered && <span className="muted"> · answered</span>}
+          </li>
+        ))}
+      </ul>
+      <p className="muted">
+        Tap “Answer” in the Telegram bot’s message, or save them under Saved answers in{' '}
+        <Link to="/settings">Settings</Link> and press “Try again”.
+      </p>
+    </div>
   );
 }
 

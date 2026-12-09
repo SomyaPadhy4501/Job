@@ -1,15 +1,20 @@
 {
   "name": "jobboard-agent",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
   "description": "Apply agent for Claude Code: an MCP server that searches the job board, scores jobs against your resumes, works the apply queue and fills applications in a Chrome profile of its own with the Job Board extension.",
   "type": "module",
   "bin": {
-    "jobboard-agent": "mcp.js"
+    "jobboard-agent": "mcp.js",
+    "jobboard-agent-watch": "run.js"
   },
   "scripts": {
     "setup": "playwright-core install chromium",
-    "start": "node mcp.js"
+    "start": "node mcp.js",
+    "watch": "node run.js",
+    "watch:once": "node run.js --once",
+    "startup:on": "node startup.js on",
+    "startup:off": "node startup.js off"
   },
   "engines": {
     "node": ">=20"

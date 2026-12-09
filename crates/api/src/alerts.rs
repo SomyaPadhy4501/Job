@@ -137,6 +137,7 @@ impl Filters {
             companies: self.companies.clone(),
             keywords: self.keywords.clone(),
             locations: self.locations.clone(),
+            words: Vec::new(),
         }
     }
 
@@ -347,6 +348,16 @@ pub async fn remove(
 
 /// The newest jobs on the board matching these filters, sent or not.
 pub async fn newest(state: &AppState, filters: &Filters, limit: i64) -> ApiResult<Vec<JobRow>> {
+    newest_page(state, filters, limit, 0).await
+}
+
+/// [`newest`], skipping the first `offset`.
+pub async fn newest_page(
+    state: &AppState,
+    filters: &Filters,
+    limit: i64,
+    offset: i64,
+) -> ApiResult<Vec<JobRow>> {
     let visible = iso(OffsetDateTime::now_utc() - Duration::days(VISIBLE_DAYS));
     Ok(db::alerts::matching_jobs(
         state.pool()?,
@@ -356,6 +367,32 @@ pub async fn newest(state: &AppState, filters: &Filters, limit: i64) -> ApiResul
             visible_since: &visible,
             not_sent_by: None,
             limit,
+            offset,
+        },
+    )
+    .await?)
+}
+
+/// Jobs whose title or company has every one of `words`, in the board's
+/// default view (confirmed sponsors, barred roles hidden), newest first.
+pub async fn search(
+    state: &AppState,
+    words: Vec<String>,
+    limit: i64,
+    offset: i64,
+) -> ApiResult<Vec<JobRow>> {
+    let mut filter = Filters::board_default().to_query();
+    filter.words = words;
+    let visible = iso(OffsetDateTime::now_utc() - Duration::days(VISIBLE_DAYS));
+    Ok(db::alerts::matching_jobs(
+        state.pool()?,
+        &JobQuery {
+            filter: &filter,
+            first_seen_after: None,
+            visible_since: &visible,
+            not_sent_by: None,
+            limit,
+            offset,
         },
     )
     .await?)
@@ -388,34 +425,29 @@ pub fn safe_url<'a>(url: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-fn job_line(job: &JobRow) -> String {
-    match job
-        .location
-        .as_deref()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-    {
-        Some(loc) => format!("{} — {} · {}", job.company_name, job.job_title, loc),
-        None => format!("{} — {}", job.company_name, job.job_title),
-    }
-}
-
 /// The chat message for one alert, plain text.
 pub fn render_chat(site: &str, name: &str, jobs: &[JobRow], more: bool) -> String {
-    let mut text = format!("New jobs for “{name}”:\n");
-    for job in jobs.iter().take(MAX_CHAT_JOBS) {
-        text.push_str(&format!(
-            "\n#{} {}\n{}\n",
-            job.id,
-            job_line(job),
-            safe_url(&job.apply_url, site)
-        ));
-    }
+    alert_reply(site, name, jobs, more).plain()
+}
+
+/// The chat message for one alert: job cards (each with its "Queue" button
+/// in Telegram), at most [`MAX_CHAT_JOBS`].
+pub fn alert_reply(site: &str, name: &str, jobs: &[JobRow], more: bool) -> crate::chat::Reply {
+    let mut foot = String::new();
     if more || jobs.len() > MAX_CHAT_JOBS {
-        text.push_str(&format!("\nMore on the board: {site}/\n"));
+        foot.push_str(&format!("More on the board: {site}/\n"));
     }
-    text.push_str("\nSend /apply <number> to add one to your apply queue.");
-    text
+    foot.push_str(crate::chat::QUEUE_HINT);
+    crate::chat::Reply {
+        head: format!("New jobs for “{name}”:\n"),
+        jobs: jobs
+            .iter()
+            .take(MAX_CHAT_JOBS)
+            .map(|j| crate::chat::card(j, site))
+            .collect(),
+        foot,
+        ..crate::chat::Reply::default()
+    }
 }
 
 /// Checks `Authorization: Bearer $CRON_SECRET`. Without a secret the route
@@ -473,6 +505,7 @@ async fn run_one(
             visible_since: &visible,
             not_sent_by: Some(row.id),
             limit: MAX_CHAT_JOBS as i64 + 1,
+            offset: 0,
         },
     )
     .await?;
@@ -488,8 +521,10 @@ async fn run_one(
     if row.channels.iter().any(|c| c == "telegram")
         && let Some(chat_id) = crate::chat::address_of(state, row.user_id, "telegram").await?
     {
-        let text = render_chat(&site, &spec.name, &jobs, more);
-        if notify::send_telegram(state, &chat_id, &text).await == Sent::Yes {
+        let reply = alert_reply(&site, &spec.name, &jobs, more);
+        let html = crate::telegram::html(&reply);
+        let markup = crate::telegram::markup(&site, &reply);
+        if notify::send_telegram_html(state, &chat_id, &html, markup).await == Sent::Yes {
             stats.chats += 1;
             sent.extend(jobs.iter().map(|j| j.id));
         }
@@ -579,5 +614,20 @@ mod tests {
         assert!(!text.contains("#11 "), "at most {MAX_CHAT_JOBS} jobs");
         assert!(text.contains("More on the board"));
         assert!(text.len() < 4096);
+        let reply = alert_reply("https://site.example", "SWE", &jobs, false);
+        let html = crate::telegram::html(&reply);
+        assert!(html.contains("<b>Acme &lt;Inc&gt;</b>"), "{html}");
+        assert!(html.len() < 4096);
+        let markup = crate::telegram::markup("https://site.example", &reply).unwrap();
+        let rows = markup["inline_keyboard"].as_array().unwrap();
+        assert_eq!(
+            rows[0][0]["callback_data"], "queue:1",
+            "each job has its Queue button"
+        );
+        assert_eq!(
+            rows.len(),
+            MAX_CHAT_JOBS / 2 + 1,
+            "two per row, then the links"
+        );
     }
 }

@@ -4,8 +4,9 @@ import { api, formatBytes, usePrivateQuery } from '../account.js';
 import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import { Link } from '../router.jsx';
 
-// Setting up the apply agent (agent/, an MCP server for Claude Code): what it
-// does, the steps to run it on your own computer, the rules it follows before
+// Setting up the apply agent (agent/): a runner on your own computer that
+// works your apply queue by itself and reports on Telegram, plus optional
+// tools for Claude Code. What it does, the steps, the rules it follows before
 // it submits anything, and how to stop it. The zip is built from agent/ on
 // every deploy (web/scripts/pack-extension.mjs), like the extension's.
 
@@ -13,7 +14,7 @@ const ZIP = '/downloads/job-board-agent.zip';
 
 export default function AutoApply() {
   return (
-    <RequireAuth reason="Sign in to set up the apply agent: Claude works through your apply queue for you.">
+    <RequireAuth reason="Sign in to set up the apply agent: it works through your apply queue for you.">
       <AutoApplyPage />
     </RequireAuth>
   );
@@ -59,12 +60,13 @@ function useAgentBuild() {
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-function configJson(origin, token) {
+function configJson(origin, token, accounts) {
   return JSON.stringify(
     {
       portalUrl: origin,
       agentToken: token || 'PASTE-YOUR-AGENT-TOKEN-HERE',
       mode: 'dry_run',
+      accounts,
       minScore: 75,
       maxSubmitsPerRun: 5,
     },
@@ -118,22 +120,26 @@ function AutoApplyPage() {
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
   const [token, setToken] = useState('');
   const [mac, setMac] = useState(isMac);
+  const [accounts, setAccounts] = useState(true);
   const origin = window.location.origin;
   const hasResume = resumes.data?.resumes?.length > 0;
   const hasProfile = (profile.data?.version ?? 0) > 0;
-  const json = configJson(origin, token);
+  const json = configJson(origin, token, accounts);
   const folder = info?.folder || 'job-board-agent';
   const register = `claude mcp add --scope user jobboard-agent -- node "$PWD${mac ? '/' : '\\'}mcp.js"`;
   const configPath = mac ? '~/.jobboard-agent/config.json' : '%USERPROFILE%\\.jobboard-agent\\config.json';
+  const shell = mac ? 'Terminal' : 'PowerShell';
 
   return (
     <>
       <div className="page-head">
-        <h2>Auto-apply with Claude</h2>
+        <h2>Auto-apply</h2>
         <p className="muted">
-          Claude Code works through your <Link to="/queue">apply queue</Link>. It scores each job against your resumes,
-          fills the form with the autofill extension in a browser window of its own, and submits only the applications
-          that are a full match with nothing for you to check. Everything else is left filled in its tab for you.
+          Put jobs in your <Link to="/queue">apply queue</Link>, here or with the <strong>Queue</strong> button in
+          Telegram. The apply agent on your computer picks them up by itself, fills each application with the autofill
+          extension in a browser window of its own, and submits the ones that are a full match with nothing for you to
+          check. It tells you on Telegram what it submitted, what's waiting for your Submit, and which questions need
+          you. Answer them right there and it carries on.
         </p>
       </div>
 
@@ -141,20 +147,27 @@ function AutoApplyPage() {
         <h3>What it does with each job</h3>
         <ol className="substeps">
           <li>
-            <strong>Scores it.</strong> It gets this site's resume match, then Claude reads the job description against
-            your resume itself.
+            <strong>Picks it up.</strong> Every couple of minutes it looks at your queue. Anything new gets started, with
+            no Claude and no chat needed.
           </li>
           <li>
-            <strong>Fills it.</strong> The autofill extension fills the form from your profile and saved answers, the
-            same as pressing Fill. AI drafts are off.
+            <strong>Gets to the form.</strong> It opens the application, not just the posting: Workday's Apply Manually,
+            a careers page's Apply button, a form that opens in a new tab. When the site asks you to sign in, the
+            extension signs in or creates the account with your job-site login (if you allow it). Emailed codes and
+            verify links come from Gmail.
           </li>
           <li>
-            <strong>Decides.</strong> When every rule below holds, it's ready to submit. Otherwise it marks the job{' '}
-            <em>Ready for you to submit</em> or <em>Needs you</em> on the Queue page, with a note saying why.
+            <strong>Fills every page.</strong> The extension fills each page from your profile and saved answers, and the
+            agent moves on with Next or Save and Continue, up to the page with Submit.
           </li>
           <li>
-            <strong>Asks you.</strong> Before it submits anything, Claude lists those jobs in the chat and waits for your
-            yes. It starts in <strong>dry run</strong>, where it only says "would submit" and never presses Submit.
+            <strong>Decides.</strong> When every rule below holds, it submits (once you've switched dry run off).
+            Otherwise the job is marked <em>Ready for you to submit</em> or <em>Needs you</em>, with a note saying why.
+          </li>
+          <li>
+            <strong>Tells you on Telegram.</strong> One message per job. For <em>Needs you</em> it lists the questions,
+            each with an <strong>Answer</strong> button: your reply is saved to your answers, and the job goes back in the
+            queue to be filled again.
           </li>
         </ol>
       </section>
@@ -171,6 +184,14 @@ function AutoApplyPage() {
             sponsorship. The agent never guesses those.
           </li>
           <li>
+            ○ <Link to="/alerts">Link Telegram</Link> (Alerts page) for the agent's messages, and connect Gmail there for
+            emailed codes.
+          </li>
+          <li>
+            ○ On the <Link to="/autofill">Autofill page</Link>, save your job-site email and password (Workday accounts).
+            Use one password just for job sites. The agent signs in and creates accounts with it.
+          </li>
+          <li>
             ○ <Link to="/autofill">Download the autofill extension</Link> and keep its <code>job-board-extension</code>{' '}
             folder, for example in Documents.
           </li>
@@ -179,11 +200,7 @@ function AutoApplyPage() {
             <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">
               Node.js
             </a>{' '}
-            20 or newer, and{' '}
-            <a href="https://claude.com/claude-code" target="_blank" rel="noopener noreferrer">
-              Claude Code
-            </a>{' '}
-            (signed in).
+            20 or newer. Claude Code is optional.
           </li>
         </ul>
         <div className="seg" role="group" aria-label="Your computer">
@@ -225,11 +242,11 @@ function AutoApplyPage() {
           <ol className="substeps">
             <li>
               Unzip it <strong>into the same folder as</strong> <code>job-board-extension</code>, so both folders sit
-              side by side. The agent finds the extension there.
+              side by side. The agent finds the extension there, also when the extension's folder sits one level deeper.
             </li>
             <li>
-              Open {mac ? 'Terminal' : 'PowerShell'} in the <code>{folder}</code> folder and run these two commands. The
-              second one downloads the agent's own browser, about 150 MB.
+              Open {shell} in the <code>{folder}</code> folder and run these two commands. The second one downloads the
+              agent's own browser, about 150 MB.
               <Command value="npm install" />
               <Command value="npm run setup" />
             </li>
@@ -238,65 +255,74 @@ function AutoApplyPage() {
 
         <li className="card">
           <h3>Save its settings</h3>
+          <label className="check-row">
+            <input type="checkbox" checked={accounts} onChange={(e) => setAccounts(e.target.checked)} /> Let it sign in
+            and create accounts on job sites with my job-site login
+          </label>
+          <p className="muted small">
+            Workday, iCIMS, Oracle and many company sites need an account before the form. With this on, the extension
+            signs in, or creates the account when there's none (ticking only the box the site requires), and fills the
+            emailed code. It never uses Apple ID, Google, Microsoft or LinkedIn sign-in, never solves a CAPTCHA, and stops
+            after a failed sign-in. Off: those jobs come back to you as Needs you.
+          </p>
           <p>
-            Run this in {mac ? 'Terminal' : 'PowerShell'}. It writes <code>{configPath}</code>
+            Run this in {shell}. It writes <code>{configPath}</code>
             {token ? ' with your token filled in.' : '. Create the token in step 1 first, or replace the placeholder by hand.'}
           </p>
           <pre className="code-block">{json}</pre>
           <div className="copy-row">
-            <Copy value={saveCommand(mac, json)} label={`Copy ${mac ? 'Terminal' : 'PowerShell'} command`} />
+            <Copy value={saveCommand(mac, json)} label={`Copy ${shell} command`} />
             <Copy value={json} label="Copy JSON only" />
           </div>
           <p className="muted small">
             <code>mode</code> stays <code>dry_run</code> until you change it (step 6). <code>minScore</code> is the resume
-            score a job needs, out of 100. <code>maxSubmitsPerRun</code> caps one run. This site also allows at most 10
+            score a job needs, out of 100. <code>maxSubmitsPerRun</code> caps one pass. This site also allows at most 10
             agent submissions a day.
           </p>
         </li>
 
         <li className="card">
-          <h3>Add it to Claude Code</h3>
+          <h3>Start it, and connect its browser once</h3>
+          <ol className="substeps">
+            <li>
+              In the <code>{folder}</code> folder run:
+              <Command value="npm run watch" />
+              It keeps running and checks your queue every 2 minutes. When there's work, a browser window opens with the
+              extension loaded. That's the agent's window, apart from your normal browser.
+            </li>
+            <li>
+              The first time, it tells you (here in the terminal and on Telegram) that the extension isn't connected. In
+              that window, open the extension's side panel and paste an autofill token from the{' '}
+              <Link to="/autofill">Autofill page</Link>. The window remembers it.
+            </li>
+            <li>
+              To start it whenever you sign in to your computer, run <code>npm run startup:on</code> once (
+              <code>npm run startup:off</code> undoes it).
+            </li>
+          </ol>
+        </li>
+
+        <li className="card">
+          <h3>Optional: talk to it in Claude Code</h3>
           <p>
-            Still in the <code>{folder}</code> folder, run:
+            You don't need Claude for the queue. If you'd rather answer its questions in a chat, add it to Claude Code
+            from the <code>{folder}</code> folder:
           </p>
           <Command value={register} />
-          <p className="muted small">Then start (or restart) Claude Code.</p>
+          <p className="muted small">
+            Then say "work my apply queue". Claude gets one line per job back, not pages of text. Stop{' '}
+            <code>npm run watch</code> first: one of them drives the agent's browser at a time.
+          </p>
         </li>
 
         <li className="card">
-          <h3>Set up its browser window, once</h3>
-          <ol className="substeps">
-            <li>
-              In Claude Code, say: <Command value="Run agent_status with start_browser true" />A browser window opens with
-              the extension loaded. This is the agent's window, apart from your normal browser.
-            </li>
-            <li>
-              In that window, click the extension's icon. Paste this site's address and an autofill token from the{' '}
-              <Link to="/autofill">Autofill page</Link>, then click <strong>Connect</strong>.
-            </li>
-            <li>Sign in to any job sites you use (Workday, company portals). The window remembers them.</li>
-            <li>Ask Claude to run agent_status again. It should say the extension is connected.</li>
-          </ol>
-        </li>
-
-        <li className="card">
-          <h3>Run it</h3>
-          <ol className="substeps">
-            <li>
-              Add jobs to your <Link to="/queue">queue</Link> from the board, or ask Claude to find some ("find new grad
-              backend jobs that sponsor and queue the best five").
-            </li>
-            <li>
-              In Claude Code, pick the prompt <code>/mcp__jobboard-agent__apply_from_queue</code>, or just say "work my
-              apply queue". Leave the browser window open while it works. Each job takes a minute or two.
-            </li>
-            <li>At the end it shows a table: company, role, score, its verdict and what happened.</li>
-            <li>
-              After a few dry runs whose decisions you agree with, change <code>"mode": "dry_run"</code> to{' '}
-              <code>"mode": "submit"</code> in <code>{configPath}</code> and restart Claude Code. It still asks you
-              before each run that submits.
-            </li>
-          </ol>
+          <h3>Let it submit</h3>
+          <p>
+            After a few dry runs whose decisions you agree with, change <code>"mode": "dry_run"</code> to{' '}
+            <code>"mode": "submit"</code> in <code>{configPath}</code> and start <code>npm run watch</code> again. From
+            then on, jobs that pass every rule are submitted without asking. (In Claude Code, Claude still asks you
+            first.)
+          </p>
         </li>
       </ol>
 
@@ -304,29 +330,34 @@ function AutoApplyPage() {
         <h3>When it submits by itself</h3>
         <p>Only when all of these hold. Any one missing, and the job is left for you:</p>
         <ul className="substeps">
-          <li>Your best resume scores at least the minimum (75), and Claude's own read is "strong", with no concerns.</li>
+          <li>Your best resume scores at least the minimum (75) in this site's resume match.</li>
           <li>Nothing about sponsorship, citizenship, clearance or years of experience is flagged for the job.</li>
-          <li>It's a Greenhouse, Lever or Ashby form on a single page, with one Submit button.</li>
+          <li>
+            It's a Greenhouse, Lever, Ashby, Workday, SmartRecruiters or Workable application, and the agent went through
+            every page itself, up to one Submit button.
+          </li>
           <li>Every required field was filled from your profile or saved answers, and your resume is attached.</li>
-          <li>No answer was written by AI or typed by Claude, and nothing needs your own judgement (acknowledgements, custom questions).</li>
-          <li>There's no CAPTCHA, password or sign-up box. It never solves CAPTCHAs or creates accounts.</li>
-          <li>It's under the daily limit, and you said yes to this run in the chat.</li>
+          <li>No answer was written by AI or typed by hand, and nothing needs your own judgement (acknowledgements, custom questions).</li>
+          <li>There's no CAPTCHA. It never solves one.</li>
+          <li>It's under the daily limit, and <code>mode</code> is <code>submit</code>.</li>
         </ul>
         <p className="muted small">
-          After pressing Submit it waits for the employer's confirmation. If none comes, the job moves to Needs you with
-          what it saw.
+          After pressing Submit it waits for the employer's confirmation, and fills an emailed security code if one is
+          asked for. If no confirmation comes, the job moves to Needs you with what it saw.
         </p>
       </section>
 
       <section className="card section">
-        <h3>What you'll see on the Queue page</h3>
+        <h3>What you'll see on the Queue page and in Telegram</h3>
         <ul className="substeps">
           <li>
-            <strong>Ready for you to submit:</strong> filled in the agent's window. Read it, then submit it yourself.
-            In dry run, the note says when it would have submitted.
+            <strong>Ready for you to submit:</strong> filled in the agent's window and left open there. Check it, then
+            submit it yourself. In dry run, the note says when it would have submitted.
           </li>
           <li>
-            <strong>Needs you:</strong> something only you can answer, or a CAPTCHA. The note says what.
+            <strong>Needs you:</strong> a question only you can answer, a CAPTCHA, a sign-in it couldn't do, or a closed
+            posting. The note says what. Answer the questions in Telegram, or press <strong>Try again</strong> on the
+            Queue page after adding the answers yourself.
           </li>
           <li>
             <strong>Agent applied:</strong> it submitted the application and the employer confirmed it.
@@ -338,12 +369,17 @@ function AutoApplyPage() {
         <h3>Stopping it, and what it sends</h3>
         <ul className="substeps">
           <li>
-            To stop submitting, set <code>"mode": "dry_run"</code>. To stop it entirely, revoke the "Apply agent" token
-            in <Link to="/settings">Settings</Link>, or run <code>claude mcp remove jobboard-agent</code>.
+            To stop submitting, set <code>"mode": "dry_run"</code>. To stop it, press Ctrl+C in its window (and{' '}
+            <code>npm run startup:off</code>). To cut it off entirely, revoke the "Apply agent" token in{' '}
+            <Link to="/settings">Settings</Link>.
           </li>
           <li>
-            The job description and your matched resume's text go to Claude Code on your computer, and so to Claude as
-            part of your conversation. Your form answers stay in the browser window.
+            It sends this site each job's outcome, a short note and the labels of the questions it couldn't answer.
+            Those also go to your Telegram chat. Your answers and form contents stay in the browser window and your
+            account. Your passwords never leave the extension.
+          </li>
+          <li>
+            With Claude Code, Claude sees those one-line results and the answers you give it in the chat.
           </li>
           <li>
             Some employers don't want automated applications. You're responsible for what's sent in your name, so read

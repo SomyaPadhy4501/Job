@@ -237,7 +237,7 @@ pub struct JobRow {
     pub first_seen_at: String,
 }
 
-const JOB_COLUMNS: &str = "id, company_name, job_title, location, apply_url, date_posted, sponsorship, role_type, first_seen_at";
+pub(crate) const JOB_COLUMNS: &str = "id, company_name, job_title, location, apply_url, date_posted, sponsorship, role_type, first_seen_at";
 
 /// The board's filters, already checked against the allowed values.
 #[derive(Debug, Clone, Default)]
@@ -256,6 +256,8 @@ pub struct JobFilter {
     pub keywords: Vec<String>,
     /// Words in the location, any of them. Empty = anywhere.
     pub locations: Vec<String>,
+    /// Words in the title or company, every one of them (a search). Empty = any.
+    pub words: Vec<String>,
 }
 
 /// Restrictions that bar a candidate who needs sponsorship. Must match
@@ -288,6 +290,8 @@ pub struct JobQuery<'a> {
     /// Leave out jobs this alert already sent.
     pub not_sent_by: Option<Uuid>,
     pub limit: i64,
+    /// Rows to skip (paging).
+    pub offset: i64,
 }
 
 /// Jobs matching the filters, newest first. Same rules as `buildWhere` in
@@ -360,8 +364,14 @@ pub async fn matching_jobs(db: impl PgExecutor<'_>, q: &JobQuery<'_>) -> Result<
             .push_bind(pats)
             .push(")");
     }
+    for word in &f.words {
+        b.push(" AND LOWER(job_title || ' ' || company_name) LIKE ")
+            .push_bind(like_pattern(word));
+    }
     b.push(" ORDER BY first_seen_at DESC, id DESC LIMIT ")
-        .push_bind(q.limit);
+        .push_bind(q.limit)
+        .push(" OFFSET ")
+        .push_bind(q.offset.max(0));
     Ok(b.build_query_as().fetch_all(db).await?)
 }
 

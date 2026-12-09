@@ -14,12 +14,20 @@
 //!   `submitted_by_you` or `skipped`.
 //!
 //! Every change, and every agent call, is written to `apply_events`.
+//!
+//! An agent that leaves an item `needs_you` may list the questions it
+//! couldn't answer (`questions`, encrypted; cleared once the item moves on).
+//! The user answers them in Telegram (chat.rs), which saves each answer to
+//! the answer bank and moves the item back to `queued` for the agent.
+//! Every agent move to `needs_you`, `prepared` or `submitted_by_agent` is
+//! also sent to the user's linked Telegram chat (telegram.rs), unless the
+//! call says `quiet` (the `prepared` step right before a submit).
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -57,6 +65,108 @@ pub const AGENT_SUBMIT_BUCKET: &str = "agent_submit";
 pub const AGENT_TARGETS: &[&str] = &["prepared", "needs_you"];
 /// Statuses an agent may still work on.
 pub const AGENT_OPEN: &[&str] = &["queued", "prepared", "needs_you"];
+/// Questions an agent may leave on one item, and their length.
+pub const MAX_QUESTIONS: usize = 10;
+pub const MAX_QUESTION_CHARS: usize = 300;
+/// Messages an agent may send the user's chat a day (`/api/agent/notify`).
+pub const AGENT_NOTES_PER_DAY: i64 = 20;
+pub const MAX_AGENT_NOTE_CHARS: usize = 600;
+
+/// A question on the application form the agent couldn't answer from the
+/// profile or the answer bank.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+    /// Answered in Telegram (saved to the answer bank).
+    #[serde(default)]
+    pub answered: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct QuestionIn {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    required: bool,
+}
+
+/// At most [`MAX_QUESTIONS`], each one line of at most
+/// [`MAX_QUESTION_CHARS`]; empty and repeated labels are dropped.
+pub fn clean_questions(raw: &[QuestionIn]) -> Vec<Question> {
+    let mut out: Vec<Question> = Vec::new();
+    for q in raw {
+        let line = accounts::clean_line(&q.label);
+        let label = accounts::truncate_chars(line.trim(), MAX_QUESTION_CHARS)
+            .trim()
+            .to_owned();
+        if label.is_empty() || out.iter().any(|o| o.label.eq_ignore_ascii_case(&label)) {
+            continue;
+        }
+        out.push(Question {
+            label,
+            required: q.required,
+            answered: false,
+        });
+        if out.len() == MAX_QUESTIONS {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether the questions left for the user are done: every required one
+/// answered (every one, when none is required).
+pub fn questions_done(questions: &[Question]) -> bool {
+    if questions.iter().any(|q| q.required) {
+        questions.iter().all(|q| !q.required || q.answered)
+    } else {
+        questions.iter().all(|q| q.answered)
+    }
+}
+
+/// The next question to ask: an open required one first.
+pub fn next_question(questions: &[Question]) -> Option<usize> {
+    questions
+        .iter()
+        .position(|q| q.required && !q.answered)
+        .or_else(|| questions.iter().position(|q| !q.answered))
+}
+
+pub fn questions_of(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Vec<Question>> {
+    let Some(enc) = &row.questions else {
+        return Ok(Vec::new());
+    };
+    let keyring = state.keyring()?;
+    let questions: Vec<Question> = keyring.decrypt_json(Field::QueueQuestions, &user_id, enc)?;
+    Ok(questions)
+}
+
+fn sealed_questions(
+    state: &AppState,
+    user_id: Uuid,
+    questions: &[Question],
+) -> ApiResult<Option<Vec<u8>>> {
+    if questions.is_empty() {
+        return Ok(None);
+    }
+    let keyring = state.keyring()?;
+    Ok(Some(keyring.encrypt_json(Field::QueueQuestions, &user_id, &questions)))
+}
+
+/// Stores an item's questions as they are now (answered flags).
+pub async fn save_questions(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    questions: &[Question],
+) -> ApiResult<()> {
+    let sealed = sealed_questions(state, user_id, questions)?;
+    db::queue::set_questions(state.pool()?, user_id, id, sealed.as_deref()).await?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
@@ -100,6 +210,8 @@ pub fn may_move(actor: Actor, from: &str, to: &str) -> Result<(), &'static str> 
             Err("This job is no longer waiting for the agent.")
         }
         Actor::Agent => Ok(()),
+        // Questions answered in the chat: back to the agent.
+        Actor::Chat(_) if from == "needs_you" && to == "queued" => Ok(()),
         Actor::Chat(_) | Actor::Extension => Err("Change the status on the queue page."),
     }
 }
@@ -124,6 +236,7 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "applyUrl": row.apply_url,
         "status": row.status,
         "note": note,
+        "questions": questions_of(state, user_id, row)?,
         "addedVia": row.added_via,
         "createdAt": rfc(row.created_at),
         "updatedAt": rfc(row.updated_at),
@@ -202,13 +315,16 @@ fn clean_note(note: &str) -> ApiResult<Option<String>> {
 }
 
 /// Moves an item, checking who may, and logs it (refusals too).
-async fn change(
+/// `questions` (an agent's, for `needs_you`) replace the item's; they are
+/// cleared whenever the item moves to any other status.
+pub(crate) async fn change(
     state: &AppState,
     user_id: Uuid,
     id: Uuid,
     actor: Actor,
     status: Option<&str>,
     note: Option<&str>,
+    questions: Option<Vec<Question>>,
 ) -> ApiResult<QueueRow> {
     let pool = state.pool()?;
     let note = note.map(clean_note).transpose()?;
@@ -279,12 +395,22 @@ async fn change(
             n.as_bytes(),
         ))),
     };
+    // None: keep the questions. Some(None): clear them.
+    let asked: Option<Option<Vec<u8>>> = if to != "needs_you" {
+        current.questions.is_some().then_some(None)
+    } else {
+        match &questions {
+            Some(list) => Some(sealed_questions(state, user_id, list)?),
+            None => None,
+        }
+    };
     let row = db::queue::update_item(
         &mut tx,
         user_id,
         id,
         &to,
         enc.as_ref().map(|n| n.as_deref()),
+        asked.as_ref().map(|q| q.as_deref()),
     )
     .await?;
     tx.commit().await.map_err(db::DbError::from)?;
@@ -384,6 +510,7 @@ pub async fn update(
         Actor::You,
         body.status.as_deref(),
         body.note.as_deref(),
+        None,
     )
     .await?;
     Ok(Json(item_json(&state, signed.user.id, &row)?))
@@ -552,11 +679,22 @@ pub struct AgentBody {
     status: String,
     #[serde(default)]
     note: Option<String>,
+    /// For `needs_you`: what the user has to answer.
+    #[serde(default)]
+    questions: Vec<QuestionIn>,
+    /// No Telegram message for this move (the `prepared` step just before
+    /// a submit, which gets its own).
+    #[serde(default)]
+    quiet: bool,
 }
 
+/// Agent moves the user hears about in Telegram.
+pub const NOTIFIED: &[&str] = &["needs_you", "prepared", AGENT_SUBMITTED];
+
 /// `POST /api/agent/queue/{id}`: `prepared` (ready for the user to review
-/// and submit), `needs_you` (the agent is stuck), or `submitted_by_agent`
-/// (from `prepared` only, within the daily cap). Nothing else.
+/// and submit), `needs_you` (the agent is stuck; `questions` says what it
+/// needs), or `submitted_by_agent` (from `prepared` only, within the daily
+/// cap). Nothing else.
 pub async fn agent_set(
     State(state): State<AppState>,
     who: AgentUser,
@@ -564,16 +702,58 @@ pub async fn agent_set(
     JsonBody(body): JsonBody<AgentBody>,
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
+    let status = body.status.trim();
+    let questions = if status == "needs_you" {
+        Some(clean_questions(&body.questions))
+    } else {
+        None
+    };
     let row = change(
         &state,
         who.user.id,
         id,
         Actor::Agent,
-        Some(body.status.trim()),
+        Some(status),
         body.note.as_deref(),
+        questions,
     )
     .await?;
+    if !body.quiet && NOTIFIED.contains(&row.status.as_str()) {
+        crate::telegram::agent_update(&state, who.user.id, &row).await;
+    }
     Ok(Json(item_json(&state, who.user.id, &row)?))
+}
+
+#[derive(Deserialize, Default)]
+pub struct AgentNoteBody {
+    #[serde(default)]
+    text: String,
+}
+
+/// `POST /api/agent/notify` `{text}`: a message to the user's linked
+/// Telegram chat about the agent itself (not one application): "the
+/// extension isn't connected", "the agent stopped". `{sent: false}` when no
+/// chat is linked or the server has no bot.
+pub async fn agent_notify(
+    State(state): State<AppState>,
+    who: AgentUser,
+    JsonBody(body): JsonBody<AgentNoteBody>,
+) -> ApiResult<Json<Value>> {
+    let text = body.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::bad("Say what happened."));
+    }
+    let text = accounts::truncate_chars(text, MAX_AGENT_NOTE_CHARS);
+    crate::auth::rate_limit(
+        &state,
+        &format!("user:{}", who.user.id),
+        "agent_notify",
+        AGENT_NOTES_PER_DAY,
+        "The agent has sent enough messages for today.",
+    )
+    .await?;
+    let sent = crate::telegram::agent_note(&state, who.user.id, text).await;
+    Ok(Json(json!({ "sent": sent })))
 }
 
 #[cfg(test)]
@@ -608,5 +788,58 @@ mod tests {
         assert!(may_move(Actor::You, "prepared", "submitted_by_you").is_ok());
         assert!(may_move(Actor::You, "queued", "nonsense").is_err());
         assert!(may_move(Actor::Extension, "queued", "prepared").is_err());
+    }
+
+    #[test]
+    fn a_chat_hands_answered_questions_back_to_the_agent_only() {
+        let chat = Actor::Chat(Channel::Telegram);
+        assert!(may_move(chat, "needs_you", "queued").is_ok());
+        assert!(may_move(chat, "queued", "prepared").is_err());
+        assert!(may_move(chat, "prepared", "queued").is_err());
+        assert!(may_move(chat, "needs_you", "submitted_by_you").is_err());
+        assert!(may_move(Actor::You, "needs_you", "queued").is_ok());
+        assert!(may_move(Actor::Extension, "needs_you", "queued").is_err());
+    }
+
+    fn ask(label: &str, required: bool) -> QuestionIn {
+        QuestionIn {
+            label: label.to_owned(),
+            required,
+        }
+    }
+
+    fn q(required: bool, answered: bool) -> Question {
+        Question {
+            label: "q".into(),
+            required,
+            answered,
+        }
+    }
+
+    #[test]
+    fn questions_are_short_single_lines_and_at_most_ten() {
+        let mut raw: Vec<QuestionIn> = (0..14)
+            .map(|i| ask(&format!("  Question\n{i}?  "), i % 2 == 0))
+            .collect();
+        raw.insert(0, ask("   ", true));
+        let got = clean_questions(&raw);
+        assert_eq!(got.len(), MAX_QUESTIONS);
+        assert_eq!(got[0].label, "Question 0?");
+        assert!(got[0].required && !got[1].required && !got[0].answered);
+        let long = clean_questions(&[ask(&"y".repeat(900), false)]);
+        assert_eq!(long[0].label.chars().count(), MAX_QUESTION_CHARS);
+        let dup = clean_questions(&[ask("Salary?", true), ask("salary?", false)]);
+        assert_eq!(dup.len(), 1);
+    }
+
+    #[test]
+    fn done_means_every_required_question_answered() {
+        assert!(!questions_done(&[q(true, false), q(false, false)]));
+        assert!(questions_done(&[q(true, true), q(false, false)]));
+        assert!(!questions_done(&[q(false, false), q(false, true)]));
+        assert!(questions_done(&[q(false, true)]));
+        assert_eq!(next_question(&[q(false, false), q(true, false)]), Some(1));
+        assert_eq!(next_question(&[q(false, false), q(true, true)]), Some(0));
+        assert_eq!(next_question(&[q(true, true)]), None);
     }
 }

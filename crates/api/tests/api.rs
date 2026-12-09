@@ -2901,6 +2901,309 @@ async fn telegram_links_one_account_per_chat_and_answers_commands() {
     }
 }
 
+// The apply agent and Telegram: questions, answers, notes, paging, search
+// (migrations/016_agent_questions.sql)
+
+/// The JSON of a 200 answer; the body in the message otherwise.
+fn ok_json(res: &Res) -> Value {
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    res.json()
+}
+
+/// The messages the fake Telegram was asked to send to `chat`.
+fn sent_to(outbox: &Outbox, chat: i64) -> Vec<Value> {
+    let chat = chat.to_string();
+    outbox
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, v)| p.ends_with("/sendMessage") && v["chat_id"] == chat.as_str())
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agents_questions_are_answered_in_telegram_and_go_back_to_the_agent() {
+    let (outbox_url, outbox) = fake_outbox().await;
+    let Some(app) = app_with(|c| {
+        c.notify.telegram_bot_token = Some("123:test".into());
+        c.notify.telegram_base = outbox_url.clone();
+        c.notify.telegram_webhook_secret = Some(HOOK.into());
+        c.notify.site_url = "https://board.example".into();
+    }) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let chat_id = link_telegram(&app, &mut a).await;
+    let token = agent_token(&mut a).await;
+    let mut agent = bearer_browser(&app, &token);
+    let mut hook = Browser::new(&app);
+    hook.csrf = false;
+
+    let company = unique("Askco");
+    let job = insert_job(&app.pool, &company, "Backend Engineer").await;
+    let added = agent
+        .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
+        .await;
+    let item = added.json()["item"]["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/agent/queue/{item}");
+
+    // Twelve questions: ten are kept, each on one line.
+    let mut questions: Vec<Value> = (0..12)
+        .map(|n| json!({ "label": format!("Optional question {n}?"), "required": false }))
+        .collect();
+    questions[0] = json!({ "label": "How did you\nhear about us?", "required": true });
+    questions[1] = json!({ "label": "Earliest start date", "required": true });
+    let body = json!({
+        "status": "needs_you",
+        "note": "Two questions I can't answer.",
+        "questions": questions,
+    });
+    let stuck = ok_json(&agent.json(Method::POST, &path, body).await);
+    let asked = stuck["questions"].as_array().unwrap().clone();
+    assert_eq!(asked.len(), 10, "at most ten");
+    assert_eq!(asked[0]["label"], "How did you hear about us?");
+    assert_eq!(asked[0]["required"], true);
+    assert_eq!(asked[0]["answered"], false);
+    let listed = agent.get("/api/agent/queue").await.json();
+    assert_eq!(listed["items"][0]["questions"], stuck["questions"]);
+    let mine = a.get("/api/me/queue").await.json();
+    assert_eq!(
+        mine["items"][0]["questions"][1]["label"],
+        "Earliest start date"
+    );
+
+    // The chat hears about it, with an Answer button per question.
+    let sent = sent_to(&outbox, chat_id);
+    assert_eq!(sent.len(), 1, "one message for needs_you");
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.contains("needs you"), "{text}");
+    assert!(text.contains("How did you hear about us?"), "{text}");
+    assert!(text.contains("Two questions I can"), "the note: {text}");
+    let simple = Uuid::parse_str(&item).unwrap().simple().to_string();
+    let buttons = sent[0]["reply_markup"].to_string();
+    let first = format!("ans:{simple}:0");
+    assert!(buttons.contains(&format!("\"{first}\"")), "{buttons}");
+    assert!(buttons.contains("https://board.example/queue"), "{buttons}");
+
+    // Only the owner's chat can answer.
+    let stranger = tap(&mut hook, new_chat_id(), "private", &first).await;
+    let notice = stranger.json()["text"].as_str().unwrap_or("").to_owned();
+    assert!(notice.contains("isn’t linked"), "{notice}");
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let chat_b = link_telegram(&app, &mut b).await;
+    let theirs = tap(&mut hook, chat_b, "private", &first).await;
+    let notice = theirs.json()["text"].as_str().unwrap_or("").to_owned();
+    assert!(notice.contains("isn’t in your queue"), "{notice}");
+
+    // Answer, then the next required question, then back to the agent.
+    let prompt = tap(&mut hook, chat_id, "private", &first).await;
+    assert_eq!(prompt.json()["method"], "sendMessage");
+    assert!(
+        reply(&prompt).starts_with("Reply with your answer to"),
+        "{}",
+        reply(&prompt)
+    );
+    assert!(reply(&prompt).contains("How did you hear about us?"));
+    let res = say(&mut hook, chat_id, "private", "A friend", HOOK).await;
+    let next = reply(&res);
+    assert!(next.starts_with("Saved to your answers"), "{next}");
+    assert!(next.contains("Earliest start date"), "{next}");
+    let res = say(&mut hook, chat_id, "private", "In two weeks", HOOK).await;
+    let done = reply(&res);
+    assert!(done.contains("is answered"), "{done}");
+
+    let mine = a.get("/api/me/queue").await.json();
+    let row = &mine["items"][0];
+    assert_eq!(row["status"], "queued", "back to the agent");
+    assert_eq!(row["note"], "Answered in Telegram");
+    assert_eq!(row["questions"], json!([]), "cleared once it moved on");
+    let bank = a.get("/api/me/answers").await.json().to_string();
+    assert!(
+        bank.contains("A friend") && bank.contains("In two weeks"),
+        "{bank}"
+    );
+    let log = format!("/api/me/queue/{item}/events");
+    let events = a.get(&log).await.json().to_string();
+    assert!(events.contains("\"telegram\""), "{events}");
+
+    // Nothing pending any more, and the item no longer needs the user.
+    let skip = tap(&mut hook, chat_id, "private", "skip").await;
+    assert_eq!(skip.json()["text"], "Nothing to skip.");
+    let res = say(&mut hook, chat_id, "private", "Hello", HOOK).await;
+    assert!(reply(&res).starts_with("Use the buttons below"));
+
+    // A quiet move sends nothing; a prepared one says so, without questions.
+    let quiet = json!({ "status": "prepared", "quiet": true });
+    ok_json(&agent.json(Method::POST, &path, quiet).await);
+    assert_eq!(
+        sent_to(&outbox, chat_id).len(),
+        1,
+        "a quiet move sends nothing"
+    );
+    let body = json!({ "status": "prepared", "note": "Ready to submit." });
+    ok_json(&agent.json(Method::POST, &path, body).await);
+    let sent = sent_to(&outbox, chat_id);
+    assert_eq!(sent.len(), 2);
+    let text = sent[1]["text"].as_str().unwrap();
+    assert!(text.contains("Filled by the apply agent"), "{text}");
+    assert!(!text.contains("Questions"), "{text}");
+    let late = tap(&mut hook, chat_id, "private", &first).await;
+    let notice = late.json()["text"].as_str().unwrap_or("").to_owned();
+    assert!(notice.contains("doesn’t need you"), "{notice}");
+}
+
+#[tokio::test]
+async fn agent_notes_go_to_the_linked_chat_twenty_a_day() {
+    let (outbox_url, outbox) = fake_outbox().await;
+    let Some(app) = app_with(|c| {
+        c.notify.telegram_bot_token = Some("123:test".into());
+        c.notify.telegram_base = outbox_url.clone();
+        c.notify.telegram_webhook_secret = Some(HOOK.into());
+        c.notify.site_url = "https://board.example".into();
+    }) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let token = agent_token(&mut a).await;
+    let mut agent = bearer_browser(&app, &token);
+    let url = "/api/agent/notify";
+    let note = |text: &str| json!({ "text": text });
+
+    // No chat yet: not sent, and not an error.
+    let res = agent.json(Method::POST, url, note("Hi")).await;
+    assert_eq!(ok_json(&res)["sent"], false, "no chat linked");
+    let res = agent.json(Method::POST, url, note("   ")).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let mut nobody = Browser::new(&app);
+    nobody.csrf = false;
+    let res = nobody.json(Method::POST, url, note("Hi")).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let chat_id = link_telegram(&app, &mut a).await;
+    let long = format!("<b>The extension</b> stopped. {}", "x".repeat(900));
+    let res = agent.json(Method::POST, url, note(&long)).await;
+    assert_eq!(ok_json(&res)["sent"], true);
+    let sent = sent_to(&outbox, chat_id);
+    assert_eq!(sent.len(), 1);
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("🤖 <b>Apply agent</b>\n&lt;b&gt;The extension"),
+        "{text}"
+    );
+    assert!(text.chars().count() < 700, "cut to 600 characters");
+    assert_eq!(sent[0]["parse_mode"], "HTML");
+    let queue = &sent[0]["reply_markup"]["inline_keyboard"][0][0];
+    assert_eq!(queue["url"], "https://board.example/queue");
+
+    // 20 a day, the one before the chat was linked included.
+    let mut accepted = 2;
+    loop {
+        let res = agent.json(Method::POST, url, note("Again")).await;
+        if res.status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+        assert_eq!(res.status, StatusCode::OK);
+        accepted += 1;
+        assert!(accepted <= 20, "at most 20 a day");
+    }
+    assert_eq!(accepted, 20);
+
+    // A server without a bot says so instead of failing.
+    let Some(plain) = app() else { return };
+    let mut c = Browser::new(&plain);
+    c.sign_in().await;
+    let token = agent_token(&mut c).await;
+    let mut agent = bearer_browser(&plain, &token);
+    let res = agent.json(Method::POST, url, note("Hi")).await;
+    assert_eq!(ok_json(&res)["sent"], false);
+}
+
+#[tokio::test]
+async fn telegram_pages_jobs_and_searches_the_whole_board() {
+    let Some(app) = app_with(|c| c.notify.telegram_webhook_secret = Some(HOOK.into())) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let chat_id = link_telegram(&app, &mut a).await;
+    let mut hook = Browser::new(&app);
+    hook.csrf = false;
+
+    // A word no other test's jobs have, on ten jobs.
+    let tag = format!("zq{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let company = format!("Pageco {tag}");
+    let mut ids = Vec::new();
+    for n in 0..10 {
+        let id = insert_job(&app.pool, &company, &format!("Search Engineer {n}")).await;
+        ids.push(id);
+    }
+    let newest: Vec<i32> = ids.iter().rev().copied().collect();
+    let top = format!("#{}\n", newest[0]);
+    let ninth = format!("#{}\n", newest[8]);
+    let last = format!("#{}\n", newest[9]);
+
+    // Eight a page, then "More ▶".
+    let search = format!("/search {tag}");
+    let res = say(&mut hook, chat_id, "private", &search, HOOK).await;
+    let first = reply(&res);
+    for id in &newest[..8] {
+        assert!(first.contains(&format!("#{id}\n")), "{first}");
+    }
+    assert!(!first.contains(&ninth), "eight a page");
+    let more = res.json()["reply_markup"]["inline_keyboard"].to_string();
+    let next = format!("find:8:{tag}");
+    assert!(more.contains(&format!("\"{next}\"")), "{more}");
+    let page = tap(&mut hook, chat_id, "private", &next).await;
+    assert_eq!(page.json()["method"], "sendMessage");
+    let second = reply(&page);
+    assert!(second.contains(&ninth), "{second}");
+    assert!(second.contains(&last), "{second}");
+    assert!(!second.contains(&top), "{second}");
+    let buttons = page.json()["reply_markup"].to_string();
+    assert!(!buttons.contains("find:"), "no More: {buttons}");
+
+    // "/search" alone asks for the words; the next message is the search.
+    let res = say(&mut hook, chat_id, "private", "/search", HOOK).await;
+    assert!(reply(&res).starts_with("What are you looking for?"));
+    let res = say(&mut hook, chat_id, "private", &tag, HOOK).await;
+    assert!(reply(&res).contains(&top), "the next message searches");
+
+    // /jobs pages the same way, through the user's alerts.
+    let body = alert_body("Paging", &company, &[]);
+    let made = a.json(Method::POST, "/api/me/alerts", body).await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let res = say(&mut hook, chat_id, "private", "/jobs", HOOK).await;
+    let first = reply(&res);
+    assert!(first.contains(&top), "{first}");
+    assert!(!first.contains(&ninth), "{first}");
+    let more = res.json()["reply_markup"].to_string();
+    assert!(more.contains("\"jobs:8\""), "{more}");
+    let page = tap(&mut hook, chat_id, "private", "jobs:8").await;
+    let second = reply(&page);
+    assert!(second.contains(&last), "{second}");
+    assert!(!second.contains(&top), "{second}");
+
+    // The queue, from its menu button.
+    let res = say(&mut hook, chat_id, "private", "/queue", HOOK).await;
+    let queue = reply(&res);
+    assert!(queue.contains("queue is empty"), "{queue}");
+    let data = format!("queue:{}", newest[0]);
+    let res = tap(&mut hook, chat_id, "private", &data).await;
+    assert_eq!(res.json()["method"], "answerCallbackQuery");
+    let res = say(&mut hook, chat_id, "private", "📋 My queue", HOOK).await;
+    let queue = reply(&res);
+    assert!(queue.contains("waiting for the apply agent"), "{queue}");
+}
+
 // ---------------------------------------------------------------------------
 // Gmail connector: the whole OAuth code + PKCE + OIDC flow against a fake
 // Google (token, revoke and Gmail endpoints).

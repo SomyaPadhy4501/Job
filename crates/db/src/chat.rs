@@ -127,3 +127,63 @@ pub async fn unlink_chat(db: impl PgExecutor<'_>, user_id: Uuid, channel: &str) 
             == 1,
     )
 }
+
+/// What a chat's next plain message is for: answering one queue question,
+/// or a job search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pending {
+    Answer { item_id: Uuid, question: i32 },
+    Search,
+}
+
+/// Remembers what the chat's next message is for, replacing anything earlier.
+pub async fn put_pending(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    channel: &str,
+    pending: &Pending,
+    expires_at: OffsetDateTime,
+) -> Result<()> {
+    let (kind, item, question) = match pending {
+        Pending::Answer { item_id, question } => ("answer", Some(*item_id), Some(*question)),
+        Pending::Search => ("search", None, None),
+    };
+    sqlx::query(
+        "INSERT INTO chat_pending (user_id, channel, kind, item_id, question, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (user_id, channel) DO UPDATE SET kind = EXCLUDED.kind, item_id = EXCLUDED.item_id,
+           question = EXCLUDED.question, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(user_id)
+    .bind(channel)
+    .bind(kind)
+    .bind(item)
+    .bind(question)
+    .bind(expires_at)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Takes (and forgets) what the chat's next message is for, if it hasn't expired.
+pub async fn take_pending(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    channel: &str,
+) -> Result<Option<Pending>> {
+    let row: Option<(String, Option<Uuid>, Option<i32>, bool)> = sqlx::query_as(
+        "DELETE FROM chat_pending WHERE user_id = $1 AND channel = $2
+         RETURNING kind, item_id, question, expires_at > now()",
+    )
+    .bind(user_id)
+    .bind(channel)
+    .fetch_optional(db)
+    .await?;
+    Ok(match row {
+        Some((kind, Some(item_id), Some(question), true)) if kind == "answer" => {
+            Some(Pending::Answer { item_id, question })
+        }
+        Some((kind, _, _, true)) if kind == "search" => Some(Pending::Search),
+        _ => None,
+    })
+}

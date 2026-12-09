@@ -1,20 +1,32 @@
 // End-to-end check of the apply agent, opt-in: node agent/checks/e2e.mjs
 //
-// Real Chromium with the real extension, a stub portal on 127.0.0.1 and a
-// fake Greenhouse page served by Playwright (nothing reaches a real
-// employer: every other request is aborted). It checks that:
-//   1. a complete form is filled by the extension through agentFill, every
-//      rule passes, and Submit is pressed once and confirmed;
-//   2. a form with a required question the profile can't answer is filled,
-//      decided needs_you, and never submitted.
+// Real Chromium with the real extension, a stub portal on 127.0.0.1 for the
+// extension, a fake portal object for the agent, and fake employer pages
+// served by Playwright (nothing reaches a real site: every other request is
+// aborted). The agent's home is a temporary folder. It checks lib/pipeline.js:
+//   1. Greenhouse, complete: filled, every rule passes, Submit pressed once, confirmed.
+//   2. Greenhouse with a required question the profile can't answer: needs_you
+//      with that question, never submitted.
+//   3. Workday-like, accounts allowed: the extension signs in with the saved
+//      job-site login by itself, the agent fills three pages, stops at Review
+//      and (mode submit, every rule passing) submits once, confirmed.
+//   4. The same with accounts off: needs_you, asking for the sign-in.
+//   5. A company careers page whose Apply opens the form in a new tab:
+//      reached, filled, left prepared (a company site isn't a submit system).
+//   6. A closed posting: needs_you saying so.
+//   7. iCIMS-style login (email, then password), accounts allowed: the
+//      extension does both steps, then the form is filled and left prepared.
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Browser } from '../lib/chrome.js';
-import { DEFAULTS } from '../lib/config.js';
-import { decide } from '../lib/rules.js';
+
+const home = mkdtempSync(join(tmpdir(), 'agent-e2e-home-'));
+process.env.JOBBOARD_AGENT_HOME = home;
+const { Browser } = await import('../lib/chrome.js');
+const { DEFAULTS } = await import('../lib/config.js');
+const { applyItem } = await import('../lib/pipeline.js');
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 const profile = {
@@ -34,15 +46,17 @@ const asked = [];
 const server = http.createServer((req, res) => {
   asked.push(req.method + ' ' + req.url);
   if (req.headers.authorization !== 'Bearer test-only') return res.writeHead(401).end();
-  if (req.url === '/api/autofill/profile') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(profile));
+  const json = (body) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  if (req.url === '/api/autofill/profile') return json(profile);
+  if (req.url === '/api/autofill/workday-login') return json({ email: 'pat@example.invalid', password: 'test-pass-only', updatedAt: '2026-12-09T00:00:00Z' });
   if (req.url === '/api/autofill/resumes/sample/file')
     return res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="resume.pdf"' }).end(PDF);
   res.writeHead(404, { 'Content-Type': 'application/json' }).end('{"error":"not here"}');
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const portal = 'http://127.0.0.1:' + server.address().port;
+const portalUrl = 'http://127.0.0.1:' + server.address().port;
 
-function form(extra = '') {
+function greenhouse(extra = '') {
   return `<!doctype html><html><head><title>Software Engineer at Fixture</title></head><body>
   <h1>Software Engineer</h1>
   <form id="application-form" method="post" action="/fixture/jobs/1/submit">
@@ -55,17 +69,117 @@ function form(extra = '') {
     <button type="submit">Submit application</button>
   </form></body></html>`;
 }
-const submits = [];
+
+// A small stand-in for a Workday application: the sign-in panel, then three
+// pages with Workday's automation ids, then a confirmation.
+const WORKDAY = `<!doctype html><html><head><title>Apply - Software Engineer</title></head><body><div id="app"></div><script>
+const app = document.getElementById('app');
+function signIn() {
+  app.innerHTML = '<div data-automation-id="signInContent"><h2>Sign In</h2>' +
+    '<label for="em">Email Address</label><input id="em" data-automation-id="email" type="text">' +
+    '<label for="pw">Password</label><input id="pw" data-automation-id="password" type="password">' +
+    '<button data-automation-id="signInSubmitButton">Sign In</button>' +
+    '<button data-automation-id="createAccountLink">Create Account</button></div>';
+  app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', () => {
+    if (app.querySelector('#pw').value === 'test-pass-only' && app.querySelector('#em').value === 'pat@example.invalid') {
+      fetch('/__event/signed-in', { method: 'POST' });
+      render(1);
+    }
+  });
+}
+const PAGES = {
+  1: '<h2 data-automation-id="pageHeaderTitle">My Information</h2><div data-automation-id="progressBarActiveStep">My Information</div>' +
+     '<div data-automation-id="formField-firstName"><label for="fn">First Name</label><input id="fn" required aria-required="true"></div>' +
+     '<div data-automation-id="formField-lastName"><label for="ln">Last Name</label><input id="ln" required aria-required="true"></div>' +
+     '<div data-automation-id="formField-phone"><label for="ph">Phone Number</label><input id="ph" type="tel"></div>',
+  2: '<h2 data-automation-id="pageHeaderTitle">My Experience</h2><div data-automation-id="progressBarActiveStep">My Experience</div>' +
+     '<div data-automation-id="formField-resume"><label for="cv">Resume/CV</label><input id="cv" type="file" required aria-required="true"></div>',
+  3: '<h2 data-automation-id="pageHeaderTitle">Review</h2><div data-automation-id="progressBarActiveStep">Review</div><p>Check your application.</p>',
+};
+function render(n) {
+  app.innerHTML = '<div data-automation-id="applyFlowPage">' + PAGES[n] + '<div data-automation-id="errors"></div>' +
+    '<button data-automation-id="pageFooterNextButton">' + (n === 3 ? 'Submit' : 'Save and Continue') + '</button></div>';
+  app.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => {
+    if (n === 3) {
+      fetch('/__event/submitted', { method: 'POST' });
+      app.innerHTML = '<h1>Your application has been submitted</h1>';
+      return;
+    }
+    const empty = [...app.querySelectorAll('[required]')].filter((el) => (el.type === 'file' ? !el.files.length : !el.value));
+    if (empty.length) {
+      app.querySelector('[data-automation-id=errors]').innerHTML = '<div data-automation-id="errorMessage">Required: ' + empty.map((e) => e.id).join(', ') + '</div>';
+      return;
+    }
+    render(n + 1);
+  });
+}
+function createAccount() {
+  app.innerHTML = '<div data-automation-id="signInContent"><h2>Create Account</h2>' +
+    '<label for="em">Email Address</label><input id="em" data-automation-id="email" type="text">' +
+    '<label for="pw">Password</label><input id="pw" data-automation-id="password" type="password">' +
+    '<label for="vp">Verify New Password</label><input id="vp" data-automation-id="verifyPassword" type="password">' +
+    '<label><input type="checkbox" data-automation-id="createAccountCheckbox"> I agree</label>' +
+    '<button data-automation-id="createAccountSubmitButton">Create Account</button>' +
+    '<button data-automation-id="signInLink">Sign In</button></div>';
+  app.querySelector('[data-automation-id=createAccountSubmitButton]').addEventListener('click', () => {
+    const ok = app.querySelector('#pw').value === 'test-pass-only' && app.querySelector('#vp').value === 'test-pass-only' &&
+      app.querySelector('[data-automation-id=createAccountCheckbox]').checked;
+    if (!ok) return;
+    fetch('/__event/created', { method: 'POST' });
+    render(1);
+  });
+}
+// /new/: a company where you have no account yet, so signing in fails.
+if (location.pathname.includes('/new/')) {
+  signIn();
+  app.querySelector('[data-automation-id=signInSubmitButton]').replaceWith(app.querySelector('[data-automation-id=signInSubmitButton]').cloneNode(true));
+  app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', () => fetch('/__event/sign-in-failed', { method: 'POST' }));
+  app.querySelector('[data-automation-id=createAccountLink]').addEventListener('click', createAccount);
+} else signIn();
+</script></body></html>`;
+
+const ICIMS = `<!doctype html><html><head><title>Login - Careers</title></head><body><div id="app"></div><script>
+const app = document.getElementById('app');
+app.innerHTML = '<form id="login"><h2>Sign in to apply</h2><label for="em">Email Address</label><input id="em" type="email"><button type="button" id="next">Next</button></form>';
+document.getElementById('next').addEventListener('click', () => {
+  if (document.getElementById('em').value !== 'pat@example.invalid') return;
+  fetch('/__event/email', { method: 'POST' });
+  app.innerHTML = '<form id="login"><h2>Sign in</h2><label for="pw">Password</label><input id="pw" type="password"><button type="button" id="go">Sign In</button></form>';
+  document.getElementById('go').addEventListener('click', () => {
+    if (document.getElementById('pw').value !== 'test-pass-only') return;
+    fetch('/__event/icims-signed-in', { method: 'POST' });
+    app.innerHTML = '<form id="application-form"><h2>Candidate profile</h2>' +
+      '<div class="field-wrapper"><label for="f1">First Name *</label><input id="f1" required></div>' +
+      '<div class="field-wrapper"><label for="f2">Last Name *</label><input id="f2" required></div>' +
+      '<div class="field-wrapper"><label for="f3">Email *</label><input id="f3" type="email" required></div>' +
+      '<div class="field-wrapper"><label for="f4">Resume *</label><input id="f4" type="file" required></div>' +
+      '<button type="submit">Submit application</button></form>';
+  });
+});
+</script></body></html>`;
+const events = [];
 const profileDir = mkdtempSync(join(tmpdir(), 'agent-e2e-'));
-const config = { ...DEFAULTS, mode: 'submit', profileDir, headless: true, portalUrl: portal, agentToken: 'unused', minIntervalMs: 0 };
-const browser = new Browser(config);
+const config = { ...DEFAULTS, mode: 'submit', profileDir, headless: true, portalUrl, agentToken: 'unused', minIntervalMs: 0 };
+const browser = new Browser(config, 'watch');
+const statuses = [];
+const fakePortal = {
+  match: async (jobId) => ({ job: { id: jobId, titleOnly: false }, checks: [], resumes: [{ id: 'sample', readable: true, score: 90 }], pick: { resumeId: 'sample', weak: false } }),
+  setStatus: async (id, status, note, questions) => {
+    statuses.push({ id, status, note, questions });
+    return { id, status };
+  },
+  notify: async () => ({ sent: false }),
+};
+const item = (id, url) => ({ id, jobId: 1, status: 'queued', company: 'Fixture', title: 'Software Engineer', applyUrl: url });
+const run = (it, over = {}) => applyItem({ config, portal: fakePortal, browser, item: it, accounts: false, allowSubmit: true, submitsLeft: 5, ...over });
 let failed = false;
 try {
   const ctx = await browser.start();
-  let page = 'complete';
+  let ghPage = 'complete';
+  const submits = [];
   await ctx.route('**/*', (route) => {
     const url = route.request().url();
-    if (url.startsWith(portal) || url.startsWith('chrome-extension:')) return route.continue();
+    if (url.startsWith(portalUrl) || url.startsWith('chrome-extension:')) return route.continue();
     if (url.startsWith('https://job-boards.greenhouse.io/fixture/jobs/1/submit')) {
       submits.push(route.request().postData() || '');
       return route.fulfill({ contentType: 'text/html', body: '<h1>Thank you for applying to Fixture!</h1>' });
@@ -73,8 +187,34 @@ try {
     if (url.startsWith('https://job-boards.greenhouse.io/fixture/jobs/1'))
       return route.fulfill({
         contentType: 'text/html',
-        body: form(page === 'question' ? '<div class="field-wrapper"><label for="q1">Describe your favourite compiler optimisation *</label><textarea id="q1" name="q1" required></textarea></div>' : ''),
+        body: greenhouse(ghPage === 'question' ? '<div class="field-wrapper"><label for="q1">Describe your favourite compiler optimisation *</label><textarea id="q1" name="q1" required></textarea></div>' : ''),
       });
+    if (/^https:\/\/fixture2?\.wd5\.myworkdayjobs\.com\/__event\//.test(url)) {
+      events.push(url.split('/__event/')[1]);
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (/^https:\/\/fixture2?\.wd5\.myworkdayjobs\.com\//.test(url)) return route.fulfill({ contentType: 'text/html', body: WORKDAY });
+    // A company's own careers site: the posting opens its form in a new tab.
+    if (url === 'https://careers.fixture.example/jobs/123')
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><html><head><title>Software Engineer - Careers</title></head><body><h1>Software Engineer</h1><p>Build things.</p><a href="/jobs/123/apply" target="_blank">Apply now</a></body></html>',
+      });
+    if (url === 'https://careers.fixture.example/jobs/123/apply')
+      return route.fulfill({ contentType: 'text/html', body: greenhouse().replace('action="/fixture/jobs/1/submit"', 'action="/jobs/123/sent"') });
+    if (url.startsWith('https://careers.fixture.example/jobs/123/sent')) {
+      submits.push(route.request().postData() || '');
+      return route.fulfill({ contentType: 'text/html', body: '<h1>Thank you for applying!</h1>' });
+    }
+    // An iCIMS-style login: email first, then the password, then the form.
+    if (url.startsWith('https://careers-fixture.icims.com/jobs/55/software-engineer/login'))
+      return route.fulfill({ contentType: 'text/html', body: ICIMS });
+    if (url.startsWith('https://careers-fixture.icims.com/__event/')) {
+      events.push(url.split('/__event/')[1]);
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (url === 'https://careers.fixture.example/jobs/999')
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><h1>Sorry, this position has been filled.</h1></body></html>' });
     return route.abort();
   });
 
@@ -83,50 +223,75 @@ try {
   const popup = await ctx.newPage();
   await popup.goto(new URL('/popup.html', sw.url()).href);
   await popup.locator('#connectCard summary').click();
-  await popup.locator('#portalUrl').fill(portal);
+  await popup.locator('#portalUrl').fill(portalUrl);
   await popup.locator('#autofillToken').fill('test-only');
   await popup.locator('#connect').click();
   await popup.locator('#account', { hasText: 'pat@example.invalid' }).waitFor({ timeout: 20_000 });
   await popup.close();
-  const status = await browser.status();
-  assert.equal(status.connected, true, 'agentStatus says connected');
+  assert.equal((await browser.status()).connected, true, 'agentStatus says connected');
 
-  const match = { job: { id: 1, titleOnly: false }, checks: [], resumes: [{ id: 'sample', readable: true, score: 90 }], pick: { resumeId: 'sample', weak: false } };
-  const review = { verdict: 'strong', concerns: [] };
-
-  // 1. Complete form: filled, decided submit, submitted once, confirmed.
-  await browser.open('https://job-boards.greenhouse.io/fixture/jobs/1');
-  const fill = await browser.fill({ resumeId: 'sample' });
-  assert.equal(fill?.ok, true, 'fill ran: ' + JSON.stringify(fill));
-  const byLabel = Object.fromEntries(fill.fields.map((f) => [f.label.replace(/\s*\*$/, ''), f]));
-  assert.equal(byLabel['First Name']?.value, 'Pat');
-  assert.equal(byLabel['Email']?.value, 'pat@example.invalid');
-  assert.equal(byLabel['Resume/CV']?.group, 'Filled', 'resume attached: ' + JSON.stringify(byLabel['Resume/CV']));
-  const look = await browser.inspect();
-  assert.equal(look.submitButtons, 1);
-  assert.equal(look.captcha, false);
-  const d = decide({ config, item: { id: 'i1', status: 'prepared', jobId: 1 }, match, review, fill, page: look, submitsLeft: 3 });
-  assert.deepEqual(d.reasons, [], 'no reasons');
-  assert.equal(d.submit, true);
-  const sent = await browser.submit();
-  assert.equal(sent.confirmed, true, JSON.stringify(sent));
+  // 1. Complete Greenhouse form.
+  const r1 = await run(item('i1', 'https://job-boards.greenhouse.io/fixture/jobs/1'));
+  assert.equal(r1.outcome, 'submitted', JSON.stringify(r1));
   assert.equal(submits.length, 1, 'pressed once');
   assert.match(submits[0], /Pat/);
-  console.log('ok 1 - complete form filled, decided submit, submitted once and confirmed');
+  assert.deepEqual(statuses.filter((s) => s.id === 'i1').map((s) => s.status), ['prepared', 'submitted_by_agent']);
+  console.log('ok 1 - Greenhouse: filled, every rule passed, submitted once and confirmed');
 
-  // 2. A required question nobody answered: needs_you, never submitted.
-  page = 'question';
-  await browser.open('https://job-boards.greenhouse.io/fixture/jobs/1');
-  const fill2 = await browser.fill({ resumeId: 'sample' });
-  assert.equal(fill2?.ok, true);
-  const q = fill2.fields.find((f) => /compiler/.test(f.label));
-  assert.equal(q?.group, 'Needs you', JSON.stringify(q));
-  const d2 = decide({ config, item: { id: 'i2', status: 'prepared', jobId: 1 }, match, review, fill: fill2, page: await browser.inspect(), submitsLeft: 3 });
-  assert.equal(d2.submit, false);
-  assert.equal(d2.next, 'needs_you');
+  // 2. A required question nobody answered.
+  ghPage = 'question';
+  const r2 = await run(item('i2', 'https://job-boards.greenhouse.io/fixture/jobs/1'));
+  assert.equal(r2.outcome, 'needs_you', JSON.stringify(r2));
+  assert.ok(r2.questions?.some((q) => /compiler/.test(q.label)), 'the open question is reported: ' + JSON.stringify(r2.questions));
+  const s2 = statuses.find((s) => s.id === 'i2');
+  assert.equal(s2.status, 'needs_you');
+  assert.ok(s2.questions?.length, 'questions sent with the status');
   assert.equal(submits.length, 1, 'not pressed');
-  console.log('ok 2 - unanswered required question decided needs_you, not submitted');
-  console.log('portal requests:', asked.join(', '));
+  console.log('ok 2 - unanswered required question: needs_you with the question, not submitted');
+
+  // 3. Workday-like, accounts allowed: sign-in by the extension, three pages, submit.
+  const wd = 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/Remote/Software-Engineer_R1';
+  const r3 = await run(item('i3', wd), { accounts: true });
+  assert.ok(events.includes('signed-in'), 'the extension signed in by itself: ' + JSON.stringify({ r3, events }));
+  assert.equal(r3.pages, 3, 'three pages: ' + JSON.stringify(r3));
+  assert.equal(r3.outcome, 'submitted', JSON.stringify(r3));
+  assert.equal(events.filter((e) => e === 'submitted').length, 1, 'submitted once');
+  console.log('ok 3 - Workday-like: signed in by the extension, 3 pages filled, submitted once and confirmed');
+
+  // 4. The same, accounts off: it asks for the sign-in instead.
+  const r4 = await run(item('i4', wd), { accounts: false });
+  assert.equal(r4.outcome, 'needs_you', JSON.stringify(r4));
+  assert.match(r4.note, /sign/i);
+  assert.equal(events.filter((e) => e === 'signed-in').length, 1, 'no second sign-in');
+  console.log('ok 4 - accounts off: needs_you asking for the sign-in, nothing pressed');
+  // 5. A careers page whose Apply opens the form in a new tab: reached and
+  // filled, but a company's own site is only prepared (not a submit system).
+  const before = submits.length;
+  const r5 = await run(item('i5', 'https://careers.fixture.example/jobs/123'));
+  assert.equal(r5.outcome, 'ready', JSON.stringify(r5));
+  assert.match(r5.url, /\/jobs\/123\/apply$/);
+  assert.equal(statuses.find((s) => s.id === 'i5')?.status, 'prepared');
+  assert.equal(submits.length, before, 'not pressed');
+  console.log('ok 5 - careers page: Apply followed into a new tab, filled, left prepared for you');
+
+  // 6. A closed posting: needs_you saying so.
+  const r6 = await run(item('i6', 'https://careers.fixture.example/jobs/999'));
+  assert.equal(r6.outcome, 'needs_you', JSON.stringify(r6));
+  assert.match(r6.note, /closed/i);
+  console.log('ok 6 - closed posting: needs_you, says it is closed');
+  // 8. Workday-like, no account yet: sign-in fails, the extension creates the
+  // account with the saved login (ticking Workday's own "I agree"), then fills.
+  const r8 = await run(item('i8', 'https://fixture2.wd5.myworkdayjobs.com/en-US/site/job/new/Software-Engineer_R2'), { accounts: true });
+  assert.ok(events.includes('sign-in-failed') && events.includes('created'), 'sign-in tried, then account created: ' + JSON.stringify({ r8, events }));
+  assert.equal(r8.outcome, 'submitted', JSON.stringify(r8));
+  console.log('ok 8 - Workday-like, new company: sign-in failed, account created by the extension, filled and submitted');
+
+  // 7. iCIMS-style: the extension gives the email, then signs in, then the form is filled.
+  const r7 = await run(item('i7', 'https://careers-fixture.icims.com/jobs/55/software-engineer/login'), { accounts: true });
+  assert.ok(events.includes('email') && events.includes('icims-signed-in'), 'email step and sign-in by the extension: ' + JSON.stringify({ r7, events }));
+  assert.equal(r7.outcome, 'ready', JSON.stringify(r7));
+  console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled, left prepared');
+  console.log('portal requests:', [...new Set(asked)].join(', '));
 } catch (err) {
   failed = true;
   console.error('not ok -', err);
@@ -134,5 +299,6 @@ try {
   await browser.close();
   server.close();
   rmSync(profileDir, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);

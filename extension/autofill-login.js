@@ -16,6 +16,13 @@
 //   opened from Gmail by autofill-codes.js.
 // Clicks are limited to Workday's sign-in controls, found by automation id,
 // inside the sign-in panel. No CAPTCHA is ever touched.
+//
+// The apply agent (agent/ in the repo): when you approved, in chat, that its
+// run may sign in and create accounts on this site, the worker says so
+// (autofill:agentAccounts) and the same steps run without a click: Sign In
+// once, and when that fails (no account at this company yet) Create Account
+// once; when creating fails (you already have one) Sign In once more.
+// Never more than one attempt of each per page.
 (() => {
   if (window !== window.top || globalThis.__jobWorkdayLogin) return;
   globalThis.__jobWorkdayLogin = true;
@@ -26,6 +33,21 @@
   let note = null;
   let userTyped = false;
   let busy = false;
+  const agentTried = { signIn: false, create: false };
+  let afterCreateFailed = false;
+
+  // The agent's approval for this page; asked again for a few seconds, since
+  // the page can draw its form before the agent's approval is stored.
+  async function agentApproval(ms = 8000) {
+    const until = Date.now() + ms;
+    for (;;) {
+      try {
+        if ((await ask('agentAccounts')).allowed) return true;
+      } catch {}
+      if (Date.now() >= until) return false;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
 
   async function ask(type, params = {}) {
     const r = await chrome.runtime.sendMessage({ type: 'autofill:' + type, ...params });
@@ -136,18 +158,31 @@
     set(email, creds.email || '');
     set(password, creds.password);
     const button = $(panel, 'signInSubmitButton');
-    const mayPress =
-      creds.auto && !userTyped && document.visibilityState === 'visible' && navigator.userActivation?.hasBeenActive;
     if (!button) return;
-    if (!mayPress) {
-      outline(button);
-      say(creds.auto ? 'Email and password are filled in. Click Sign In.' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then click Sign In.', [
-        ['Sign in', () => { hide(); press(button, panel); watch(panel); }, true],
-      ]);
-      return;
+    const go = () => {
+      hide();
+      press(button, panel);
+      watch(panel);
+    };
+    const ready = () => !userTyped && document.visibilityState === 'visible' && panel.isConnected && button.isConnected;
+    if (creds.auto && ready() && navigator.userActivation?.hasBeenActive) return go();
+    outline(button);
+    say(creds.auto ? 'Email and password are filled in. Click Sign In.' : 'Signing in failed here before, so it wasn’t tried again. Check the password, then click Sign In.', [
+      ['Sign in', go, true],
+    ]);
+    // The agent: once, and after a failed sign-in only when creating the
+    // account just failed (the account exists).
+    if ((creds.auto || afterCreateFailed) && !agentTried.signIn && (await agentApproval()) && ready()) {
+      agentTried.signIn = true;
+      go();
+    } else if (!creds.auto && !afterCreateFailed && !agentTried.create && (await agentApproval(1000))) {
+      // Signing in failed at this company before: create the account instead.
+      const create = $(panel, 'createAccountLink');
+      if (create && visible(create)) {
+        hide();
+        create.click();
+      }
     }
-    press(button, panel);
-    watch(panel);
   }
 
   // Success: the sign-in panel goes away. Failure: still there after ~8 s
@@ -166,6 +201,12 @@
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
       const create = $(panel, 'createAccountLink');
+      // The agent: no account at this company yet, so create it (once).
+      if (create && visible(create) && !agentTried.create && (await agentApproval(1000))) {
+        hide();
+        create.click();
+        return;
+      }
       say('Signing in didn’t work. No account at this company yet, or a different password?', [
         ...(create ? [['Create account', () => { hide(); create.click(); }, true]] : []),
         ['Forgot password', () => { hide(); $(panel, 'forgotPasswordLink')?.click(); }],
@@ -200,26 +241,28 @@
       press(button, panel);
       watchCreate(panel);
     };
-    const mayPress =
-      creds.auto &&
-      !userTyped &&
-      !!button &&
-      !captcha(panel) &&
-      document.visibilityState === 'visible' &&
-      navigator.userActivation?.hasBeenActive;
-    if (!mayPress) {
-      outline(button);
-      say(
-        captcha(panel)
-          ? 'Email and password are filled in. Solve the check on the page, tick “I agree”, then click Create Account.'
-          : 'Email and password are filled in. Create the account with your Workday password?',
-        captcha(panel) || !button ? [] : [['Create account', () => { hide(); create(); }, true]]
-      );
+    const ready = () => !userTyped && !!button && !captcha(panel) && document.visibilityState === 'visible' && panel.isConnected;
+    if (creds.auto && ready() && navigator.userActivation?.hasBeenActive) {
+      // Let Workday's form notice the typed values first.
+      await new Promise((r) => setTimeout(r, 400));
+      if (panel.isConnected) create();
       return;
     }
-    // Let Workday's form notice the typed values first.
-    await new Promise((r) => setTimeout(r, 400));
-    if (panel.isConnected) create();
+    outline(button);
+    say(
+      captcha(panel)
+        ? 'Email and password are filled in. Solve the check on the page, tick “I agree”, then click Create Account.'
+        : 'Email and password are filled in. Create the account with your Workday password?',
+      captcha(panel) || !button ? [] : [['Create account', () => { hide(); create(); }, true]]
+    );
+    // The agent: once. A failed sign-in here is why the account is created,
+    // so that failure doesn't stop it.
+    if (!agentTried.create && (await agentApproval()) && ready()) {
+      agentTried.create = true;
+      hide();
+      await new Promise((r) => setTimeout(r, 400));
+      if (panel.isConnected) create();
+    }
   }
 
   // Created: the form goes away (Workday then asks to verify the email, or
@@ -237,6 +280,13 @@
       clearInterval(timer);
       await ask('loginResult', { result: 'failed' }).catch(() => {});
       const signInLink = $(panel, 'signInLink');
+      // The agent: the account probably exists already, so sign in (once).
+      if (signInLink && visible(signInLink) && !agentTried.signIn && (await agentApproval(1000))) {
+        afterCreateFailed = true;
+        hide();
+        signInLink.click();
+        return;
+      }
       say('Workday didn’t create the account. You may already have one here, or the password doesn’t fit its rules.', [
         ...(signInLink ? [['Sign in instead', () => { hide(); signInLink.click(); }, true]] : []),
       ]);
@@ -254,7 +304,10 @@
     if (!email && visible(byEmail) && !handled.has(byEmail)) {
       handled.add(byEmail);
       if (navigator.userActivation?.hasBeenActive) byEmail.click();
-      else say('Sign in with email to continue.', [['Sign in with email', () => { hide(); byEmail.click(); }, true]]);
+      else {
+        say('Sign in with email to continue.', [['Sign in with email', () => { hide(); byEmail.click(); }, true]]);
+        agentApproval().then((ok) => ok && visible(byEmail) && (hide(), byEmail.click()));
+      }
       return;
     }
     if (!email || !password || handled.has(password)) return;

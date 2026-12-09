@@ -31,8 +31,20 @@ export const DEFAULTS = {
   mode: 'dry_run',
   // The server's resume score (0-100) a job needs.
   minScore: 75,
-  // Systems the agent may submit on. Others are only prepared.
-  submitAts: ['greenhouse', 'lever', 'ashby'],
+  // Systems the agent may submit on ("*": any). Others are only prepared.
+  submitAts: ['greenhouse', 'lever', 'ashby', 'workday', 'smartrecruiters', 'workable'],
+  // true: the extension may sign in to and create accounts on job sites with
+  // the job-site login you saved on the board (Autofill page), so Workday,
+  // iCIMS, Oracle and the like need no clicks. Identity providers (Apple ID,
+  // Google, Microsoft, LinkedIn) are never signed in to. The background
+  // runner reads only this; in a Claude Code chat, Claude asks you first.
+  accounts: false,
+  // The background runner (npm run watch): how often it looks at the queue,
+  // and how long the browser stays open with nothing to do.
+  watchIntervalMs: 120_000,
+  idleCloseMs: 10 * 60_000,
+  // Applications one runner pass works on before looking at the queue again.
+  maxPerPass: 10,
   // Match checks (kind) whose "warn" still counts as fine, e.g. ["years"].
   allowWarnings: [],
   // Most applications one run may submit (the server has its own daily cap).

@@ -6,12 +6,73 @@
 // The extension does the filling (agentFill in extension/agent-bridge.js);
 // this file opens pages, reads what's on them, and presses Submit only when
 // mcp.js says every rule passed and the run is allowed to submit.
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
-import { log } from './config.js';
+import { log, HOME } from './config.js';
 import { looksLikeCaptcha, atsOf } from './rules.js';
 
 const SUBMIT_TEXT = /^(submit( my)?( application)?|apply|send application|apply now|submit & apply)$/i;
+// A step forward inside a multi-page application (never its Submit).
+const NEXT_TEXT = /^(next|continue|save (and|&) continue|save and next|next step|continue to next step|proceed)$/i;
+// The control on a posting that opens its application.
+const APPLY_TEXT =
+  /^(apply|apply now|apply for (this )?(job|position|role|opportunity)|apply to (this )?(job|position|role)|apply online|apply manually|i'?m interested|start (your |my )?application|begin (your )?application|continue to (the )?application)$/i;
+const OTHER_SIGN_IN = /linkedin|indeed|google|seek|facebook|apple|glassdoor|xing/i;
+// The most private choice on a cookie banner; never "accept".
+const DECLINE_COOKIES =
+  /^(reject all|reject( all)? (non-essential|optional|additional) cookies|decline( all)?( cookies)?|deny( all)?|only (necessary|essential|required)( cookies)?|(use |allow )?(necessary|essential|required) cookies only|continue without accepting|refuse( all)?)$/i;
+// A box for a code a site emails (as the extension reads it, autofill-codes.js).
+const CODE_LABEL = /verification code|security code|one[- ]time (pass)?(code|word)|\botp\b|passcode|confirmation code|access code|verify code|\d[- ]digit code|enter (the |your )?code/i;
+const NOT_CODE = /zip|postal|post code|phone|country code|area code|promo|coupon|gift|discount|referral|job code|requisition|employee|source code/i;
+const CODE_DONE = /^(verify|verify (code|email|account)|continue|confirm|next|submit code)$/i;
+// Personal accounts the job-site login must never be tried on.
+const IDENTITY = /(^|\.)(apple\.com|icloud\.com|google\.com|microsoftonline\.com|live\.com|linkedin\.com|facebook\.com|github\.com|amazon\.com|indeed\.com|glassdoor\.com|yahoo\.com|outlook\.com)$/i;
+// What a page says when there is nothing to apply to.
+const CLOSED =
+  /no longer (accepting applications|available|open|active)|(job|position|posting|requisition|role|vacancy) (has been |is )?(closed|filled|expired|removed|no longer)|this (job|position|posting) (has )?(closed|expired)|the page you('re| are) looking for (can('|no)t be found|doesn't exist|does not exist)|job not found|posting not found/i;
+const APPLIED =
+  /you('ve| have) already applied|already (submitted an application|applied (for|to) this)|application (was |has )?already (been )?(submitted|received)/i;
+
+// One process at a time drives the agent's browser profile: the background
+// runner (npm run watch) or Claude Code's MCP server.
+const LOCK = join(HOME, 'browser.lock');
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+export function lockHolder() {
+  try {
+    const held = JSON.parse(readFileSync(LOCK, 'utf8'));
+    return held?.pid && held.pid !== process.pid && alive(held.pid) ? held : null;
+  } catch {
+    return null;
+  }
+}
+function claimLock(owner) {
+  const held = lockHolder();
+  if (held) {
+    const who = held.owner === 'watch' ? 'the background runner (npm run watch)' : 'Claude Code’s agent tools';
+    throw new Error(
+      `The agent's browser is in use by ${who}, process ${held.pid}.` +
+        (held.owner === 'watch' ? ' It works the queue by itself; stop it (Ctrl+C in its window) to drive the browser from here.' : ' Close that session’s agent browser first.')
+    );
+  }
+  mkdirSync(HOME, { recursive: true });
+  writeFileSync(LOCK, JSON.stringify({ pid: process.pid, owner, at: new Date().toISOString() }));
+}
+function releaseLock() {
+  try {
+    const held = JSON.parse(readFileSync(LOCK, 'utf8'));
+    if (held?.pid === process.pid) rmSync(LOCK, { force: true });
+  } catch {}
+}
+process.on('exit', releaseLock);
 const CONFIRMED =
   /thank(s| you)[^.]{0,40}(appl|interest|submitt)|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)/i;
 
@@ -26,15 +87,20 @@ function chromiumPath() {
 }
 
 export class Browser {
-  constructor(config) {
+  constructor(config, owner = 'mcp') {
     this.config = config;
+    this.owner = owner;
     this.context = null;
     this.page = null;
+    this.tabs = new Map(); // queue item id -> its tab, kept open for you
+    this.key = '';
+    this.lastUsed = 0;
   }
 
   async start() {
     if (this.context) return this.context;
     const c = this.config;
+    claimLock(this.owner);
     mkdirSync(c.profileDir, { recursive: true });
     if (!existsSync(c.extensionDir)) throw new Error(`No extension at ${c.extensionDir}.`);
     const options = { headless: !!c.headless, viewport: null, args: [] };
@@ -52,10 +118,19 @@ export class Browser {
       options.executablePath = exe;
       options.args.push(`--disable-extensions-except=${c.extensionDir}`, `--load-extension=${c.extensionDir}`);
     }
-    this.context = await chromium.launchPersistentContext(c.profileDir, options);
+    try {
+      this.context = await chromium.launchPersistentContext(c.profileDir, options);
+    } catch (err) {
+      releaseLock();
+      if (/ProcessSingleton|profile.*in use|user data directory is already in use/i.test(String(err?.message)))
+        throw new Error(`The agent's browser profile (${c.profileDir}) is open in another window. Close that browser, then try again.`);
+      throw err;
+    }
     this.context.on('close', () => {
       this.context = null;
       this.page = null;
+      this.tabs.clear();
+      releaseLock();
     });
     log('browser started', c.browser);
     return this.context;
@@ -80,19 +155,82 @@ export class Browser {
     return sw.evaluate(() => globalThis.agentStatus());
   }
 
-  // One tab for the agent's work; others (yours) are left alone.
-  async open(url) {
+  // A tab per queue item (`key`), kept open so a filled form waits for you;
+  // other tabs (yours) are left alone. At most 12 item tabs: the oldest goes.
+  async open(url, key = this.key) {
     const ctx = await this.start();
-    if (!this.page || this.page.isClosed()) this.page = await ctx.newPage();
-    await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await this.page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
-    await this.page.bringToFront().catch(() => {});
-    return this.page;
+    this.lastUsed = Date.now();
+    let page = key ? this.tabs.get(key) : this.page;
+    if (!page || page.isClosed()) {
+      const blank = ctx.pages().find((p) => p.url() === 'about:blank' && ![...this.tabs.values()].includes(p));
+      page = blank || (await ctx.newPage());
+    }
+    if (key) {
+      this.tabs.delete(key);
+      this.tabs.set(key, page);
+      while (this.tabs.size > 12) {
+        const [oldKey, old] = this.tabs.entries().next().value;
+        this.tabs.delete(oldKey);
+        await old.close().catch(() => {});
+      }
+    }
+    this.key = key;
+    this.page = page;
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
+    await this.ensureVisible();
+    return page;
+  }
+
+  // Item tabs still open (you may have closed some).
+  liveTabs() {
+    for (const [k, p] of this.tabs) if (p.isClosed()) this.tabs.delete(k);
+    return this.tabs.size;
+  }
+  async closeTab(key) {
+    const p = this.tabs.get(key);
+    this.tabs.delete(key);
+    if (p && !p.isClosed()) await p.close().catch(() => {});
+    if (this.page === p) this.page = null;
+  }
+
+  // Back to an item's tab (to submit it after a decision).
+  use(key) {
+    const page = this.tabs.get(key);
+    if (!page || page.isClosed()) throw new Error('That application’s tab is no longer open. Run it again.');
+    this.key = key;
+    this.page = page;
+    return page;
   }
 
   current() {
-    if (!this.page || this.page.isClosed()) throw new Error('No application is open. Call open_application first.');
+    if (!this.page || this.page.isClosed()) throw new Error('No application is open.');
     return this.page;
+  }
+
+  // A minimized window hides the page (document.visibilityState), and the
+  // sign-in helpers act only on a page you could see: restore it, bring the tab up.
+  async ensureVisible() {
+    const page = this.current();
+    try {
+      const cdp = await this.context.newCDPSession(page);
+      const { windowId } = await cdp.send('Browser.getWindowForTarget');
+      const { bounds } = await cdp.send('Browser.getWindowBounds', { windowId });
+      if (bounds?.windowState === 'minimized') await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await cdp.detach().catch(() => {});
+    } catch {}
+    await page.bringToFront().catch(() => {});
+  }
+
+  // What the page says about itself: a closed posting, or one you already applied to.
+  async pageState() {
+    const texts = [];
+    for (const frame of this.current().frames())
+      texts.push(await frame.evaluate(() => document.body?.innerText?.slice(0, 8000) || '').catch(() => ''));
+    const all = texts.join('\n');
+    if (APPLIED.test(all)) return 'applied';
+    if (CLOSED.test(all)) return 'closed';
+    return '';
   }
 
   async fill({ resumeId = '', drafts = false } = {}) {
@@ -231,11 +369,25 @@ export class Browser {
     await target.click({ timeout: 10_000 });
     log('submit pressed', before);
     // Up to 30 s for a confirmation: new text, a new address, or the form gone.
-    const until = Date.now() + 30_000;
+    let until = Date.now() + 30_000;
+    let resubmitted = false;
     while (Date.now() < until) {
       await page.waitForTimeout(1500);
       const check = await this.inspect().catch(() => null);
       if (check?.captcha) return { pressed: true, confirmed: false, why: 'A CAPTCHA appeared after Submit: complete it yourself.' };
+      // A security code was emailed (Greenhouse): the extension fills it
+      // from Gmail; then the same Submit is pressed once more.
+      const g = await this.gate();
+      if (g.codes && !resubmitted) {
+        until = Math.max(until, Date.now() + 90_000);
+        if (g.codesFilled) {
+          resubmitted = true;
+          await page.waitForTimeout(500);
+          await target.click({ timeout: 10_000 }).catch(() => {});
+          log('submit pressed again with the emailed code', before);
+        }
+        continue;
+      }
       for (const frame of page.frames()) {
         const text = await frame.evaluate(() => document.body?.innerText?.slice(0, 6000) || '').catch(() => '');
         if (CONFIRMED.test(text)) return { pressed: true, confirmed: true, how: 'confirmation text', url: page.url() };
@@ -254,8 +406,329 @@ export class Browser {
     };
   }
 
+  // ─── From the posting to the form, and through it ─────────────────────
+
+  // The extension's page rules (extension/application-pages.js): which
+  // hosts are application systems, and a site's own domain.
+  pages() {
+    if (this._pages === undefined) {
+      try {
+        this._pages = createRequire(import.meta.url)(join(this.config.extensionDir, 'application-pages.js'));
+      } catch {
+        this._pages = null;
+      }
+    }
+    return this._pages;
+  }
+
+  // You approved in chat that this run may sign in to and create accounts on
+  // these hosts with the job-site login saved on the board; the extension
+  // does it (agent-bridge.js agentAccounts). [] withdraws the approval.
+  async allowAccounts(hosts, minutes = 30) {
+    const sw = await this.worker();
+    return sw.evaluate((a) => globalThis.agentAccounts(a), { hosts, minutes });
+  }
+
+  // A host the application moved to (a company site handing over to its
+  // application system, a sign-in page) may be added to the approval only
+  // when it is an application system or the same site as the application.
+  sameApplication(host, firstUrl) {
+    const P = this.pages();
+    let first = '';
+    try {
+      first = new URL(firstUrl).hostname;
+    } catch {}
+    if (host !== first && IDENTITY.test(host)) return false;
+    if (!P) return host === first;
+    return host === first || !!P.ats(host) || !!P.applySystem(host) || (!!P.siteDomain(host) && P.siteDomain(host) === P.siteDomain(first));
+  }
+
+  // The frame holding the application form, as the extension sees it (nothing filled).
+  async probe(waitMs = 6000) {
+    const page = this.current();
+    const sw = await this.worker();
+    const until = Date.now() + waitMs;
+    for (;;) {
+      await page.bringToFront().catch(() => {});
+      const r = await sw.evaluate((a) => globalThis.agentProbe(a), { url: page.url() }).catch(() => null);
+      if (r?.ok) {
+        const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
+        if (ours.has(String(r.url).split('#')[0])) return r;
+      }
+      if (Date.now() >= until) return null;
+      await page.waitForTimeout(1000);
+    }
+  }
+
+  async settle(ms = 800) {
+    const page = this.current();
+    await page.waitForLoadState('domcontentloaded', { timeout: 20_000 }).catch(() => {});
+    await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
+    await page.waitForTimeout(ms);
+  }
+
+  // A cookie banner in the way: its most private choice, if it has one.
+  async declineCookies() {
+    const page = this.current();
+    for (const sel of ['#onetrust-reject-all-handler', '[data-automation-id="legalNoticeDeclineButton"]', 'button#truste-consent-required']) {
+      const b = page.locator(sel).filter({ visible: true });
+      if (await b.count().catch(() => 0)) {
+        await b.first().click({ timeout: 3000 }).catch(() => {});
+        return true;
+      }
+    }
+    const b = page.getByRole('button', { name: DECLINE_COOKIES }).filter({ visible: true });
+    if (await b.count().catch(() => 0)) {
+      await b.first().click({ timeout: 3000 }).catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  // A sign-in or sign-up step in front of the form: Workday's panel, password
+  // boxes, an emailed code to enter, or an email-only login page.
+  async gate() {
+    const page = this.current();
+    return page
+      .evaluate(
+        ({ code, notCode }) => {
+          const CODE = new RegExp(code, 'i');
+          const NOT = new RegExp(notCode, 'i');
+          const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          const words = (el) =>
+            [el.labels?.[0]?.innerText, el.getAttribute('aria-label'), el.placeholder, el.name, el.id].filter(Boolean).join(' ');
+          const inputs = [...document.querySelectorAll('input:not([type=hidden]),textarea,select')].filter(visible);
+          const typed = inputs.filter((el) => /^(text|email|tel|number|password|)$/i.test(el.getAttribute('type') || ''));
+          const codes = inputs.filter(
+            (el) => el.autocomplete === 'one-time-code' || (CODE.test(words(el)) && !NOT.test(words(el)))
+          );
+          const emails = typed.filter((el) => el.type === 'email' || /e-?mail/i.test(words(el)));
+          const body = document.body?.innerText?.slice(0, 5000) || '';
+          return {
+            workday: visible(document.querySelector('[data-automation-id="signInContent"]')),
+            passwords: inputs.filter((el) => el.type === 'password').length,
+            codes: codes.length,
+            codesFilled: codes.length > 0 && codes.every((el) => !!el.value),
+            emailOnly: emails.length === 1 && typed.length <= 2 && /\/(login|logon|signin|sign-in|register)\b/i.test(location.pathname),
+            verify: /verify (your )?(email|e-mail|account)|check your (email|inbox)|activate your account/i.test(body),
+            inputs: typed.length,
+          };
+        },
+        { code: CODE_LABEL.source, notCode: NOT_CODE.source }
+      )
+      .catch(() => ({ workday: false, passwords: 0, codes: 0, codesFilled: false, emailOnly: false, verify: false, inputs: 0 }));
+  }
+
+  static isGate(g) {
+    return g.workday || g.passwords > 0 || g.emailOnly || (g.codes > 0 && g.inputs <= 4);
+  }
+
+  // Through a sign-in / sign-up step. The extension does it with your saved
+  // job-site login when the run is approved (`accounts`); codes and verify
+  // links come from Gmail (autofill-codes.js). This only waits, and presses
+  // the one Verify / Continue button once a code is in.
+  async throughAccount({ accounts, hosts, firstUrl, timeoutMs = 180_000 }) {
+    const page = this.current();
+    let g = await this.gate();
+    if (!Browser.isGate(g)) return { state: 'none' };
+    const host = new URL(page.url()).hostname;
+    if (!accounts) return { state: 'needs_account', host, verify: g.verify };
+    if (!hosts.includes(host)) {
+      if (!this.sameApplication(host, firstUrl)) return { state: 'needs_account', host, why: `The sign-in is on ${host}, which isn't this application's site.` };
+      hosts.push(host);
+      await this.allowAccounts(hosts);
+      // The helpers ask again for a few seconds; a reload starts them over.
+      await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    }
+    const until = Date.now() + timeoutMs;
+    let codePressed = 0;
+    while (Date.now() < until) {
+      await page.waitForTimeout(1500);
+      g = await this.gate();
+      if (!Browser.isGate(g)) return { state: 'done', url: page.url() };
+      if (g.codes && g.codesFilled && codePressed < 2) {
+        const b = page.getByRole('button', { name: CODE_DONE }).filter({ visible: true });
+        if ((await b.count().catch(() => 0)) === 1) {
+          codePressed += 1;
+          await b.first().click({ timeout: 5000 }).catch(() => {});
+          await this.settle(500);
+        }
+      }
+    }
+    return { state: 'failed', url: page.url(), verify: g.verify, why: g.verify ? 'Waiting for the email verification.' : 'Still on the sign-in step.' };
+  }
+
+  // The posting's control that opens its application (Workday: Apply, then
+  // Apply Manually). A new tab it opens becomes the agent's page.
+  async clickApply() {
+    const page = this.current();
+    const ctx = this.context;
+    const tryClick = async (locator) => {
+      const opened = ctx.waitForEvent('page', { timeout: 6000 }).catch(() => null);
+      await locator.scrollIntoViewIfNeeded().catch(() => {});
+      const ok = await locator.click({ timeout: 8000 }).then(() => true, () => false);
+      if (!ok) return false;
+      const popup = await opened;
+      if (popup) {
+        this.page = popup;
+        if (this.key) this.tabs.set(this.key, popup);
+        await popup.waitForLoadState('domcontentloaded').catch(() => {});
+        await this.ensureVisible();
+      }
+      return true;
+    };
+    const wdApply = page.locator('[data-automation-id="adventureButton"]').filter({ visible: true });
+    if (await wdApply.count().catch(() => 0)) {
+      await tryClick(wdApply.first());
+      await page.waitForTimeout(1500);
+      const manual = this.current().locator('[data-automation-id="applyManually"]').filter({ visible: true });
+      if (await manual.count().catch(() => 0)) await tryClick(manual.first());
+      return true;
+    }
+    // Not on a page that is already a form: an "Apply" there may be its Submit.
+    const g = await this.gate();
+    if (g.inputs > 3) return false;
+    for (const role of ['link', 'button']) {
+      const all = page.getByRole(role, { name: APPLY_TEXT }).filter({ visible: true });
+      const n = Math.min(await all.count().catch(() => 0), 6);
+      for (let i = 0; i < n; i++) {
+        const el = all.nth(i);
+        const name = (await el.innerText().catch(() => '')) || '';
+        if (OTHER_SIGN_IN.test(name)) continue;
+        if (await tryClick(el)) return true;
+      }
+    }
+    return false;
+  }
+
+  // From the opened link to the application form: decline cookies, through
+  // any sign-in step, click Apply where the link was a posting. A direct
+  // link that shows nothing falls back to the posting.
+  async toForm({ postingUrl, accounts, hosts, firstUrl }) {
+    let fellBack = false;
+    for (let hop = 0; hop < 5; hop++) {
+      await this.settle();
+      await this.declineCookies();
+      const g = await this.gate();
+      if (Browser.isGate(g)) {
+        const a = await this.throughAccount({ accounts, hosts, firstUrl });
+        if (a.state !== 'done') return { ok: false, stop: a.state, account: a };
+        continue;
+      }
+      const probe = await this.probe(hop === 0 ? 8000 : 5000);
+      if (probe) return { ok: true, probe };
+      const state = await this.pageState();
+      if (state) return { ok: false, stop: state, url: this.current().url() };
+      if (await this.clickApply()) continue;
+      if (!fellBack && postingUrl && this.current().url().split('#')[0] !== postingUrl.split('#')[0]) {
+        fellBack = true;
+        await this.open(postingUrl);
+        continue;
+      }
+      return { ok: false, stop: 'no_form', url: this.current().url() };
+    }
+    return { ok: false, stop: 'no_form', url: this.current().url() };
+  }
+
+  // What identifies the step on screen: address, Workday's step and heading,
+  // and the visible field labels.
+  async signature() {
+    const page = this.current();
+    const parts = [page.url()];
+    for (const frame of page.frames()) {
+      parts.push(
+        await frame
+          .evaluate(() => {
+            const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+            const step = document.querySelector('[data-automation-id="progressBarActiveStep"],[aria-current="step"]')?.innerText || '';
+            const head = document.querySelector('[data-automation-id="pageHeaderTitle"],h1,h2')?.innerText || '';
+            const labels = [...document.querySelectorAll('label,legend')].filter(visible).slice(0, 25).map((l) => l.innerText.trim());
+            return [step, head, ...labels].join('|').slice(0, 3000);
+          })
+          .catch(() => '')
+      );
+    }
+    return parts.join('#');
+  }
+
+  async errors() {
+    const out = [];
+    for (const frame of this.current().frames()) {
+      const t = await frame
+        .locator('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role=alert]')
+        .filter({ visible: true })
+        .allInnerTexts()
+        .catch(() => []);
+      out.push(...t.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean));
+    }
+    return [...new Set(out)].slice(0, 8);
+  }
+
+  // The button that moves a multi-page application on (Workday's footer
+  // button, or one Next / Continue). On the last page Workday's footer button
+  // reads Submit: that is reported, never pressed here.
+  async nextButton() {
+    const page = this.current();
+    for (const frame of page.frames()) {
+      const wd = frame
+        .locator('[data-automation-id="pageFooterNextButton"],[data-automation-id="bottom-navigation-next-button"]')
+        .filter({ visible: true });
+      if (await wd.count().catch(() => 0)) {
+        const t = ((await wd.first().innerText().catch(() => '')) || '').trim();
+        return { locator: wd.first(), text: t, submit: /submit/i.test(t) };
+      }
+    }
+    for (const frame of page.frames()) {
+      const b = frame.getByRole('button', { name: NEXT_TEXT }).filter({ visible: true });
+      if ((await b.count().catch(() => 0)) === 1) {
+        const t = ((await b.first().innerText().catch(() => '')) || '').trim();
+        return { locator: b.first(), text: t, submit: SUBMIT_TEXT.test(t) };
+      }
+    }
+    return null;
+  }
+
+  // Fills every page up to the one with Submit: fill, and when nothing
+  // required is left open, Next. Stops at anything for you.
+  async fillAll({ resumeId = '', drafts = false, maxPages = 10 } = {}) {
+    const pages = [];
+    for (let n = 0; n < maxPages; n++) {
+      // A later page may have nothing to fill (Workday's Review): then it is
+      // only a step to move past, or the last one.
+      const hasForm = n === 0 || !!(await this.probe(3000));
+      const report = hasForm
+        ? await this.fill({ resumeId, drafts })
+        : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], status: 'Nothing to fill on this page.' };
+      if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+      pages.push(report);
+      if ((await this.pageState()) === 'applied') return { ok: true, pages, stop: 'applied' };
+      const open = report.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
+      if (open.length) return { ok: true, pages, stop: 'needs_you', open };
+      const next = await this.nextButton();
+      if (!next || next.submit) return { ok: true, pages, stop: 'final' };
+      const before = await this.signature();
+      await next.locator.scrollIntoViewIfNeeded().catch(() => {});
+      await next.locator.click({ timeout: 10_000 }).catch(() => {});
+      let moved = false;
+      const until = Date.now() + 20_000;
+      while (Date.now() < until) {
+        await this.current().waitForTimeout(800);
+        if ((await this.signature()) !== before) {
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) return { ok: true, pages, stop: 'stuck', errors: await this.errors() };
+      await this.settle(1200);
+      if (Browser.isGate(await this.gate())) return { ok: true, pages, stop: 'account_mid_way' };
+    }
+    return { ok: true, pages, stop: 'too_many_pages' };
+  }
+
   async close() {
     await this.context?.close().catch(() => {});
     this.context = null;
+    this.tabs.clear();
+    releaseLock();
   }
 }

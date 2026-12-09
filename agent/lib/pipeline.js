@@ -1,0 +1,205 @@
+// One queue item from start to finish, with no Claude in the loop: the
+// server's resume match, the application opened in its own tab, through any
+// sign-in (the extension, with your saved job-site login, when accounts are
+// allowed), every page filled up to the one with Submit, the rules, then
+// Submit (mode "submit" and every rule passing) or the queue status with a
+// note and the open questions. The server sends the Telegram message for
+// each status (crates/api: agent notifications).
+//
+// Used by the background runner (run.js) and Claude Code's tools (mcp.js).
+// Results are kept in results.json (HOME), so a later look costs nothing.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { HOME, log } from './config.js';
+import { decide, applicationUrl } from './rules.js';
+
+const RESULTS = join(HOME, 'results.json');
+const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+export function loadResults() {
+  try {
+    return JSON.parse(readFileSync(RESULTS, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+function saveResult(r) {
+  const all = loadResults();
+  all[r.itemId] = r;
+  // The newest 200.
+  const kept = Object.values(all)
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)))
+    .slice(0, 200);
+  mkdirSync(HOME, { recursive: true });
+  writeFileSync(RESULTS, JSON.stringify(Object.fromEntries(kept.map((x) => [x.itemId, x])), null, 1));
+}
+
+const host = (u) => {
+  try {
+    return new URL(u).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
+// Every page's fields as one report for the rules.
+function combine(pages, stop) {
+  const last = pages[pages.length - 1];
+  if (!last) return null;
+  const resumePage = pages.find((p) => p.fields?.some((f) => f.kind === 'resume'));
+  return {
+    ok: true,
+    ats: pages.find((p) => p.ats && p.ats !== 'generic')?.ats || last.ats,
+    url: last.url,
+    resumeId: (resumePage || pages[0]).resumeId,
+    fields: pages.flatMap((p) => p.fields || []),
+    pages: pages.length,
+    complete: stop === 'final',
+    status: last.status,
+  };
+}
+
+// The questions to put to you: required fields left open, by label.
+function openQuestions(fields) {
+  const seen = new Set();
+  const out = [];
+  for (const f of fields || []) {
+    const label = clean(f.label || f.name || '').slice(0, 300);
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    out.push({ label, required: !!f.required });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+const STOPS = {
+  needs_account: (a) =>
+    a?.why ||
+    `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or sign in yourself.`,
+  failed: (a) => `The sign-in step didn't finish on ${host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}.`,
+  no_form: () => 'No application form opened from this link. Open it and apply yourself.',
+  closed: () => 'The posting looks closed (no longer accepting applications).',
+  applied: () => 'The site says you already applied to this job.',
+  stuck: (x) => `A page didn't move on: ${(x.errors || []).join(' | ') || 'no error shown'}.`,
+  fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
+  account_mid_way: () => 'The site asked to sign in part-way through the application.',
+  too_many_pages: () => 'More than 10 pages: finish it yourself.',
+};
+
+/**
+ * @returns {Promise<object>} the result kept in results.json:
+ *   { itemId, jobId, company, title, url, ats, score, pages, outcome, note, questions, reasons, at }
+ *   outcome: submitted | ready (filled, Submit is yours) | would_submit (dry run) | needs_you | error
+ */
+// resume: go on from the item's open tab (after answers were typed into it)
+// instead of opening the application again. edited: answers typed by hand
+// (Claude, with yours) are in the form, so it is never auto-submitted.
+export async function applyItem({ config, portal, browser, item, accounts = false, allowSubmit = false, drafts = false, submitsLeft = 0, submittedThisRun = 0, resume = false, edited = 0 }) {
+  const started = Date.now();
+  const base = { itemId: item.id, jobId: item.jobId, company: item.company, title: item.title, at: new Date().toISOString() };
+  const finish = async (r, status, statusNote, questions) => {
+    const result = { ...base, ...r, seconds: Math.round((Date.now() - started) / 1000) };
+    if (status) {
+      try {
+        await portal.setStatus(item.id, status, clean(statusNote).slice(0, 1000), questions?.length ? questions : undefined);
+        result.status = status;
+      } catch (err) {
+        result.statusError = err.message;
+        log('status failed', item.id, err.message);
+      }
+    }
+    saveResult(result);
+    log('item', item.id, result.outcome, result.note);
+    // Nothing left to do in a submitted, closed or already-applied tab.
+    if (result.outcome === 'submitted' || r.closeTab) await browser.closeTab(item.id).catch(() => {});
+    return result;
+  };
+
+  // The server's fit (precomputed there; nothing for Claude to read).
+  let match = null;
+  try {
+    match = await portal.match(item.jobId);
+  } catch (err) {
+    log('match failed', item.id, err.message);
+  }
+  const best = (match?.resumes || [])[0];
+  base.score = best?.score ?? null;
+  const resumeId = match?.pick?.resumeId || '';
+
+  const postingUrl = item.applyUrl;
+  const firstUrl = applicationUrl(postingUrl);
+  const hosts = accounts && host(firstUrl) ? [host(firstUrl)] : [];
+  try {
+    await browser.allowAccounts(hosts);
+    if (resume) browser.use(item.id);
+    else await browser.open(firstUrl, item.id);
+    const reach = resume ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl });
+    if (!reach.ok) {
+      const note = (STOPS[reach.stop] || (() => reach.stop))(reach.account || reach);
+      const closeTab = reach.stop === 'closed' || reach.stop === 'applied';
+      return finish({ outcome: 'needs_you', note, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', note);
+    }
+    const all = await browser.fillAll({ resumeId, drafts });
+    const fill = combine(all.pages, all.stop);
+    const url = browser.current().url();
+    if (all.stop !== 'final') {
+      const questions = all.stop === 'needs_you' ? openQuestions(all.open) : [];
+      const note =
+        all.stop === 'needs_you'
+          ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => q.label).join('; ')}`.slice(0, 1000)
+          : (STOPS[all.stop] || (() => all.stop))(all);
+      return finish({ outcome: 'needs_you', note, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', note, questions);
+    }
+
+    // Every page filled, on the one with Submit: the rules.
+    const page = await browser.inspect();
+    const pageForRules = {
+      ...page,
+      ats: fill.ats && fill.ats !== 'generic' ? fill.ats : page.ats,
+      steps: fill.pages > 1 ? 2 : page.steps,
+    };
+    const d = decide({ config, item, match, fill, page: pageForRules, submitsLeft, submittedThisRun });
+    if (edited) {
+      d.reasons.unshift(`${edited} answer(s) were typed in by hand.`);
+      d.submit = d.wouldSubmit = false;
+      if (d.next === 'submit') d.next = 'prepared';
+    }
+    const common = { url, ats: pageForRules.ats, pages: fill.pages, reasons: d.reasons.slice(0, 8) };
+
+    if (d.submit && allowSubmit) {
+      // The server takes submitted_by_agent only from prepared.
+      if (item.status !== 'prepared') await portal.setStatus(item.id, 'prepared', 'Filled by the agent; every auto-submit rule passed.');
+      await portal.setStatus(item.id, 'submitted_by_agent', 'Submitted by the agent: every auto-submit rule passed.');
+      const r = await browser.submit();
+      if (r.confirmed) return finish({ ...common, outcome: 'submitted', note: `Submitted and confirmed (${r.how}).` });
+      const note = `Submit ${r.pressed ? 'was pressed' : 'was not pressed'}, but ${r.why} Check the tab and finish it yourself.`;
+      return finish({ ...common, outcome: 'needs_you', note }, 'needs_you', note);
+    }
+    if (d.wouldSubmit) {
+      const note = d.submit
+        ? 'Filled; every auto-submit rule passed. Waiting for your go-ahead to submit.'
+        : 'Dry run: filled, and every auto-submit rule passed, so it would have been submitted.';
+      return finish({ ...common, outcome: d.submit ? 'ready_to_submit' : 'would_submit', note }, 'prepared', note);
+    }
+    const why = d.reasons.slice(0, 3).join(' ');
+    if (d.next === 'needs_you') {
+      const note = `Filled, but: ${why}`;
+      return finish({ ...common, outcome: 'needs_you', note }, 'needs_you', note);
+    }
+    const note = `Filled and waiting for you to check and press Submit. Not auto-submitted: ${why}`;
+    return finish({ ...common, outcome: 'ready', note }, 'prepared', note);
+  } catch (err) {
+    log('item error', item.id, err?.stack || err);
+    const note = `The agent hit an error: ${clean(err?.message).slice(0, 300)}`;
+    return finish({ outcome: 'error', note, url: (() => { try { return browser.current().url(); } catch { return ''; } })() }, 'needs_you', note);
+  } finally {
+    await browser.allowAccounts([]).catch(() => {});
+  }
+}
+
+// One line per result, for Claude and the log: few tokens.
+export function line(r) {
+  const q = r.questions?.length ? ` [${r.questions.map((x) => x.label).join('; ')}]` : '';
+  return `${r.itemId} ${r.company}: ${r.title} — ${r.outcome}${r.score != null ? ` (score ${r.score})` : ''}${r.pages ? `, ${r.pages}p` : ''}: ${r.note}${q}`.slice(0, 600);
+}

@@ -47,6 +47,11 @@
       };
     });
   }
+  async function agentApproved(sender, url) {
+    if (!sender.tab || sender.frameId !== 0 || url.protocol !== 'https:') return false;
+    const { agentAccounts: a } = await chrome.storage.session.get('agentAccounts');
+    return !!a && a.until > Date.now() && Array.isArray(a.hosts) && a.hosts.includes(url.hostname.toLowerCase());
+  }
   async function handle(msg, sender) {
     if (sender.id !== chrome.runtime.id) throw new Error('Unsupported sender.');
     // The extension's own pages: the popup, and the resume preview tab.
@@ -61,6 +66,9 @@
       if (!allowed) throw new Error('Unsupported site.');
     }
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    // The apply agent's run, approved by you for this site (agent-bridge.js
+    // agentAccounts): only the top frame of a tab on an approved host.
+    if (msg.type === 'autofill:agentAccounts') return { allowed: !isPopup && (await agentApproved(sender, url)) };
     if (msg.type === 'autofill:configure') {
       if (!isPopup) throw new Error('Use the extension popup.');
       await credentials({
@@ -103,7 +111,7 @@
         !tenant ||
         sender.frameId !== 0 ||
         (sender.documentLifecycle && sender.documentLifecycle !== 'active') ||
-        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true)
+        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true && !(await agentApproved(sender, url)))
       )
         throw new Error('Your job-site password is only for sign-in and sign-up pages of job sites.');
       const ledger = (await chrome.storage.session.get(LEDGER))[LEDGER] || {};
