@@ -1,6 +1,6 @@
 // Settings for the apply agent: %USERPROFILE%\.jobboard-agent\config.json
 // (or $JOBBOARD_AGENT_HOME/config.json), then environment variables.
-import { readFileSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, appendFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,10 +8,20 @@ import { fileURLToPath } from 'node:url';
 export const HOME = process.env.JOBBOARD_AGENT_HOME || join(homedir(), '.jobboard-agent');
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // The extension: extension/ in the repo, or the job-board-extension folder
-// unzipped next to the downloaded job-board-agent folder.
-const EXTENSION_DIR = [join(REPO, 'extension'), join(REPO, 'job-board-extension')].find((d) =>
-  existsSync(join(d, 'manifest.json'))
-) || join(REPO, 'extension');
+// unzipped next to the downloaded job-board-agent folder. Windows "Extract
+// All" nests it ("job-board-extension (1)\job-board-extension"), so a folder
+// named job-board-extension* one level down counts too.
+function findExtension() {
+  const direct = [join(REPO, 'extension'), join(REPO, 'job-board-extension')];
+  let siblings = [];
+  try {
+    siblings = readdirSync(REPO, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && /^job-board-extension/i.test(d.name))
+      .flatMap((d) => [join(REPO, d.name), join(REPO, d.name, 'job-board-extension')]);
+  } catch {}
+  return [...direct, ...siblings].find((d) => existsSync(join(d, 'manifest.json'))) || join(REPO, 'extension');
+}
+const EXTENSION_DIR = findExtension();
 
 export const DEFAULTS = {
   portalUrl: 'https://job-two-xi.vercel.app',
