@@ -308,6 +308,12 @@ pub fn agent_message(site: &str, u: &AgentUpdate<'_>) -> (String, Value) {
                 }]));
             }
         }
+    } else if u.status == "needs_you"
+        && let Some(data) = TapData::Retry(u.item_id).data()
+    {
+        // Nothing to answer here (an error, a sign-in that didn't finish):
+        // one tap sends it back to the agent.
+        rows.push(json!([{ "text": "🔁 Try again", "callback_data": data }]));
     }
     let site = site.trim_end_matches('/');
     let mut links: Vec<Value> = Vec::new();
@@ -467,6 +473,31 @@ mod tests {
         }
         assert_eq!(rows[2][0]["url"], "https://site.example/queue");
         assert_eq!(rows[2][1]["url"], "https://jobs.example/apply?a=1&b=2");
+    }
+
+    #[test]
+    fn a_needs_you_message_without_questions_offers_try_again() {
+        let item = Uuid::new_v4();
+        let (text, markup) = agent_message(
+            "https://site.example",
+            &AgentUpdate {
+                item_id: item,
+                company: "HPE",
+                title: "Cloud Engineer",
+                apply_url: "https://jobs.example/a",
+                status: "needs_you",
+                note: Some("The sign-in step didn't finish."),
+                questions: &[q("done already", true, true)],
+            },
+        );
+        assert!(!text.contains("Questions"), "{text}");
+        let rows = markup["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows[0][0]["text"], "🔁 Try again");
+        assert_eq!(
+            rows[0][0]["callback_data"],
+            format!("again:{}", item.simple())
+        );
+        assert_eq!(rows[1][0]["url"], "https://site.example/queue");
     }
 
     #[test]

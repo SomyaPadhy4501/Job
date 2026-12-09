@@ -152,6 +152,9 @@ pub enum TapData {
     Jobs(i64),
     /// `find:<offset>:<words>`: the next page of a search.
     Find(i64, String),
+    /// `again:<item id, 32 hex>`: send an application that needs you (with
+    /// no questions left) back to the agent.
+    Retry(Uuid),
 }
 
 impl TapData {
@@ -183,6 +186,7 @@ impl TapData {
                     .filter(|o| (0..=MAX_OFFSET).contains(o))?;
                 Some(TapData::Find(offset, words.to_owned()))
             }
+            "again" => Uuid::try_parse(rest).ok().map(TapData::Retry),
             _ => None,
         }
     }
@@ -195,6 +199,7 @@ impl TapData {
             TapData::Skip => "skip".into(),
             TapData::Jobs(offset) => format!("jobs:{offset}"),
             TapData::Find(offset, words) => format!("find:{offset}:{words}"),
+            TapData::Retry(item) => format!("again:{}", item.simple()),
         };
         (data.len() <= TAP_DATA_BYTES).then_some(data)
     }
@@ -932,8 +937,48 @@ pub async fn tap(
         TapData::Find(offset, words) => Tapped::Reply(search_reply(state, &words, offset).await?),
         TapData::Answer(item, n) => answer_prompt(state, user.id, channel, item, n).await?,
         TapData::Skip => skip(state, user.id, channel).await?,
+        TapData::Retry(item) => retry(state, user.id, channel, item).await?,
         TapData::Queue(_) => Tapped::Notice(String::new()),
     })
+}
+
+/// "Try again": the application goes back to the agent's queue.
+async fn retry(
+    state: &AppState,
+    user_id: Uuid,
+    channel: Channel,
+    item_id: Uuid,
+) -> ApiResult<Tapped> {
+    let Some(item) = db::queue::get_item(state.pool()?, user_id, item_id).await? else {
+        return Ok(Tapped::Notice(
+            "That application isn’t in your queue any more.".into(),
+        ));
+    };
+    if item.status != "needs_you" {
+        return Ok(Tapped::Notice(
+            "That application doesn’t need you any more.".into(),
+        ));
+    }
+    queue::change(
+        state,
+        user_id,
+        item.id,
+        Actor::Chat(channel),
+        Some("queued"),
+        Some(&format!("Sent back to the agent {}", channel.place())),
+        None,
+    )
+    .await?;
+    Ok(Tapped::Notice(
+        accounts::truncate_chars(
+            &format!(
+                "Sent back to the agent: it tries {} again on its next pass.",
+                item.company
+            ),
+            180,
+        )
+        .to_owned(),
+    ))
 }
 
 async fn alerts_reply(state: &AppState, user_id: Uuid) -> ApiResult<String> {
@@ -1070,6 +1115,7 @@ mod tests {
             TapData::Skip,
             TapData::Jobs(16),
             TapData::Find(8, "backend new grad".into()),
+            TapData::Retry(item),
         ] {
             let data = t.data().expect("fits");
             assert!(data.len() <= TAP_DATA_BYTES, "{data}");
@@ -1085,6 +1131,7 @@ mod tests {
         assert_eq!(TapData::parse("jobs:9999"), None);
         assert_eq!(TapData::parse("find:8"), None);
         assert_eq!(TapData::parse("other:1"), None);
+        assert_eq!(TapData::parse("again:nope"), None);
         assert!(TapData::Find(0, "x".repeat(80)).data().is_none());
     }
 

@@ -713,6 +713,7 @@ pub async fn agent_set(
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     let status = body.status.trim();
+    let note = body.note.as_deref().map(plain_agent_note);
     let questions = if status == "needs_you" {
         Some(clean_questions(&body.questions))
     } else {
@@ -724,7 +725,7 @@ pub async fn agent_set(
         id,
         Actor::Agent,
         Some(status),
-        body.note.as_deref(),
+        note.as_deref(),
         questions,
     )
     .await?;
@@ -732,6 +733,82 @@ pub async fn agent_set(
         crate::telegram::agent_update(&state, who.user.id, &row).await;
     }
     Ok(Json(item_json(&state, who.user.id, &row)?))
+}
+
+/// What went wrong, for the agent's error notes, in the order they're
+/// checked: a closed window is often reported by a wait, so it comes before
+/// the timeout.
+const AGENT_ERRORS: &[(&[&str], &str)] = &[
+    (
+        &[
+            "has been closed",
+            "target closed",
+            "browser has disconnected",
+            "browser closed",
+            "context closed",
+        ],
+        "The agent’s browser window closed before it finished this one. \
+         Send it back to the agent to try again.",
+    ),
+    (
+        &[
+            "is not a function",
+            "worker.evaluate",
+            "service worker",
+            "no extension at",
+            "agentprobe",
+            "agentfill",
+        ],
+        "The agent’s browser extension wasn’t ready (an older copy was still \
+         loaded), so it couldn’t fill this one. Restart the agent, then send it \
+         back to try again.",
+    ),
+    (
+        &[
+            "net::err",
+            "enotfound",
+            "econnreset",
+            "econnrefused",
+            "fetch failed",
+            "getaddrinfo",
+        ],
+        "The application page couldn’t be reached (a network problem). Send it \
+         back to the agent to try again.",
+    ),
+    (
+        &["timeout", "timed out"],
+        "A page took too long to load, so the agent stopped. Send it back to \
+         the agent to try again.",
+    ),
+];
+const AGENT_ERROR_OTHER: &str = "Something went wrong in the agent while it was filling this one. \
+     The details are in agent.log on your computer. Send it back to the agent \
+     to try again, or open the application and finish it yourself.";
+
+/// An agent's error note ("The agent hit an error: TypeError: … at eval …")
+/// in plain words: it's read in Telegram, by voice and on the queue page.
+/// The agent's own log keeps the details. Any other note is kept.
+pub fn plain_agent_note(note: &str) -> std::borrow::Cow<'_, str> {
+    let lower = note.to_lowercase();
+    let raw = lower.trim_start().starts_with("the agent hit an error")
+        || [
+            "typeerror:",
+            "referenceerror:",
+            "<anonymous>",
+            "utilityscript",
+            " at async ",
+            "eval at ",
+        ]
+        .iter()
+        .any(|code| lower.contains(code));
+    if !raw {
+        return note.into();
+    }
+    AGENT_ERRORS
+        .iter()
+        .find(|(needles, _)| needles.iter().any(|n| lower.contains(n)))
+        .map_or(AGENT_ERROR_OTHER, |(_, plain)| plain)
+        .into()
 }
 
 #[derive(Deserialize, Default)]
@@ -769,6 +846,32 @@ pub async fn agent_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_errors_are_said_in_plain_words() {
+        let stack = "The agent hit an error: worker.evaluate: TypeError: globalThis.agentAccounts is not a function at eval (eval at evaluate (:370:30), <anonymous>:1:19)";
+        let plain = plain_agent_note(stack);
+        assert!(plain.contains("extension wasn’t ready"), "{plain}");
+        assert!(!plain.contains("TypeError") && !plain.contains("anonymous"));
+        let closed = plain_agent_note(
+            "The agent hit an error: page.waitForTimeout: Target page, context or browser has been closed",
+        );
+        assert!(
+            closed.contains("browser window closed"),
+            "a closed window, not a timeout: {closed}"
+        );
+        assert!(
+            plain_agent_note("The agent hit an error: net::ERR_NAME_NOT_RESOLVED")
+                .contains("network")
+        );
+        assert!(
+            plain_agent_note("The agent hit an error: Timeout 30000ms exceeded")
+                .contains("too long")
+        );
+        assert!(plain_agent_note("The agent hit an error: something odd").contains("agent.log"));
+        let kept = "The sign-in step didn't finish on hpe.wd5.myworkdayjobs.com.";
+        assert!(matches!(plain_agent_note(kept), std::borrow::Cow::Borrowed(k) if k == kept));
+    }
 
     #[test]
     fn the_agent_submits_only_what_it_prepared_and_never_as_you() {
