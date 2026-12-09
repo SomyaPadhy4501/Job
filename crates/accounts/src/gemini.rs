@@ -30,26 +30,28 @@ pub const DEFAULT_MODELS: &[&str] = &[
 /// All attempts together, answers included. The Vercel function gets 30 s.
 pub const BUDGET: Duration = Duration::from_secs(25);
 
+/// Also what [`crate::cloudflare`] answers, so the wording names no
+/// provider; log lines say which one.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GeminiError {
     /// Rate limited or overloaded (429, 503, 504): try again shortly.
-    #[error("Gemini is busy (HTTP {0})")]
+    #[error("the AI is busy (HTTP {0})")]
     Busy(u16),
     /// The request was refused (a bad key, a model that doesn't exist, …).
-    #[error("Gemini refused the request (HTTP {0})")]
+    #[error("the AI refused the request (HTTP {0})")]
     Refused(u16),
     /// The prompt or the answer was blocked by a safety filter.
-    #[error("Gemini blocked the request")]
+    #[error("the AI blocked the request")]
     Blocked,
     /// The answer hit the output limit before it finished.
-    #[error("Gemini's answer was cut off")]
+    #[error("the AI's answer was cut off")]
     Truncated,
-    #[error("unexpected answer from Gemini")]
+    #[error("unexpected answer from the AI")]
     BadResponse,
     /// No answer within the time limit (the free tier queues at times).
-    #[error("Gemini took too long")]
+    #[error("the AI took too long")]
     TimedOut,
-    #[error("couldn't reach Gemini: {0}")]
+    #[error("couldn't reach the AI: {0}")]
     Unavailable(String),
 }
 

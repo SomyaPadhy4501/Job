@@ -10,6 +10,7 @@
 //!
 //! Errors are [`GeminiError`]s so callers handle both providers alike.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,9 +23,13 @@ pub const DEFAULT_BASE: &str = "https://api.cloudflare.com";
 pub const DEFAULT_MODEL: &str = "@cf/baai/bge-m3";
 /// The most texts one request takes.
 pub const MAX_BATCH: usize = 100;
-/// Characters per request, about 30,000 tokens: well inside bge-m3's
-/// 60,000-token request, and quick to answer.
-pub const MAX_BATCH_CHARS: usize = 120_000;
+/// Characters per request, about 15,000 tokens of English: well inside
+/// bge-m3's 60,000-token context even for text that takes more tokens a
+/// character (German, code, links). A request Cloudflare still refuses as
+/// too big is split ([`CloudflareClient::embed`]).
+pub const MAX_BATCH_CHARS: usize = 60_000;
+/// A single text Cloudflare refuses is sent once more cut to this.
+const SHORT_TEXT_CHARS: usize = 2_000;
 
 #[derive(Clone)]
 pub struct CloudflareClient {
@@ -72,6 +77,8 @@ fn rest_for(e: &GeminiError) -> Option<Duration> {
         GeminiError::Busy(429) => Some(Duration::from_secs(3600)),
         GeminiError::Busy(_) | GeminiError::TimedOut => Some(Duration::from_secs(60)),
         GeminiError::Unavailable(_) => Some(Duration::from_secs(60)),
+        // A bad request is about those texts, not the account.
+        GeminiError::Refused(400) => None,
         GeminiError::Refused(_) => Some(Duration::from_secs(600)),
         GeminiError::Blocked | GeminiError::Truncated | GeminiError::BadResponse => None,
     }
@@ -121,7 +128,10 @@ impl CloudflareClient {
     /// Embeds `texts` with `model`, each vector `dims` long and scaled to
     /// length 1, in the order given. Texts are sent in requests of at most
     /// [`MAX_BATCH`] texts and [`MAX_BATCH_CHARS`] characters, one after
-    /// another, all within `timeout`; any failure fails the whole call.
+    /// another, all within `timeout`. A request refused as bad (HTTP 400,
+    /// too long for the model) is split in two and each half sent again; a
+    /// single text refused is sent once more cut short. Any other failure
+    /// fails the whole call.
     pub async fn embed(
         &self,
         model: &str,
@@ -137,12 +147,32 @@ impl CloudflareClient {
         }
         let deadline = Instant::now() + timeout;
         let mut out = Vec::with_capacity(texts.len());
-        for chunk in chunks(texts) {
+        let mut queue: VecDeque<&[String]> = chunks(texts).into();
+        while let Some(part) = queue.pop_front() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left < Duration::from_millis(500) {
                 return Err(GeminiError::TimedOut);
             }
-            match self.run(model, chunk, dims, left).await {
+            let got = match self.run(model, part, dims, left).await {
+                Err(GeminiError::Refused(400)) if part.len() > 1 => {
+                    eprintln!(
+                        "cloudflare: {model}: refused {} texts; sending them in halves",
+                        part.len()
+                    );
+                    let (a, b) = part.split_at(part.len() / 2);
+                    queue.push_front(b);
+                    queue.push_front(a);
+                    continue;
+                }
+                Err(GeminiError::Refused(400)) if part[0].chars().count() > SHORT_TEXT_CHARS => {
+                    eprintln!("cloudflare: {model}: refused one text; sending it cut short");
+                    let short = [crate::truncate_chars(&part[0], SHORT_TEXT_CHARS).to_owned()];
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    self.run(model, &short, dims, left).await
+                }
+                got => got,
+            };
+            match got {
                 Ok(vectors) => out.extend(vectors),
                 Err(e) => {
                     eprintln!("cloudflare: {model}: embed: {e}");
@@ -306,7 +336,7 @@ mod tests {
         let small: Vec<String> = (0..250).map(|i| format!("t{i}")).collect();
         let sizes: Vec<usize> = chunks(&small).iter().map(|c| c.len()).collect();
         assert_eq!(sizes, [100, 100, 50]);
-        let big: Vec<String> = (0..5).map(|_| "x".repeat(50_000)).collect();
+        let big: Vec<String> = (0..5).map(|_| "x".repeat(25_000)).collect();
         let sizes: Vec<usize> = chunks(&big).iter().map(|c| c.len()).collect();
         assert_eq!(sizes, [2, 2, 1]);
         let huge = vec!["x".repeat(200_000), "y".into()];
@@ -317,6 +347,14 @@ mod tests {
     /// A fake Workers AI that answers `status` and records each request's
     /// first line and `Authorization` header.
     async fn fake(status: u16) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
+        fake_limited(status, usize::MAX).await
+    }
+
+    /// Like `fake`, answering 400 to a request over `max_chars` in all.
+    async fn fake_limited(
+        status: u16,
+        max_chars: usize,
+    ) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let log = seen.clone();
@@ -363,6 +401,10 @@ mod tests {
                     log.lock().unwrap().push((first, auth));
                     let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let n = sent["text"].as_array().map_or(0, Vec::len);
+                    let chars: usize = sent["text"].as_array().map_or(0, |a| {
+                        a.iter().map(|t| t.as_str().unwrap_or("").len()).sum()
+                    });
+                    let status = if chars > max_chars { 400 } else { status };
                     let reply = if status == 200 {
                         let data: Vec<Value> = (0..n).map(|_| json!([1.0, 0.0, 0.0])).collect();
                         json!({ "success": true, "result": { "shape": [n, 3], "data": data } })
@@ -398,6 +440,32 @@ mod tests {
             format!("POST /client/v4/accounts/{ACCOUNT}/ai/run/@cf/baai/bge-m3 HTTP/1.1")
         );
         assert_eq!(log[0].1, "Bearer tok");
+    }
+
+    #[tokio::test]
+    async fn a_request_too_big_is_split_and_a_text_too_long_cut() {
+        let (base, seen) = fake_limited(200, 3_000).await;
+        let client = CloudflareClient::new(base, ACCOUNT, "tok");
+        // Four texts of 1,000: refused together, fine in halves.
+        let texts: Vec<String> = (0..4).map(|_| "x".repeat(1_000)).collect();
+        let got = client
+            .embed(DEFAULT_MODEL, &texts, 3, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 4);
+        assert_eq!(seen.lock().unwrap().len(), 3, "all four, then two and two");
+        // One text too long on its own: sent again cut to 2,000.
+        let long = vec!["y".repeat(5_000)];
+        assert_eq!(
+            client
+                .embed(DEFAULT_MODEL, &long, 3, Duration::from_secs(5))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        // A bad request doesn't rest the client.
+        assert!(!client.is_resting());
     }
 
     #[tokio::test]

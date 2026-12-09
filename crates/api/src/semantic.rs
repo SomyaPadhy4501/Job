@@ -219,7 +219,7 @@ impl Embedder {
     /// Cloudflare takes 3,000 requests a minute, so as many as fit in time.
     fn cron_batch(&self) -> (usize, usize) {
         match self {
-            Embedder::Cloudflare { .. } => (50, 8),
+            Embedder::Cloudflare { .. } => (40, 10),
             Embedder::Gemini { .. } => (MAX_EMBED_BATCH, 1),
         }
     }
