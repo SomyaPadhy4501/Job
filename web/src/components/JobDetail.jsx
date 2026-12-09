@@ -289,7 +289,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
         <div className="detail-empty-title">Pick a job</div>
         <p className="muted">Its details, your resume match and the company’s other roles show here.</p>
         <p className="muted small">
-          Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>s</kbd> save · <kbd>x</kbd> skip · <kbd>a</kbd> applied · <kbd>o</kbd> open · <kbd>?</kbd> all keys
+          Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>s</kbd> queue · <kbd>x</kbd> skip · <kbd>a</kbd> applied · <kbd>o</kbd> open · <kbd>?</kbd> all keys
         </p>
       </div>
     );
@@ -333,8 +333,14 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           )}
           {tracking.signedIn && (
             <>
-              <button type="button" className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`} onClick={() => set(status === 'saved' ? 'new' : 'saved')}>
-                <Icon name="heart" size={13} /> {status === 'saved' ? 'Saved' : 'Save'}
+              <button
+                type="button"
+                className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`}
+                title={status === 'saved' ? 'In your apply queue: the apply agent works on it. Press to take it out (s).' : 'Add to your apply queue: the apply agent applies to queued jobs (s).'}
+                aria-pressed={status === 'saved'}
+                onClick={() => set(status === 'saved' ? 'new' : 'saved')}
+              >
+                <Icon name="queue" size={13} /> {status === 'saved' ? 'In queue' : 'Add to queue'}
               </button>
               <button type="button" className={`btn btn-ghost${status === 'applied' ? ' is-on' : ''}`} onClick={() => set(status === 'applied' ? 'saved' : 'applied')}>
                 <Icon name="check" size={13} /> {status === 'applied' ? 'Applied' : 'I applied'}
@@ -342,6 +348,10 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
               <button type="button" className={`btn btn-ghost${status === 'skipped' ? ' is-on' : ''}`} onClick={() => set(status === 'skipped' ? 'new' : 'skipped')}>
                 {status === 'skipped' ? 'Skipped' : 'Skip'}
               </button>
+              {/* A full page load: the LaTeX compiler runs only under that page's own CSP. */}
+              <a className="btn btn-ghost" href={`/resumes/latex?tailor=${job.id}`} title="Tailor a resume for this job: Honest or Aggressive, checked against your own resume before it’s saved">
+                <Icon name="resumes" size={13} /> Tailor resume
+              </a>
             </>
           )}
         </div>

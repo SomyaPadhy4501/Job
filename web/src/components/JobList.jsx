@@ -40,8 +40,8 @@ export function JobCard({ job, selected, onSelect, status, onStatus, hideCompany
             <button
               type="button"
               className={`act act-save${status === 'saved' ? ' is-on' : ''}`}
-              title={status === 'saved' ? 'Unsave (s)' : 'Save to your queue (s)'}
-              aria-label={status === 'saved' ? 'Unsave' : 'Save'}
+              title={status === 'saved' ? 'Take out of your queue (s)' : 'Add to your queue (s)'}
+              aria-label={status === 'saved' ? 'Take out of your queue' : 'Add to your queue'}
               aria-pressed={status === 'saved'}
               onClick={() => onStatus(job, status === 'saved' ? 'new' : 'saved')}
             >
