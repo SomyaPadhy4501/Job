@@ -5,6 +5,11 @@ this codebase. It exists so you don't have to re-derive context.
 
 ---
 
+### Done 2026-12-09 (tailoring: mode dropdown, agent-working animation, auto-apply choice)
+- **Board:** every job has a **Tailor: Honest / Aggressive** dropdown with an ⓘ per mode (hover or focus shows what it does; last pick kept in `localStorage` `tailor-mode`). **Tailor resume** opens `/resumes/latex?tailor=<job>&mode=<mode>&go=1`, which starts at once (`go` is dropped from the address so a reload doesn't spend a run), shows the agent's steps and a scan over the editor, then puts the tailored LaTeX in the editor and scrolls to it. Shared dropdown: `web/src/components/ModePicker.jsx` (also in `TailorPanel.jsx`).
+- **Auto-apply:** "Tailor my resume for each company" writes `"tailor"` into the agent's config: `"off"` (default; never uses a tailored resume), `"ask"` (stops once per queue item as Needs you with a link to tailor it; Try again goes on with the tailored resume if saved, else as is; asked items in `tailor-asked.json`), `"honest"`, `"aggressive"`. `agent/lib/tailor.js`, `pipeline.js`; tests in `test/agent-tailor.test.mjs`.
+- **Not verified:** a real AI tailoring run and `"ask"` through the real agent and Telegram (checked in the preview with a faked API, and by unit tests).
+
 ### Done 2026-12-09 (Muse: the apply queue while the computer is off; agent 1.2.0) — needs migration 021
 - **Owner's call:** Muse (Meta's personal agent, with a browser on its own cloud computer) works the queue when the user's computer is off. Either agent, never both on one job; the computer goes first; Muse fills only.
 - **Server** (`crates/api/src/muse.rs`): `POST /api/me/muse-tokens` (scope `muse`), `POST /api/mcp` (MCP over plain JSON-RPC POST: `initialize`, `ping`, `tools/list`, `tools/call`), `GET /api/muse/resume` (signed link, 15 min). Tools: `get_next_job`, `answer_fields`, `get_resume_link`, `report_result` (prepared / needs_you only), `release_job`, `queue_status`. 800 calls a day.
