@@ -193,6 +193,7 @@ function ResumeCard({ resume, tailored = null }) {
   const [title, setTitle] = useState(resume.title);
   const [review, setReview] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [fits, setFits] = useState(false);
   const done = () => qc.invalidateQueries({ queryKey: KEY });
 
   const save = useMutation({
@@ -261,6 +262,11 @@ function ResumeCard({ resume, tailored = null }) {
             <button className="btn btn-small btn-ghost" onClick={() => setReview((r) => !r)} aria-expanded={review}>
               {review ? 'Hide details' : 'Review details'}
             </button>
+            {!tailored && resume.parseStatus === 'parsed' && (
+              <button className="btn btn-small btn-ghost" onClick={() => setFits((f) => !f)} aria-expanded={fits}>
+                {fits ? 'Hide jobs' : 'Jobs that fit'}
+              </button>
+            )}
             <button
               className="btn btn-small btn-danger"
               disabled={remove.isPending}
@@ -273,6 +279,48 @@ function ResumeCard({ resume, tailored = null }) {
       </div>
       {preview && <Preview resume={resume} />}
       {review && <ParsedDetails id={resume.id} />}
+      {fits && <JobsThatFit resume={resume} />}
+    </div>
+  );
+}
+
+// The board's jobs closest to this resume in meaning: Gemini embeddings,
+// searched by the database's vector index (pgvector).
+function JobsThatFit({ resume }) {
+  const { data, isLoading, error } = usePrivateQuery(['resume-jobs', resume.id, resume.updatedAt || resume.sizeBytes], `/api/me/resumes/${resume.id}/jobs`, {
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+  if (isLoading) return <div className="skeleton skeleton-row" />;
+  if (error) return <p className="muted small">{error.message}</p>;
+  if (data?.status === 'off') {
+    return (
+      <p className="muted small">
+        {data.message} <Link to="/profile">Profile</Link>
+      </p>
+    );
+  }
+  const jobs = data?.jobs ?? [];
+  return (
+    <div className="resume-fits">
+      <p className="muted small">
+        Closest in meaning to this resume (Gemini AI), from {data.searched.toLocaleString()} of {data.total.toLocaleString()} jobs read so far.
+      </p>
+      {jobs.length === 0 ? (
+        <p className="muted small">No jobs read yet. New jobs are read after each collect.</p>
+      ) : (
+        <ul className="fit-list">
+          {jobs.map((j) => (
+            <li key={j.id}>
+              <span className="mono" title="Meaning match">{j.fit}%</span>
+              <a href={`/?job=${j.id}${j.country === 'DE' ? '&country=DE' : ''}`}>
+                {j.title} · {j.company}
+              </a>
+              <span className="muted small">{j.location || ''}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

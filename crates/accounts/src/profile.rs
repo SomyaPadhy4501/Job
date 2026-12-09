@@ -40,6 +40,22 @@ pub struct Profile {
     pub eeo: Eeo,
     pub misc: Misc,
     pub board: Board,
+    pub ai: Ai,
+}
+
+/// The AI features this person allows. Unset means the default: on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Ai {
+    /// Resume match with Gemini: embeddings of each resume and an AI review
+    /// of how the resumes fit a job.
+    pub resume_match: Option<bool>,
+}
+
+impl Ai {
+    pub fn resume_match_on(&self) -> bool {
+        self.resume_match != Some(false)
+    }
 }
 
 /// How this person wants the job board to open: their default filters.
@@ -613,6 +629,14 @@ mod tests {
         assert_eq!(v["misc"]["over18"], true);
         assert_eq!(v["eeo"]["hispanicLatino"], Value::Null);
         assert!(v["education"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ai_match_is_on_unless_turned_off() {
+        let old: Profile = serde_json::from_str(r#"{"schema":1}"#).unwrap();
+        assert!(old.ai.resume_match_on());
+        let off: Profile = serde_json::from_str(r#"{"ai":{"resumeMatch":false}}"#).unwrap();
+        assert!(!off.ai.resume_match_on());
     }
 
     #[test]

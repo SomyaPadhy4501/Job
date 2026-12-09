@@ -52,6 +52,7 @@ pub mod profile;
 pub mod queue;
 pub mod resumes;
 pub mod roles;
+pub mod semantic;
 pub mod speech;
 pub mod story;
 pub mod tailor;
@@ -419,6 +420,8 @@ pub fn router(state: AppState) -> Router {
             post(chat::new_telegram_code).delete(chat::unlink_telegram),
         )
         .route("/api/me/jobs/{id}/match", get(matching::for_board))
+        .route("/api/me/jobs/{id}/match/review", post(semantic::review))
+        .route("/api/me/resumes/{id}/jobs", get(semantic::jobs_for_resume))
         .route(
             "/api/me/jobs/{id}/match/choice",
             post(matching::choose_on_board),
@@ -511,7 +514,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/voice", post(voice::siri))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
-        .route("/api/cron/alerts", post(alerts::run));
+        .route("/api/cron/alerts", post(alerts::run))
+        .route("/api/cron/embed", post(semantic::cron));
 
     Router::new()
         .route("/api/health", get(health))

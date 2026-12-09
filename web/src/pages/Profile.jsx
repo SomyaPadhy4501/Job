@@ -75,7 +75,7 @@ function ProfilePage() {
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    if (data) setDraft({ ...structuredClone(data.profile), board: { ...BOARD_EMPTY, ...data.profile.board } });
+    if (data) setDraft({ ...structuredClone(data.profile), board: { ...BOARD_EMPTY, ...data.profile.board }, ai: { resumeMatch: null, ...data.profile.ai } });
   }, [data]);
 
   const save = useMutation({
@@ -106,7 +106,7 @@ function ProfilePage() {
   );
   // Compare with the board defaults the draft adds, so profiles saved before
   // `board` existed don't look edited.
-  const stored = { ...data.profile, board: { ...BOARD_EMPTY, ...data.profile.board } };
+  const stored = { ...data.profile, board: { ...BOARD_EMPTY, ...data.profile.board }, ai: { resumeMatch: null, ...data.profile.ai } };
   const dirty = JSON.stringify(draft) !== JSON.stringify(stored);
 
   return (
@@ -241,6 +241,10 @@ function ProfilePage() {
         {Object.keys(BOARD_OPTIONS).map((k) => (
           <SelectField key={k} label={BOARD_LABELS[k]} value={draft.board[k]} options={BOARD_OPTIONS[k]} onChange={(v) => set(`board.${k}`, v)} />
         ))}
+      </Section>
+
+      <Section title="AI" note="Resume match with Google Gemini: a meaning score on every match, an AI review of your best resumes for a job, and Jobs that fit on Resumes. See Privacy for what is sent.">
+        <YesNo label="Match my resumes to jobs with AI" value={draft.ai?.resumeMatch ?? true} onChange={(v) => set('ai.resumeMatch', v)} />
       </Section>
 
       <Section title="Other">

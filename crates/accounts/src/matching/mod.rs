@@ -1,13 +1,15 @@
-//! Scoring each of a user's resumes against one job posting, with no AI
-//! service: skills (with aliases, related skills, where the posting asks for
-//! them and how rare they are), how strongly each resume shows them, role
-//! family, focus, and how much the resume's lines talk about what the
-//! posting's requirements do.
+//! Scoring each of a user's resumes against one job posting: skills (with
+//! aliases, related skills, where the posting asks for them and how rare
+//! they are), how strongly each resume shows them, role family, focus, how
+//! much the resume's lines talk about what the posting's requirements do,
+//! and, when Gemini embeddings are available, how close the two are in
+//! meaning ([`semantic`]). The rule-based parts work with no AI service.
 //!
 //! - [`skills`]: the vocabulary and finding skills in text.
 //! - [`job`]: a posting's sections, weighted skills and requirement lines.
 //! - [`resume`]: a resume's skill evidence, lines, families and years.
 //! - [`similar`]: word-overlap similarity between two lines.
+//! - [`semantic`]: embedding texts, cosine and pgvector's text form.
 //! - [`score`]: the four parts, the 0–100 score, reasons and the pick.
 //! - [`checks`]: sponsorship, restriction and years checks, beside the score.
 //! - [`urls`]: the apply links a page's address may be stored under.
@@ -16,6 +18,7 @@ pub mod checks;
 pub mod job;
 pub mod resume;
 pub mod score;
+pub mod semantic;
 pub mod similar;
 pub mod skills;
 pub mod urls;
@@ -28,6 +31,7 @@ pub use job::{JobInput, JobProfile, Section};
 pub use resume::{Month, Place, ResumeInput, ResumeProfile};
 pub use score::{
     Candidate, Confidence, Corpus, Label, MatchResult, Pick, ResumeScore, Weights, score,
+    score_with,
 };
 
 /// Weights per role family (the names in [`crate::rank`]). The generic "swe"

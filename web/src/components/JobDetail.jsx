@@ -26,8 +26,9 @@ import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
 
 // The board's right pane: one job in full, what the user has done with it,
-// how their resumes match it (our own rule-based matcher, no AI), and the
-// company's other open roles.
+// how their resumes match it (the rule-based matcher, plus Gemini embeddings
+// and Gemini's own review when AI match is on), and the company's other
+// open roles.
 
 const SPONSOR_TEXT = {
   YES: 'This employer has sponsored visas (H-1B filings or a source that says so).',
@@ -53,6 +54,88 @@ function MatchRing({ score, label }) {
 }
 
 const CHECK_MARK = { ok: '✓', warn: '!', block: '✕' };
+
+const FIT_LABEL = (fit) => (fit >= 85 ? 'strong' : fit >= 70 ? 'good' : fit >= 50 ? 'fair' : 'weak');
+
+// Gemini's read of the user's best resumes for this job. Asked for when the
+// card opens (the server caches it, so a second look costs nothing).
+function AiReview({ job, resumes }) {
+  const key = ['match-review', job.id, resumes.map((r) => r.id).join(',')];
+  const q = useQuery({
+    queryKey: key,
+    queryFn: () => api(`/api/me/jobs/${job.id}/match/review`, { method: 'POST', body: {} }),
+    staleTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  if (q.isLoading) {
+    return (
+      <div className="ai-review">
+        <div className="ai-review-head"><strong>AI review</strong> <span className="muted small">Gemini is reading your resumes…</span></div>
+        <div className="skeleton skeleton-row" />
+      </div>
+    );
+  }
+  if (q.error) {
+    return (
+      <div className="ai-review">
+        <div className="ai-review-head"><strong>AI review</strong></div>
+        <p className="muted small">
+          {q.error.message}{' '}
+          <button type="button" className="btn btn-small btn-ghost" disabled={q.isFetching} onClick={() => q.refetch()}>Try again</button>
+        </p>
+      </div>
+    );
+  }
+  const r = q.data;
+  if (!r || r.status !== 'ok' || !r.resumes?.length) return null;
+  const best = r.resumes.find((x) => x.id === r.pick) || r.resumes[0];
+  return (
+    <div className="ai-review">
+      <div className="ai-review-head">
+        <strong>AI review</strong>
+        <span className="muted small"> · Gemini{r.cached ? ' · saved' : ''}</span>
+      </div>
+      <div className="match-head">
+        <span className={`ring ring-${FIT_LABEL(best.fit)}`} aria-label={`AI fit ${best.fit} of 100`}>{best.fit}</span>
+        <div>
+          <div className="match-resume">Send “{best.title}”</div>
+          <div className="small">{best.verdict}</div>
+        </div>
+      </div>
+      {r.why && r.resumes.length > 1 && <p className="muted small">{r.why}</p>}
+      {best.strengths.length > 0 && (
+        <ul className="ai-points">
+          {best.strengths.map((p, i) => (
+            <li key={i}>
+              <span className="ai-mark ai-mark-good" aria-hidden="true">✓</span>
+              {p.point}
+              {p.evidence && <q className="ai-quote">{p.evidence}</q>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {best.gaps.length > 0 && (
+        <div className="chip-row">
+          <span className="chip-label">Gaps</span>
+          {best.gaps.map((g) => (
+            <span key={g} className="chip">{g}</span>
+          ))}
+        </div>
+      )}
+      {r.resumes.length > 1 && (
+        <ul className="match-others">
+          {r.resumes.filter((x) => x !== best).map((x) => (
+            <li key={x.id}>
+              <span className="mono">{x.fit}</span> {x.title} · {x.verdict}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">Quotes are checked against your resume. Gaps aren’t added anywhere; tailor only with what’s true.</p>
+    </div>
+  );
+}
 
 function ResumeMatch({ job }) {
   const { data: account } = useAccount();
@@ -107,6 +190,11 @@ function ResumeMatch({ job }) {
             {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
             {data.job?.titleOnly ? ' · from the title only' : ''}
           </div>
+          {best.parts?.semantic != null && (
+            <div className="muted small" title="How close your resume is to this job in meaning (Gemini embeddings), beside the skill and keyword checks.">
+              Meaning match {Math.round(best.parts.semantic * 100)}% · AI
+            </div>
+          )}
         </div>
       </div>
       {/* A full page load: only the LaTeX editor's page may run the compiler. */}
@@ -139,6 +227,7 @@ function ResumeMatch({ job }) {
           ))}
         </div>
       )}
+      {data.ai?.allowed && data.job?.id && <AiReview job={job} resumes={data.resumes.filter((r) => r.readable).slice(0, 3)} />}
       {data.checks?.length > 0 && (
         <ul className="checks">
           {data.checks.map((c) => (

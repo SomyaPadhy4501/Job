@@ -618,7 +618,7 @@ static CLAIMS: LazyLock<Regex> = LazyLock::new(|| {
 /// The profile's name, street and postal code, as written and in capitals
 /// (a resume header is often all caps). Names are matched case-sensitively so
 /// a first name like "Will" doesn't remove the verb "will".
-fn private_bits(p: &Profile) -> Vec<String> {
+pub fn private_bits(p: &Profile) -> Vec<String> {
     let mut out = Vec::new();
     for s in [
         &p.identity.first_name,

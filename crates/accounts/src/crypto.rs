@@ -64,6 +64,10 @@ pub enum Field {
     UserStory,
     /// The open questions of a queue item the agent left for the user.
     QueueQuestions,
+    /// A resume's embedding (Gemini), for matching it to jobs by meaning.
+    ResumeEmbedding,
+    /// A cached AI review of how the user's resumes fit one job.
+    MatchReview,
 }
 
 impl Field {
@@ -83,6 +87,8 @@ impl Field {
             Field::ResumeText => "resumes.text",
             Field::UserStory => "user_stories.story_data",
             Field::QueueQuestions => "apply_queue.questions",
+            Field::ResumeEmbedding => "resumes.embedding",
+            Field::MatchReview => "match_reviews.review",
         }
     }
 }

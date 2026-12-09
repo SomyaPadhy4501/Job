@@ -144,6 +144,8 @@ pub async fn store_text(state: &AppState, user_id: Uuid, id: Uuid, text: Option<
     if let Err(e) = db::matching::set_resume_text(pool, user_id, id, encrypted.as_deref()).await {
         eprintln!("resume text not stored: {e}");
     }
+    // The old text's vector and the reviews that quote it go with it.
+    crate::semantic::forget_resume(state, user_id, Some(id)).await;
 }
 
 pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
@@ -450,6 +452,8 @@ pub async fn remove(
         .ok_or(ApiError::NotFound)?;
     tx.commit().await.map_err(db::DbError::from)?;
     db::audit(pool, Some(signed.user.id), "resume_delete").await?;
+    // Its vector went with the row; reviews quoting it go now.
+    crate::semantic::forget_resume(&state, signed.user.id, None).await;
     delete_objects(&state, &[key]).await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -119,3 +119,12 @@ jobs:
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SITE_URL:    https://job-two-xi.vercel.app
+
+      # Gemini embeddings of the new jobs, for the AI resume match ("Jobs that
+      # fit" on Resumes). Never fails the collect.
+      - name: Embed new jobs
+        run: bash .github/scripts/embed-jobs.sh
+        continue-on-error: true
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL:    https://job-two-xi.vercel.app

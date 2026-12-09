@@ -1,5 +1,5 @@
-//! Scores every resume for one job: four parts between 0 and 1, a 0–100
-//! score, the reasons, and which resume to use with how sure we are.
+//! Scores every resume for one job: up to five parts between 0 and 1, a
+//! 0–100 score, the reasons, and which resume to use with how sure we are.
 //!
 //! - **Skills**: the job's skills, weighted by section and rarity, times how
 //!   strongly the resume shows each (partial credit for a related skill).
@@ -8,6 +8,11 @@
 //! - **Role**: role-family fit.
 //! - **Focus**: how much of what the resume shows is about this job; a
 //!   tailored resume beats one that lists everything.
+//! - **Semantic**: how close the resume's meaning is to the posting's, from
+//!   Gemini embeddings ([`super::semantic`]), so "built payment services"
+//!   meets "low latency transaction systems" with no word in common. Given
+//!   by the caller ([`score_with`]); without it the other four decide, the
+//!   same as before.
 //!
 //! A part the job gives nothing for (no description, no skills found) is left
 //! out and the others share its weight.
@@ -72,6 +77,8 @@ pub struct Weights {
     pub bullets: f32,
     pub role: f32,
     pub focus: f32,
+    /// Embedding similarity (when the caller has it).
+    pub semantic: f32,
     /// Credit for a related skill (same group), times its evidence.
     pub related: f32,
     /// Focus at or above this share counts fully.
@@ -79,6 +86,10 @@ pub struct Weights {
     /// Bullet similarity mapped from `bullets_low..bullets_high` to 0..1.
     pub bullets_low: f32,
     pub bullets_high: f32,
+    /// Embedding cosine mapped from `semantic_low..semantic_high` to 0..1:
+    /// unrelated postings sit near the low end, the same job near the top.
+    pub semantic_low: f32,
+    pub semantic_high: f32,
 }
 
 impl Default for Weights {
@@ -88,10 +99,15 @@ impl Default for Weights {
             bullets: 0.25,
             role: 0.20,
             focus: 0.15,
+            // About 30% of the score when present; the four above keep
+            // their old ratios to each other either way.
+            semantic: 0.45,
             related: 0.4,
             focus_full: 0.4,
             bullets_low: 0.05,
             bullets_high: 0.40,
+            semantic_low: 0.45,
+            semantic_high: 0.80,
         }
     }
 }
@@ -110,6 +126,7 @@ pub struct Parts {
     pub bullets: Option<f32>,
     pub role: Option<f32>,
     pub focus: Option<f32>,
+    pub semantic: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -227,6 +244,20 @@ pub fn score(
     profile_skills: &[String],
     w: &Weights,
 ) -> MatchResult {
+    score_with(job, candidates, corpus, profile_skills, w, &HashMap::new())
+}
+
+/// [`score`] with each resume's embedding cosine to the job, by resume id
+/// (from [`super::semantic::cosine`]). A resume missing from `semantic` is
+/// scored without that part.
+pub fn score_with(
+    job: &JobProfile,
+    candidates: &[Candidate<'_>],
+    corpus: &Corpus,
+    profile_skills: &[String],
+    w: &Weights,
+    semantic: &HashMap<Uuid, f32>,
+) -> MatchResult {
     let vocab = vocabulary();
     let weights: Vec<(SkillId, f32, Section)> = job
         .skills
@@ -243,7 +274,10 @@ pub fn score(
         .enumerate()
         .map(|(i, c)| {
             let s = match c.profile {
-                Some(p) => score_one(job, c, p, candidates, &weights, &known, corpus, w),
+                Some(p) => {
+                    let sem = semantic.get(&c.id).copied();
+                    score_one(job, c, p, candidates, &weights, &known, corpus, w, sem)
+                }
                 None => ResumeScore {
                     id: c.id,
                     title: c.title.to_owned(),
@@ -255,6 +289,7 @@ pub fn score(
                         bullets: None,
                         role: None,
                         focus: None,
+                        semantic: None,
                     },
                     matched: Vec::new(),
                     missing: Vec::new(),
@@ -321,6 +356,7 @@ fn score_one(
     known: &[SkillId],
     corpus: &Corpus,
     w: &Weights,
+    semantic: Option<f32>,
 ) -> ResumeScore {
     let vocab = vocabulary();
 
@@ -378,17 +414,21 @@ fn score_one(
         ((mean - w.bullets_low) / (w.bullets_high - w.bullets_low)).clamp(0.0, 1.0)
     });
 
+    let semantic = semantic
+        .map(|cos| ((cos - w.semantic_low) / (w.semantic_high - w.semantic_low)).clamp(0.0, 1.0));
     let parts = Parts {
         skills,
         bullets,
         role,
         focus,
+        semantic,
     };
     let (sum, weight) = [
         (parts.skills, w.skills),
         (parts.bullets, w.bullets),
         (parts.role, w.role),
         (parts.focus, w.focus),
+        (parts.semantic, w.semantic),
     ]
     .iter()
     .filter_map(|(part, wt)| part.map(|v| (v * wt, *wt)))
@@ -677,6 +717,46 @@ Tools: React, Angular, Docker, Kubernetes, AWS, PyTorch, PostgreSQL, Redis, Kafk
             .find(|m| m.skill == "Redis")
             .unwrap();
         assert!(redis.in_profile && redis.on_resumes.is_empty());
+    }
+
+    #[test]
+    fn meaning_moves_the_pick_and_is_optional() {
+        let f = fixture();
+        let job = JobProfile::read(&JobInput {
+            title: "Backend Engineer, Payments",
+            description: BACKEND_JOB,
+            role_type: "SWE",
+        });
+        let titles = ["Backend SWE", "ML Engineer", "General SWE"];
+        let cands: Vec<Candidate<'_>> = (0..3)
+            .map(|i| Candidate {
+                id: f.ids[i],
+                title: titles[i],
+                is_default: i == 2,
+                profile: Some(&f.profiles[i]),
+            })
+            .collect();
+        let w = Weights::default();
+        let plain = score(&job, &cands, &Corpus::default(), &[], &w);
+        // No embeddings: the same as `score`.
+        let none = score_with(&job, &cands, &Corpus::default(), &[], &w, &HashMap::new());
+        assert_eq!(plain, none);
+        assert!(plain.resumes.iter().all(|r| r.parts.semantic.is_none()));
+
+        let close = HashMap::from([(f.ids[0], 0.85), (f.ids[1], 0.40), (f.ids[2], 0.55)]);
+        let with = score_with(&job, &cands, &Corpus::default(), &[], &w, &close);
+        let get = |r: &MatchResult, i: usize| {
+            r.resumes
+                .iter()
+                .find(|x| x.id == f.ids[i])
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(get(&with, 0).parts.semantic, Some(1.0));
+        assert_eq!(get(&with, 1).parts.semantic, Some(0.0));
+        assert!(get(&with, 0).score >= get(&plain, 0).score);
+        assert!(get(&with, 1).score < get(&plain, 1).score);
+        assert_eq!(with.resumes[0].id, f.ids[0]);
     }
 
     #[test]

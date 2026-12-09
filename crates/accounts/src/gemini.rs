@@ -1,5 +1,7 @@
-//! Google's Gemini API (`generateContent`), for drafting application answers
-//! (see [`crate::drafting`]). One server-side key; it goes in the
+//! Google's Gemini API: `generateContent` for drafting application answers
+//! (see [`crate::drafting`]) and the AI match review
+//! ([`crate::match_review`]), and `batchEmbedContents` for the resume match's
+//! embeddings ([`crate::matching::semantic`]). One server-side key; it goes in the
 //! `x-goog-api-key` header, never in a URL, so it can't end up in a log line.
 //! Only statuses and token counts are logged, never prompts or answers.
 //!
@@ -151,15 +153,15 @@ impl GeminiClient {
         }
     }
 
-    /// Sends one `generateContent` request to `model` and returns the
-    /// answer's text.
-    pub async fn generate(
+    /// Posts `body` to `models/{model}:{method}` and returns Google's JSON.
+    async fn call(
         &self,
         model: &str,
+        method: &str,
         body: &Value,
         timeout: Duration,
-    ) -> Result<String, GeminiError> {
-        let url = format!("{}/v1beta/models/{model}:generateContent", self.base);
+    ) -> Result<Value, GeminiError> {
+        let url = format!("{}/v1beta/models/{model}:{method}", self.base);
         let res = self
             .http
             .post(url)
@@ -186,13 +188,24 @@ impl GeminiClient {
                 s => GeminiError::Refused(s),
             });
         }
-        let reply: Value = res.json().await.map_err(|e| {
+        res.json().await.map_err(|e| {
             if e.is_timeout() {
                 GeminiError::TimedOut
             } else {
                 GeminiError::BadResponse
             }
-        })?;
+        })
+    }
+
+    /// Sends one `generateContent` request to `model` and returns the
+    /// answer's text.
+    pub async fn generate(
+        &self,
+        model: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<String, GeminiError> {
+        let reply = self.call(model, "generateContent", body, timeout).await?;
         if let Some(usage) = reply.get("usageMetadata") {
             let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
             eprintln!(
@@ -247,6 +260,104 @@ impl GeminiClient {
         }
         Err(last_error)
     }
+}
+
+impl GeminiClient {
+    /// Embeds `inputs` in one `batchEmbedContents` request, each vector
+    /// `dims` long and scaled to length 1, in the order given. A model that
+    /// just failed (out of quota, say) isn't asked again for a while: the
+    /// match is scored without embeddings meanwhile, at once.
+    pub async fn embed(
+        &self,
+        model: &str,
+        inputs: &[EmbedInput],
+        dims: usize,
+        timeout: Duration,
+    ) -> Result<Vec<Vec<f32>>, GeminiError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.is_resting("embed", model) {
+            return Err(GeminiError::Busy(429));
+        }
+        let body = embed_body(model, inputs, dims);
+        let got = match self.call(model, "batchEmbedContents", &body, timeout).await {
+            Ok(reply) => parse_embeddings(&reply, inputs.len(), dims),
+            Err(e) => Err(e),
+        };
+        match got {
+            Ok(vectors) => {
+                eprintln!("gemini: {model}: embedded {}", vectors.len());
+                Ok(vectors)
+            }
+            Err(e) => {
+                eprintln!("gemini: {model}: embed: {e}");
+                self.rest("embed", model, &e);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The most texts one `batchEmbedContents` request takes.
+pub const MAX_EMBED_BATCH: usize = 100;
+
+/// One text to embed, with the `taskType` older models take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedInput {
+    pub text: String,
+    pub task: Option<&'static str>,
+}
+
+pub fn embed_body(model: &str, inputs: &[EmbedInput], dims: usize) -> Value {
+    let requests: Vec<Value> = inputs
+        .iter()
+        .map(|i| {
+            let mut r = serde_json::json!({
+                "model": format!("models/{model}"),
+                "content": { "parts": [{ "text": i.text }] },
+                "outputDimensionality": dims,
+            });
+            if let Some(task) = i.task {
+                r["taskType"] = Value::from(task);
+            }
+            r
+        })
+        .collect();
+    serde_json::json!({ "requests": requests })
+}
+
+/// The vectors of a `batchEmbedContents` reply: exactly `n`, each `dims`
+/// long, finite, and scaled to length 1.
+pub fn parse_embeddings(
+    reply: &Value,
+    n: usize,
+    dims: usize,
+) -> Result<Vec<Vec<f32>>, GeminiError> {
+    let list = reply
+        .get("embeddings")
+        .and_then(Value::as_array)
+        .ok_or(GeminiError::BadResponse)?;
+    if list.len() != n {
+        return Err(GeminiError::BadResponse);
+    }
+    list.iter()
+        .map(|e| {
+            let mut v: Vec<f32> = e
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or(GeminiError::BadResponse)?
+                .iter()
+                .map(|x| x.as_f64().map(|x| x as f32).filter(|x| x.is_finite()))
+                .collect::<Option<_>>()
+                .ok_or(GeminiError::BadResponse)?;
+            if v.len() != dims {
+                return Err(GeminiError::BadResponse);
+            }
+            crate::matching::semantic::normalize(&mut v);
+            Ok(v)
+        })
+        .collect()
 }
 
 /// The answer's text from a `generateContent` reply: the first candidate's
@@ -506,6 +617,71 @@ mod tests {
                 .generate("slow", &json!({}), Duration::from_millis(300))
                 .await,
             Err(GeminiError::TimedOut)
+        );
+    }
+
+    #[test]
+    fn embed_requests_and_replies() {
+        let inputs = [
+            EmbedInput {
+                text: "title: SWE | text: Go".into(),
+                task: None,
+            },
+            EmbedInput {
+                text: "x".into(),
+                task: Some("RETRIEVAL_QUERY"),
+            },
+        ];
+        let body = embed_body("gemini-embedding-2", &inputs, 3);
+        assert_eq!(body["requests"][0]["model"], "models/gemini-embedding-2");
+        assert_eq!(
+            body["requests"][0]["content"]["parts"][0]["text"],
+            "title: SWE | text: Go"
+        );
+        assert_eq!(body["requests"][0]["outputDimensionality"], 3);
+        assert!(body["requests"][0].get("taskType").is_none());
+        assert_eq!(body["requests"][1]["taskType"], "RETRIEVAL_QUERY");
+
+        let reply =
+            json!({ "embeddings": [{ "values": [3.0, 4.0, 0.0] }, { "values": [0.0, 0.0, 2.0] }] });
+        let v = parse_embeddings(&reply, 2, 3).unwrap();
+        assert!((v[0][0] - 0.6).abs() < 1e-6 && (v[1][2] - 1.0).abs() < 1e-6);
+        // Wrong count, wrong size, or no numbers: refused.
+        assert_eq!(
+            parse_embeddings(&reply, 3, 3),
+            Err(GeminiError::BadResponse)
+        );
+        assert_eq!(
+            parse_embeddings(&reply, 2, 4),
+            Err(GeminiError::BadResponse)
+        );
+        assert_eq!(
+            parse_embeddings(&json!({ "embeddings": [{ "values": ["a"] }] }), 1, 1),
+            Err(GeminiError::BadResponse)
+        );
+        assert_eq!(
+            parse_embeddings(&json!({}), 1, 1),
+            Err(GeminiError::BadResponse)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_embed_that_fails_rests_the_model() {
+        let (base, asked) = fake_logged(vec![("emb", 429, 0)]).await;
+        let client = GeminiClient::new(base, "k");
+        let one = [EmbedInput {
+            text: "x".into(),
+            task: None,
+        }];
+        for _ in 0..2 {
+            let got = client.embed("emb", &one, 3, Duration::from_secs(2)).await;
+            assert_eq!(got, Err(GeminiError::Busy(429)));
+        }
+        // The second call didn't reach Google.
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(
+            client.embed("emb", &[], 3, Duration::from_secs(2)).await,
+            Ok(Vec::new())
         );
     }
 
