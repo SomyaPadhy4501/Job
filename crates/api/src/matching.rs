@@ -81,7 +81,13 @@ pub async fn load_resumes(
 ) -> ApiResult<Vec<Loaded>> {
     let pool = state.pool()?;
     let keys = state.keyring()?;
-    let resumes = db::list_resumes(pool, user_id).await?;
+    // A resume tailored to one company is never the pick for another's job.
+    let tailored = crate::tailor::tailored_ids(state, user_id).await;
+    let resumes: Vec<db::Resume> = db::list_resumes(pool, user_id)
+        .await?
+        .into_iter()
+        .filter(|r| !tailored.contains(&r.id))
+        .collect();
     let texts: HashMap<Uuid, Vec<u8>> = db::matching::resume_texts(pool, user_id)
         .await?
         .into_iter()
@@ -180,6 +186,27 @@ fn skill_names(job: &JobProfile) -> Vec<String> {
     job.skills
         .iter()
         .map(|s| vocab.skill(s.skill).name.clone())
+        .collect()
+}
+
+/// The most keywords the tailoring page scores a resume on.
+const MAX_KEYWORDS: usize = 20;
+
+/// The job's skills for the tailoring page's keyword score, heaviest first:
+/// `mustHave` when asked for in the title, requirements or duties, else a
+/// nice-to-have. Boilerplate and role words ("engineer") are left out.
+fn keywords(job: &JobProfile) -> Vec<Value> {
+    let vocab = vocabulary();
+    let mut skills: Vec<_> = job
+        .skills
+        .iter()
+        .filter(|s| s.section.weight() > 0.0 && !vocab.is_role_word(s.skill))
+        .collect();
+    skills.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    skills
+        .into_iter()
+        .take(MAX_KEYWORDS)
+        .map(|s| json!({ "name": vocab.skill(s.skill).name, "mustHave": s.section.is_core() }))
         .collect()
 }
 
@@ -329,6 +356,7 @@ async fn evaluate(
             "found": target.found,
             "titleOnly": result.title_only,
             "skills": result.job_skills,
+            "keywords": keywords(&target.profile),
         },
         "checks": job_checks,
         "resumes": resumes,

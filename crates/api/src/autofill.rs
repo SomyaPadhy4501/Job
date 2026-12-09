@@ -102,8 +102,12 @@ pub async fn resumes(
     Query(q): Query<RankQuery>,
 ) -> ApiResult<Json<Value>> {
     let resumes = db::list_resumes(state.pool()?, who.user.id).await?;
+    // Tailored resumes (one company each) aren't ranked by title: they come
+    // last, for picking by hand.
+    let tailored = crate::tailor::tailored_ids(&state, who.user.id).await;
     let candidates: Vec<Candidate<'_>> = resumes
         .iter()
+        .filter(|r| !tailored.contains(&r.id))
         .map(|r| Candidate {
             id: r.id,
             title: &r.title,
@@ -112,7 +116,7 @@ pub async fn resumes(
         })
         .collect();
     let title = accounts::truncate_chars(&q.title, 300).to_owned();
-    let ranked: Vec<Value> = rank(&title, &candidates)
+    let mut ranked: Vec<Value> = rank(&title, &candidates)
         .into_iter()
         .filter_map(|(id, score)| {
             resumes.iter().find(|r| r.id == id).map(|r| {
@@ -122,6 +126,12 @@ pub async fn resumes(
             })
         })
         .collect();
+    for r in resumes.iter().filter(|r| tailored.contains(&r.id)) {
+        let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+        v["score"] = json!(0);
+        v["tailored"] = json!(true);
+        ranked.push(v);
+    }
     Ok(Json(json!({ "resumes": ranked })))
 }
 

@@ -21,6 +21,7 @@ pub mod connectors;
 pub mod matching;
 pub mod queue;
 pub mod story;
+pub mod tailored;
 pub mod workday;
 
 pub type Tx<'a> = Transaction<'a, Postgres>;

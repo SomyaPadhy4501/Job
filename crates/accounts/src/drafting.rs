@@ -775,7 +775,7 @@ fn chat_schema(questions: &[Question]) -> Value {
 
 /// Reasoning models on Groq (Qwen 3, gpt-oss) think before answering: keep
 /// the thinking out of the reply.
-fn reasons(model: &str) -> bool {
+pub fn reasons(model: &str) -> bool {
     let m = model.to_ascii_lowercase();
     m.contains("qwen3") || m.contains("gpt-oss") || m.contains("deepseek") || m.contains("-r1")
 }
@@ -810,7 +810,7 @@ pub fn chat_body(model: &str, materials: &Materials, questions: &[Question]) -> 
 
 /// Thinking and sampling for `model`'s family, and the output limit
 /// (thinking tokens count against it).
-fn tune(config: &mut Value, model: &str, mut max_tokens: usize) {
+pub fn tune(config: &mut Value, model: &str, mut max_tokens: usize) {
     match family(model) {
         Family::Older => {
             config["temperature"] = json!(0.6);

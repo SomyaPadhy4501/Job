@@ -19,6 +19,10 @@
 //!   with the job's text and the picked resume's text
 //!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
 //!   short note to the user's linked Telegram chat (20 a day).
+//! - `/api/me/tailor`, `/api/me/tailored`, `/api/agent/tailored`: resume
+//!   tailoring (`tailor.rs`, docs/resume-tailoring.md): Honest or Aggressive
+//!   rewrites of bullet and skills text, one tailored resume per company, and
+//!   the agent's read of them.
 //!
 //! Every response is `Cache-Control: private, no-store`. The Node routes
 //! (`/jobs`, `/companies`, …) are edge-cached for 30 s; nothing under `/api`
@@ -44,6 +48,7 @@ pub mod queue;
 pub mod resumes;
 pub mod roles;
 pub mod story;
+pub mod tailor;
 pub mod telegram;
 pub mod workday_login;
 
@@ -373,6 +378,16 @@ pub fn router(state: AppState) -> Router {
             "/api/me/resumes/{id}/source",
             get(resumes::get_source).put(resumes::put_source),
         )
+        // Resume tailoring (tailor.rs): the AI's rewrite, the evidence for the
+        // page's check, and the Tailored resumes collection.
+        .route("/api/me/tailor", post(tailor::tailor))
+        .route("/api/me/tailor/evidence", get(tailor::evidence))
+        .route(
+            "/api/me/tailored",
+            get(tailor::list)
+                .post(tailor::save)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
+        )
         .route("/api/me/profile", get(profile::show).put(profile::save))
         .route("/api/me/profile/import/{resume_id}", post(profile::import))
         .route("/api/me/answers", get(answers::list).put(answers::save))
@@ -472,6 +487,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
         .route("/api/agent/notify", post(queue::agent_notify))
+        .route("/api/agent/tailored", get(tailor::for_agent))
+        .route("/api/agent/tailored/{id}/file", get(tailor::agent_file))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
         .route("/api/cron/alerts", post(alerts::run));

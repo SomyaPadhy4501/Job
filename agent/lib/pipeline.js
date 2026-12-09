@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, log } from './config.js';
 import { decide, applicationUrl } from './rules.js';
+import { tailoredFor, withTailored } from './tailor.js';
 
 const RESULTS = join(HOME, 'results.json');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -125,6 +126,13 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   }
   const best = (match?.resumes || [])[0];
   base.score = best?.score ?? null;
+  // The company's tailored resume (docs/resume-tailoring.md), made first when
+  // config.tailor asks for it; else the match's pick. The rules see the one
+  // that's attached.
+  // Going on from an open tab never makes one: the form has its resume.
+  const tailored = await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  if (tailored.resumeId) match = withTailored(match, tailored);
+  if (tailored.note) base.tailored = tailored.note;
   const resumeId = match?.pick?.resumeId || '';
 
   const postingUrl = item.applyUrl;
@@ -201,5 +209,6 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
 // One line per result, for Claude and the log: few tokens.
 export function line(r) {
   const q = r.questions?.length ? ` [${r.questions.map((x) => x.label).join('; ')}]` : '';
-  return `${r.itemId} ${r.company}: ${r.title} — ${r.outcome}${r.score != null ? ` (score ${r.score})` : ''}${r.pages ? `, ${r.pages}p` : ''}: ${r.note}${q}`.slice(0, 600);
+  const t = r.tailored ? ` (${r.tailored})` : '';
+  return `${r.itemId} ${r.company}: ${r.title} — ${r.outcome}${r.score != null ? ` (score ${r.score})` : ''}${r.pages ? `, ${r.pages}p` : ''}: ${r.note}${q}${t}`.slice(0, 600);
 }

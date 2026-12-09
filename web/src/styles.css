@@ -639,3 +639,24 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
   .bar-value { min-width: 0; }
   .toasts { left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); max-width: none; }
 }
+
+/* Resume tailoring (components/TailorPanel.jsx, Resumes page) */
+.tailor-panel { margin-bottom: 12px; display: grid; gap: 8px; }
+.tailor-panel h3, .tailor-panel p { margin: 0; }
+.tailor-modes { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; }
+.tailor-mode { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.tailor-mode.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.tailor-mode input { margin-top: 3px; }
+.tailor-note { font-weight: 600; }
+.tailor-problems ul { margin: 4px 0 8px; padding-left: 1.2em; }
+.tailored-collection { margin-top: 20px; }
+.tailored-collection h3 { margin: 0 0 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tailor-keywords p { margin: 0.25rem 0; }
+.tailor-changes { margin-top: 0.75rem; }
+.tailor-changes summary { cursor: pointer; }
+.tailor-change { border-top: 1px solid var(--border-soft); padding: 0.5rem 0; }
+.tailor-change.is-flagged { border-left: 3px solid var(--no-fg); padding-left: 0.5rem; }
+.tailor-change-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.tailor-change-sides ul { margin: 0.25rem 0 0.5rem; padding-left: 1.1rem; }
+@media (max-width: 640px) { .tailor-change-sides { grid-template-columns: 1fr; } }

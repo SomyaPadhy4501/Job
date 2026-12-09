@@ -4,6 +4,7 @@
   "mode": "dry_run",
   "accounts": false,
   "minScore": 75,
+  "tailor": "",
   "submitAts": ["greenhouse", "lever", "ashby", "workday", "smartrecruiters", "workable"],
   "allowWarnings": [],
   "maxSubmitsPerRun": 5,

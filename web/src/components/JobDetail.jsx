@@ -109,6 +109,11 @@ function ResumeMatch({ job }) {
           </div>
         </div>
       </div>
+      {/* A full page load: only the LaTeX editor's page may run the compiler. */}
+      <p className="small">
+        <a href={`/resumes/latex?tailor=${job.id}`}>Tailor a resume for this job</a>
+        <span className="muted"> · Honest or Aggressive, checked against your own resume before it’s saved</span>
+      </p>
       {data.resumes.length > 1 && (
         <ul className="match-others">
           {data.resumes.slice(1, 4).map((r) => (

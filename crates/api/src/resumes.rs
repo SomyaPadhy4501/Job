@@ -37,7 +37,7 @@ const PARSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// LaTeX source for one resume. Real resumes are 5-20 KB.
 pub const MAX_SOURCE_BYTES: usize = 100 * 1024;
 
-fn check_source(source: &str) -> ApiResult<()> {
+pub(crate) fn check_source(source: &str) -> ApiResult<()> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(ApiError::TooLarge(
             "The LaTeX source can be at most 100 KB.".into(),
@@ -63,7 +63,7 @@ pub fn sentence(e: impl std::fmt::Display) -> String {
     out
 }
 
-fn upload_error(e: UploadError) -> ApiError {
+pub(crate) fn upload_error(e: UploadError) -> ApiError {
     match e {
         UploadError::TooLarge => ApiError::TooLarge(sentence(e)),
         UploadError::Unsupported | UploadError::LegacyDoc => ApiError::Unsupported(sentence(e)),
@@ -71,7 +71,7 @@ fn upload_error(e: UploadError) -> ApiError {
     }
 }
 
-fn multipart_error(e: axum::extract::multipart::MultipartError) -> ApiError {
+pub(crate) fn multipart_error(e: axum::extract::multipart::MultipartError) -> ApiError {
     if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
         ApiError::TooLarge("Files can be at most 4 MB.".into())
     } else {
@@ -229,6 +229,7 @@ pub async fn upload(
     let user_id = signed.user.id;
     let object_key = format!("resumes/{user_id}/{}", Uuid::new_v4());
     let c = &state.config;
+    let tailored = crate::tailor::tailored_ids(&state, user_id).await.len() as i64;
 
     let mut tx = pool.begin().await.map_err(db::DbError::from)?;
     db::lock_user(&mut tx, user_id).await?;
@@ -238,7 +239,8 @@ pub async fn upload(
         ));
     }
     let usage = db::resume_usage(&mut *tx, user_id).await?;
-    if usage.count >= c.max_resumes {
+    // Tailored resumes have their own limit (crate::tailor::MAX_TAILORED).
+    if usage.count - tailored >= c.max_resumes {
         return Err(ApiError::Forbidden(format!(
             "You can keep up to {} resumes. Delete one first.",
             c.max_resumes

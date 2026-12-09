@@ -39,9 +39,14 @@ function ResumesPage() {
 // Upload card and resume list without the page heading (Welcome embeds it).
 export function ResumesBody() {
   const { data, isLoading, error } = usePrivateQuery(KEY, '/api/me/resumes');
+  // Best effort: a server without tailoring answers 503, and there are none.
+  const tailoredQ = usePrivateQuery(['tailored'], '/api/me/tailored', { retry: false });
   if (isLoading) return <div className="card"><div className="skeleton skeleton-row" /></div>;
   if (error) return <div className="card error">{error.message}</div>;
-  const { resumes, limits, storage } = data;
+  const { limits, storage } = data;
+  const tailoredBy = new Map((tailoredQ.data?.tailored || []).map((t) => [t.resumeId, t]));
+  const resumes = data.resumes.filter((r) => !tailoredBy.has(r.id));
+  const tailored = data.resumes.filter((r) => tailoredBy.has(r.id));
   return (
     <>
       {storage ? (
@@ -70,6 +75,19 @@ export function ResumesBody() {
       <p className="muted small">
         {resumes.length} of {limits.maxResumes} resumes
       </p>
+      {tailored.length > 0 && (
+        <section className="tailored-collection">
+          <h3>Tailored resumes</h3>
+          <p className="muted small">
+            One per company, reused for every role there. Make one from a job on the board (Tailor a resume).
+          </p>
+          <div className="resume-list">
+            {tailored.map((r) => (
+              <ResumeCard key={r.id} resume={r} tailored={tailoredBy.get(r.id)} />
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -169,7 +187,7 @@ function UploadCard({ limits, full }) {
   );
 }
 
-function ResumeCard({ resume }) {
+function ResumeCard({ resume, tailored = null }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(resume.title);
@@ -186,7 +204,10 @@ function ResumeCard({ resume }) {
   });
   const remove = useMutation({
     mutationFn: () => api(`/api/me/resumes/${resume.id}`, { method: 'DELETE' }),
-    onSuccess: done,
+    onSuccess: () => {
+      done();
+      if (tailored) qc.invalidateQueries({ queryKey: ['tailored'] });
+    },
   });
   const error = save.error || remove.error;
 
@@ -199,6 +220,11 @@ function ResumeCard({ resume }) {
           <h3>
             {resume.title} {resume.isDefault && <span className="pill pill-entry">Default</span>}
           </h3>
+        )}
+        {tailored && (
+          <span className="small">
+            {tailored.company} · {tailored.roles.join(', ')} · {tailored.mode === 'aggressive' ? 'Aggressive' : 'Honest'}
+          </span>
         )}
         <span className="muted small">
           {resume.fileName} · {formatDate(resume.createdAt)}
@@ -219,7 +245,7 @@ function ResumeCard({ resume }) {
         ) : (
           <>
             <button className="btn btn-small btn-ghost" onClick={() => setEditing(true)}>Rename</button>
-            {!resume.isDefault && (
+            {!resume.isDefault && !tailored && (
               <button className="btn btn-small btn-ghost" disabled={save.isPending} onClick={() => save.mutate({ isDefault: true })}>
                 Make default
               </button>
@@ -228,7 +254,8 @@ function ResumeCard({ resume }) {
               {preview ? 'Hide preview' : 'Preview'}
             </button>
             <a className="btn btn-small btn-ghost" href={`/api/me/resumes/${resume.id}/file`}>Download</a>
-            {resume.hasSource && (
+            {/* A tailored resume changes only through the truth check: tailor again instead. */}
+            {resume.hasSource && !tailored && (
               <a className="btn btn-small btn-ghost" href={`/resumes/latex?id=${resume.id}`}>Edit LaTeX</a>
             )}
             <button className="btn btn-small btn-ghost" onClick={() => setReview((r) => !r)} aria-expanded={review}>

@@ -5,6 +5,7 @@ import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { api, useAccount } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
+import TailorPanel from '../components/TailorPanel.jsx';
 import { acquireCompiler, firstError, lowMemoryDevice, missingFont, releaseCompiler, withLatinModern } from '../latex/engine.js';
 import { fromProfile, TEMPLATE } from '../latex/fromProfile.js';
 import { resumeId } from '../safe-url.js';
@@ -23,6 +24,15 @@ export default function LatexEditor() {
 }
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
+// ?tailor=<board job id>[&from=<resume>][&auto=honest|aggressive]: tailor a
+// resume for that job (components/TailorPanel.jsx).
+function tailorFromUrl() {
+  const q = new URLSearchParams(window.location.search);
+  const job = q.get('tailor');
+  if (!/^\d{1,10}$/.test(job || '')) return null;
+  const auto = q.get('auto');
+  return { job, from: resumeId(q.get('from')), auto: auto === 'honest' || auto === 'aggressive' ? auto : null };
+}
 const draftKey = (userId, id) => `latex-draft:${userId}:${id || 'new'}`;
 function readDraft(key) {
   try {
@@ -44,7 +54,8 @@ function Editor() {
   const qc = useQueryClient();
   const { data: me } = useAccount();
   const userId = me?.user?.id || me?.user?.email || 'me';
-  const [resumeId, setResumeId] = useState(resumeIdFromUrl);
+  const [tailoring] = useState(tailorFromUrl);
+  const [resumeId, setResumeId] = useState(() => (tailoring ? null : resumeIdFromUrl()));
   const [resume, setResume] = useState(null);
   const [savedSource, setSavedSource] = useState(null);
   const [source, setSource] = useState(null);
@@ -71,6 +82,8 @@ function Editor() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      // Tailoring loads its own starting point.
+      if (tailoring) return;
       if (!resumeId) {
         const draft = readDraft(draftKey(userId, ''));
         if (draft) setDraftOffer(draft);
@@ -95,7 +108,7 @@ function Editor() {
     return () => {
       cancelled = true;
     };
-  }, [resumeId, userId]);
+  }, [resumeId, userId, tailoring]);
 
   // CodeMirror, created once the source is known.
   useEffect(() => {
@@ -137,10 +150,10 @@ function Editor() {
 
   // Drafts: kept while typing, dropped once saved.
   useEffect(() => {
-    if (source === null) return undefined;
+    if (source === null || tailoring) return undefined;
     const t = setTimeout(() => writeDraft(draftKey(userId, resumeId), source === savedSource ? null : source), 800);
     return () => clearTimeout(t);
-  }, [source, savedSource, userId, resumeId]);
+  }, [source, savedSource, userId, resumeId, tailoring]);
 
   // The engine: loaded on desktop straight away, on phones only when asked.
   useEffect(() => {
@@ -210,6 +223,13 @@ function Editor() {
   function start(text) {
     setDraftOffer(null);
     setSource(text);
+  }
+
+  // The whole document replaced (a tailored version), undoable in the editor.
+  function replaceDoc(text) {
+    const v = view.current;
+    if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
+    else start(text);
   }
 
   function jumpTo(line) {
@@ -296,7 +316,7 @@ function Editor() {
   return (
     <div className="latex-page">
       <div className="page-head latex-head">
-        <h2>{resumeId ? `Edit “${resume?.title || '…'}”` : 'New LaTeX resume'}</h2>
+        <h2>{tailoring ? 'Tailor a resume' : resumeId ? `Edit “${resume?.title || '…'}”` : 'New LaTeX resume'}</h2>
         <a className="btn btn-small btn-ghost" href="/resumes">← Resumes</a>
       </div>
 
@@ -312,7 +332,24 @@ function Editor() {
         </div>
       )}
 
-      {source === null && !resumeId && (
+      {tailoring && (
+        <TailorPanel
+          jobId={tailoring.job}
+          fromId={tailoring.from}
+          auto={tailoring.auto}
+          source={source}
+          pdf={pdf}
+          compiledFor={compiledFor}
+          onBase={(base, text) => {
+            setTitle(base.title);
+            setSavedSource(text);
+            start(text);
+          }}
+          onTailored={replaceDoc}
+        />
+      )}
+
+      {source === null && !resumeId && !tailoring && (
         <div className="card latex-start">
           <h3>Start from</h3>
           <div className="row-actions">
@@ -326,15 +363,17 @@ function Editor() {
       {source !== null && (
         <>
           <div className="latex-toolbar">
-            {!resumeId && (
+            {!resumeId && !tailoring && (
               <input className="title-input" value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} aria-label="Resume title" />
             )}
             <button className="btn btn-small" onClick={compile} disabled={engine.status !== 'ready' || compiling.current}>
               Compile
             </button>
-            <button className="btn btn-small" onClick={saveResume} disabled={!upToDate || save.status === 'saving'}>
-              {resumeId ? 'Save' : 'Save as resume'}
-            </button>
+            {!tailoring && (
+              <button className="btn btn-small" onClick={saveResume} disabled={!upToDate || save.status === 'saving'}>
+                {resumeId ? 'Save' : 'Save as resume'}
+              </button>
+            )}
             {resumeId && unsaved && (
               <button className="btn btn-small btn-ghost" onClick={saveSourceOnly} disabled={save.status === 'saving'}>
                 Save source only

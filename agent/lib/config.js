@@ -45,6 +45,11 @@ export const DEFAULTS = {
   idleCloseMs: 10 * 60_000,
   // Applications one runner pass works on before looking at the queue again.
   maxPerPass: 10,
+  // "honest" or "aggressive": a company without a tailored resume gets one
+  // before the fill (the board's /resumes/latex?tailor= page, in the agent's
+  // browser; docs/resume-tailoring.md). "": use tailored resumes that exist,
+  // never make one.
+  tailor: '',
   // Match checks (kind) whose "warn" still counts as fine, e.g. ["years"].
   allowWarnings: [],
   // Most applications one run may submit (the server has its own daily cap).

@@ -554,7 +554,7 @@ fn site_hint(url: &str) -> String {
 /// Facts about the company from a grounded Gemini call, within `budget`.
 /// Only the company's name, its careers site and the job title are sent.
 /// Any failure means no notes, never a failed draft.
-async fn research_company(
+pub(crate) async fn research_company(
     gemini: Option<&GeminiClient>,
     settings: &Settings,
     job: &Job,
@@ -682,7 +682,7 @@ async fn board_notes(url: &str, company: &str) -> Option<String> {
 }
 
 /// A resume parsed before its text was stored: its parsed history as text.
-fn parsed_text(p: &ParsedResume) -> String {
+pub(crate) fn parsed_text(p: &ParsedResume) -> String {
     let mut out = Vec::new();
     for e in &p.experience {
         out.push(format!(
