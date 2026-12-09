@@ -350,7 +350,10 @@ fn tool_result(value: Value, is_error: bool) -> Value {
 
 async fn call(state: &AppState, user_id: Uuid, params: &Value) -> Value {
     let name = params["name"].as_str().unwrap_or_default();
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let limited = crate::auth::rate_limit(
         state,
         &format!("user:{user_id}"),

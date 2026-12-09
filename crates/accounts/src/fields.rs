@@ -222,7 +222,10 @@ fn from_profile(p: &Profile, q: &str) -> Option<String> {
     if has(q, &["first name", "given name", "legal first name"]) {
         return text(&id.first_name);
     }
-    if has(q, &["last name", "family name", "surname", "legal last name"]) {
+    if has(
+        q,
+        &["last name", "family name", "surname", "legal last name"],
+    ) {
         return text(&id.last_name);
     }
     if has(q, &["full name", "legal name", "your name"]) || q == "name" {
@@ -302,29 +305,66 @@ fn from_profile(p: &Profile, q: &str) -> Option<String> {
     if has(q, &["relocate", "relocation", "relocating"]) {
         return yes_no(p.preferences.relocate);
     }
-    if has(q, &["start date", "earliest start", "when can you start", "available to start"]) {
+    if has(
+        q,
+        &[
+            "start date",
+            "earliest start",
+            "when can you start",
+            "available to start",
+        ],
+    ) {
         return text(&p.preferences.earliest_start);
     }
-    if has(q, &["salary", "compensation", "desired pay", "pay expectation", "expected pay"]) {
+    if has(
+        q,
+        &[
+            "salary",
+            "compensation",
+            "desired pay",
+            "pay expectation",
+            "expected pay",
+        ],
+    ) {
         return text(&p.preferences.salary_expectation);
     }
     if has(q, &["in office", "onsite", "on site", "in person"]) {
         return yes_no(p.preferences.in_office);
     }
-    if has(q, &["18 years", "over 18", "at least 18", "18 or older", "age of 18"]) {
+    if has(
+        q,
+        &[
+            "18 years",
+            "over 18",
+            "at least 18",
+            "18 or older",
+            "age of 18",
+        ],
+    ) {
         return yes_no(p.misc.over18);
     }
     if has(q, &["text message", "text messages", "sms"]) {
         return yes_no(p.preferences.text_messages);
     }
-    if has(q, &["how did you hear", "how did you find", "where did you hear", "referral source"]) {
+    if has(
+        q,
+        &[
+            "how did you hear",
+            "how did you find",
+            "where did you hear",
+            "referral source",
+        ],
+    ) {
         return text(&p.misc.how_did_you_hear);
     }
     // Education and work, the most recent first.
     if has(q, &["school", "university", "college", "institution"]) {
         return school.and_then(|e| text(&e.school));
     }
-    if has(q, &["field of study", "major", "discipline", "area of study"]) {
+    if has(
+        q,
+        &["field of study", "major", "discipline", "area of study"],
+    ) {
         return school.and_then(|e| text(&e.field));
     }
     if has(q, &["degree"]) {
@@ -333,13 +373,36 @@ fn from_profile(p: &Profile, q: &str) -> Option<String> {
     if has(q, &["gpa", "grade point average"]) {
         return school.and_then(|e| text(&e.gpa));
     }
-    if has(q, &["graduation", "graduation date", "grad date", "expected graduation"]) {
+    if has(
+        q,
+        &[
+            "graduation",
+            "graduation date",
+            "grad date",
+            "expected graduation",
+        ],
+    ) {
         return school.and_then(|e| text(&e.end_date));
     }
-    if has(q, &["current company", "current employer", "most recent employer"]) {
+    if has(
+        q,
+        &[
+            "current company",
+            "current employer",
+            "most recent employer",
+        ],
+    ) {
         return job.and_then(|e| text(&e.company));
     }
-    if has(q, &["current title", "job title", "current position", "current role"]) {
+    if has(
+        q,
+        &[
+            "current title",
+            "job title",
+            "current position",
+            "current role",
+        ],
+    ) {
         return job.and_then(|e| text(&e.title));
     }
     // Address, only for a short label ("State", not "Please state why").
@@ -351,7 +414,10 @@ fn from_profile(p: &Profile, q: &str) -> Option<String> {
     if has(q, &["address line 2", "apartment", "suite", "apt"]) {
         return text(&a.line2);
     }
-    if has(q, &["address line 1", "street address", "street", "address"]) {
+    if has(
+        q,
+        &["address line 1", "street address", "street", "address"],
+    ) {
         return text(&a.line1);
     }
     if has(q, &["zip", "zip code", "postal code", "postcode", "postal"]) {
@@ -363,7 +429,15 @@ fn from_profile(p: &Profile, q: &str) -> Option<String> {
     if has(q, &["city", "town"]) && !has(q, &["state"]) {
         return text(&a.city);
     }
-    if has(q, &["location", "where are you located", "city and state", "city state"]) {
+    if has(
+        q,
+        &[
+            "location",
+            "where are you located",
+            "city and state",
+            "city state",
+        ],
+    ) {
         let place = [a.city.trim(), a.state.trim()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -495,20 +569,33 @@ mod tests {
         assert_eq!(value("First Name*", &[]).as_deref(), Some("Ada"));
         assert_eq!(value("Last name", &[]).as_deref(), Some("Lovelace"));
         assert_eq!(value("Full name", &[]).as_deref(), Some("Ada Lovelace"));
-        assert_eq!(value("Email address", &[]).as_deref(), Some("ada@example.com"));
+        assert_eq!(
+            value("Email address", &[]).as_deref(),
+            Some("ada@example.com")
+        );
         assert_eq!(value("Phone", &[]).as_deref(), Some("555 0100"));
-        assert_eq!(value("Current location", &[]).as_deref(), Some("Boston, MA"));
+        assert_eq!(
+            value("Current location", &[]).as_deref(),
+            Some("Boston, MA")
+        );
         assert_eq!(
             value("LinkedIn Profile", &[]).as_deref(),
             Some("https://www.linkedin.com/in/ada")
         );
-        assert_eq!(value("School", &[]).as_deref(), Some("Northeastern University"));
+        assert_eq!(
+            value("School", &[]).as_deref(),
+            Some("Northeastern University")
+        );
     }
 
     #[test]
     fn work_authorization_uses_only_the_users_answers() {
         assert_eq!(
-            value("Are you legally authorized to work in the US?", &["Yes", "No"]).as_deref(),
+            value(
+                "Are you legally authorized to work in the US?",
+                &["Yes", "No"]
+            )
+            .as_deref(),
             Some("Yes")
         );
         assert_eq!(
@@ -530,7 +617,12 @@ mod tests {
         // Not answered on the board: left to the user.
         let mut p = me();
         p.work_auth.authorized_us = None;
-        let a = answer(&p, &[], "Acme", &field("Are you authorized to work in the US?", &[]));
+        let a = answer(
+            &p,
+            &[],
+            "Acme",
+            &field("Are you authorized to work in the US?", &[]),
+        );
         assert_eq!(a.value, None);
         assert_eq!(a.why, NOT_KNOWN);
     }
@@ -538,11 +630,7 @@ mod tests {
     #[test]
     fn self_identification_is_only_an_explicit_choice() {
         assert_eq!(
-            value(
-                "Gender",
-                &["Male", "Female", "I don't wish to answer"]
-            )
-            .as_deref(),
+            value("Gender", &["Male", "Female", "I don't wish to answer"]).as_deref(),
             Some("I don't wish to answer")
         );
         assert_eq!(value("Race", &["White", "Asian"]), None);
@@ -558,7 +646,12 @@ mod tests {
             &field("I acknowledge that the information is true", &[]),
         );
         assert_eq!((a.value, a.why.as_str()), (None, YOURS));
-        let a = answer(&me(), &[], "Acme", &field("Why do you want to work at Acme?", &[]));
+        let a = answer(
+            &me(),
+            &[],
+            "Acme",
+            &field("Why do you want to work at Acme?", &[]),
+        );
         assert_eq!((a.value, a.why.as_str()), (None, OWN_WORDS));
         let a = answer(&me(), &[], "Acme", &field("Favourite colour", &[]));
         assert_eq!((a.value, a.why.as_str()), (None, NOT_KNOWN));
@@ -593,7 +686,12 @@ mod tests {
 
     #[test]
     fn a_value_with_no_matching_choice_is_left_empty() {
-        let a = answer(&me(), &[], "Acme", &field("State", &["California", "New York"]));
+        let a = answer(
+            &me(),
+            &[],
+            "Acme",
+            &field("State", &["California", "New York"]),
+        );
         assert_eq!(a.value, None);
         assert_eq!(a.why, NO_CHOICE);
         assert_eq!(

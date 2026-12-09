@@ -471,7 +471,11 @@ pub(crate) async fn pick_for(
         .or_else(|| result.resumes.iter().find(|r| r.readable).map(|r| r.id));
     Ok(id.and_then(|id| {
         let score = result.resumes.iter().find(|r| r.id == id)?.score;
-        Some((id, result.resumes.iter().find(|r| r.id == id)?.title.clone(), score))
+        Some((
+            id,
+            result.resumes.iter().find(|r| r.id == id)?.title.clone(),
+            score,
+        ))
     }))
 }
 
