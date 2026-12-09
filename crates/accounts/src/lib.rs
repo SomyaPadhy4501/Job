@@ -11,6 +11,7 @@ pub mod gemini;
 pub mod gmail;
 pub mod google;
 pub mod groq;
+pub mod match_review;
 pub mod matching;
 pub mod parser;
 pub mod profile;

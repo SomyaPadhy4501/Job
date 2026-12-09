@@ -20,6 +20,7 @@ pub mod chat;
 pub mod connectors;
 pub mod matching;
 pub mod queue;
+pub mod semantic;
 pub mod story;
 pub mod tailored;
 pub mod voice;

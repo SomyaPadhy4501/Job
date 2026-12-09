@@ -10,6 +10,10 @@
 //! - `POST .../match/choice`: the resume the user picked. The numbers stored
 //!   with it are recomputed here, never taken from the client.
 //!
+//! With Gemini set up (and the user's AI match on), each match also gets a
+//! semantic part from embeddings (`crate::semantic`); Gemini's written
+//! review is its own route (`POST .../match/review`).
+//!
 //! The scoring itself is `accounts::matching` (no HTTP or SQL). Resumes are
 //! read from their stored file text; one parsed before migration 011 has
 //! its text read from the file on its first match (a few per request) or by
@@ -32,7 +36,7 @@ use accounts::matching::skills::vocabulary;
 use accounts::matching::urls::apply_url_candidates;
 use accounts::matching::{
     Candidate, Corpus, JobInput, JobProfile, MATCH_VERSION, MatchResult, Month, ResumeInput,
-    ResumeProfile, Weights, score,
+    ResumeProfile, Weights, score_with,
 };
 use accounts::parser::extract_text;
 use accounts::upload::FileKind;
@@ -70,6 +74,8 @@ pub fn today() -> Month {
 pub struct Loaded {
     pub resume: db::Resume,
     pub profile: Option<ResumeProfile>,
+    /// The file's text, when stored (what embeddings and the AI read).
+    pub text: Option<String>,
 }
 
 /// The user's stored resumes with their match profiles. Up to `backfill`
@@ -122,7 +128,11 @@ pub async fn load_resumes(
                 .flatten()
                 .map(|p| ResumeProfile::from_parsed(&resume.title, &resume.tags, &p, today)),
         };
-        out.push(Loaded { resume, profile });
+        out.push(Loaded {
+            resume,
+            profile,
+            text,
+        });
     }
     Ok(out)
 }
@@ -173,7 +183,7 @@ async fn corpus(state: &AppState) -> Arc<Corpus> {
     corpus
 }
 
-fn job_profile(job: &db::matching::MatchJob) -> JobProfile {
+pub(crate) fn job_profile(job: &db::matching::MatchJob) -> JobProfile {
     JobProfile::read(&JobInput {
         title: &job.job_title,
         description: job.description.as_deref().unwrap_or(""),
@@ -224,9 +234,11 @@ async fn cache_job(state: &AppState, job_id: i32, profile: &JobProfile) {
 // Scoring
 
 /// The job being scored and where it came from.
-struct Target {
-    job: Option<db::matching::MatchJob>,
+pub(crate) struct Target {
+    pub job: Option<db::matching::MatchJob>,
     profile: JobProfile,
+    /// The description (or page text) as plain text.
+    pub description: String,
     /// `board`, `page` or `title`.
     found: &'static str,
     title: String,
@@ -237,6 +249,7 @@ impl Target {
     fn board(job: db::matching::MatchJob) -> Target {
         Target {
             profile: job_profile(&job),
+            description: plain_text(job.description.as_deref().unwrap_or("")),
             found: "board",
             title: job.job_title.clone(),
             company: job.company_name.clone(),
@@ -256,6 +269,7 @@ impl Target {
                 description: text,
                 role_type: "",
             }),
+            description: plain_text(text),
             found,
             title: title.to_owned(),
             company: String::new(),
@@ -264,9 +278,9 @@ impl Target {
     }
 }
 
-struct Scored {
-    result: MatchResult,
-    loaded: Vec<Loaded>,
+pub(crate) struct Scored {
+    pub result: MatchResult,
+    pub loaded: Vec<Loaded>,
     body: Value,
 }
 
@@ -296,12 +310,25 @@ async fn evaluate(
             profile: l.profile.as_ref(),
         })
         .collect();
-    let result = score(
+    let semantic = crate::semantic::similarities(
+        state,
+        user_id,
+        &stored.profile,
+        &crate::semantic::JobSide {
+            board_id: target.job.as_ref().map(|j| j.id),
+            profile: &target.profile,
+            description: &target.description,
+        },
+        &loaded,
+    )
+    .await;
+    let result = score_with(
         &target.profile,
         &candidates,
         &corpus,
         &stored.profile.skills,
         &Weights::default(),
+        &semantic,
     );
 
     let auth = &stored.profile.work_auth;
@@ -362,12 +389,30 @@ async fn evaluate(
         "resumes": resumes,
         "pick": result.pick,
         "version": MATCH_VERSION,
+        "ai": {
+            // The user may use AI match here (a key is set, it isn't off).
+            "allowed": crate::semantic::allowed(state, &stored.profile),
+            // This score has the semantic part.
+            "semantic": !semantic.is_empty(),
+            "model": (!semantic.is_empty()).then(|| crate::semantic::MODEL.as_str()),
+        },
     });
     Ok(Scored {
         result,
         loaded,
         body,
     })
+}
+
+/// A board job scored for the user (the AI review starts from this).
+pub(crate) async fn board_scored(
+    state: &AppState,
+    user_id: Uuid,
+    id: &str,
+) -> ApiResult<(Target, Scored)> {
+    let target = board_target(state, id).await?;
+    let scored = evaluate(state, user_id, &target, None).await?;
+    Ok((target, scored))
 }
 
 async fn board_target(state: &AppState, id: &str) -> ApiResult<Target> {
@@ -583,6 +628,7 @@ fn features(result: &MatchResult, chosen: Uuid) -> Value {
                 "bullets": r.parts.bullets,
                 "role": r.parts.role,
                 "focus": r.parts.focus,
+                "semantic": r.parts.semantic,
                 "years": r.years,
             }))
             .collect::<Vec<_>>()

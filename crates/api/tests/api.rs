@@ -5992,3 +5992,326 @@ async fn siri_lists_jobs_queues_them_by_time_and_number_and_answers_the_agent() 
         "{none}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// AI resume match (Gemini embeddings in pgvector, and the AI review)
+
+/// A fake Gemini for the AI match. A text's vector says what it's about
+/// (payments, PyTorch, and a part every text shares); a review calls the
+/// first resume sent the clear fit, quoting it, and invents a quote for it
+/// too (which the server must drop).
+async fn fake_ai_match() -> (String, GeminiSeen) {
+    let seen: GeminiSeen = Default::default();
+    let got = seen.clone();
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            let got = got.clone();
+            async move {
+                let key = headers
+                    .get("x-goog-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                got.lock()
+                    .unwrap()
+                    .push((uri.to_string(), key, json.clone()));
+                let reply = if uri.path().ends_with(":batchEmbedContents") {
+                    let requests = json["requests"].as_array().cloned().unwrap_or_default();
+                    let vectors: Vec<Value> = requests
+                        .iter()
+                        .map(|r| {
+                            let text = r["content"]["parts"][0]["text"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_lowercase();
+                            let dims = r["outputDimensionality"].as_u64().unwrap_or(768) as usize;
+                            let mut v = vec![0.0f32; dims];
+                            v[0] = if text.contains("payment") { 1.0 } else { 0.0 };
+                            v[1] = if text.contains("pytorch") { 1.0 } else { 0.0 };
+                            v[2] = 0.3;
+                            json!({ "values": v })
+                        })
+                        .collect();
+                    json!({ "embeddings": vectors })
+                } else {
+                    let review = json!({
+                        "resumes": [
+                            { "id": "r1", "fit": 88, "verdict": "A clear fit for the payments work.",
+                              "strengths": [
+                                { "point": "Go payment services", "evidence": "Built payment services in Go handling 2M requests" },
+                                { "point": "Kafka", "evidence": "Ran Kafka clusters at a bank for five years" },
+                              ],
+                              "gaps": ["Kafka"] },
+                            { "id": "r2", "fit": 35, "verdict": "Mostly machine learning.", "strengths": [], "gaps": ["Go"] },
+                        ],
+                        "pick": "r1",
+                        "why": "It shows the backend work this job asks for.",
+                    });
+                    json!({ "candidates": [{ "finishReason": "STOP",
+                        "content": { "parts": [{ "text": review.to_string() }] } }] })
+                };
+                (StatusCode::OK, axum::Json(reply))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+fn calls(seen: &GeminiSeen, method: &str) -> usize {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _, _)| path.contains(method))
+        .count()
+}
+
+#[tokio::test]
+async fn the_ai_match_embeds_reviews_and_searches() {
+    let (url, seen) = fake_ai_match().await;
+    let Some(app) = gemini_app(&url, |c| {
+        c.cron_secret = Some("a-long-enough-cron-secret".into())
+    }) else {
+        return;
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let ml = upload_id(&mut web, "ml.docx", ML_LINES, "ML Engineer").await;
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer, Payments", BACKEND_JD).await;
+
+    // The match has the semantic part, from one embedding call.
+    let res = web.get(&format!("/api/me/jobs/{job}/match")).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let m = res.json();
+    assert_eq!(m["ai"]["semantic"], true, "{m:#}");
+    assert_eq!(m["ai"]["model"], "gemini-embedding-2");
+    assert_eq!(m["resumes"][0]["id"], backend.as_str());
+    assert_eq!(m["resumes"][0]["parts"]["semantic"], 1.0);
+    let ml_part = m["resumes"][1]["parts"]["semantic"].as_f64().unwrap();
+    assert!(ml_part < 1.0, "{m:#}");
+    assert_eq!(calls(&seen, ":batchEmbedContents"), 1);
+    // The resume was sent without its email, the job as a document.
+    {
+        let log = seen.lock().unwrap();
+        let embed = log
+            .iter()
+            .find(|(p, _, _)| p.contains(":batchEmbedContents"))
+            .unwrap();
+        let sent = embed.2.to_string();
+        assert!(!sent.contains("jane.doe@example.com"), "{sent}");
+        assert!(
+            sent.contains("title: Backend Engineer, Payments | text:"),
+            "{sent}"
+        );
+        assert_eq!(embed.1.as_deref(), Some(GEMINI_KEY));
+    }
+    let job_vectors: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM job_embeddings WHERE job_id = $1")
+            .bind(job)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(job_vectors, 1);
+    let resume_vectors: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM resumes WHERE id IN ($1::uuid, $2::uuid) AND embedding IS NOT NULL",
+    )
+    .bind(&backend)
+    .bind(&ml)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(resume_vectors, 2, "resume vectors are stored (encrypted)");
+
+    // A second look reuses every vector.
+    let again = web.get(&format!("/api/me/jobs/{job}/match")).await.json();
+    assert_eq!(again["resumes"][0]["parts"]["semantic"], 1.0);
+    assert_eq!(calls(&seen, ":batchEmbedContents"), 1);
+
+    // The AI review: checked, cached.
+    let path = format!("/api/me/jobs/{job}/match/review");
+    let res = web.json(Method::POST, &path, json!({})).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let r = res.json();
+    assert_eq!(r["status"], "ok", "{r:#}");
+    assert_eq!(r["cached"], false);
+    assert_eq!(r["pick"], backend.as_str());
+    assert_eq!(r["resumes"][0]["id"], backend.as_str());
+    assert_eq!(r["resumes"][0]["title"], "Backend SWE");
+    assert_eq!(r["resumes"][0]["fit"], 88);
+    assert_eq!(
+        r["resumes"][0]["strengths"][0]["evidence"],
+        "Built payment services in Go handling 2M requests"
+    );
+    assert_eq!(
+        r["resumes"][0]["strengths"][1]["evidence"],
+        Value::Null,
+        "an invented quote is dropped"
+    );
+    {
+        let log = seen.lock().unwrap();
+        let (_, _, body) = log
+            .iter()
+            .find(|(p, _, _)| p.contains(":generateContent"))
+            .unwrap();
+        assert!(!body.to_string().contains("jane.doe@example.com"));
+    }
+    let r2 = web.json(Method::POST, &path, json!({})).await.json();
+    assert_eq!(r2["cached"], true);
+    assert_eq!(calls(&seen, ":generateContent"), 1);
+
+    // Jobs that fit the resume, by the vector index.
+    let res = web.get(&format!("/api/me/resumes/{backend}/jobs")).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let near = res.json();
+    let found = near["jobs"].as_array().unwrap();
+    let hit = found
+        .iter()
+        .find(|j| j["id"] == job)
+        .expect("the job is found");
+    assert_eq!(hit["fit"], 100);
+    assert!(near["searched"].as_i64().unwrap() >= 1);
+    let mut eve = Browser::new(&app);
+    eve.sign_in().await;
+    assert_eq!(
+        eve.get(&format!("/api/me/resumes/{backend}/jobs"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND,
+        "someone else's resume"
+    );
+
+    // New jobs get embedded by the cron.
+    let (other, _) = insert_described_job(&app.pool, "ML Engineer", ML_JD).await;
+    let mut cron = Browser::new(&app);
+    cron.csrf = false;
+    assert_eq!(
+        cron.json(Method::POST, "/api/cron/embed", json!({}))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    cron.bearer = Some("a-long-enough-cron-secret".into());
+    let res = cron.json(Method::POST, "/api/cron/embed", json!({})).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert!(res.json()["embedded"].as_u64().unwrap() >= 1);
+    let embedded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_embeddings WHERE job_id = $1")
+        .bind(other)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(embedded, 1);
+
+    // Replacing a resume's text forgets its vector and the reviews.
+    let reviews: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM match_reviews r JOIN resumes s ON s.user_id = r.user_id WHERE s.id = $1::uuid",
+    )
+    .bind(&backend)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(reviews, 1);
+    let res = web
+        .json(
+            Method::POST,
+            &format!("/api/me/resumes/{backend}/reparse"),
+            json!({}),
+        )
+        .await;
+    assert!(
+        res.status.is_success(),
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let (vector, reviews): (bool, i64) = sqlx::query_as(
+        "SELECT s.embedding IS NULL,
+                (SELECT COUNT(*) FROM match_reviews r WHERE r.user_id = s.user_id)
+         FROM resumes s WHERE s.id = $1::uuid",
+    )
+    .bind(&backend)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(
+        vector && reviews == 0,
+        "vector cleared: {vector}, reviews left: {reviews}"
+    );
+
+    // Turned off on the Profile: rules only, nothing sent.
+    let mut profile = web.get("/api/me/profile").await.json();
+    assert_eq!(profile["profile"]["ai"]["resumeMatch"], Value::Null);
+    profile["profile"]["ai"]["resumeMatch"] = json!(false);
+    let version = profile["version"].clone();
+    let saved = web
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({ "profile": profile["profile"], "version": version }),
+        )
+        .await;
+    assert_eq!(
+        saved.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let before = seen.lock().unwrap().len();
+    let off = web.get(&format!("/api/me/jobs/{job}/match")).await.json();
+    assert_eq!(off["ai"]["allowed"], false);
+    assert_eq!(off["ai"]["semantic"], false);
+    assert_eq!(off["resumes"][0]["parts"]["semantic"], Value::Null);
+    assert_eq!(
+        web.json(Method::POST, &path, json!({})).await.json()["status"],
+        "off"
+    );
+    assert_eq!(seen.lock().unwrap().len(), before, "nothing went to Gemini");
+}
+
+#[tokio::test]
+async fn the_ai_match_is_left_out_without_a_key() {
+    let Some(app) = app() else { return };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer", BACKEND_JD).await;
+    let m = web.get(&format!("/api/me/jobs/{job}/match")).await.json();
+    assert_eq!(m["ai"]["allowed"], false);
+    assert_eq!(m["ai"]["semantic"], false);
+    assert!(m["resumes"][0]["score"].as_u64().unwrap() > 0);
+    let review = web
+        .json(
+            Method::POST,
+            &format!("/api/me/jobs/{job}/match/review"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(review.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        web.get(&format!("/api/me/resumes/{backend}/jobs"))
+            .await
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
