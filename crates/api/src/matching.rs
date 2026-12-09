@@ -4,6 +4,9 @@
 //! - `POST /api/autofill/match`: the extension's page, found on the board by
 //!   its address, else scored from the page text it sends (not stored), else
 //!   from the title alone.
+//! - `GET /api/agent/jobs/{id}/match`: a board job for an apply agent, with
+//!   the job's text and the picked resume's text, so the agent can read the
+//!   two side by side as well as take the score.
 //! - `POST .../match/choice`: the resume the user picked. The numbers stored
 //!   with it are recomputed here, never taken from the client.
 //!
@@ -357,6 +360,69 @@ pub async fn for_board(
     Ok(Json(
         evaluate(&state, signed.user.id, &target, None).await?.body,
     ))
+}
+
+/// The most of a resume's text `GET /api/agent/jobs/{id}/match` sends.
+const MAX_AGENT_RESUME_TEXT: usize = 20_000;
+
+/// `GET /api/agent/jobs/{id}/match`: the board's score, plus the job's
+/// description and the picked resume (the pick, else the best readable one)
+/// with its stored text (`null` when none is stored yet).
+pub async fn for_agent(
+    State(state): State<AppState>,
+    who: crate::queue::AgentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let user_id = who.user.id;
+    let target = board_target(&state, &id).await?;
+    let scored = evaluate(&state, user_id, &target, None).await?;
+    let mut body = scored.body;
+    let description = target
+        .job
+        .as_ref()
+        .and_then(|j| j.description.as_deref())
+        .map(plain_text)
+        .unwrap_or_default();
+    body["job"]["description"] = json!(accounts::truncate_chars(&description, MAX_DESCRIPTION));
+    let picked = scored
+        .result
+        .pick
+        .as_ref()
+        .map(|p| p.resume_id)
+        .or_else(|| {
+            scored
+                .result
+                .resumes
+                .iter()
+                .find(|r| r.readable)
+                .map(|r| r.id)
+        });
+    body["resume"] = match picked.and_then(|p| scored.loaded.iter().find(|l| l.resume.id == p)) {
+        Some(l) => {
+            let text = match db::matching::resume_text(state.pool()?, user_id, l.resume.id).await? {
+                Some(enc) => state
+                    .keyring()?
+                    .decrypt(Field::ResumeText, &user_id, &enc)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .map(|t| accounts::truncate_chars(&t, MAX_AGENT_RESUME_TEXT).to_owned()),
+                None => None,
+            };
+            json!({ "id": l.resume.id, "title": l.resume.title, "text": text })
+        }
+        None => Value::Null,
+    };
+    crate::queue::log(
+        &state,
+        user_id,
+        Uuid::nil(),
+        crate::queue::Actor::Agent,
+        "match",
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]

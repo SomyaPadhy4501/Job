@@ -84,6 +84,10 @@
     {
       "source": "/insights",
       "destination": "/index.html"
+    },
+    {
+      "source": "/auto-apply",
+      "destination": "/index.html"
     }
   ],
   "headers": [

@@ -2,20 +2,41 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
+import { Link } from '../router.jsx';
 import { webHref } from '../safe-url.js';
 
 // The apply queue: jobs the user means to apply to. Jobs arrive from the
 // board's "Add to queue" button, the Telegram bot (/apply) or a pasted
-// link. Nothing here, or anywhere, submits an application: the user opens
-// the job and submits it, then marks it applied.
+// link. Nothing here submits an application: the user opens the job and
+// submits it, then marks it applied. The apply agent (agent/) may submit one
+// itself under its auto-submit rules; it shows as "Agent applied".
+
+const DONE = ['submitted_by_you', 'submitted_by_agent', 'skipped'];
 
 const STATUS = {
   queued: 'To apply',
   prepared: 'Ready for you to submit',
   needs_you: 'Needs you',
   submitted_by_you: 'You applied',
+  submitted_by_agent: 'Agent applied',
   skipped: 'Skipped',
 };
+
+// Points to the Auto-apply page, where the agent is set up.
+function AgentCard() {
+  return (
+    <section className="card section">
+      <h3>Let Claude apply for you</h3>
+      <p className="muted small">
+        The apply agent works through this queue in Claude Code: it scores each job, fills the form, and submits only
+        full matches with nothing for you to check, after asking you. Everything else is left ready for you.
+      </p>
+      <Link className="btn btn-small" to="/auto-apply">
+        Set up auto-apply
+      </Link>
+    </section>
+  );
+}
 
 export default function Queue() {
   return (
@@ -27,17 +48,18 @@ export default function Queue() {
 
 function QueuePage() {
   const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue');
-  const open = data?.items.filter((i) => !['submitted_by_you', 'skipped'].includes(i.status)) ?? [];
-  const done = data?.items.filter((i) => ['submitted_by_you', 'skipped'].includes(i.status)) ?? [];
+  const open = data?.items.filter((i) => !DONE.includes(i.status)) ?? [];
+  const done = data?.items.filter((i) => DONE.includes(i.status)) ?? [];
 
   return (
     <>
       <div className="page-head">
         <h2>Apply queue</h2>
-        <p className="muted">Jobs you mean to apply to. You submit each application yourself.</p>
+        <p className="muted">Jobs you mean to apply to. You submit each application yourself, or the apply agent does when every rule holds.</p>
       </div>
       <AddFromLink />
       <AddForm />
+      <AgentCard />
       <section className="card section">
         <h3>To do</h3>
         {isLoading ? (
@@ -160,17 +182,17 @@ function Item({ item }) {
         {href && (
           <a className="btn btn-small" href={href} target="_blank" rel="noopener noreferrer">Open the job</a>
         )}
-        {item.status !== 'submitted_by_you' && (
+        {item.status !== 'submitted_by_you' && item.status !== 'submitted_by_agent' && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('submitted_by_you')}>
             I applied
           </button>
         )}
-        {item.status !== 'skipped' && item.status !== 'submitted_by_you' && (
+        {!DONE.includes(item.status) && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('skipped')}>
             Skip
           </button>
         )}
-        {(item.status === 'skipped' || item.status === 'submitted_by_you') && (
+        {DONE.includes(item.status) && (
           <button className="btn btn-small btn-ghost" disabled={set.isPending} onClick={() => set.mutate('queued')}>
             Back to the queue
           </button>

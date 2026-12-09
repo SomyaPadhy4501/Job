@@ -1,0 +1,103 @@
+// The job board, as the agent sees it: the public board (/jobs) and the
+// agent routes (/api/agent/*, bearer token with scope `agent`).
+//
+// Every request to the live site waits its turn: at most one every
+// `minIntervalMs` (30 s), because Vercel's firewall blocks bursts from one
+// address and then every extension call fails for a while. Board reads are
+// cached for five minutes.
+import { log } from './config.js';
+
+const CACHE_MS = 5 * 60_000;
+const TIMEOUT_MS = 30_000;
+
+export class Portal {
+  constructor(config, { fetchImpl = globalThis.fetch, now = Date.now, sleep } = {}) {
+    this.config = config;
+    this.fetch = fetchImpl;
+    this.now = now;
+    this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.cache = new Map();
+    this.last = -Infinity; // the first request goes at once
+    this.chain = Promise.resolve();
+  }
+
+  // One request at a time, spaced out.
+  turn(fn) {
+    const run = this.chain.then(async () => {
+      const wait = this.last + this.config.minIntervalMs - this.now();
+      if (wait > 0) await this.sleep(wait);
+      try {
+        return await fn();
+      } finally {
+        this.last = this.now();
+      }
+    });
+    this.chain = run.catch(() => {});
+    return run;
+  }
+
+  async request(path, { method = 'GET', body, auth = false, cache = false } = {}) {
+    const url = this.config.portalUrl + path;
+    const key = method + ' ' + url;
+    const hit = cache && this.cache.get(key);
+    if (hit && this.now() - hit.at < CACHE_MS) return hit.data;
+    if (auth && !this.config.agentToken)
+      throw new Error('No agent token. Create one on the Queue page of the job board and put it in config.json as agentToken.');
+    const data = await this.turn(async () => {
+      const res = await this.fetch(url, {
+        method,
+        headers: {
+          Accept: 'application/json',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(auth ? { Authorization: 'Bearer ' + this.config.agentToken } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {}
+      log(method, path, res.status);
+      if (!res.ok) {
+        const why = json?.error || json?.message || text.slice(0, 200) || res.statusText;
+        const err = new Error(`${res.status}: ${why}`);
+        err.status = res.status;
+        throw err;
+      }
+      return json;
+    });
+    if (cache) this.cache.set(key, { at: this.now(), data });
+    return data;
+  }
+
+  // The public board.
+  searchJobs(filters = {}) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+    return this.request('/jobs?' + q, { cache: true });
+  }
+  getJob(id) {
+    return this.request('/jobs/' + encodeURIComponent(id), { cache: true });
+  }
+
+  // The agent routes.
+  queue() {
+    return this.request('/api/agent/queue', { auth: true });
+  }
+  addToQueue({ jobId, url }) {
+    return this.request('/api/agent/queue', { method: 'POST', auth: true, body: jobId ? { jobId } : { url } });
+  }
+  setStatus(itemId, status, note) {
+    return this.request('/api/agent/queue/' + encodeURIComponent(itemId), {
+      method: 'POST',
+      auth: true,
+      body: { status, ...(note !== undefined ? { note } : {}) },
+    });
+  }
+  match(jobId) {
+    return this.request('/api/agent/jobs/' + encodeURIComponent(jobId) + '/match', { auth: true, cache: true });
+  }
+}

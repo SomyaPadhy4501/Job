@@ -1,16 +1,27 @@
-# An apply agent: how it would plug in
+# The apply agent
 
-Status: groundwork only. There is no agent today. This note says what an
-agent may do, through which interface, and where the human step sits, so
-one can be added later without touching how the queue works.
+Status: built (2026-12-09). The agent is `agent/`, an MCP server for Claude
+Code (see agent/README.md). This note says what an agent may do, through
+which interface, and where the human steps sit.
 
 ## The rule
 
-**An agent never submits an application.** CURSOR.md forbids submitting
-real applications, and the server enforces it: an agent can move a job to
-`prepared` or `needs_you`, and nothing else. Only the user, signed in on the
-web page, can set `submitted_by_you` (or `skipped`). The final submit is a
-human click on the employer's own site.
+**Changed by the owner on 2026-12-09.** The agent may submit an application
+itself only when it's a full match with nothing for a person to look at.
+Every rule in `agent/lib/rules.js` must pass: a strong server score and a
+strong read from Claude with no concerns, no blocking or warning fit checks,
+Greenhouse/Lever/Ashby, one page, one submit button, no CAPTCHA or password
+box, every required field filled from the profile, the resume attached, no
+AI-written or Claude-typed answers, and under the daily caps. The config's
+mode must be `submit` (the default is `dry_run`, which only reports "would
+submit"). Before a run that submits, Claude lists the jobs and waits for the
+user's yes in chat. Everything else stays a human click: the agent leaves it
+filled in its tab as `prepared` or `needs_you`.
+
+The server enforces its part: an agent may set `submitted_by_agent` only on
+an item it already `prepared`, at most `AGENT_SUBMITS_PER_DAY` (default 10,
+`0` = off) a day, and still never `submitted_by_you` or `skipped`, which
+stay the user's.
 
 ## The queue
 
@@ -21,7 +32,8 @@ wants to apply to. Statuses:
 |---|---|---|
 | `queued` | The user wants to apply. | the user (web, Telegram `/apply`) |
 | `prepared` | The agent did the prep (answers drafted, form filled in a tab, cover letter written). Waiting for the user to review and submit. | agent, user |
-| `needs_you` | The agent got stuck (a question it can't answer, a CAPTCHA, an account to create). | agent, user |
+| `needs_you` | The agent got stuck (a question it can't answer, a CAPTCHA, an account to create), or its submit wasn't confirmed. | agent, user |
+| `submitted_by_agent` | The agent submitted it: every auto-submit rule passed (migration 015). | agent (from `prepared` only, daily cap), user |
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
 
@@ -42,33 +54,33 @@ item id is simply not found.
 
 | Call | What it does |
 |---|---|
-| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`), at most 50, and `maySet: ["prepared", "needs_you"]`. Logged as a `list` event. |
-| `POST /api/agent/queue/{id}` `{"status": "prepared" \| "needs_you", "note": "…"}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. Any other status, or an item already `submitted_by_you`/`skipped`, answers 403 and is logged as `refused`. |
+| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`), at most 50, `maySet` (`prepared`, `needs_you`, and `submitted_by_agent` while the cap is above 0) and `submitsLeft` today. Logged as a `list` event. |
+| `POST /api/agent/queue` `{"jobId": 123}` or `{"url": "…"}` | Adds a board job to the queue (201 new, 200 already there). |
+| `POST /api/agent/queue/{id}` `{"status": "prepared" \| "needs_you" \| "submitted_by_agent", "note": "…"}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitted_by_agent` only from `prepared` and within the daily cap (429 over it, 403 when the cap is 0); `submitted_by_agent` → `needs_you` corrects an unconfirmed submit. Any other move answers 403 and is logged as `refused`. |
+| `GET /api/agent/jobs/{id}/match` | The resume match for a board job (as on the board) plus the job's description and the picked resume's stored text, for Claude's own read. Logged as a `match` event. |
 
-That's all. There's deliberately no endpoint for the agent to submit,
-delete, or read the user's profile or resumes through this token.
+There's no endpoint for the agent to delete items, read the profile or
+answers, or download resume files: the extension in the agent's browser
+fills the form with its own (autofill) token.
 
 ## Where the human approval sits
 
 ```
-user queues a job ──▶ agent prepares ──▶ status: prepared ──▶ USER reviews and
- (web / Telegram)     (drafts, fills)     (note says what      clicks Submit on the
-                                           it did)              employer's site
-                                                                     │
-                                                    user marks "I applied" ──▶ submitted_by_you
+user queues a job ──▶ agent matches, reviews, fills ──▶ decide_submit
+ (web / Telegram /      (server score + Claude's read,     │
+  agent queue_add)       extension Fill, no AI drafts)     │
+                                                           ├─ every rule passes, mode submit,
+                                                           │  user said yes to this run in chat
+                                                           │      ──▶ submitted_by_agent
+                                                           ├─ passes in dry_run, or only a review
+                                                           │  is wanted ──▶ prepared (user submits)
+                                                           └─ something missing ──▶ needs_you
 ```
 
-The approval step is the user's own click on the employer's page, then
-"I applied" on the Queue page. An agent that fills a form in a browser tab
-must stop before the submit button and set `prepared`, the same way the
-extension's autofill never presses submit today.
+For `prepared` and `needs_you` the approval is still the user's own click on
+the employer's page, then "I applied" on the Queue page.
 
-## What an agent would still need (not built)
-
-- Something to run it: the extension (a "Prepare" button per queued job that
-  opens the job and fills it with the existing autofill, then calls
-  `POST /api/agent/queue/{id}`), or a separate program holding an agent token.
-- Answers it can't find in the profile go to `needs_you` with the question in
-  the note; the user answers on the site, never the agent guessing
-  (CURSOR.md §6: never guess sponsorship, qualifications or EEO answers).
-- Rate limits per agent token, if an agent ever runs unattended.
+Answers the agent can't find in the profile go to `needs_you` with the
+question in the note; the user answers, never the agent guessing (never
+sponsorship, qualifications, EEO or pay). Claude may type an answer the user
+gave it (`set_field`), but that application is then never auto-submitted.

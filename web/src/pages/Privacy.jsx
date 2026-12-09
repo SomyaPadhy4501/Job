@@ -28,7 +28,7 @@ export default function Privacy() {
           It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
           any of it are Groq and Google Gemini, and only for AI drafts (below), which you can turn off.
         </li>
-        <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application.</li>
+        <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application; only the optional apply agent below may, under its rules.</li>
         <li>No ads and no third-party trackers.</li>
       </ul>
       <h3>Optional features in the extension and editor</h3>
@@ -61,6 +61,15 @@ export default function Privacy() {
           link is used; no email is stored or sent anywhere else. Disconnect (or deleting your account) revokes the
           permission at Google and deletes it here. You can also remove it any time from your Google account's
           third-party access page.
+        </li>
+        <li>
+          <strong>Apply agent (Auto-apply).</strong> If you set it up, it runs in Claude Code on your own computer with an
+          agent token. Through that token this site gives it your apply queue, each job's match scores and description,
+          and the text of the resume that best matches the job, so Claude can read them. They then go to Claude as part
+          of your Claude Code conversation, under Anthropic's terms. The token can't read your profile, answers or resume
+          files. The agent fills forms with the extension in its own browser window, and submits an application only when
+          every auto-submit rule passes and you've said yes to that run. Each move it makes is in the queue's history.
+          Revoke the token in Settings to stop it.
         </li>
         <li>
           <strong>LaTeX editor.</strong> Your LaTeX is compiled in your browser. The compiler and TeX's package files come

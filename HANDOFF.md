@@ -5,6 +5,49 @@ this codebase. It exists so you don't have to re-derive context.
 
 ---
 
+### Done 2026-12-09 (apply agent: MCP server, auto-submit for full matches) — needs migration 015
+- **Owner's call:** the agent may submit an application itself, but only one that's a full match with nothing for a person to look at. This replaces "an agent never submits" (docs/agent-apply.md and CURSOR.md are updated). Everything else is left filled in its tab, marked `prepared` or `needs_you`.
+- **`agent/`** is an MCP server for Claude Code (`jobboard-agent`, Node 20+, cross-platform). Setup is in `agent/README.md`.
+  - Tools: `agent_status`, `search_jobs`, `get_job`, `match_job`, `queue_list`/`queue_add`/`queue_update`, `review_job` (Claude's own read), `open_application`, `fill_application`, `inspect_page`, `set_field`, `decide_submit`, `submit_application` (needs `confirm: true`). Prompt: `apply_from_queue`.
+  - Config is `%USERPROFILE%\.jobboard-agent\config.json`. Its default `mode` is `dry_run`.
+  - Every request to the live site is spaced 30 s apart.
+- **The rules** (`agent/lib/rules.js`, `test/agent-rules.test.mjs`):
+  - Server score ≥ `minScore` (75), the pick isn't weak, and the job has a description. No block or warning checks, except `allowWarnings`.
+  - Claude's verdict is `strong` with no concerns.
+  - Greenhouse, Lever or Ashby; one page with one submit button; no CAPTCHA and no password box.
+  - Every required field is filled, the resume (the match's pick) is attached, and nothing is left under Needs you.
+  - No AI drafts, no Claude-typed answers, and no filled personal-only kinds.
+  - Under the server cap and `maxSubmitsPerRun`.
+- **Browser** (`agent/lib/chrome.js`):
+  - Playwright's Chromium with `extension/` loaded, on its own profile (`~/.jobboard-agent/chrome-profile`), shown on screen.
+  - Installed Chrome 137+ ignores `--load-extension`, so `browser: "chrome"` needs a one-time Load unpacked.
+  - The extension's panel is a closed shadow root, so the controller calls the worker instead: `agentFill`/`agentStatus` in `extension/agent-bridge.js`.
+  - `agentFill` sends `autofill:agentFill` to the frame holding the form. `runFill()` in autofill.js is the old `fill.onclick` body, now shared by the button. The report lists every field with its group, reason, value and kind.
+  - The extension has no `tabs` permission, so the bridge falls back to the active tab. The controller checks that the report's URL is its own page.
+  - Submit presses the one button, then waits 30 s for thank-you text or a confirmation page. Otherwise the item goes to `needs_you`.
+- **Server** (migration `015_agent_submit.sql`, `crates/api/src/{queue,matching,lib}.rs`):
+  - New status `submitted_by_agent`, which the agent may set only from `prepared`. It may also move `submitted_by_agent` → `needs_you`. It still never sets `submitted_by_you` or `skipped`.
+  - `AGENT_SUBMITS_PER_DAY` (default 10; 0 = off; owners are counted too): 403 when off, 429 over the cap.
+  - New routes: `POST /api/agent/queue` (add) and `GET /api/agent/jobs/{id}/match` (the match plus the job description and the picked resume's text).
+  - `GET /api/agent/queue` now returns `submitsLeft`.
+  - Queue page: an "Apply agent" card that creates the token, and the label "Agent applied".
+- Extension 1.26.0.
+- **Web guide:** `/auto-apply` (`web/src/pages/AutoApply.jsx`, sidebar "Auto-apply") walks a user through setup.
+  - Steps: create the agent token, download `/downloads/job-board-agent.zip` (packed by `web/scripts/pack-extension.mjs` next to the extension zip), `npm install` and `npm run setup` (the agent's Chromium).
+  - A copy-paste command writes config.json with the token filled in; the page has Windows and Mac versions. Then `claude mcp add`, a one-time connect of the agent's browser window, and running the queue.
+  - It also lists the rules, the statuses and how to stop it. The Queue page links to it, and the Privacy page has an "Apply agent" entry.
+  - Unzipped next to `job-board-extension`, the agent finds the extension by itself. config.json may carry a UTF-8 byte-order mark, which PowerShell 5.1 writes.
+- **Tests:**
+  - Rust: new integration tests in `crates/api/tests/api.rs`. fmt, clippy and the full suite pass against Postgres, in Docker.
+  - Node: `test/agent-rules.test.mjs` (8).
+  - `node agent/test/e2e.live.mjs` passes. It runs real Chromium and the extension on a fake Greenhouse page: it fills, decides, submits once to the fake page and confirms. A required unknown question goes to needs_you, not submitted.
+  - `test/extension-autofill-live.cjs --live` still passes.
+- **Not verified:** a real run against the live portal with a real agent token, and any real employer form. Start in `dry_run`.
+- **Owner steps:**
+  1. Apply migration 015 with migrate.yml before deploying. Until then an agent submit answers 500.
+  2. Deploy.
+  3. Create the token on the Queue page, then follow the config and `claude mcp add` steps in `agent/README.md`.
+
 ### Done 2026-12-05 (Groq Qwen drafts + "Your story") — needs migration 014 (`014_user_stories.sql`) and `GROQ_API_KEY`
 - **Groq first, Gemini second.** `crates/accounts/src/groq.rs` (OpenAI-compatible chat API, bearer key, no redirects, `<think>` stripped, errors mapped to `GeminiError` kinds). `drafts.rs::generate` asks Groq (`GROQ_MODEL`, default `qwen/qwen3.8-27b`) with up to 55% of the 25 s budget (15 s max) when Gemini is also set, then the Gemini chain with what's left. A Groq error, or a reply that isn't the drafts JSON (`drafting::readable`), hands over. `drafting::chat_body` sends the same RULES and materials with strict `json_schema` output and `reasoning_format: hidden` for reasoning models. `/api/health` adds `draftProviders` (`["groq","gemini"]`).
 - **"Your story"** (Profile page and Welcome step 3, `web/src/components/StoryEditor.jsx`, `web/src/story.js`): four documents (USER = background and career plan, SOUL = voice, STORIES = true stories per `##` heading, NOTES). A **Copy prompt** button gives a ready prompt for ChatGPT/Claude that writes all four from what the assistant knows about the user; pasting its whole answer fills the boxes (`splitStory`, by `=== USER.md ===` headers). Stored encrypted (`Field::UserStory`, `migrations/014_user_stories.sql`, `user_stories`), `GET/PUT/DELETE /api/me/story` (session + CSRF; four empty documents delete it; 12k chars each, 30k total), in the export, deleted with the account. **No extension route:** only the drafting server reads it. `accounts::story::Story::for_questions` sends USER and SOUL (capped), the stories sharing the most words with the questions, then notes, within `drafting::STORY_BUDGET` (9k chars) — a free model's per-minute token limit is small. Story text is redacted like the resume; its numbers and claims ("quickly learned…") count as the candidate's own.

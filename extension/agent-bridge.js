@@ -1,0 +1,75 @@
+'use strict';
+
+// Imported by the MV3 worker. The apply agent's controller (agent/chrome.js)
+// drives a Chrome profile of its own with this extension loaded, and calls
+// these functions inside the worker through the DevTools protocol (Playwright's
+// `serviceWorker.evaluate`). Nothing here listens for messages: no web page,
+// content script or other extension can call it. Only a program that already
+// controls this browser can, and that program could do anything here anyway.
+//
+// It never presses submit and never sees the autofill token.
+(() => {
+  // Which tab shows `url` (the controller's page). Tab addresses are only
+  // visible on sites the extension may read, so otherwise it is the active
+  // tab (the controller brings its page to the front); the controller then
+  // checks the address the content script answers with.
+  async function tabFor(url) {
+    const tabs = await chrome.tabs.query({});
+    const bare = (u) => String(u || '').split('#')[0];
+    const known = tabs.find((t) => t.url === url) || tabs.find((t) => t.url && bare(t.url) === bare(url));
+    if (known) return known;
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return active || null;
+  }
+
+  // Runs the panel's Fill in the frame holding the form (autofill.js,
+  // `autofill:agentFill`) and returns its report: every field with its group
+  // (Filled, Needs you, Skipped, AI drafts), reason, value and whether it is
+  // required. `drafts: true` lets the AI answer open questions and waits for it.
+  globalThis.agentFill = async ({ url, resumeId = '', drafts = false } = {}) => {
+    const tab = await tabFor(url);
+    if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
+    try {
+      const reply = await chrome.tabs.sendMessage(tab.id, {
+        type: 'autofill:agentFill',
+        resumeId: String(resumeId || ''),
+        drafts: !!drafts,
+      });
+      return reply || { ok: false, error: 'no_form', message: 'No frame on this page holds an application form.' };
+    } catch (err) {
+      return { ok: false, error: 'no_script', message: String(err?.message || err) };
+    }
+  };
+
+  // Whether this profile's extension is connected to the portal (never the
+  // token itself), and the version, for the controller's checks.
+  globalThis.agentStatus = async () => {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    const account = await new Promise((resolve) => {
+      const open = indexedDB.open('job-autofill', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('connection');
+      open.onerror = () => resolve(null);
+      open.onsuccess = () => {
+        const db = open.result;
+        const req = db.transaction('connection', 'readonly').objectStore('connection').get('account');
+        req.onsuccess = () => {
+          db.close();
+          resolve(req.result || null);
+        };
+        req.onerror = () => {
+          db.close();
+          resolve(null);
+        };
+      };
+    });
+    let portalOrigin = '';
+    try {
+      portalOrigin = new URL(portalUrl).origin;
+    } catch {}
+    return {
+      version: chrome.runtime.getManifest().version,
+      portalUrl,
+      connected: !!account?.token && account.origin === portalOrigin,
+    };
+  };
+})();

@@ -1,0 +1,10 @@
+{
+  "portalUrl": "https://job-two-xi.vercel.app",
+  "agentToken": "paste the token from the Queue page's Apply agent card",
+  "mode": "dry_run",
+  "minScore": 75,
+  "submitAts": ["greenhouse", "lever", "ashby"],
+  "allowWarnings": [],
+  "maxSubmitsPerRun": 5,
+  "browser": "chromium"
+}

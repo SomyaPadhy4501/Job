@@ -2,6 +2,10 @@
 // the Autofill page can offer it as a download that always matches this build:
 //   web/public/downloads/job-board-extension.zip
 //   web/public/downloads/extension.json   { version, bytes, files, builtAt }
+// and the apply agent (../../agent, the MCP server for Claude Code) for the
+// Auto-apply page, without its node_modules and tests:
+//   web/public/downloads/job-board-agent.zip
+//   web/public/downloads/agent.json       { version, bytes, files, folder }
 //
 // Runs before `vite build` (see package.json). EXTENSION_DIR overrides the
 // source folder. No dependencies: a small ZIP writer over node:zlib.
@@ -16,13 +20,13 @@ const source = resolve(process.env.EXTENSION_DIR || join(here, '../../extension'
 const out = join(here, '../public/downloads');
 const FOLDER = 'job-board-extension'; // what the zip unpacks to
 
-function files(dir) {
+function files(dir, skip = []) {
   return readdirSync(dir)
-    .filter((name) => !name.startsWith('.'))
+    .filter((name) => !name.startsWith('.') && !skip.includes(name))
     .sort()
     .flatMap((name) => {
       const path = join(dir, name);
-      return statSync(path).isDirectory() ? files(path) : [path];
+      return statSync(path).isDirectory() ? files(path, skip) : [path];
     });
 }
 
@@ -114,3 +118,20 @@ writeFileSync(
   ) + '\n'
 );
 console.log(`packed ${entries.length} files from ${source} → downloads/job-board-extension.zip (${archive.length} bytes, v${manifest.version})`);
+
+// The apply agent. Unzipped next to the extension's folder, it finds the
+// extension there by itself (agent/lib/config.js).
+const agentSource = resolve(process.env.AGENT_DIR || join(here, '../../agent'));
+const AGENT_FOLDER = 'job-board-agent';
+const agentEntries = files(agentSource, ['node_modules', 'test']).map((path) => ({
+  name: AGENT_FOLDER + '/' + relative(agentSource, path).split('\\').join('/'),
+  data: readFileSync(path),
+}));
+const agentArchive = zip(agentEntries);
+const agentPackage = JSON.parse(readFileSync(join(agentSource, 'package.json'), 'utf8'));
+writeFileSync(join(out, 'job-board-agent.zip'), agentArchive);
+writeFileSync(
+  join(out, 'agent.json'),
+  JSON.stringify({ version: agentPackage.version, bytes: agentArchive.length, files: agentEntries.length, folder: AGENT_FOLDER }, null, 2) + '\n'
+);
+console.log(`packed ${agentEntries.length} files from ${agentSource} → downloads/job-board-agent.zip (${agentArchive.length} bytes)`);

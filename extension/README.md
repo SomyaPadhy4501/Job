@@ -424,6 +424,12 @@ portal needs `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` (see HANDOFF.md).
   cookies and refusing redirects. Employer pages never see the token, and an
   ATS tab can request profile data but cannot change the connection.
 
+## The apply agent (1.26.0)
+
+`agent/` is an MCP server for Claude Code that works your apply queue (see `agent/README.md`). It runs its own Chromium window with this extension loaded. To fill a form it calls `agentFill` in the extension's worker (`agent-bridge.js`), which runs the same Fill as the panel's button in the frame holding the form. It answers with every field: the group (Filled, Needs you, Skipped, AI drafts), the reason, the value, and whether the field is required. The agent asks for no AI drafts unless told to.
+
+Only a program that already controls the browser can call these worker functions. They aren't message handlers, so no web page, content script or other extension can reach them. The extension itself still never presses submit. Under its own rules, the agent may press Submit on a full match, and leaves everything else to you.
+
 ## What listing capture sees
 
 - Activates only on URLs whose path contains `career`, `jobs` or `job/`, and on

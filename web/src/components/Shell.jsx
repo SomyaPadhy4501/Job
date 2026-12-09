@@ -21,6 +21,7 @@ const GROUPS = [
     { to: '/queue', label: 'Queue', icon: 'queue', count: 'saved' },
     { to: '/resumes', label: 'Resumes', icon: 'resumes' },
     { to: '/autofill', label: 'Autofill', icon: 'autofill' },
+    { to: '/auto-apply', label: 'Auto-apply', icon: 'check' },
     { to: '/alerts', label: 'Alerts & Connectors', icon: 'alerts' },
   ] },
   { label: 'You', items: [

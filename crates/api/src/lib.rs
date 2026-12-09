@@ -14,7 +14,10 @@
 //! - `/api/me/alerts`, `/api/me/chat`, `/api/me/queue`: job alerts, the linked
 //!   Telegram chat and the apply queue; `/api/telegram/webhook` takes the
 //!   bot's messages, `/api/agent/*` is for an apply agent (bearer token,
-//!   scope `agent`).
+//!   scope `agent`): the queue (list, add, move; `submitted_by_agent` only
+//!   from `prepared` and within `AGENT_SUBMITS_PER_DAY`) and match scores
+//!   with the job's text and the picked resume's text
+//!   (`GET /api/agent/jobs/{id}/match`).
 //!
 //! Every response is `Cache-Control: private, no-store`. The Node routes
 //! (`/jobs`, `/companies`, …) are edge-cached for 30 s; nothing under `/api`
@@ -107,6 +110,9 @@ pub struct Config {
     /// Workday rows a user's extension may send per day, counted apart: the
     /// owner's Workday collection reads ~256 employers every 6 hours.
     pub workday_shares_per_day: i64,
+    /// Applications an apply agent may submit per user per day
+    /// (`submitted_by_agent`). 0 turns agent submits off. Owners count too.
+    pub agent_submits_per_day: i64,
     /// Telegram settings for alerts and chat.
     pub notify: notify::Settings,
     /// Drafting answers with Gemini (`POST /api/autofill/draft`).
@@ -136,6 +142,7 @@ impl Default for Config {
             collect_token: None,
             shares_per_day: 3000,
             workday_shares_per_day: 20_000,
+            agent_submits_per_day: 10,
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
         }
@@ -203,6 +210,7 @@ impl Config {
                 "WORKDAY_SHARES_PER_USER_PER_DAY",
                 d.workday_shares_per_day,
             ),
+            agent_submits_per_day: env_int("AGENT_SUBMITS_PER_DAY", d.agent_submits_per_day),
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
         }
@@ -456,7 +464,11 @@ pub fn router(state: AppState) -> Router {
             "/api/autofill/gmail/verify-link",
             post(connectors::ext_verify_link),
         )
-        .route("/api/agent/queue", get(queue::agent_list))
+        .route(
+            "/api/agent/queue",
+            get(queue::agent_list).post(queue::agent_add),
+        )
+        .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))

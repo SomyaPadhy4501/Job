@@ -316,4 +316,8 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .match-list { gap: 4px; margin-top: 8px; }
 .alert-form { margin: 8px 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .queue-prepared, .queue-needs_you { background: var(--unknown-bg); color: var(--unknown-fg); }
-.queue-submitted_by_you { background: var(--yes-bg); color: var(--yes-fg); }
+.queue-submitted_by_you, .queue-submitted_by_agent { background: var(--yes-bg); color: var(--yes-fg); }
+
+/* Auto-apply page */
+.code-block { background: var(--pill-bg); padding: 10px 12px; border-radius: var(--radius-sm); font-size: 13px; overflow-x: auto; white-space: pre; margin: 8px 0; }
+.seg { display: flex; gap: 6px; margin-top: 10px; }

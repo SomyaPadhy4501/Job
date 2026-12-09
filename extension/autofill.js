@@ -456,6 +456,16 @@
     if (sender.id !== chrome.runtime.id) return;
     if (msg?.type === 'autofill:ping' && window === window.top) reply({ form: active, url: location.href, ats });
     else if (msg?.type === 'autofill:openHere' && openFromPanel()) reply({ opened: true });
+    else if (msg?.type === 'autofill:agentFill') {
+      // Only the frame holding a form answers (any frame, like openHere).
+      let here = false;
+      try {
+        here = adapter.collect().length > 0;
+      } catch {}
+      if (!here) return;
+      agentFill(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
+      return true;
+    }
   });
   // Started from the popup (older path, scripts injected on demand): only
   // the frame holding the form opens its panel.
@@ -910,8 +920,16 @@
       }
     }
   }
-  fill.onclick = async (e) => {
-    if (!e.isTrusted || !account || busy) return;
+  fill.onclick = (e) => {
+    if (e.isTrusted) runFill();
+  };
+  // The Fill itself: the panel's button, or the apply agent (agentFill
+  // below). `drafts: false` leaves open questions unanswered instead of
+  // asking the AI. Returns { records, draftsDone } when the fill finished on
+  // the step it started on, else nothing.
+  async function runFill(opts = {}) {
+    if (!account || busy) return null;
+    let outcome = null;
     busy = true;
     fill.disabled = true;
     picker.disabled = true;
@@ -1129,7 +1147,7 @@
       // application, whose answers come from Claude above). Asked now, typed
       // in when they arrive, after this fill has finished.
       let drafting = null;
-      if (!app && (await aiDraftsOn())) {
+      if (!app && opts.drafts !== false && (await aiDraftsOn())) {
         const list = draftableRecords(records);
         // Yes/No and dropdown questions no rule settled: their options are
         // read (a closed menu is opened and closed, nothing chosen) and they
@@ -1181,10 +1199,11 @@
         status.textContent = records.length
           ? 'Review your answers before continuing.'
           : 'No application fields found on this page.';
+        let draftsDone = null;
         if (drafting) {
           const n = drafting.list.length;
           status.textContent = 'Drafting ' + n + (n === 1 ? ' answer' : ' answers') + ' with AI… Review the rest meanwhile.';
-          applyDrafts(
+          draftsDone = applyDrafts(
             drafting.pending,
             drafting.list,
             records,
@@ -1193,6 +1212,7 @@
             drafting.resumeId
           ).catch((err) => console.debug('[Job autofill]', err));
         }
+        outcome = { records, draftsDone };
       }
     } catch (err) {
       if (version === generation) status.textContent = explain(err);
@@ -1207,7 +1227,74 @@
         picker.disabled = false;
       }
     }
-  };
+    return outcome;
+  }
+  // ─── The apply agent (agent/, see docs/agent-apply.md) ──────────────────
+  // Only the extension's own worker sends `autofill:agentFill`, and only when
+  // the agent's controller calls `agentFill` in the worker (agent-bridge.js);
+  // no web page can reach either. It runs the same Fill as the button and
+  // answers with what happened to every field, so the agent can decide
+  // whether the application is complete. It never presses submit.
+  const AGENT_VALUE_CHARS = 300;
+  function agentRecord(r) {
+    const d = r.d;
+    let value = '';
+    try {
+      value = F.clean(String(adapter.read(d) ?? '')).slice(0, AGENT_VALUE_CHARS);
+    } catch {}
+    let kind = '';
+    try {
+      kind = F.classify(d).kind || '';
+    } catch {}
+    return {
+      label: F.clean(d.label || d.name || d.automationId || '').slice(0, 300),
+      name: d.el?.name || '',
+      id: d.el?.id || '',
+      type: d.type || '',
+      kind,
+      required: !!d.required,
+      group: r.group,
+      reason: r.reason || '',
+      value,
+      drafted: r.group === 'AI drafts',
+      blank: (() => {
+        try {
+          return !!adapter.blank(d);
+        } catch {
+          return false;
+        }
+      })(),
+    };
+  }
+  async function agentFill(opts = {}) {
+    if (!openFromPanel()) return { ok: false, error: 'no_form', message: 'No application form in this frame.' };
+    // openFromPanel started show(): wait for the profile and resume list.
+    const until = Date.now() + 20_000;
+    while ((!account || fill.disabled || busy) && Date.now() < until) await pause(200);
+    if (!account) return { ok: false, error: 'not_connected', message: F.clean(status.textContent) || 'The extension is not connected.' };
+    if (fill.disabled || busy) return { ok: false, error: 'busy', message: 'The panel is still busy.' };
+    if (opts.resumeId) {
+      if (!account.resumes?.some((r) => r.id === opts.resumeId))
+        return { ok: false, error: 'no_resume', message: 'That resume is not in your account.' };
+      picker.value = opts.resumeId;
+    }
+    const resumeId = picker.value;
+    const outcome = await runFill({ drafts: !!opts.drafts });
+    if (!outcome) return { ok: false, error: 'page_changed', message: F.clean(status.textContent) || 'The page changed during the fill.' };
+    if (outcome.draftsDone && opts.drafts) {
+      await Promise.race([outcome.draftsDone, pause(45_000)]);
+    }
+    return {
+      ok: true,
+      url: location.href,
+      ats,
+      framed,
+      step: step(),
+      resumeId: tailoredFor(resumeId) ? '' : resumeId,
+      status: F.clean(status.textContent),
+      fields: outcome.records.map(agentRecord),
+    };
+  }
   // ─── After you submit: offer to save the new answers ─────────────────────
   // Watches passively (never blocks or delays anything). When you submit an
   // application yourself, the custom questions you answered (on every step of

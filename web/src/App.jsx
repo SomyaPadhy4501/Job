@@ -10,6 +10,7 @@ import Landing from './pages/Landing.jsx';
 import Alerts from './pages/Alerts.jsx';
 import Queue from './pages/Queue.jsx';
 import Insights from './pages/Insights.jsx';
+import AutoApply from './pages/AutoApply.jsx';
 import Shell from './components/Shell.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
@@ -27,6 +28,7 @@ const PAGES = {
   '/alerts': Alerts,
   '/queue': Queue,
   '/insights': Insights,
+  '/auto-apply': AutoApply,
 };
 
 const Loading = () => (

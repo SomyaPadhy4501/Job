@@ -1813,6 +1813,34 @@ async fn every_per_user_route_refuses_another_users_data() {
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK);
+    // Bob's agent token sees only Bob: it can't move Alice's item, and the
+    // match it reads scores Bob's (no) resumes and sends no resume text.
+    let bob_agent_token = bob
+        .json(Method::POST, "/api/me/agent-tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut bob_agent = bearer_browser(&app, &bob_agent_token);
+    assert_eq!(
+        bob_agent.get("/api/agent/queue").await.json()["items"],
+        json!([])
+    );
+    for status in ["prepared", "needs_you", "submitted_by_agent"] {
+        let res = bob_agent
+            .json(
+                Method::POST,
+                &format!("/api/agent/queue/{item}"),
+                json!({ "status": status }),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "agent {status}");
+    }
+    let m = bob_agent.get(&format!("/api/agent/jobs/{job}/match")).await;
+    assert_eq!(m.status, StatusCode::OK);
+    assert_eq!(m.json()["resumes"], json!([]));
+    assert!(m.json()["resume"].is_null());
 
     // Alice's data is untouched, and her token still works.
     let shown = alice.get(&format!("/api/me/resumes/{id}")).await.json();
@@ -2346,6 +2374,243 @@ async fn the_queue_is_private_and_an_agent_stops_at_prepared() {
     assert_eq!(
         a.send(Method::DELETE, &path, None, vec![]).await.status,
         StatusCode::NO_CONTENT
+    );
+}
+
+fn bearer_browser<'a>(app: &'a TestApp, token: &str) -> Browser<'a> {
+    let mut b = Browser::new(app);
+    b.bearer = Some(token.to_owned());
+    b.csrf = false;
+    b
+}
+
+async fn agent_token(b: &mut Browser<'_>) -> String {
+    let res = b
+        .json(Method::POST, "/api/me/agent-tokens", json!({}))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    res.json()["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn an_agent_submits_only_what_it_prepared_within_its_daily_cap() {
+    let Some(app) = app_with(|c| c.agent_submits_per_day = 2) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let token = agent_token(&mut a).await;
+    let mut agent = bearer_browser(&app, &token);
+
+    // The agent queues jobs it found on the board.
+    let mut items = Vec::new();
+    for n in 0..3 {
+        let job = insert_job(&app.pool, &unique("Agentco"), &format!("Engineer {n}")).await;
+        let added = agent
+            .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
+            .await;
+        assert_eq!(
+            added.status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&added.body)
+        );
+        assert_eq!(added.json()["item"]["addedVia"], "agent");
+        items.push(added.json()["item"]["id"].as_str().unwrap().to_owned());
+        if n == 0 {
+            let again = agent
+                .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
+                .await;
+            assert_eq!(again.status, StatusCode::OK);
+            assert_eq!(again.json()["added"], false);
+        }
+    }
+    let unknown = agent
+        .json(
+            Method::POST,
+            "/api/agent/queue",
+            json!({ "jobId": 2_000_000_000 }),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+
+    let listed = agent.get("/api/agent/queue").await.json();
+    assert_eq!(
+        listed["maySet"],
+        json!(["prepared", "needs_you", "submitted_by_agent"])
+    );
+    assert_eq!(listed["submitsLeft"], 2);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 3);
+
+    let set = |item: &str| format!("/api/agent/queue/{item}");
+    // Never straight from queued, and that refusal doesn't use up the cap.
+    let res = agent
+        .json(
+            Method::POST,
+            &set(&items[0]),
+            json!({ "status": "submitted_by_agent" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 2);
+
+    // Prepared, then submitted.
+    for item in &items {
+        let res = agent
+            .json(Method::POST, &set(item), json!({ "status": "prepared" }))
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+    }
+    let done = agent
+        .json(
+            Method::POST,
+            &set(&items[0]),
+            json!({ "status": "submitted_by_agent", "note": "Auto-submitted: every rule held." }),
+        )
+        .await;
+    assert_eq!(
+        done.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&done.body)
+    );
+    assert_eq!(done.json()["status"], "submitted_by_agent");
+    assert_eq!(done.json()["note"], "Auto-submitted: every rule held.");
+    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 1);
+    // Submitted once; never as the user, never skipped.
+    for status in [
+        "submitted_by_agent",
+        "submitted_by_you",
+        "skipped",
+        "prepared",
+    ] {
+        let res = agent
+            .json(Method::POST, &set(&items[0]), json!({ "status": status }))
+            .await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "agent {status}");
+    }
+    // A submit that didn't go through goes back to the user.
+    let back = agent
+        .json(
+            Method::POST,
+            &set(&items[0]),
+            json!({ "status": "needs_you", "note": "No confirmation after Submit." }),
+        )
+        .await;
+    assert_eq!(back.status, StatusCode::OK);
+    assert_eq!(back.json()["status"], "needs_you");
+
+    // The cap: 2 a day.
+    let second = agent
+        .json(
+            Method::POST,
+            &set(&items[1]),
+            json!({ "status": "submitted_by_agent" }),
+        )
+        .await;
+    assert_eq!(second.status, StatusCode::OK);
+    let third = agent
+        .json(
+            Method::POST,
+            &set(&items[2]),
+            json!({ "status": "submitted_by_agent" }),
+        )
+        .await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 0);
+
+    // The user sees who submitted, and the refusals, in the history.
+    let queue = a.get("/api/me/queue").await.json();
+    let status_of = |id: &str| {
+        queue["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()["status"]
+            .clone()
+    };
+    assert_eq!(status_of(&items[1]), "submitted_by_agent");
+    assert_eq!(status_of(&items[2]), "prepared");
+    let events = a
+        .get(&format!("/api/me/queue/{}/events", items[2]))
+        .await
+        .json()["events"]
+        .clone();
+    let actions: Vec<String> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{}:{}:{}",
+                e["actor"].as_str().unwrap(),
+                e["action"].as_str().unwrap(),
+                e["to_status"]
+                    .as_str()
+                    .or(e["toStatus"].as_str())
+                    .unwrap_or("")
+            )
+        })
+        .collect();
+    assert!(
+        actions.iter().any(|a| a.starts_with("agent:add")),
+        "{actions:?}"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| a == "agent:refused:submitted_by_agent"),
+        "{actions:?}"
+    );
+    // The user may still change it either way.
+    let mine = a
+        .json(
+            Method::PATCH,
+            &format!("/api/me/queue/{}", items[1]),
+            json!({ "status": "queued" }),
+        )
+        .await;
+    assert_eq!(mine.json()["status"], "queued");
+}
+
+#[tokio::test]
+async fn agent_submits_are_off_when_the_cap_is_zero() {
+    let Some(app) = app_with(|c| c.agent_submits_per_day = 0) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let token = agent_token(&mut a).await;
+    let mut agent = bearer_browser(&app, &token);
+    let job = insert_job(&app.pool, &unique("Offco"), "Software Engineer").await;
+    let item = agent
+        .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = agent.get("/api/agent/queue").await.json();
+    assert_eq!(listed["maySet"], json!(["prepared", "needs_you"]));
+    assert_eq!(listed["submitsLeft"], 0);
+    let path = format!("/api/agent/queue/{item}");
+    let res = agent
+        .json(Method::POST, &path, json!({ "status": "prepared" }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = agent
+        .json(
+            Method::POST,
+            &path,
+            json!({ "status": "submitted_by_agent" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert!(
+        String::from_utf8_lossy(&res.body).contains("AGENT_SUBMITS_PER_DAY=0"),
+        "{}",
+        String::from_utf8_lossy(&res.body)
     );
 }
 
@@ -3575,6 +3840,52 @@ async fn insert_described_job(
         .await
         .unwrap();
     (id, url)
+}
+
+#[tokio::test]
+async fn the_agent_reads_the_match_with_the_job_and_resume_text() {
+    let Some(app) = app() else { return };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer, Payments", BACKEND_JD).await;
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+
+    let res = agent.get(&format!("/api/agent/jobs/{job}/match")).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let m = res.json();
+    assert_eq!(m["job"]["found"], "board");
+    assert_eq!(m["resumes"][0]["id"], backend.as_str());
+    assert!(
+        m["job"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("low latency payment services"),
+        "{m:#}"
+    );
+    assert_eq!(m["resume"]["id"], backend.as_str());
+    assert_eq!(m["resume"]["title"], "Backend SWE");
+    assert!(
+        !m["resume"]["text"].as_str().unwrap().trim().is_empty(),
+        "{m:#}"
+    );
+
+    // Only an agent token: not an extension token, not a cookie.
+    let created = web.json(Method::POST, "/api/me/tokens", json!({})).await;
+    let mut ext = bearer_browser(&app, created.json()["token"].as_str().unwrap());
+    let path = format!("/api/agent/jobs/{job}/match");
+    assert_eq!(ext.get(&path).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(web.get(&path).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        agent.get("/api/agent/jobs/2000000000/match").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 async fn upload_id(b: &mut Browser<'_>, name: &str, lines: &[&str], title: &str) -> String {

@@ -198,8 +198,9 @@ function AutofillPage() {
           </li>
         </ol>
         <p className="muted">
-          AI drafts never answer work authorization, sponsorship, EEO, pay or date questions, and nothing is ever
-          submitted for you. Turn them off in the extension's settings; see <Link to="/privacy">Privacy</Link> for
+          AI drafts never answer work authorization, sponsorship, EEO, pay or date questions, and the extension never
+          submits for you. (To have Claude work through your queue and submit full matches, see{' '}
+          <Link to="/auto-apply">Auto-apply</Link>.) Turn them off in the extension's settings; see <Link to="/privacy">Privacy</Link> for
           what is sent.
         </p>
       </section>
