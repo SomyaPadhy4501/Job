@@ -57,18 +57,31 @@ function MatchRing({ score, label }) {
 const CHECK_MARK = { ok: '✓', warn: '!', block: '✕' };
 
 const FIT_LABEL = (fit) => (fit >= 85 ? 'strong' : fit >= 70 ? 'good' : fit >= 50 ? 'fair' : 'weak');
+const LABEL_TEXT = { strong: 'Strong match', good: 'Good match', fair: 'Fair match', weak: 'Weak match' };
 
 // Gemini's read of the user's best resumes for this job. Asked for when the
-// card opens (the server caches it, so a second look costs nothing).
-function AiReview({ job, resumes }) {
-  const key = ['match-review', job.id, resumes.map((r) => r.id).join(',')];
-  const q = useQuery({
-    queryKey: key,
+// card opens (the server caches it, so a second look costs nothing). One
+// query, shared by the card's score and the review below it.
+function useAiReview(job, resumes, enabled) {
+  return useQuery({
+    queryKey: ['match-review', job.id, resumes.map((r) => r.id).join(',')],
     queryFn: () => api(`/api/me/jobs/${job.id}/match/review`, { method: 'POST', body: {} }),
+    enabled,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
+}
+
+// The resume the AI review picked, when there's a review.
+function reviewPick(q) {
+  const r = q.data;
+  if (!r || r.status !== 'ok' || !r.resumes?.length) return null;
+  return r.resumes.find((x) => x.id === r.pick) || r.resumes[0];
+}
+
+// The review's reasons. Its score is the card's main score (ResumeMatch).
+function AiReview({ q }) {
   if (q.isLoading) {
     return (
       <div className="ai-review">
@@ -89,21 +102,15 @@ function AiReview({ job, resumes }) {
     );
   }
   const r = q.data;
-  if (!r || r.status !== 'ok' || !r.resumes?.length) return null;
-  const best = r.resumes.find((x) => x.id === r.pick) || r.resumes[0];
+  const best = reviewPick(q);
+  if (!best) return null;
   return (
     <div className="ai-review">
       <div className="ai-review-head">
         <strong>AI review</strong>
         <span className="muted small"> · Gemini{r.cached ? ' · saved' : ''}</span>
       </div>
-      <div className="match-head">
-        <span className={`ring ring-${FIT_LABEL(best.fit)}`} aria-label={`AI fit ${best.fit} of 100`}>{best.fit}</span>
-        <div>
-          <div className="match-resume">Send “{best.title}”</div>
-          <div className="small">{best.verdict}</div>
-        </div>
-      </div>
+      <p className="small">{best.verdict}</p>
       {r.why && r.resumes.length > 1 && <p className="muted small">{r.why}</p>}
       {best.strengths.length > 0 && (
         <ul className="ai-points">
@@ -177,24 +184,47 @@ function ResumeMatch({ job }) {
       </section>
     );
   }
+  return <MatchCard job={job} data={data} />;
+}
+
+function MatchCard({ job, data }) {
+  const reviewable = data.resumes.filter((r) => r.readable).slice(0, 3);
+  const review = useAiReview(job, reviewable, !!(data.ai?.allowed && data.job?.id && reviewable.length));
+  const pick = reviewPick(review);
+  // With an AI review its score leads, for the resume it picked; the rule
+  // score (skills, keywords, meaning) stays below as the second opinion.
+  const best = (pick && data.resumes.find((r) => r.id === pick.id)) || data.resumes[0];
   const has = best.matched.slice(0, 10).map((m) => m.skill);
   const lacks = best.missing.slice(0, 8).map((m) => m.skill);
+  const meaning = best.parts?.semantic != null ? Math.round(best.parts.semantic * 100) : null;
   return (
     <section className="detail-section">
       <h3>Resume match</h3>
       <div className="match-head">
-        <MatchRing score={best.score} label={best.label} />
+        {pick ? (
+          <span className={`ring ring-${FIT_LABEL(pick.fit)}`} aria-label={`AI match ${pick.fit} of 100`}>{pick.fit}</span>
+        ) : (
+          <MatchRing score={best.score} label={best.label} />
+        )}
         <div>
-          <div className="match-resume">{best.title}</div>
+          <div className="match-resume">{pick ? pick.title || best.title : best.title}</div>
           <div className="muted small">
-            {best.label === 'strong' ? 'Strong match' : best.label === 'good' ? 'Good match' : best.label === 'fair' ? 'Fair match' : 'Weak match'}
+            {pick ? `${LABEL_TEXT[FIT_LABEL(pick.fit)]} · AI` : LABEL_TEXT[best.label] || 'Weak match'}
             {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
             {data.job?.titleOnly ? ' · from the title only' : ''}
           </div>
-          {best.parts?.semantic != null && (
-            <div className="muted small" title="How close your resume is to this job in meaning (Gemini embeddings), beside the skill and keyword checks.">
-              Meaning match {Math.round(best.parts.semantic * 100)}% · AI
+          {pick ? (
+            <div className="muted small" title="This site's own check: skills and keywords found in your resume, and how close it is in meaning.">
+              Rule check {best.score}{meaning != null ? ` · meaning ${meaning}%` : ''}
             </div>
+          ) : review.isLoading && review.fetchStatus !== 'idle' ? (
+            <div className="muted small">Rule check · the AI score is on its way</div>
+          ) : (
+            meaning != null && (
+              <div className="muted small" title="How close your resume is to this job in meaning (AI embeddings), beside the skill and keyword checks.">
+                Meaning match {meaning}% · AI
+              </div>
+            )
           )}
         </div>
       </div>
@@ -203,7 +233,7 @@ function ResumeMatch({ job }) {
         <a href={`/resumes/latex?tailor=${job.id}`}>Tailor a resume for this job</a>
         <span className="muted"> · Honest or Aggressive, checked against your own resume before it’s saved</span>
       </p>
-      {data.resumes.length > 1 && (
+      {data.resumes.length > 1 && !pick && (
         <ul className="match-others">
           {data.resumes.slice(1, 4).map((r) => (
             <li key={r.id}>
@@ -222,13 +252,15 @@ function ResumeMatch({ job }) {
       )}
       {lacks.length > 0 && (
         <div className="chip-row">
-          <span className="chip-label">Missing</span>
+          <span className="chip-label" title="Words from the job not found in your resume. The AI review reads meaning, so it may count some of these as covered.">
+            {pick ? 'Words not found' : 'Missing'}
+          </span>
           {lacks.map((s) => (
             <span key={s} className="chip">{s}</span>
           ))}
         </div>
       )}
-      {data.ai?.allowed && data.job?.id && <AiReview job={job} resumes={data.resumes.filter((r) => r.readable).slice(0, 3)} />}
+      {data.ai?.allowed && data.job?.id && reviewable.length > 0 && <AiReview q={review} />}
       {data.checks?.length > 0 && (
         <ul className="checks">
           {data.checks.map((c) => (
