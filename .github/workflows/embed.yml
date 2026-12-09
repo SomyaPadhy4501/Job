@@ -1,0 +1,33 @@
+name: embed
+
+# Embeds the board's jobs for the AI resume match, on demand: the same step
+# the collect runs after storing new postings (.github/scripts/embed-jobs.sh,
+# POST /api/cron/embed). Use it to fill job_embeddings after migration 020 or
+# a model change, without a collect. Each call embeds up to 300 jobs; calls
+# are 30 s apart, and it stops when none are left or Gemini's quota runs out.
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: Most calls to make (300 jobs each)
+        type: number
+        default: 20
+
+concurrency:
+  group: embed
+  cancel-in-progress: false
+
+jobs:
+  embed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Embed jobs
+        run: bash .github/scripts/embed-jobs.sh
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL:    https://job-two-xi.vercel.app
+          MAX_CALLS:   ${{ inputs.calls }}
