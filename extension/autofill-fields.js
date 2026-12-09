@@ -285,6 +285,9 @@
   const LANGUAGE_ASK = /\b(?:speak|spoken|fluent|fluency|fluently|proficien\w*|bilingual|native|conversational|language|read|write|working knowledge|command of)\b/;
   function languageQuestion(d, label, plain) {
     if (/\b(?:programming|coding|code|software|scripting|query)\b/.test(label)) return null;
+    // A list of languages to tick, each box one language.
+    if (d.type === 'checkbox' && (d.members?.length || 0) > 2 && (d.options || []).filter((o) => languagesIn(o).length === 1).length >= 3)
+      return { kind: 'profile', path: 'languages', mode: 'boxes', ask: true };
     if (d.type === 'text' && (LANGUAGE_LIST.test(plain) || LANGUAGE_LIST.test(label))) return { kind: 'profile', path: 'languages', mode: 'text' };
     if (!CHOICE_TYPES.includes(d.type)) return null;
     const names = languagesIn(label.split('?')[0]);
@@ -302,9 +305,15 @@
           : 'any';
     return { kind: 'profile', path: 'languages', mode: 'yesno', languages: names, need, any: /\bor\b|\beither\b/.test(label), ask: true };
   }
-  function languageValues(c, profile) {
+  function languageValues(c, profile, d = {}) {
     const list = (profile.languages || []).filter((l) => l && clean(l.name));
     if (!list.length) return [];
+    // The boxes that are languages you speak (all of them, "; "-joined).
+    if (c.mode === 'boxes') {
+      const spoken = new Set(list.flatMap((l) => languagesIn(l.name)));
+      const picks = (d.options || []).filter((o) => languagesIn(o).length === 1 && spoken.has(languagesIn(o)[0]));
+      return picks.length ? [picks.join('; ')] : [];
+    }
     if (c.mode !== 'yesno' && c.mode !== 'scale')
       return [list.map((l) => clean(l.name) + (LANGUAGE_TEXT[l.level] ? ' (' + LANGUAGE_TEXT[l.level] + ')' : '')).join(', ')];
     const held = (name) => list.find((l) => languagesIn(l.name).includes(name));
@@ -465,7 +474,7 @@
     const asked = label.split('?')[0];
     if (CHOICE_TYPES.includes(d.type) && /^(?:do|does|will|would|are|is) (?:you|your)\b/.test(asked)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'yesno' };
     if (CHOICE_TYPES.includes(d.type)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'scale', ask: true };
-    if (d.type === 'text') return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'text' };
+    if (d.type === 'text' || d.type === 'textarea') return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'text' };
     return null;
   }
   const LESS_THAN_A_MONTH = ['Less than 1 month', 'Less than a month', 'Within 1 month', 'Within a month', 'Up to 1 month', '< 1 month', '0-30 days', '1-4 weeks', '2-4 weeks'];
@@ -743,7 +752,7 @@
   const INTENTS = [
     {
       need: ['sponsor', 'need'],
-      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going order'),
+      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going order might may could'),
       result: (w) => {
         const now = w.includes('now'),
           future = w.includes('future');
@@ -808,6 +817,9 @@
       // "now or in the future": one timeframe, not two questions.
       // ("now, or will you in the future,": Flatiron Health's wording.)
       .replace(/\bnow,? \(?or (?:will you |would you |do you )?(?:in the )?(?:near )?(?:future|later)\b\)?/g, ' now future ')
+      // "Do you currently require VISA Sponsorship, or might you in the
+      // future?" (Pinpoint): the same one timeframe.
+      .replace(/,? or (?:might|may|could|will|would) you(?: need(?: it| one)?| require(?: it| one)?)? (?:in the )?(?:near )?(?:future|later)\b/g, ' future ')
       .replace(/\bor (?:older|over|above)\b/g, ' older ')
       .replace(/['’]/g, '')
       .replace(/[^a-z0-9]+/g, ' ')
@@ -1504,6 +1516,14 @@
       return { kind: 'profile', path: 'identity.preferredName' };
     if (/^(?:are you|confirm (?:that )?you are|i am) (?:at least |over )?(?:18|eighteen)(?: years(?: of age| old)?)?(?: or older| and older| or over)?$/.test(plain))
       return { kind: 'profile', path: 'misc.over18' };
+    if (
+      !d.row &&
+      ['radio', 'select', 'combo', 'yesno'].includes(d.type) &&
+      /^(?:do you (?:currently )?(?:live|reside)|are you (?:currently )?(?:living|residing|located|based)) in (?:the )?united states$/.test(plain || label)
+    )
+      return { kind: 'livesInUS' };
+    if (!d.row && ['text', 'search'].includes(d.type) && /\b(?:what|which) city and state do you (?:currently )?(?:reside|live|reside in|live in)\b/.test(label))
+      return { kind: 'profile', path: 'cityState' };
     if (/^(?:are you |would you be )?(?:willing|open|able) to relocate(?: for this (?:role|position|job|opportunity))?$/.test(plain))
       return { kind: 'profile', path: 'preferences.relocate' };
     const office = officeQuestion(d, label);
@@ -1810,7 +1830,7 @@
         if (c.path === 'address.country') return addressCountryValues(profile);
         if (c.path === 'currentCompany') return companyNow(profile);
         if (c.path === 'links.website') return websiteLink(profile);
-        if (c.path === 'languages') return languageValues(c, profile);
+        if (c.path === 'languages') return languageValues(c, profile, d);
         if (c.path === 'certifications') {
           const list = profile.certifications;
           if (c.mode === 'yesno') {
@@ -1900,6 +1920,12 @@
       case 'question':
         value = savedAnswer(d.label, answers, company);
         break;
+      case 'livesInUS': {
+        const home = homeCountry(profile);
+        if (!home) return [];
+        value = home.iso === 'US';
+        break;
+      }
       case 'usPerson':
         value = usPerson(profile.workAuth);
         if (value === null) return [];

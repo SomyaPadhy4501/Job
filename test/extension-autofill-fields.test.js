@@ -1152,3 +1152,27 @@ test('Eightfold and Phenom wordings: a title over help text, race as boxes, the 
   assert.equal(F.classify({ label: '* Make completing your job application easier by uploading your resume or CV.', type: 'file' }).kind, 'resume');
   assert.equal(F.classify({ label: 'Please upload your transcript and resume', type: 'file' }).kind, 'protected');
 });
+
+test('wordings from a real local auto-apply run (2026-12-09): language boxes, city and state, notice period in a text area', () => {
+  const p = { languages: [{ name: 'English', level: 'fluent' }, { name: 'Hindi', level: 'native' }], address: { city: 'Boston', state: 'MA' }, preferences: { noticeWeeks: 2 } };
+  // Lever's "Language Skill(s) (Check all that apply)": the languages you speak.
+  const langs = { label: 'Language Skill(s) (Check all that apply)✱', type: 'checkbox', members: [1, 2, 3, 4, 5], options: ['English', 'Spanish', 'French', 'Hindi', 'Mandarin'] };
+  assert.equal(F.classify(langs).mode, 'boxes');
+  assert.deepEqual(F.resolve(langs, p), ['English; Hindi']);
+  assert.deepEqual(F.resolve({ ...langs, options: ['Spanish', 'French', 'German'] }, p), []);
+  // A box group that isn't languages stays an agreement or yours.
+  assert.notEqual(F.classify({ label: 'Which of these apply?', type: 'checkbox', members: [1, 2, 3], options: ['Python', 'Java', 'Go'] }).path, 'languages');
+  // Stripe: "If located in the US, in what city and state do you reside?"
+  assert.deepEqual(F.resolve({ label: 'If located in the US, in what city and state do you reside?', type: 'text' }, p), ['Boston, MA']);
+  // Pinpoint asks the notice period in a text area.
+  assert.deepEqual(F.resolve({ label: 'What is your notice period?', type: 'textarea' }, p), ['2 weeks']);
+});
+
+test('"Do you live in the United States?" comes from your address (Workable, real local run)', () => {
+  const ask = (label) => ({ label, type: 'radio', options: ['Yes', 'No'] });
+  assert.deepEqual(F.resolve(ask('Do you live in the United States?'), { address: { country: 'United States' } }), ['Yes']);
+  assert.deepEqual(F.resolve(ask('Are you currently based in the U.S.?'), { address: { country: 'Canada' } }), ['No']);
+  assert.deepEqual(F.resolve(ask('Do you live in the United States?'), {}), []);
+  // Mixed with anything else, it stays yours.
+  assert.notEqual(F.classify(ask('Are you based in the US or willing to relocate?')).kind, 'livesInUS');
+});

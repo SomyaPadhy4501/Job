@@ -2120,3 +2120,28 @@ test('upload boxes named by a format hint or "or", a title over help text, a "ho
   assert.ok(await hpe.adapter.write(state, ['Massachusetts', 'MA']));
   assert.equal(hpe.document.getElementById('s').value, 'USA-MA');
 });
+
+test('a Yes/No question hidden behind its choices, and a drawn dropdown that shows only "Select" (real local run, 2026-12-09)', async () => {
+  // Pinpoint: each choice's <label> points at "<question> yes", under one
+  // "3. Questions" legend for every question.
+  const pp = fixture(
+    'generic',
+    '<form><fieldset><legend>3. Questions</legend>' +
+      '<div><input type="radio" id="q0y" name="a0" value="true"><label for="q0y" aria-labelledby="h0y">Yes</label><div id="h0y" style="display:none">Do you currently require VISA Sponsorship, or might you in the future? yes</div>' +
+      '<input type="radio" id="q0n" name="a0" value="false"><label for="q0n" aria-labelledby="h0n">No</label><div id="h0n" style="display:none">Do you currently require VISA Sponsorship, or might you in the future? no</div></div>' +
+      '</fieldset><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l"></form>'
+  );
+  const visa = pp.adapter.collect().find((d) => d.type === 'radio');
+  assert.equal(visa.label, 'Do you currently require VISA Sponsorship, or might you in the future?');
+  assert.deepEqual(F.classify(visa), { kind: 'sponsorship', when: 'either' });
+  // Rippling: the question is a <p> far above a drawn dropdown that shows "Select".
+  const rp = fixture(
+    'generic',
+    '<form><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l">' +
+      '<div class="q"><p>Are you authorized to work in Canada?</p><div><div><div><div><div><div>' +
+      '<div id="field-55" role="combobox" aria-haspopup="listbox" aria-label="Select" tabindex="0"><p>Select</p></div>' +
+      '</div></div></div></div></div></div></div></form>'
+  );
+  const canada = rp.adapter.collect().find((d) => d.el.id === 'field-55');
+  assert.equal(canada.label, 'Are you authorized to work in Canada?');
+});

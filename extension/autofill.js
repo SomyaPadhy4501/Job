@@ -1199,9 +1199,14 @@
       await pause(600);
       for (const r of records) {
         if (!active()) return;
-        if (r.group !== 'Filled' || !r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
-        if (['resume', 'coverLetter', 'protected'].includes(F.classify(r.d).kind)) continue;
-        if (!(await adapter.write(r.d, r.values, null, active).catch(() => false))) {
+        if (!r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
+        const kind = F.classify(r.d).kind;
+        if (['resume', 'coverLetter', 'protected', 'question', 'manual'].includes(kind)) continue;
+        const missed = r.group === 'Needs you' && !r.action && /^(?:Check the value|Choose )/.test(r.reason || '');
+        if (r.group !== 'Filled' && !missed) continue;
+        const ok = await adapter.write(r.d, r.values, null, active).catch(() => false);
+        if (ok && missed) Object.assign(r, { group: 'Filled', reason: SENSITIVE[kind] || '' });
+        else if (!ok && r.group === 'Filled') {
           r.group = 'Needs you';
           r.reason = 'The page cleared this after it was filled: check it';
         }
@@ -1694,17 +1699,24 @@
   // The terms are the site's own, ticked only when you allowed accounts
   // (Workday's are the same); its honey-pot box is never filled. True once
   // Next was pressed.
+  let oracleTries = 0;
   async function oracleEmailStep() {
     if (Flows.system(location.href) !== 'oracle') return false;
     const email = [...document.querySelectorAll('input[name="primary-email"],input[type="email"]')].find(shows);
     if (!email) return false;
+    // Still here after Next: Oracle didn't take it, and trying again won't help.
+    if (oracleTries++ > 0) {
+      const said = [...document.querySelectorAll('[role="alert"],.input-row__error,[class*="error" i]')].map((n) => F.clean(n.textContent)).find(Boolean);
+      throw new Error((said ? `Oracle says: “${said.slice(0, 200)}” ` : 'Oracle didn’t go past its email step. ') + 'Use Open to apply yourself.');
+    }
     const account = await api('getProfile').catch(() => null);
     const own = F.clean(account?.profile?.contact?.email || account?.user?.email || '');
     if (!own) throw new Error('Oracle asks for your email first, and your profile has none. Add it on the Profile page.');
     const terms = document.querySelector('#legal-disclaimer-checkbox');
     if (terms && !terms.checked && globalThis.__jobAutoRun?.accounts === false)
       throw new Error('Oracle asks you to agree to its terms first. Turn on account creation in the extension, or use Open.');
-    if (!(await adapter.write({ el: email, type: 'email', label: 'Email' }, [own], null, () => true))) return false;
+    if (!(await adapter.write({ el: email, anchor: email, type: 'email', label: 'Email Address', options: [] }, [own], null, () => true)))
+      throw new Error('Couldn’t type your email into Oracle’s first step. Use Open to apply yourself.');
     if (terms && !terms.checked) (terms.closest('label') || terms).click();
     if (terms && !terms.checked) throw new Error('Couldn’t tick Oracle’s terms. Use Open to do it yourself.');
     const next = Flows.nextButton(document);
@@ -1796,6 +1808,8 @@
     // Since the page last moved on (a sign-in, a start button): the form
     // gets 25 s from then to show.
     let started = Date.now();
+    // How often each step (its title and fields) has come round.
+    const repeats = new Map();
     let first = true;
     for (let turn = 0; turn < 80; turn++) {
       await settle(() => true);
@@ -1854,7 +1868,7 @@
       }
       const fields = appFields();
       const final = Flows.isFinal(document);
-      if (!fields.length && !final) {
+      if (!fields.length && (!final || page === 0)) {
         if (Flows.waitingForEmail(document)) {
           // The site's verify link is opened from Gmail (autofill-codes.js);
           // then the application starts over, signed in.
@@ -1897,9 +1911,26 @@
         }
         throw new Error('Couldn’t find the application form on this page. Use Open to apply yourself.');
       }
-      if (first && page === 0) await toFirstStep();
+      if (first && page === 0) {
+        let count = fields.length;
+        for (let i = 0; i < 8; i++) {
+          await pause(1500);
+          const now = appFields().length;
+          if (now === count) break;
+          count = now;
+        }
+        await toFirstStep();
+      }
       first = false;
       const title = Flows.stepTitle(document) || `Step ${page + 1}`;
+      const shape = title + '|' + appFields().map((d) => F.clean(d.label).slice(0, 40)).join(',');
+      repeats.set(shape, (repeats.get(shape) || 0) + 1);
+      if (repeats.get(shape) > 2) {
+        const why = adapter.formError();
+        throw new Error(
+          (why ? `The site didn’t accept “${title}”: ${why}` : `The site kept showing “${title}” after Next.`) + ' Use Open to finish it yourself.'
+        );
+      }
       if (submit) {
         // A step found by its title (Workday reopens where you left off).
         const at = (task.summary.steps || []).indexOf(title);

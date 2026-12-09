@@ -101,6 +101,9 @@
       const others = all(p, controls).filter(
         (c) =>
           c !== el &&
+          // A control's own parts (the search box inside Rippling's drawn
+          // dropdown) are no other question.
+          !el.contains(c) &&
           fillable(c) &&
           // A hidden copy of a field (Pinpoint's <select> for small screens
           // beside each dropdown) is no other question; styled radios and
@@ -126,7 +129,10 @@
             text(n).length >= 2 &&
             text(n).length <= 300 &&
             ![...n.children].some((c) => text(c) === text(n)) && // the innermost one
-            !emphasis(n)
+            !emphasis(n) &&
+            // A placeholder's word ("Select", read out beside Rippling's
+            // drawn dropdowns) names no question.
+            !genericAria.test(text(n))
         )
         .pop();
       if (before) return text(before);
@@ -673,7 +679,9 @@
           // control; a choice's own <label> ("Yes") is not the question.
           (ats === 'generic' && box
             ? all(box, 'legend,[class*="label" i],[class*="Label"],h3,h4,p').find(
-                (n) => !n.querySelector(controls) && !n.closest('label') && text(n)
+                // Never the box's own text: the "Select" a drawn dropdown
+                // shows inside itself (Rippling) is no question.
+                (n) => !n.querySelector(controls) && !n.closest('label') && !el.contains(n) && text(n) && !genericAria.test(text(n))
               )
             : null) ||
           box?.querySelector('legend,label');
@@ -706,8 +714,20 @@
               .join(' ') ||
             nearbyLabel(group, (c) => group.contains(c), 6)
           : '';
+        // A choice whose own label points at "<the question> yes" (Pinpoint
+        // hides each Yes/No question that way, under one "3. Questions"
+        // legend): the question is that text without the choice.
+        let choiceQuestion = '';
+        const ownLabel = ['radio', 'checkbox'].includes(type) ? linked || el.closest('label') : null;
+        const ownRef = attr(ownLabel, 'aria-labelledby');
+        if (ownRef) {
+          const said = F.clean(ownRef.split(/\s+/).map((ref) => text(doc.getElementById(ref))).join(' '));
+          const own = text(ownLabel);
+          if (own && said.length > own.length + 3 && said.toLowerCase().endsWith(own.toLowerCase()))
+            choiceQuestion = F.clean(said.slice(0, said.length - own.length));
+        }
         let label =
-          (['radio', 'checkbox', 'yesno'].includes(type) && (F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
+          (['radio', 'checkbox', 'yesno'].includes(type) && (choiceQuestion || F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
           ariaLabel ||
           text(linked) ||
           labelledBy ||
@@ -717,7 +737,11 @@
           (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
           // A dropdown sits deeper under its label (Pinpoint's react-select: five
           // wrappers down from "Country").
-          (ats === 'generic' ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || attr(el, 'placeholder') : '');
+          // Rippling's custom dropdowns sit deeper still (their question is a
+          // <p> ten wrappers up, the box itself says only "Select").
+          (ats === 'generic'
+            ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || (type === 'combo' ? nearbyLabel(el, undefined, 10) : '') || attr(el, 'placeholder')
+            : '');
         if (ashbyTitle && text(ashbyTitle)) label = text(ashbyTitle);
         const labelLead = leadLine(linked) || leadLine(attr(el, 'aria-labelledby') ? doc.getElementById(attr(el, 'aria-labelledby').split(/\s+/)[0]) : null);
         // Radios and boxes with no name on a company-built form (Gem): the
