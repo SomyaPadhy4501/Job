@@ -75,7 +75,10 @@ pub fn valid_model(model: &str) -> bool {
 fn rest_for(e: &GeminiError) -> Option<Duration> {
     match e {
         GeminiError::Busy(429) => Some(Duration::from_secs(3600)),
-        GeminiError::Busy(_) | GeminiError::TimedOut => Some(Duration::from_secs(60)),
+        GeminiError::Busy(_) => Some(Duration::from_secs(60)),
+        // A slow answer is the caller's time running out (the cron's share
+        // of 30 s), not the account: the next request may go at once.
+        GeminiError::TimedOut => None,
         GeminiError::Unavailable(_) => Some(Duration::from_secs(60)),
         // A bad request is about those texts, not the account.
         GeminiError::Refused(400) => None,

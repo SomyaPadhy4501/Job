@@ -1113,6 +1113,8 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
                     embedded += 1;
                 }
             }
+            // Out of this call's time: the next call goes on.
+            Err(GeminiError::TimedOut) if embedded > 0 => break,
             Err(e) => {
                 error = Some(e.to_string());
                 break;

@@ -37,9 +37,19 @@ for call in $(seq 1 "$max"); do
   capped=$(jq -r '.capped // false' <<<"$body")
   wait=$(jq -r '.wait // 30' <<<"$body")
   [ "$wait" -ge 30 ] 2>/dev/null || wait=30
+  # Out of quota or refused: stop. A slow or busy moment: go on, unless it
+  # keeps happening.
   if [ -n "$error" ]; then
-    echo "the provider stopped it ($error); the next collect goes on"
-    exit 0
+    case "$error" in
+      *"HTTP 429"*|*refused*) echo "the provider stopped it ($error); the next collect goes on"; exit 0 ;;
+    esac
+    failures=$(( ${failures:-0} + 1 ))
+    if [ "$failures" -ge 3 ]; then
+      echo "3 failed calls in a row ($error); the next collect goes on"
+      exit 0
+    fi
+  else
+    failures=0
   fi
   if [ "$capped" = "true" ]; then
     echo "today's embedding cap is reached; the rest is kept for matches. $remaining jobs left"
