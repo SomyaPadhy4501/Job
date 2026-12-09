@@ -153,7 +153,11 @@ fn sealed_questions(
         return Ok(None);
     }
     let keyring = state.keyring()?;
-    Ok(Some(keyring.encrypt_json(Field::QueueQuestions, &user_id, &questions)))
+    Ok(Some(keyring.encrypt_json(
+        Field::QueueQuestions,
+        &user_id,
+        &questions,
+    )))
 }
 
 /// Stores an item's questions as they are now (answered flags).

@@ -124,8 +124,14 @@ fn is_menu_label(text: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Button {
     /// Sends `data` back as a tap (see [`TapData`]).
-    Tap { text: String, data: String },
-    Link { text: String, url: String },
+    Tap {
+        text: String,
+        data: String,
+    },
+    Link {
+        text: String,
+        url: String,
+    },
 }
 
 /// What a tapped button's `callback_data` asks for.
