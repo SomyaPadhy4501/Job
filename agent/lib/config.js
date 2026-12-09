@@ -47,8 +47,9 @@ export const DEFAULTS = {
   maxPerPass: 10,
   // "honest" or "aggressive": a company without a tailored resume gets one
   // before the fill (the board's /resumes/latex?tailor= page, in the agent's
-  // browser; docs/resume-tailoring.md). "": use tailored resumes that exist,
-  // never make one.
+  // browser; docs/resume-tailoring.md). "ask": stop once per company without
+  // one, with a link to tailor it yourself. "off": never use a tailored
+  // resume. "": use tailored resumes that exist, never make one.
   tailor: '',
   // Match checks (kind) whose "warn" still counts as fine, e.g. ["years"].
   allowWarnings: [],

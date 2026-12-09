@@ -131,6 +131,8 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   // that's attached.
   // Going on from an open tab never makes one: the form has its resume.
   const tailored = await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  // "tailor": "ask": stop before the fill until you've tailored one (or not).
+  if (tailored.ask) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
   if (tailored.resumeId) match = withTailored(match, tailored);
   if (tailored.note) base.tailored = tailored.note;
   const resumeId = match?.pick?.resumeId || '';

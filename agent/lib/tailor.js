@@ -7,6 +7,11 @@
 // PDF and saves it to "Tailored resumes". Several roles at the company make
 // it Honest. Nothing is saved that the check refused.
 //
+// "tailor": "off" never uses a tailored resume: every application gets the
+// match's pick as it is. "ask": a company without one stops once, before the
+// fill, as Needs you with a link to tailor it on the board; the next try
+// uses the tailored resume if you made one, else the pick as it is.
+//
 // A copy of each tailored PDF is kept in the local "Tailored resumes" folder
 // (HOME), named like "Acme - Software Engineer - 2026-12-09 1430.pdf".
 //
@@ -14,13 +19,32 @@
 // the list is read once per five minutes. Making one opens one board page in
 // the agent's browser (the page's own requests, like opening it yourself),
 // once per company.
-import { existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, log } from './config.js';
 
 export const FOLDER = join(HOME, 'Tailored resumes');
 const PAGE_TIMEOUT_MS = 4 * 60_000;
 const MODES = ['honest', 'aggressive'];
+const ASKED_FILE = join(HOME, 'tailor-asked.json');
+
+// Queue items already asked about ("tailor": "ask"), so the next try goes on.
+function readAsked() {
+  try {
+    const v = JSON.parse(readFileSync(ASKED_FILE, 'utf8'));
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+function markAsked(key) {
+  try {
+    mkdirSync(HOME, { recursive: true });
+    writeFileSync(ASKED_FILE, JSON.stringify([...readAsked().filter((k) => k !== key), key].slice(-500)));
+  } catch (err) {
+    log('tailor-asked write failed', err.message);
+  }
+}
 
 /** "Acme, Inc." and "ACME" are one company (same as companyKey() in
  * web/src/latex/tailor.js and company_key() in crates/api/src/tailor.rs). */
@@ -121,6 +145,8 @@ const NOTES = {
  * Never throws: any problem is a note and the pick.
  */
 export async function tailoredFor({ config, portal, browser, item }) {
+  const mode = String(config.tailor || '').toLowerCase();
+  if (mode === 'off') return { resumeId: '', note: '' };
   let all;
   try {
     all = await list(portal);
@@ -131,7 +157,19 @@ export async function tailoredFor({ config, portal, browser, item }) {
   }
   let t = findFor(all, item.company);
   let made = false;
-  const mode = String(config.tailor || '').toLowerCase();
+  if (!t && mode === 'ask' && item.jobId) {
+    const key = String(item.id || item.jobId);
+    if (!readAsked().includes(key)) {
+      markAsked(key);
+      const url = `${config.portalUrl}/resumes/latex?tailor=${encodeURIComponent(item.jobId)}`;
+      return {
+        resumeId: '',
+        ask: true,
+        note: `Tailor your resume for ${item.company || 'this company'}? Pick Honest or Aggressive here: ${url} and save it, then press Try again. Try again without one applies with your resume as it is.`,
+      };
+    }
+    return { resumeId: '', note: `No tailored resume for ${item.company || 'this company'}: used your resume as it is.` };
+  }
   if (!t && MODES.includes(mode) && item.jobId) {
     const r = await makeOnPage({ config, browser, item, mode }).catch((err) => ({ state: 'error', message: err.message }));
     log('tailor page', item.id, r.state);

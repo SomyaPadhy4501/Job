@@ -73,6 +73,29 @@ test('no tailored resume and tailoring off: the match’s pick, nothing opened',
   assert.deepEqual(t, { resumeId: '', note: '' });
 });
 
+test('tailoring off: even a company’s tailored resume isn’t used', async () => {
+  const portal = fakePortal([[ACME]]);
+  const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'off' }, portal, browser: null, item: { id: 'i9', jobId: 9, company: 'Acme' } });
+  assert.deepEqual(t, { resumeId: '', note: '' });
+  assert.equal(portal.calls.length, 0);
+});
+
+test('tailoring "ask": stops once with a link, then goes on as is', async () => {
+  const browser = { start: () => assert.fail('"ask" never tailors by itself') };
+  const config = { portalUrl: 'https://board.example', tailor: 'ask' };
+  const item = { id: 'q-ask', jobId: 77, company: 'Hooli', title: 'SWE' };
+  const first = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item });
+  assert.equal(first.ask, true);
+  assert.match(first.note, /Tailor your resume for Hooli\? .*https:\/\/board\.example\/resumes\/latex\?tailor=77 .*Try again/);
+  const second = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item });
+  assert.equal(second.ask, undefined);
+  assert.equal(second.resumeId, '');
+  assert.match(second.note, /used your resume as it is/);
+  // A company that has one is never asked about.
+  const acme = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item: { id: 'q-acme', jobId: 78, company: 'Acme' } });
+  assert.equal(acme.resumeId, 'r1');
+});
+
 function fakeBrowser(verdict) {
   const opened = [];
   return {

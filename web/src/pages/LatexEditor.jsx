@@ -24,14 +24,15 @@ export default function LatexEditor() {
 }
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
-// ?tailor=<board job id>[&from=<resume>][&auto=honest|aggressive]: tailor a
-// resume for that job (components/TailorPanel.jsx).
+// ?tailor=<board job id>[&from=<resume>][&mode=honest|aggressive][&go=1]
+// [&auto=honest|aggressive]: tailor a resume for that job
+// (components/TailorPanel.jsx). &go starts at once; &auto is the apply agent.
 function tailorFromUrl() {
   const q = new URLSearchParams(window.location.search);
   const job = q.get('tailor');
   if (!/^\d{1,10}$/.test(job || '')) return null;
-  const auto = q.get('auto');
-  return { job, from: resumeId(q.get('from')), auto: auto === 'honest' || auto === 'aggressive' ? auto : null };
+  const mode = (v) => (v === 'honest' || v === 'aggressive' ? v : null);
+  return { job, from: resumeId(q.get('from')), auto: mode(q.get('auto')), mode: mode(q.get('mode')), go: q.get('go') === '1' };
 }
 const draftKey = (userId, id) => `latex-draft:${userId}:${id || 'new'}`;
 function readDraft(key) {
@@ -62,6 +63,10 @@ function Editor() {
   const [loadError, setLoadError] = useState('');
   const [title, setTitle] = useState('LaTeX resume');
   const [draftOffer, setDraftOffer] = useState(null);
+  // Tailoring: 'idle', 'working' (the agent is rewriting) or 'done' (the
+  // editor holds the tailored LaTeX).
+  const [tailorPhase, setTailorPhase] = useState('idle');
+  const split = useRef(null);
 
   // Engine and compile state.
   const lowMem = lowMemoryDevice();
@@ -337,6 +342,8 @@ function Editor() {
           jobId={tailoring.job}
           fromId={tailoring.from}
           auto={tailoring.auto}
+          initialMode={tailoring.mode}
+          go={tailoring.go}
           source={source}
           pdf={pdf}
           compiledFor={compiledFor}
@@ -346,6 +353,11 @@ function Editor() {
             start(text);
           }}
           onTailored={replaceDoc}
+          onPhase={(phase) => {
+            setTailorPhase(phase);
+            // Show the tailored LaTeX once it's in.
+            if (phase === 'done') split.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
         />
       )}
 
@@ -388,8 +400,26 @@ function Editor() {
           {save.message && <p className={save.status === 'error' ? 'error' : 'success'}>{save.message}</p>}
           {resume?.sourceStale && !unsaved && <p className="warn small">This resume's PDF is older than its source: compile and save to update it.</p>}
 
-          <div className="latex-split">
-            <div className="latex-editor" ref={editorBox} />
+          <div className="latex-split" ref={split}>
+            <div className={`latex-editor-wrap${tailorPhase === 'working' ? ' is-working' : ''}${tailorPhase === 'done' ? ' is-fresh' : ''}`}>
+              {tailoring && tailorPhase !== 'idle' && (
+                <div className="latex-editor-label" role="status">
+                  {tailorPhase === 'working' ? (
+                    <>
+                      <span className="agent-pulse" aria-hidden="true" /> The agent is tailoring your LaTeX…
+                    </>
+                  ) : (
+                    <>Tailored LaTeX. Ctrl+Z in the editor brings back the original.</>
+                  )}
+                </div>
+              )}
+              <div className="latex-editor" ref={editorBox} />
+              {tailorPhase === 'working' && (
+                <div className="latex-editor-overlay" aria-hidden="true">
+                  <div className="agent-scan" />
+                </div>
+              )}
+            </div>
             <div className="latex-preview">
               {!engineWanted && (
                 <div className="notice">

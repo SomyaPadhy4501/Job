@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../account.js';
+import ModePicker from './ModePicker.jsx';
 import {
   MODES,
   WORK_NEVER_CHANGES,
@@ -22,6 +23,9 @@ import {
 // the truth check on whatever is in the editor, and saves to "Tailored
 // resumes" only when the check passes and the PDF is compiled.
 //
+// ?mode=honest|aggressive&go=1 (the board's "Tailor resume" button): starts
+// tailoring in that mode as soon as the page is ready; you review and save.
+//
 // ?auto=honest|aggressive (the apply agent): runs by itself, undoes anything
 // the check flags, saves, and reports on <html data-tailor-state>.
 
@@ -32,10 +36,51 @@ const report = (state, extra = {}) => {
   el.dataset.tailorMessage = (extra.message || '').slice(0, 500);
 };
 
-export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiledFor, onBase, onTailored }) {
+// What the agent is doing while the server tailors. The server does these in
+// one request, so the steps move on a timer; the last one waits for the reply.
+function AgentWorking({ company, mode }) {
+  const steps = [
+    'Reading the job description',
+    `Researching ${company || 'the company'}`,
+    `Rewriting your bullets and skills (${MODES[mode]?.label || 'Honest'})`,
+    'Checking every change against your resume',
+  ];
+  const [at, setAt] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setAt((a) => Math.min(a + 1, steps.length - 1)), 2600);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <div className="agent-working" role="status" aria-live="polite">
+      <div className="agent-orb" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+      <div className="agent-working-body">
+        <p className="agent-working-title">
+          Tailoring<span className="agent-dots" aria-hidden="true" />
+        </p>
+        <ol className="agent-steps">
+          {steps.map((s, i) => (
+            <li key={s} className={i < at ? 'is-done' : i === at ? 'is-now' : ''}>
+              <span className="agent-step-mark" aria-hidden="true">{i < at ? '✓' : ''}</span>
+              {s}
+            </li>
+          ))}
+        </ol>
+      </div>
+    </div>
+  );
+}
+
+const modeOk = (m) => (m === 'honest' || m === 'aggressive' ? m : null);
+
+export default function TailorPanel({ jobId, fromId, auto, initialMode, go, source, pdf, compiledFor, onBase, onTailored, onPhase }) {
   const qc = useQueryClient();
   const [setup, setSetup] = useState({ status: 'loading' });
-  const [mode, setMode] = useState(auto === 'aggressive' ? 'aggressive' : 'honest');
+  const [mode, setMode] = useState(modeOk(auto) || modeOk(initialMode) || 'honest');
   const [run, setRun] = useState({ status: 'idle' });
   const [save, setSave] = useState({ status: 'idle' });
   const started = useRef(false);
@@ -60,7 +105,7 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
         const latex = list.resumes.filter((r) => r.hasSource && !tailored.tailored.some((t) => t.resumeId === r.id));
         const byScore = (match.resumes || []).map((r) => latex.find((l) => l.id === r.id)).filter(Boolean);
         const base = latex.find((r) => r.id === fromId) || byScore[0] || latex[0] || null;
-        const plan = tailorPlan({ job, queue: queue.items || [], tailored: tailored.tailored, mode: auto || 'honest' });
+        const plan = tailorPlan({ job, queue: queue.items || [], tailored: tailored.tailored, mode: modeOk(auto) || modeOk(initialMode) || 'honest' });
         let baseSource = null;
         if (base && plan.action === 'create') baseSource = (await api(`/api/me/resumes/${base.id}/source`)).source;
         if (cancelled) return;
@@ -76,7 +121,7 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
           return;
         }
         setSetup({ status: 'ready', job, plan, base, baseSource });
-        if (plan.forced || plan.mode === 'honest') setMode(plan.mode);
+        setMode(plan.mode);
         onBase(base, baseSource);
       } catch (err) {
         if (cancelled) return;
@@ -102,6 +147,7 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
     if (setup.status !== 'ready' || run.status === 'working') return;
     setRun({ status: 'working' });
     setSave({ status: 'idle' });
+    onPhase?.('working');
     try {
       const ev = await api('/api/me/tailor/evidence');
       const ownEvidence = {
@@ -136,8 +182,10 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
       }
       setRun({ status: 'done', mode: r.mode, evidence: ownEvidence, model: r.model, research: r.research, undone });
       onTailored(tailored);
+      onPhase?.('done');
     } catch (err) {
       setRun({ status: 'error', message: err.message });
+      onPhase?.('idle');
       if (auto) report('error', { message: err.message });
     }
   }
@@ -197,6 +245,18 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
     }
   }
 
+  // The board's "Tailor resume" button: start once ready. &go is dropped from
+  // the address so a reload doesn't spend another run.
+  useEffect(() => {
+    if (auto || !go || setup.status !== 'ready' || started.current) return;
+    started.current = true;
+    const q = new URLSearchParams(window.location.search);
+    q.delete('go');
+    window.history.replaceState(null, '', `${window.location.pathname}?${q}`);
+    tailor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, go, setup.status]);
+
   // The agent: tailor once ready, save once checked and compiled.
   useEffect(() => {
     if (!auto || setup.status !== 'ready' || started.current) return;
@@ -252,33 +312,20 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
       <p className="muted small">
         From “{base.title}”. {plan.roles.length > 1 ? `One resume for your ${plan.roles.length} roles there: ${plan.roles.join(', ')}.` : ''}
       </p>
-      <fieldset className="tailor-modes" disabled={run.status === 'working'}>
-        <legend className="sr-only">Mode</legend>
-        {Object.entries(MODES).map(([key, m]) => (
-          <label key={key} className={`tailor-mode${mode === key ? ' is-on' : ''}`}>
-            <input
-              type="radio"
-              name="tailor-mode"
-              value={key}
-              checked={mode === key}
-              disabled={key === 'aggressive' && plan.roles.length > 1}
-              onChange={() => setMode(key)}
-            />
-            <span>
-              <strong>{m.label}*</strong>
-              <span className="muted small"> {m.note}</span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
-      {plan.roles.length > 1 && <p className="muted small">Honest only: one resume has to fit every role at {job.company}.</p>}
-      <p className="small tailor-note">* {WORK_NEVER_CHANGES}</p>
-      <p className="muted small">
-        Sent to the AI (the same one as answer drafts): the job, your role titles at {job.company}, your bullets and skills
-        {mode === 'aggressive' ? ', and the names of skills from your profile, other resumes and saved answers' : ''}. Company
-        research looks up only the company, never its people.
-      </p>
-      <div className="row-actions">
+      <div className="tailor-run">
+        <ModePicker
+          label="Mode"
+          value={mode}
+          onChange={setMode}
+          disabled={run.status === 'working'}
+          options={Object.entries(MODES).map(([key, m]) => ({
+            key,
+            label: m.label,
+            tip: m.tip,
+            disabled: key === 'aggressive' && plan.roles.length > 1,
+            why: 'Honest only for several roles',
+          }))}
+        />
         <button className="btn btn-small" onClick={tailor} disabled={run.status === 'working'}>
           {run.status === 'working' ? 'Tailoring…' : run.status === 'done' ? 'Tailor again' : 'Tailor'}
         </button>
@@ -288,6 +335,14 @@ export default function TailorPanel({ jobId, fromId, auto, source, pdf, compiled
           </button>
         )}
       </div>
+      {run.status === 'working' && <AgentWorking company={job.company} mode={mode} />}
+      {plan.roles.length > 1 && <p className="muted small">Honest only: one resume has to fit every role at {job.company}.</p>}
+      <p className="small tailor-note">{WORK_NEVER_CHANGES}</p>
+      <p className="muted small">
+        Sent to the AI (the same one as answer drafts): the job, your role titles at {job.company}, your bullets and skills
+        {mode === 'aggressive' ? ', and the names of skills from your profile, other resumes and saved answers' : ''}. Company
+        research looks up only the company, never its people.
+      </p>
       {before?.score != null && (
         <div className="tailor-keywords small">
           <p>

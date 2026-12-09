@@ -61,12 +61,14 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 
 ## Where to use it
 
-- **Board:** a job's detail pane → **Tailor a resume for this job** opens `/resumes/latex?tailor=<job id>`. The page picks the base: the job's best match that was made in the LaTeX editor. Then pick a mode → **Tailor** → read the check → **Save to Tailored resumes**.
+- **Board:** a job's detail pane has a **Tailor: Honest / Aggressive** dropdown (each mode has an ⓘ; hover it to see what the mode does; the board remembers the last pick) and **Tailor resume**. That opens `/resumes/latex?tailor=<job id>&mode=<mode>&go=1`, which starts tailoring straight away: the panel shows the agent at work ("Tailoring…", its steps) and the LaTeX editor is covered by a scan until the tailored LaTeX is in it, then the page scrolls to it. `go` is dropped from the address so a reload doesn't spend another run. Then read the check → **Save to Tailored resumes**. **Tailor a resume for this job** (under the match) opens the page without starting.
 - **Resumes page:** the **Tailored resumes** section lists them with the company, roles and mode.
 - **Apply agent:** `agent/lib/tailor.js`.
   - `tailoredFor()` returns the company's tailored resume, keeps a copy in `%USERPROFILE%\.jobboard-agent\Tailored resumes\`, and the fill attaches it.
   - `withTailored()` makes it the match's pick, so the rules see the attached resume.
-  - With `"tailor": "honest"` or `"aggressive"` in `config.json` (default off), a company without one gets one first: the agent opens `/resumes/latex?tailor=<job>&auto=<mode>` in its own browser. The board must be signed in there once. The page tailors, undoes anything flagged, compiles and saves, then reports on `<html data-tailor-state>` (`saved`, `reused`, `refused`, `error`).
+  - The Auto-apply page's **Tailor my resume for each company** dropdown writes `"tailor"` into `config.json`: **No tailoring** (`"off"`: every application gets the match's pick as it is, even when the company has a tailored resume), **Ask me** (`"ask"`), **Honest** or **Aggressive**. `""` (older configs) uses tailored resumes that exist and makes none.
+  - `"ask"`: a company without a tailored resume stops once, before the fill, as **Needs you** with a link to `/resumes/latex?tailor=<job>` (Queue page and Telegram). **Try again** then uses the tailored resume if you saved one, else your resume as it is. Asked queue items are kept in `tailor-asked.json` in the agent's folder.
+  - With `"tailor": "honest"` or `"aggressive"` in `config.json`, a company without one gets one first: the agent opens `/resumes/latex?tailor=<job>&auto=<mode>` in its own browser. The board must be signed in there once. The page tailors, undoes anything flagged, compiles and saves, then reports on `<html data-tailor-state>` (`saved`, `reused`, `refused`, `error`).
   - When nothing passes, the agent uses the match's pick and says why in the result's note.
 
 ## What is sent where

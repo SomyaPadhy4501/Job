@@ -12,10 +12,12 @@ export const MODES = {
   honest: {
     label: 'Honest',
     note: 'The same tech stack, reworded to match the job’s language and priorities.',
+    tip: 'Rewords your bullets in the job’s language and puts its priorities first. Your tech stack stays the same, skills are only reordered, and nothing new is added.',
   },
   aggressive: {
     label: 'Aggressive',
     note: 'Leads with what overlaps, mirrors the job’s terms for work you did, and brings forward skills you really have.',
+    tip: 'As targeted as it gets while staying true. Each bullet leads with what overlaps, uses the job’s terms for work you did, and bullets are reordered by relevance. Skills you really have (profile, other resumes, saved answers) move up. It never adds a tool, number or claim.',
   },
 };
 export const WORK_NEVER_CHANGES = 'In either mode your work never changes: projects, roles, employers, dates, metrics and outcomes stay exactly as they are.';

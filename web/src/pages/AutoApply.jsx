@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatBytes, usePrivateQuery } from '../account.js';
 import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
+import ModePicker from '../components/ModePicker.jsx';
+import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
 
 // Setting up the apply agent (agent/): a runner on your own computer that
@@ -60,13 +62,33 @@ function useAgentBuild() {
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
-function configJson(origin, token, accounts) {
+// "tailor" in the agent's config (agent/lib/tailor.js).
+const TAILOR_CHOICES = [
+  {
+    key: 'off',
+    label: 'No tailoring',
+    tip: 'Every application gets your best-matching resume exactly as it is. Nothing is rewritten.',
+  },
+  {
+    key: 'ask',
+    label: 'Ask me',
+    tip: 'For a company without a tailored resume, the agent stops before filling and asks you (Queue page and Telegram), with a link to tailor one in Honest or Aggressive. Press Try again after; without one, it applies with your resume as it is.',
+  },
+  ...['honest', 'aggressive'].map((key) => ({
+    key,
+    label: MODES[key].label,
+    tip: `${MODES[key].tip} The agent tailors it by itself before filling, once per company, and saves only what passes the truth check.`,
+  })),
+];
+
+function configJson(origin, token, accounts, tailor) {
   return JSON.stringify(
     {
       portalUrl: origin,
       agentToken: token || 'PASTE-YOUR-AGENT-TOKEN-HERE',
       mode: 'dry_run',
       accounts,
+      tailor,
       minScore: 75,
       maxSubmitsPerRun: 5,
     },
@@ -121,10 +143,11 @@ function AutoApplyPage() {
   const [token, setToken] = useState('');
   const [mac, setMac] = useState(isMac);
   const [accounts, setAccounts] = useState(true);
+  const [tailor, setTailor] = useState('off');
   const origin = window.location.origin;
   const hasResume = resumes.data?.resumes?.length > 0;
   const hasProfile = (profile.data?.version ?? 0) > 0;
-  const json = configJson(origin, token, accounts);
+  const json = configJson(origin, token, accounts, tailor);
   const folder = info?.folder || 'job-board-agent';
   const register = `claude mcp add --scope user jobboard-agent -- node "$PWD${mac ? '/' : '\\'}mcp.js"`;
   const configPath = mac ? '~/.jobboard-agent/config.json' : '%USERPROFILE%\\.jobboard-agent\\config.json';
@@ -264,6 +287,14 @@ function AutoApplyPage() {
             signs in, or creates the account when there's none (ticking only the box the site requires), and fills the
             emailed code. It never uses Apple ID, Google, Microsoft or LinkedIn sign-in, never solves a CAPTCHA, and stops
             after a failed sign-in. Off: those jobs come back to you as Needs you.
+          </p>
+          <div className="tailor-setting">
+            <span>Tailor my resume for each company:</span>
+            <ModePicker label="Tailoring" options={TAILOR_CHOICES} value={tailor} onChange={setTailor} />
+          </div>
+          <p className="muted small">
+            {TAILOR_CHOICES.find((c) => c.key === tailor)?.tip} One tailored resume per company: every role there gets the
+            same one. Your work never changes in either mode.
           </p>
           <p>
             Run this in {shell}. It writes <code>{configPath}</code>

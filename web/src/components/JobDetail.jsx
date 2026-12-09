@@ -5,6 +5,7 @@ import { api, useAccount } from '../account.js';
 import { Link } from '../router.jsx';
 import { fetchJobs } from '../api.js';
 import Icon from './Icon.jsx';
+import ModePicker, { TAILOR_OPTIONS, useTailorMode } from './ModePicker.jsx';
 import {
   Age,
   fmtDateTime,
@@ -359,6 +360,25 @@ function MoreAtCompany({ job, filters, onSelect, statusFor }) {
   );
 }
 
+// Pick Honest or Aggressive, then Tailor: the LaTeX page starts tailoring
+// straight away (&go=1) and shows the tailored LaTeX when it's done.
+function TailorLaunch({ job }) {
+  const [mode, setMode] = useTailorMode();
+  return (
+    <div className="tailor-launch">
+      <ModePicker options={TAILOR_OPTIONS} value={mode} onChange={setMode} label="Tailor" />
+      {/* A full page load: the LaTeX compiler runs only under that page's own CSP. */}
+      <a
+        className="btn btn-ghost"
+        href={`/resumes/latex?tailor=${job.id}&mode=${mode}&go=1`}
+        title={`Tailor a resume for this job in ${mode === 'aggressive' ? 'Aggressive' : 'Honest'} mode, checked against your own resume before it’s saved`}
+      >
+        <Icon name="resumes" size={13} /> Tailor resume
+      </a>
+    </div>
+  );
+}
+
 export default function JobDetail({ job, filters, onClose, onSelect, tracking, isLoading, error }) {
   if (error) {
     return (
@@ -437,10 +457,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
               <button type="button" className={`btn btn-ghost${status === 'skipped' ? ' is-on' : ''}`} onClick={() => set(status === 'skipped' ? 'new' : 'skipped')}>
                 {status === 'skipped' ? 'Skipped' : 'Skip'}
               </button>
-              {/* A full page load: the LaTeX compiler runs only under that page's own CSP. */}
-              <a className="btn btn-ghost" href={`/resumes/latex?tailor=${job.id}`} title="Tailor a resume for this job: Honest or Aggressive, checked against your own resume before it’s saved">
-                <Icon name="resumes" size={13} /> Tailor resume
-              </a>
+              <TailorLaunch job={job} />
             </>
           )}
         </div>
