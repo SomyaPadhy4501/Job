@@ -26,7 +26,8 @@ export default function Privacy() {
       <ul>
         <li>
           It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
-          any of it are Groq and Google Gemini, and only for AI drafts and AI resume match (below), which you can turn off.
+          any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts and AI resume match (below),
+          which you can turn off.
         </li>
         <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application; only the optional apply agent below may, under its rules.</li>
         <li>No ads and no third-party trackers.</li>
@@ -48,15 +49,16 @@ export default function Privacy() {
           extension's settings, and delete "Your story" any time by emptying it on Profile.
         </li>
         <li>
-          <strong>AI resume match (Google Gemini).</strong> When you look at a job's match, this site sends Google's Gemini
-          API, from its own server, the job (title and description) and the text of your resumes with your email, phone,
-          links, address and name removed, to turn each into an embedding (a list of numbers that stands for what the text
-          is about) and score how close they are in meaning. A job's embedding is stored with the job; your resume's is
+          <strong>AI resume match (Cloudflare Workers AI, Google Gemini).</strong> When you look at a job's match, this
+          site sends Cloudflare's Workers AI (or, if this site isn't set up with Cloudflare, Google's Gemini API), from its
+          own server, the job (title and description) and the text of your resumes with your email, phone, links, address
+          and name removed, to turn each into an embedding (a list of numbers that stands for what the text is about) and
+          score how close they are in meaning. A job's embedding is stored with the job; your resume's is
           stored encrypted with the resume and deleted when the resume changes or is deleted. Jobs that fit on Resumes
           compares that embedding with the jobs' in this site's database; nothing else is sent for it. The AI review also
           sends the job and your best three resumes (redacted the same way) for Gemini to write how well each fits; the
           review is stored encrypted for that job until a resume changes, the job is gone or you delete your account.
-          The same free-tier terms as AI drafts apply. Turn it off with "Match my resumes to jobs with AI" on your
+          The review's Gemini use has the same free-tier terms as AI drafts. Turn it off with "Match my resumes to jobs with AI" on your
           Profile; the match then uses only this site's rules.
         </li>
         <li>

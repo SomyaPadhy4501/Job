@@ -86,6 +86,15 @@ fn rest_for(e: &GeminiError) -> Option<Duration> {
     }
 }
 
+/// Embeddings' 429 is the free tier's per-minute limit (about 100 texts) far
+/// more often than the daily one, so it rests a minute, not ten.
+fn embed_rest_for(e: &GeminiError) -> Option<Duration> {
+    match e {
+        GeminiError::Busy(429) => Some(Duration::from_secs(70)),
+        e => rest_for(e),
+    }
+}
+
 impl fmt::Debug for GeminiClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GeminiClient")
@@ -145,7 +154,12 @@ impl GeminiClient {
     }
 
     fn rest(&self, purpose: &str, model: &str, e: &GeminiError) {
-        if let Some(time) = rest_for(e) {
+        let time = if purpose == "embed" {
+            embed_rest_for(e)
+        } else {
+            rest_for(e)
+        };
+        if let Some(time) = time {
             self.resting
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -589,6 +603,14 @@ mod tests {
             Some(Duration::from_secs(3600))
         );
         assert_eq!(rest_for(&GeminiError::Blocked), None);
+        assert_eq!(
+            embed_rest_for(&GeminiError::Busy(429)),
+            Some(Duration::from_secs(70))
+        );
+        assert_eq!(
+            embed_rest_for(&GeminiError::TimedOut),
+            Some(Duration::from_secs(120))
+        );
     }
 
     #[tokio::test]

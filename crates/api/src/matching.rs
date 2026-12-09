@@ -394,7 +394,11 @@ async fn evaluate(
             "allowed": crate::semantic::allowed(state, &stored.profile),
             // This score has the semantic part.
             "semantic": !semantic.is_empty(),
-            "model": (!semantic.is_empty()).then(|| crate::semantic::MODEL.as_str()),
+            "model": state
+                .embedder
+                .as_ref()
+                .filter(|_| !semantic.is_empty())
+                .map(|e| e.model()),
         },
     });
     Ok(Scored {

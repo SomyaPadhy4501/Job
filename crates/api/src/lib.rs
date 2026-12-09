@@ -131,6 +131,8 @@ pub struct Config {
     pub notify: notify::Settings,
     /// Drafting answers with Gemini (`POST /api/autofill/draft`).
     pub drafts: drafts::Settings,
+    /// The AI resume match's embeddings (Cloudflare, else Gemini).
+    pub embed: semantic::Settings,
 }
 
 impl Default for Config {
@@ -159,6 +161,7 @@ impl Default for Config {
             agent_submits_per_day: 10,
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
+            embed: semantic::Settings::default(),
         }
     }
 }
@@ -227,6 +230,7 @@ impl Config {
             agent_submits_per_day: env_int("AGENT_SUBMITS_PER_DAY", d.agent_submits_per_day),
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
+            embed: semantic::Settings::from_env(),
         }
     }
 
@@ -265,6 +269,9 @@ pub struct Inner {
     pub gemini: Option<GeminiClient>,
     /// Drafts first, before Gemini; `None` without `GROQ_API_KEY`.
     pub groq: Option<GroqClient>,
+    /// The AI resume match's embeddings; `None` with neither a Cloudflare
+    /// token nor a Gemini key.
+    pub embedder: Option<semantic::Embedder>,
 }
 
 #[derive(Clone)]
@@ -291,6 +298,7 @@ impl AppState {
             .unwrap_or_default();
         let gemini = config.drafts.client();
         let groq = config.drafts.groq_client();
+        let embedder = config.embed.embedder(gemini.as_ref());
         AppState(Arc::new(Inner {
             db,
             keys,
@@ -302,6 +310,7 @@ impl AppState {
             http,
             gemini,
             groq,
+            embedder,
         }))
     }
 
@@ -556,6 +565,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "gmailConnector": state.gmail.is_some(),
         "draftAnswers": !providers.is_empty(),
         "draftProviders": providers,
+        "aiMatch": state.embedder.as_ref().map(|e| e.provider()),
     }))
 }
 

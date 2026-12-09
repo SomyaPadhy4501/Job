@@ -5,6 +5,7 @@
 //! drafting answers with Groq or Gemini.
 
 pub mod answers;
+pub mod cloudflare;
 pub mod crypto;
 pub mod drafting;
 pub mod fields;

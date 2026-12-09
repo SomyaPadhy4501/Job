@@ -1,6 +1,12 @@
-//! AI resume match: Gemini embeddings searched with pgvector, and Gemini's
+//! AI resume match: text embeddings searched with pgvector, and Gemini's
 //! review of how the user's resumes fit one job
-//! (migrations/020_semantic_match.sql).
+//! (migrations/020_semantic_match.sql, 021_embeddings_1024.sql).
+//!
+//! Embeddings come from Cloudflare Workers AI (`@cf/baai/bge-m3`) when
+//! `CF_ACCOUNT_ID` and `CF_API_TOKEN` are set, else from Gemini
+//! ([`Embedder`]). Gemini's free embeddings stop at about 100 texts a
+//! minute and 1,000 a day, too few for the board; Cloudflare's free plan
+//! embeds it in a day.
 //!
 //! - Every match (`matching::evaluate`) asks [`similarities`] for each
 //!   resume's cosine to the job, which becomes the score's semantic part.
@@ -15,12 +21,12 @@
 //! - `POST /api/cron/embed` (`CRON_SECRET`): [`cron`], embeds new and
 //!   changed jobs, called after each collect (`.github/scripts/embed-jobs.sh`).
 //!
-//! What's sent to Google: job postings, and resume text with contact details
-//! removed (`drafting::redact`), the same as AI drafts. Only for users who
-//! haven't turned "AI resume match" off on their Profile.
+//! What's sent (to Cloudflare or Google for embeddings, Google for reviews):
+//! job postings, and resume text with contact details removed
+//! (`drafting::redact`), the same as AI drafts. Only for users who haven't
+//! turned "AI resume match" off on their Profile.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -30,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use accounts::cloudflare::{self, CloudflareClient};
 use accounts::crypto::Field;
 use accounts::drafting::{private_bits, redact};
 use accounts::gemini::{self, EmbedInput, GeminiClient, GeminiError, MAX_EMBED_BATCH};
@@ -48,29 +55,226 @@ use crate::roles::Role;
 const MATCH_EMBED_TIME: Duration = Duration::from_secs(6);
 /// The cron's share of the function's 30 s.
 const CRON_TIME: Duration = Duration::from_secs(20);
-const CRON_BATCHES: usize = 3;
 /// Reviews a user (not the owner) may ask for in a day; cached ones are free.
 const REVIEWS_PER_USER_PER_DAY: i64 = 40;
 const NEAR_JOBS: i64 = 25;
 
-/// `GEMINI_EMBED_MODEL`, else `gemini-embedding-2`.
-pub static MODEL: LazyLock<String> = LazyLock::new(|| {
-    let set = std::env::var("GEMINI_EMBED_MODEL")
+// ---------------------------------------------------------------------------
+// The provider
+
+/// Which embedding provider and model (`Config::embed`).
+#[derive(Clone)]
+pub struct Settings {
+    /// `CF_ACCOUNT_ID` and `CF_API_TOKEN`: Cloudflare Workers AI, first.
+    pub cf_account: Option<String>,
+    pub cf_token: Option<String>,
+    pub cf_base: String,
+    /// `CF_EMBED_MODEL`, else `@cf/baai/bge-m3`.
+    pub cf_model: String,
+    /// `GEMINI_EMBED_MODEL`, else `gemini-embedding-2`, without Cloudflare.
+    pub gemini_model: String,
+    /// What the cron may embed in a day (`EMBED_CHARS_PER_DAY`,
+    /// `EMBED_TEXTS_PER_DAY`), leaving the rest of the free quota to
+    /// matches. Cloudflare's 10,000 neurons are about nine million bge-m3
+    /// tokens, some 36 million characters; Gemini's free tier, about 1,000
+    /// texts.
+    pub cron_chars_per_day: i64,
+    pub cron_texts_per_day: i64,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("cf_account", &self.cf_account.as_ref().map(|_| "<hidden>"))
+            .field("cf_token", &self.cf_token.as_ref().map(|_| "<hidden>"))
+            .field("cf_base", &self.cf_base)
+            .field("cf_model", &self.cf_model)
+            .field("gemini_model", &self.gemini_model)
+            .field("cron_chars_per_day", &self.cron_chars_per_day)
+            .field("cron_texts_per_day", &self.cron_texts_per_day)
+            .finish()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            cf_account: None,
+            cf_token: None,
+            cf_base: cloudflare::DEFAULT_BASE.into(),
+            cf_model: cloudflare::DEFAULT_MODEL.into(),
+            gemini_model: semantic::DEFAULT_MODEL.into(),
+            cron_chars_per_day: 28_000_000,
+            cron_texts_per_day: 800,
+        }
+    }
+}
+
+fn env_opt(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty());
-    match set {
-        Some(m) if gemini::valid_model(&m) => m,
-        Some(m) => {
-            eprintln!(
-                "GEMINI_EMBED_MODEL {m:?} isn't a model id; using {}",
-                semantic::DEFAULT_MODEL
-            );
-            semantic::DEFAULT_MODEL.into()
+        .filter(|v| !v.is_empty())
+}
+
+fn env_count(name: &str, default: i64) -> i64 {
+    env_opt(name)
+        .and_then(|v| v.parse().ok())
+        .filter(|&n: &i64| n >= 0)
+        .unwrap_or(default)
+}
+
+impl Settings {
+    pub fn from_env() -> Self {
+        let d = Settings::default();
+        let cf_account = env_opt("CF_ACCOUNT_ID").filter(|a| {
+            let ok = cloudflare::valid_account(a);
+            if !ok {
+                eprintln!("CF_ACCOUNT_ID isn't a Cloudflare account id; not using Cloudflare");
+            }
+            ok
+        });
+        let cf_model = match env_opt("CF_EMBED_MODEL") {
+            Some(m) if cloudflare::valid_model(&m) => m,
+            Some(m) => {
+                eprintln!(
+                    "CF_EMBED_MODEL {m:?} isn't a model id; using {}",
+                    d.cf_model
+                );
+                d.cf_model.clone()
+            }
+            None => d.cf_model.clone(),
+        };
+        let gemini_model = match env_opt("GEMINI_EMBED_MODEL") {
+            Some(m) if gemini::valid_model(&m) => m,
+            Some(m) => {
+                eprintln!(
+                    "GEMINI_EMBED_MODEL {m:?} isn't a model id; using {}",
+                    d.gemini_model
+                );
+                d.gemini_model.clone()
+            }
+            None => d.gemini_model.clone(),
+        };
+        Self {
+            cf_account,
+            cf_token: env_opt("CF_API_TOKEN"),
+            cf_base: d.cf_base,
+            cf_model,
+            gemini_model,
+            cron_chars_per_day: env_count("EMBED_CHARS_PER_DAY", d.cron_chars_per_day),
+            cron_texts_per_day: env_count("EMBED_TEXTS_PER_DAY", d.cron_texts_per_day),
         }
-        None => semantic::DEFAULT_MODEL.into(),
     }
-});
+
+    /// Cloudflare when both its settings are there, else Gemini (the drafts'
+    /// client), else none.
+    pub fn embedder(&self, gemini: Option<&GeminiClient>) -> Option<Embedder> {
+        if let (Some(account), Some(token)) = (&self.cf_account, &self.cf_token) {
+            return Some(Embedder::Cloudflare {
+                client: CloudflareClient::new(&self.cf_base, account, token),
+                model: self.cf_model.clone(),
+                chars_per_day: self.cron_chars_per_day,
+            });
+        }
+        gemini.map(|g| Embedder::Gemini {
+            client: g.clone(),
+            model: self.gemini_model.clone(),
+            texts_per_day: self.cron_texts_per_day,
+        })
+    }
+}
+
+/// Makes the vectors: Cloudflare Workers AI or Gemini.
+#[derive(Clone, Debug)]
+pub enum Embedder {
+    Cloudflare {
+        client: CloudflareClient,
+        model: String,
+        chars_per_day: i64,
+    },
+    Gemini {
+        client: GeminiClient,
+        model: String,
+        texts_per_day: i64,
+    },
+}
+
+impl Embedder {
+    pub fn model(&self) -> &str {
+        match self {
+            Embedder::Cloudflare { model, .. } | Embedder::Gemini { model, .. } => model.as_str(),
+        }
+    }
+
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Embedder::Cloudflare { .. } => "cloudflare",
+            Embedder::Gemini { .. } => "gemini",
+        }
+    }
+
+    /// Jobs per cron request, and requests per cron call. Gemini's free
+    /// tier takes about 100 texts a minute, so one request a call;
+    /// Cloudflare takes 3,000 requests a minute, so as many as fit in time.
+    fn cron_batch(&self) -> (usize, usize) {
+        match self {
+            Embedder::Cloudflare { .. } => (50, 8),
+            Embedder::Gemini { .. } => (MAX_EMBED_BATCH, 1),
+        }
+    }
+
+    /// Seconds the caller should wait between cron calls (never under 30:
+    /// faster loops trip Vercel's firewall).
+    fn cron_wait(&self) -> u64 {
+        match self {
+            Embedder::Cloudflare { .. } => 30,
+            Embedder::Gemini { .. } => 65,
+        }
+    }
+
+    /// The daily counter the cron stops at: its name, its limit, and what
+    /// these texts add to it.
+    fn cron_cap(&self, texts: &[EmbedInput]) -> (&'static str, i64, i64) {
+        match self {
+            Embedder::Cloudflare { chars_per_day, .. } => (
+                "embed_chars",
+                *chars_per_day,
+                texts.iter().map(|t| t.text.chars().count() as i64).sum(),
+            ),
+            Embedder::Gemini { texts_per_day, .. } => {
+                ("embed_texts", *texts_per_day, texts.len() as i64)
+            }
+        }
+    }
+
+    /// One vector per input, [`DIMS`] long, in order.
+    pub async fn embed(
+        &self,
+        inputs: &[EmbedInput],
+        timeout: Duration,
+    ) -> Result<Vec<Vec<f32>>, GeminiError> {
+        match self {
+            Embedder::Cloudflare { client, model, .. } => {
+                let texts: Vec<String> = inputs.iter().map(|i| i.text.clone()).collect();
+                client.embed(model, &texts, DIMS, timeout).await
+            }
+            Embedder::Gemini { client, model, .. } => {
+                client.embed(model, inputs, DIMS, timeout).await
+            }
+        }
+    }
+}
+
+/// Counts what was embedded toward the day's cap (live matches too, so the
+/// cron leaves them room). Best effort.
+async fn count_use(state: &AppState, embedder: &Embedder, inputs: &[EmbedInput]) {
+    let Ok(pool) = state.pool() else { return };
+    let (bucket, _, used) = embedder.cron_cap(inputs);
+    if let Err(e) = db::bump_counter(pool, "global", bucket, &crate::http::today(), used).await {
+        eprintln!("embed counter: {e}");
+    }
+}
 
 /// Reviews per day for the whole server (`MATCH_REVIEWS_PER_DAY`), under
 /// the key's own daily limit.
@@ -83,7 +287,8 @@ fn reviews_per_day() -> i64 {
 }
 
 const OFF: &str = "AI resume match is off. Turn it on in Profile → AI.";
-const NOT_SET_UP: &str = "AI resume match isn't set up on this server (no Gemini key).";
+const NOT_SET_UP: &str = "AI resume match isn't set up on this server (no AI key).";
+const NO_REVIEWS: &str = "AI reviews aren't set up on this server (no Gemini key).";
 const NO_TABLES: &str = "AI resume match needs the database update (migration 020).";
 
 // ---------------------------------------------------------------------------
@@ -128,12 +333,18 @@ async fn stored_vectors(state: &AppState, user_id: Uuid) -> ApiResult<HashMap<Uu
         .collect())
 }
 
-async fn save_resume_vector(state: &AppState, user_id: Uuid, side: &ResumeSide, vector: &[f32]) {
+async fn save_resume_vector(
+    state: &AppState,
+    model: &str,
+    user_id: Uuid,
+    side: &ResumeSide,
+    vector: &[f32],
+) {
     let (Ok(keys), Ok(pool)) = (state.keyring(), state.pool()) else {
         return;
     };
     let stored = Stored {
-        model: MODEL.clone(),
+        model: model.to_owned(),
         key: side.key.clone(),
         vector: vector.to_vec(),
     };
@@ -143,10 +354,10 @@ async fn save_resume_vector(state: &AppState, user_id: Uuid, side: &ResumeSide, 
     }
 }
 
-async fn save_job_vector(state: &AppState, job_id: i32, vector: &[f32]) {
+async fn save_job_vector(state: &AppState, model: &str, job_id: i32, vector: &[f32]) {
     let Ok(pool) = state.pool() else { return };
     if let Err(e) =
-        db::semantic::set_job_vector(pool, job_id, &MODEL, &semantic::literal(vector)).await
+        db::semantic::set_job_vector(pool, job_id, model, &semantic::literal(vector)).await
     {
         eprintln!("job vector not stored: {e}");
     }
@@ -164,12 +375,12 @@ pub struct JobSide<'a> {
 
 /// Whether this user's resumes may be matched with AI here.
 pub fn allowed(state: &AppState, profile: &Profile) -> bool {
-    state.gemini.is_some() && profile.ai.resume_match_on()
+    state.embedder.is_some() && profile.ai.resume_match_on()
 }
 
 /// Each readable resume's embedding cosine to the job, by resume id. Empty
 /// (the match is scored by rules alone) when AI match is off or not set up,
-/// before migration 020, or when Gemini can't answer in time. All or
+/// before migration 020, or when the provider can't answer in time. All or
 /// nothing: resumes are only compared on the same parts.
 pub async fn similarities(
     state: &AppState,
@@ -194,14 +405,14 @@ async fn try_similarities(
     job: &JobSide<'_>,
     loaded: &[Loaded],
 ) -> ApiResult<HashMap<Uuid, f32>> {
-    let Some(gemini) = state
-        .gemini
+    let Some(embedder) = state
+        .embedder
         .as_ref()
         .filter(|_| profile.ai.resume_match_on())
     else {
         return Ok(HashMap::new());
     };
-    let model = MODEL.as_str();
+    let model = embedder.model();
     let pool = state.pool()?;
     let private = private_bits(profile);
     let sides: Vec<ResumeSide> = loaded
@@ -241,20 +452,21 @@ async fn try_similarities(
     }
     inputs.extend(need.iter().map(|s| input(model, Side::Resume, "", &s.text)));
     if !inputs.is_empty() {
-        let mut got = gemini
-            .embed(model, &inputs, DIMS, MATCH_EMBED_TIME)
+        let mut got = embedder
+            .embed(&inputs, MATCH_EMBED_TIME)
             .await
             .map_err(|e| ApiError::Unavailable(e.to_string()))?
             .into_iter();
+        count_use(state, embedder, &inputs).await;
         if embed_job {
             let v = got.next().ok_or(ApiError::Internal)?;
             if let Some(id) = job.board_id {
-                save_job_vector(state, id, &v).await;
+                save_job_vector(state, model, id, &v).await;
             }
             job_vec = Some(v);
         }
         for (side, v) in need.iter().zip(got) {
-            save_resume_vector(state, user_id, side, &v).await;
+            save_resume_vector(state, model, user_id, side, &v).await;
             vecs.insert(side.id, v);
         }
     }
@@ -350,7 +562,7 @@ pub async fn review(
     let gemini: &GeminiClient = state
         .gemini
         .as_ref()
-        .ok_or_else(|| ApiError::Unavailable(NOT_SET_UP.into()))?;
+        .ok_or_else(|| ApiError::Unavailable(NO_REVIEWS.into()))?;
     let user_id = signed.user.id;
     let stored = crate::profile::load(&state, user_id).await?;
     if !stored.profile.ai.resume_match_on() {
@@ -477,8 +689,8 @@ pub async fn jobs_for_resume(
     Path(id): Path<String>,
     Query(q): Query<NearQuery>,
 ) -> ApiResult<Json<Value>> {
-    let gemini = state
-        .gemini
+    let embedder = state
+        .embedder
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable(NOT_SET_UP.into()))?;
     let user_id = signed.user.id;
@@ -492,7 +704,7 @@ pub async fn jobs_for_resume(
         .iter()
         .find(|l| l.resume.id == resume_id)
         .ok_or(ApiError::NotFound)?;
-    let model = MODEL.as_str();
+    let model = embedder.model();
     let side = l
         .text
         .as_deref()
@@ -513,18 +725,15 @@ pub async fn jobs_for_resume(
     {
         Some(s) => s.vector,
         None => {
-            let v = gemini
-                .embed(
-                    model,
-                    &[input(model, Side::Resume, "", &side.text)],
-                    DIMS,
-                    MATCH_EMBED_TIME,
-                )
+            let inputs = [input(model, Side::Resume, "", &side.text)];
+            let v = embedder
+                .embed(&inputs, MATCH_EMBED_TIME)
                 .await
                 .map_err(|e| busy(&e))?
                 .pop()
                 .ok_or(ApiError::Internal)?;
-            save_resume_vector(&state, user_id, &side, &v).await;
+            count_use(&state, embedder, &inputs).await;
+            save_resume_vector(&state, model, user_id, &side, &v).await;
             v
         }
     };
@@ -570,27 +779,31 @@ pub async fn jobs_for_resume(
 // ---------------------------------------------------------------------------
 // Embedding the board
 
-/// `POST /api/cron/embed` (`Authorization: Bearer $CRON_SECRET`): embeds up
-/// to a few hundred new or changed jobs. Answers how many it embedded and
-/// how many are left; `error` when Gemini stopped it (quota), so the caller
+/// `POST /api/cron/embed` (`Authorization: Bearer $CRON_SECRET`): embeds
+/// new and changed jobs for a call's worth of time (a few hundred with
+/// Cloudflare, 100 with Gemini). Answers how many it embedded, how many are
+/// left, and how long to `wait` before the next call; `error` when the
+/// provider stopped it (quota) and `capped` at the day's cap, so the caller
 /// stops too.
 pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     crate::alerts::require_cron(&state, &headers)?;
-    let gemini = state
-        .gemini
+    let embedder = state
+        .embedder
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable(NOT_SET_UP.into()))?;
     let pool = state.pool()?;
-    let model = MODEL.as_str();
+    let model = embedder.model();
+    let (batch, batches) = embedder.cron_batch();
     let started = Instant::now();
     let mut embedded = 0usize;
     let mut error: Option<String> = None;
-    for _ in 0..CRON_BATCHES {
+    let mut capped = false;
+    for _ in 0..batches {
         let left = CRON_TIME.saturating_sub(started.elapsed());
         if left < Duration::from_secs(4) {
             break;
         }
-        let jobs = db::semantic::jobs_to_embed(pool, model, MAX_EMBED_BATCH as i64).await?;
+        let jobs = db::semantic::jobs_to_embed(pool, model, batch as i64).await?;
         if jobs.is_empty() {
             break;
         }
@@ -604,8 +817,15 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
                 input(model, Side::Job, &j.job_title, &text)
             })
             .collect();
-        match gemini.embed(model, &inputs, DIMS, left).await {
+        let (bucket, cap, adds) = embedder.cron_cap(&inputs);
+        let used = db::bump_counter(pool, "global", bucket, &crate::http::today(), 0).await?;
+        if used + adds > cap {
+            capped = true;
+            break;
+        }
+        match embedder.embed(&inputs, left).await {
             Ok(vectors) => {
+                db::bump_counter(pool, "global", bucket, &crate::http::today(), adds).await?;
                 for (j, v) in jobs.iter().zip(vectors) {
                     db::semantic::set_job_vector(pool, j.id, model, &semantic::literal(&v)).await?;
                     embedded += 1;
@@ -621,7 +841,11 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
     Ok(Json(json!({
         "embedded": embedded,
         "remaining": (total - have).max(0),
+        "provider": embedder.provider(),
         "model": model,
+        "wait": embedder.cron_wait(),
+        "capped": capped,
         "error": error,
+        "seconds": (started.elapsed().as_secs_f32() * 10.0).round() / 10.0,
     })))
 }

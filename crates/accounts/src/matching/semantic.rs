@@ -1,5 +1,7 @@
-//! Meaning, not just words: a resume and a job compared by their Gemini text
-//! embeddings (`gemini-embedding-2` by default, 768 numbers each).
+//! Meaning, not just words: a resume and a job compared by their text
+//! embeddings, 1,024 numbers each: Cloudflare Workers AI's `@cf/baai/bge-m3`
+//! when the server has a Cloudflare token, else Gemini's
+//! `gemini-embedding-2`.
 //!
 //! - A job is embedded as a *document* (its title and requirement lines) and
 //!   a resume as a *search query* (its text, contact details removed), so
@@ -10,8 +12,9 @@
 //!   search. Resume vectors are personal: they're stored encrypted with the
 //!   resume ([`Stored`]) and only ever sent to Postgres as a query.
 //!
-//! Nothing here does HTTP or SQL: [`crate::gemini::GeminiClient::embed`]
-//! asks Google; the API crate stores and searches.
+//! Nothing here does HTTP or SQL: [`crate::cloudflare::CloudflareClient`]
+//! and [`crate::gemini::GeminiClient::embed`] ask; the API crate stores and
+//! searches.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,8 +22,9 @@ use sha2::{Digest, Sha256};
 use super::job::JobProfile;
 
 pub const DEFAULT_MODEL: &str = "gemini-embedding-2";
-/// Vector size asked of the model; `job_embeddings.embedding` is `vector(768)`.
-pub const DIMS: usize = 768;
+/// Vector size: bge-m3's, and what Gemini is asked for;
+/// `job_embeddings.embedding` is `vector(1024)` (migration 021).
+pub const DIMS: usize = 1024;
 /// The model takes 8,192 tokens; about four characters each, with room.
 const MAX_JOB_CHARS: usize = 6_000;
 const MAX_RESUME_CHARS: usize = 10_000;
@@ -64,8 +68,13 @@ pub fn uses_task_type(model: &str) -> bool {
     model == "gemini-embedding-001" || model.starts_with("text-embedding")
 }
 
+/// Workers AI models (`@cf/…`, bge-m3) take plain text on both sides.
+pub fn is_workers_ai(model: &str) -> bool {
+    model.starts_with("@cf/")
+}
+
 /// What to send for one text: the text (with the task written in for newer
-/// models) and the `taskType` for older ones.
+/// Gemini models, plain for Workers AI) and the `taskType` for older ones.
 pub fn request_text(
     model: &str,
     side: Side,
@@ -78,6 +87,9 @@ pub fn request_text(
             Side::Resume => "RETRIEVAL_QUERY",
         };
         return (text.to_owned(), Some(task));
+    }
+    if is_workers_ai(model) {
+        return (text.to_owned(), None);
     }
     let title = crate::clean_line(title);
     let title = if title.is_empty() {
@@ -205,6 +217,21 @@ mod tests {
         assert_eq!(t, "title: none | text: x");
         let (t, task) = request_text("gemini-embedding-001", Side::Resume, "", "x");
         assert_eq!((t.as_str(), task), ("x", Some("RETRIEVAL_QUERY")));
+        let (t, task) = request_text(
+            "@cf/baai/bge-m3",
+            Side::Job,
+            "SWE",
+            "SWE
+Go, Kafka",
+        );
+        assert_eq!(
+            (t.as_str(), task),
+            (
+                "SWE
+Go, Kafka",
+                None
+            )
+        );
     }
 
     #[test]

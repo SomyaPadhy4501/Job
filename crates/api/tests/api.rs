@@ -6009,27 +6009,37 @@ async fn fake_ai_match() -> (String, GeminiSeen) {
             async move {
                 let key = headers
                     .get("x-goog-api-key")
+                    .or_else(|| headers.get("authorization"))
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_owned);
                 let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                 got.lock()
                     .unwrap()
                     .push((uri.to_string(), key, json.clone()));
-                let reply = if uri.path().ends_with(":batchEmbedContents") {
+                let vector = |text: &str, dims: usize| {
+                    let text = text.to_lowercase();
+                    let mut v = vec![0.0f32; dims];
+                    v[0] = if text.contains("payment") { 1.0 } else { 0.0 };
+                    v[1] = if text.contains("pytorch") { 1.0 } else { 0.0 };
+                    v[2] = 0.3;
+                    v
+                };
+                let reply = if uri.path().contains("/ai/run/") {
+                    // Cloudflare Workers AI (bge-m3: 1,024 numbers).
+                    let texts = json["text"].as_array().cloned().unwrap_or_default();
+                    let data: Vec<Value> = texts
+                        .iter()
+                        .map(|t| json!(vector(t.as_str().unwrap_or(""), 1024)))
+                        .collect();
+                    json!({ "success": true, "result": { "shape": [texts.len(), 1024], "data": data } })
+                } else if uri.path().ends_with(":batchEmbedContents") {
                     let requests = json["requests"].as_array().cloned().unwrap_or_default();
                     let vectors: Vec<Value> = requests
                         .iter()
                         .map(|r| {
-                            let text = r["content"]["parts"][0]["text"]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_lowercase();
-                            let dims = r["outputDimensionality"].as_u64().unwrap_or(768) as usize;
-                            let mut v = vec![0.0f32; dims];
-                            v[0] = if text.contains("payment") { 1.0 } else { 0.0 };
-                            v[1] = if text.contains("pytorch") { 1.0 } else { 0.0 };
-                            v[2] = 0.3;
-                            json!({ "values": v })
+                            let text = r["content"]["parts"][0]["text"].as_str().unwrap_or("");
+                            let dims = r["outputDimensionality"].as_u64().unwrap_or(1024) as usize;
+                            json!({ "values": vector(text, dims) })
                         })
                         .collect();
                     json!({ "embeddings": vectors })
@@ -6060,6 +6070,10 @@ async fn fake_ai_match() -> (String, GeminiSeen) {
     (format!("http://{addr}"), seen)
 }
 
+/// The AI match tests take turns: a job has one vector, for one model, and
+/// each test's cron embeds the whole board with its own.
+static AI_MATCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn calls(seen: &GeminiSeen, method: &str) -> usize {
     seen.lock()
         .unwrap()
@@ -6070,9 +6084,12 @@ fn calls(seen: &GeminiSeen, method: &str) -> usize {
 
 #[tokio::test]
 async fn the_ai_match_embeds_reviews_and_searches() {
+    let _turn = AI_MATCH.lock().await;
     let (url, seen) = fake_ai_match().await;
     let Some(app) = gemini_app(&url, |c| {
-        c.cron_secret = Some("a-long-enough-cron-secret".into())
+        c.cron_secret = Some("a-long-enough-cron-secret".into());
+        // The day's count outlives a test run (the local compose volume).
+        c.embed.cron_texts_per_day = i64::MAX / 2;
     }) else {
         return;
     };
@@ -6287,6 +6304,95 @@ async fn the_ai_match_embeds_reviews_and_searches() {
         "off"
     );
     assert_eq!(seen.lock().unwrap().len(), before, "nothing went to Gemini");
+}
+
+const CF_ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+const CF_TOKEN: &str = "test-cloudflare-token-not-real";
+
+#[tokio::test]
+async fn the_ai_match_embeds_with_cloudflare_when_set() {
+    let _turn = AI_MATCH.lock().await;
+    let (url, seen) = fake_ai_match().await;
+    let cf = url.clone();
+    let Some(app) = gemini_app(&url, move |c| {
+        c.cron_secret = Some("a-long-enough-cron-secret".into());
+        c.embed.cf_account = Some(CF_ACCOUNT.into());
+        c.embed.cf_token = Some(CF_TOKEN.into());
+        c.embed.cf_base = cf;
+        c.embed.cron_chars_per_day = i64::MAX / 2;
+    }) else {
+        return;
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
+    upload_id(&mut web, "ml.docx", ML_LINES, "ML Engineer").await;
+    let (job, _) = insert_described_job(&app.pool, "Backend Engineer, Payments", BACKEND_JD).await;
+
+    let m = web.get(&format!("/api/me/jobs/{job}/match")).await.json();
+    assert_eq!(m["ai"]["semantic"], true, "{m:#}");
+    assert_eq!(m["ai"]["model"], "@cf/baai/bge-m3");
+    assert_eq!(m["resumes"][0]["id"], backend.as_str());
+    assert_eq!(m["resumes"][0]["parts"]["semantic"], 1.0);
+    assert_eq!(calls(&seen, ":batchEmbedContents"), 0, "Gemini isn't asked");
+    {
+        let log = seen.lock().unwrap();
+        let (path, auth, body) = log
+            .iter()
+            .find(|(p, _, _)| p.contains("/ai/run/"))
+            .expect("Cloudflare was asked");
+        assert_eq!(
+            path,
+            &format!("/client/v4/accounts/{CF_ACCOUNT}/ai/run/@cf/baai/bge-m3")
+        );
+        assert_eq!(auth.as_deref(), Some(format!("Bearer {CF_TOKEN}").as_str()));
+        let sent = body.to_string();
+        assert!(!sent.contains("jane.doe@example.com"), "{sent}");
+        // Plain text: no Gemini task prefix.
+        assert!(
+            !sent.contains("title: ") && !sent.contains("query: "),
+            "{sent}"
+        );
+        assert_eq!(
+            body["text"].as_array().unwrap().len(),
+            3,
+            "the job and both resumes"
+        );
+    }
+
+    // The cron embeds with Cloudflare too, and says how long to wait.
+    insert_described_job(&app.pool, "ML Engineer", ML_JD).await;
+    let mut cron = Browser::new(&app);
+    cron.csrf = false;
+    cron.bearer = Some("a-long-enough-cron-secret".into());
+    let res = cron.json(Method::POST, "/api/cron/embed", json!({})).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let r = res.json();
+    assert_eq!(r["provider"], "cloudflare", "{r:#}");
+    assert_eq!(r["model"], "@cf/baai/bge-m3");
+    assert_eq!(r["wait"], 30);
+    assert!(r["embedded"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["error"], Value::Null);
+    assert_eq!(calls(&seen, ":batchEmbedContents"), 0);
+
+    // Jobs that fit the resume, searched with the 1,024-number vectors.
+    let near = web
+        .get(&format!("/api/me/resumes/{backend}/jobs"))
+        .await
+        .json();
+    assert!(
+        near["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["id"] == job),
+        "{near:#}"
+    );
 }
 
 #[tokio::test]

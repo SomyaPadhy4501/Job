@@ -3,15 +3,16 @@ name: embed
 # Embeds the board's jobs for the AI resume match, on demand: the same step
 # the collect runs after storing new postings (.github/scripts/embed-jobs.sh,
 # POST /api/cron/embed). Use it to fill job_embeddings after migration 020 or
-# a model change, without a collect. Each call embeds up to 300 jobs; calls
-# are 30 s apart, and it stops when none are left or Gemini's quota runs out.
+# 021 or a model change, without a collect. With Cloudflare each call embeds
+# up to 400 jobs, 30 s apart (Gemini: 100, 65 s apart); it stops when none
+# are left, the provider's quota runs out or the day's cap is reached.
 on:
   workflow_dispatch:
     inputs:
       calls:
-        description: Most calls to make (300 jobs each)
+        description: Most calls to make (up to 400 jobs each with Cloudflare)
         type: number
-        default: 20
+        default: 60
 
 concurrency:
   group: embed
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   embed:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
