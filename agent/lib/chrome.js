@@ -6,7 +6,7 @@
 // The extension does the filling (agentFill in extension/agent-bridge.js);
 // this file opens pages, reads what's on them, and presses Submit only when
 // mcp.js says every rule passed and the run is allowed to submit.
-import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
@@ -86,6 +86,45 @@ function chromiumPath() {
   }
 }
 
+// Chromium keeps an extension's worker scripts (importScripts) in the
+// profile's service-worker cache and can go on running the old ones after
+// the extension's files are replaced, even with a new version number. When
+// the extension folder changed since the last start, that cache is cleared
+// (only this agent profile's), so the worker always runs the files on disk.
+function extensionStamp(dir) {
+  let stamp = '';
+  try {
+    for (const name of readdirSync(dir).sort()) {
+      if (!/\.(js|json|html)$/.test(name)) continue;
+      const st = statSync(join(dir, name));
+      stamp += `${name}:${st.size}:${Math.round(st.mtimeMs)};`;
+    }
+  } catch {
+    return '';
+  }
+  return stamp;
+}
+
+function freshWorker(c) {
+  const stamp = extensionStamp(c.extensionDir);
+  if (!stamp) return;
+  const file = join(HOME, 'extension.stamp');
+  let last = '';
+  try {
+    last = readFileSync(file, 'utf8');
+  } catch {}
+  if (last === stamp) return;
+  for (const profile of ['Default']) {
+    try {
+      rmSync(join(c.profileDir, profile, 'Service Worker'), { recursive: true, force: true });
+    } catch {}
+  }
+  try {
+    writeFileSync(file, stamp);
+  } catch {}
+  if (last) log('extension changed: cleared the worker cache');
+}
+
 export class Browser {
   constructor(config, owner = 'mcp') {
     this.config = config;
@@ -103,6 +142,7 @@ export class Browser {
     claimLock(this.owner);
     mkdirSync(c.profileDir, { recursive: true });
     if (!existsSync(c.extensionDir)) throw new Error(`No extension at ${c.extensionDir}.`);
+    freshWorker(c);
     const options = { headless: !!c.headless, viewport: null, args: [] };
     if (c.browser === 'chrome') {
       // Installed Chrome ignores --load-extension: the extension is loaded
