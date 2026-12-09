@@ -451,6 +451,10 @@ pub fn router(state: AppState) -> Router {
             delete(connectors::gmail_disconnect),
         )
         .route(
+            "/api/me/connectors/gmail/{id}",
+            delete(connectors::gmail_disconnect_one),
+        )
+        .route(
             "/api/connectors/gmail/callback",
             get(connectors::gmail_callback),
         )

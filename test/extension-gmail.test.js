@@ -79,6 +79,28 @@ test('codes: asks the portal with the shape and the used ids, remembers each ema
   assert.deepEqual(plain(asked[1].body.skip), ['m1']);
 });
 
+test('codes from several Gmail accounts: asked the same way, every used email remembered', async () => {
+  // The portal reads every connected inbox and answers the newest fitting
+  // email; the extension never names an account.
+  const inboxes = [
+    { id: 'b1', code: '222222' },
+    { id: 'a1', code: '111111' },
+  ];
+  const { G, request, asked, session } = load({
+    'gmail/code': (b) => {
+      const m = inboxes.find((x) => !b.skip.includes(x.id));
+      return m ? { code: m.code, messageId: m.id } : { code: null, messageId: null };
+    },
+  });
+  const shape = { length: 6, charset: 'digits' };
+  assert.equal(await G.findCode(request, 'workday', 'acme', shape), '222222');
+  assert.equal(await G.findCode(request, 'workday', 'acme', shape), '111111');
+  assert.equal(await G.findCode(request, 'workday', 'acme', shape), null);
+  assert.deepEqual(plain(asked[2].body.skip), ['b1', 'a1']);
+  assert.deepEqual(plain(session.data.gmailUsed), ['b1', 'a1']);
+  for (const a of asked) assert.deepEqual(Object.keys(a.body).sort(), ['charset', 'length', 'site', 'skip', 'tenant']);
+});
+
 test('codes: only the shape the page asked for, whatever the portal answers', async () => {
   for (const [code, shape] of [
     ['12345', { length: 6, charset: 'digits' }],

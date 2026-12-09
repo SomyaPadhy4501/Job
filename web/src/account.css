@@ -114,6 +114,8 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .connector p { margin: 6px 0; }
 .connector-head { display: flex; align-items: center; gap: 8px; }
 .connector-facts { margin: 8px 0; }
+.connector-account { padding: 4px 0 8px; }
+.connector-account + .connector-account { border-top: 1px solid var(--border); }
 .simple-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .simple-table th, .simple-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); }
 .simple-table th { color: var(--text-muted); font-weight: 500; }
@@ -360,3 +362,10 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
   .talk-form { flex-wrap: wrap; }
   .talk-form input { flex-basis: 100%; }
 }
+
+/* Siri & voice: how it works, and the shortcut's actions. */
+.siri-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 8px; }
+.siri-arrow { color: var(--text-muted); }
+.siri-actions { margin-top: 6px; }
+.siri-actions summary { cursor: pointer; font-weight: 500; color: var(--accent); }
+.siri-actions[open] summary { margin-bottom: 4px; }

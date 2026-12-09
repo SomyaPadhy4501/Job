@@ -366,7 +366,10 @@ address or title about jobs).
 
 The worker asks the portal (`POST /api/autofill/gmail/code`, `/verify-link`,
 with the autofill token); the portal reads only mail from that site from the
-last 15 minutes and answers one code or one link. Which mail counts:
+last 15 minutes and answers one code or one link. Up to five Gmail accounts can
+be connected: the portal reads each of them by the same rules and answers the
+newest fitting email from any of them, so the extension asks the same way
+whichever inbox the code went to. Which mail counts:
 
 - Workday: `<company>@myworkday.com`; Greenhouse: its senders, naming this
   company.

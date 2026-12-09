@@ -55,11 +55,12 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Codes from Gmail.</strong> If you connect Gmail in Alerts & Connectors, Google's own consent screen
-          asks you to allow read-only Gmail access. This site then keeps that permission (a Google refresh token,
-          encrypted) so the extension can ask for the security code or Workday verification link a job site just emailed
-          you. Only mail from Workday and Greenhouse received in the last 15 minutes is looked at, and only the code or
-          link is used; no email is stored or sent anywhere else. Disconnect (or deleting your account) revokes the
-          permission at Google and deletes it here. You can also remove it any time from your Google account's
+          asks you to allow read-only Gmail access. You can connect up to five Gmail accounts, one consent each. This
+          site then keeps each permission (a Google refresh token, encrypted) so the extension can ask for the security
+          code or Workday verification link a job site just emailed you. Every connected account is read the same way:
+          only mail from Workday and Greenhouse received in the last 15 minutes is looked at, and only the code or link
+          is used; no email is stored or sent anywhere else. Disconnecting an account (or deleting your account) revokes
+          that permission at Google and deletes it here. You can also remove it any time from your Google account's
           third-party access page.
         </li>
         <li>

@@ -8,7 +8,10 @@
 //   grant stays on the server; this extension never holds a Google token.
 // - The worker asks the portal (with the autofill token) for one code or one
 //   Workday verify link. The portal reads only mail from that job site,
-//   received in the last 15 minutes, for the company whose page is asking.
+//   received in the last 15 minutes, for the company whose page is asking,
+//   in every Gmail account the user connected (up to five, each read the
+//   same way), and answers the newest fitting email. Message ids are
+//   remembered here whichever inbox they came from.
 // - The page gets only a code of the shape it asked for; verify links are
 //   opened by the worker itself and never handed to the page.
 (() => {

@@ -3221,7 +3221,16 @@ struct FakeGoogle {
     refuse_first_token: bool,
     revoked: Vec<String>,
     exchanges: usize,
+    /// Which Google account the next code exchange signs in: 0 is
+    /// pat@gmail.example (`rt-1`, `at-1`); n is `pat{n}@gmail.example`
+    /// (`rt-x{n}`, `at-x{n}`).
+    account: usize,
+    /// Refresh tokens Google no longer honours (removed at Google).
+    dead: Vec<String>,
+    /// Account 0's inbox.
     messages: Vec<Value>,
+    /// The inbox of every other account.
+    messages_b: Vec<Value>,
 }
 
 type Fake = std::sync::Arc<std::sync::Mutex<FakeGoogle>>;
@@ -3278,37 +3287,69 @@ async fn fake_google() -> (accounts::gmail::Endpoints, Fake) {
                     return bad("invalid_grant");
                 }
                 f.exchanges += 1;
+                let n = f.account;
+                let (sub, email, refresh, access) = if n == 0 {
+                    (
+                        "gmail-sub".to_owned(),
+                        "pat@gmail.example".to_owned(),
+                        "rt-1".to_owned(),
+                        "at-1".to_owned(),
+                    )
+                } else {
+                    (
+                        format!("gmail-sub-{n}"),
+                        format!("pat{n}@gmail.example"),
+                        format!("rt-x{n}"),
+                        format!("at-x{n}"),
+                    )
+                };
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
                 let id_token = sign_google_token(
                     &json!({
-                        "iss": "https://accounts.google.com", "aud": TEST_CLIENT_ID, "sub": "gmail-sub",
-                        "email": "pat@gmail.example", "email_verified": true,
+                        "iss": "https://accounts.google.com", "aud": TEST_CLIENT_ID, "sub": sub,
+                        "email": email, "email_verified": true,
                         "iat": now, "exp": now + 600, "nonce": f.nonce,
                     }),
                     TEST_KID,
                 );
                 axum::Json(json!({
-                    "access_token": "at-1", "expires_in": 3599, "refresh_token": "rt-1",
+                    "access_token": access, "expires_in": 3599, "refresh_token": refresh,
                     "scope": f.scope, "token_type": "Bearer", "id_token": id_token,
                 }))
                 .into_response()
             }
-            Some("refresh_token")
-                if f.refresh_ok
-                    && form.get("refresh_token").map(String::as_str) == Some("rt-1") =>
-            {
-                axum::Json(json!({"access_token": "at-2", "expires_in": 3599, "scope": f.scope}))
+            Some("refresh_token") => {
+                let rt = form.get("refresh_token").cloned().unwrap_or_default();
+                if !f.refresh_ok || f.dead.contains(&rt) {
+                    return bad("invalid_grant");
+                }
+                let access = if rt == "rt-1" {
+                    "at-2".to_owned()
+                } else if let Some(n) = rt.strip_prefix("rt-x") {
+                    format!("at-x{n}")
+                } else {
+                    return bad("invalid_grant");
+                };
+                axum::Json(json!({"access_token": access, "expires_in": 3599, "scope": f.scope}))
                     .into_response()
             }
             _ => bad("invalid_grant"),
         }
     }
-    fn authorized(f: &FakeGoogle, headers: &HeaderMap) -> bool {
+    /// Which account's inbox the access token opens.
+    fn mailbox(f: &FakeGoogle, headers: &HeaderMap) -> Option<usize> {
         let t = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        t == "Bearer at-2" || (t == "Bearer at-1" && !f.refuse_first_token)
+            .unwrap_or("")
+            .strip_prefix("Bearer ")?;
+        if t == "at-2" || (t == "at-1" && !f.refuse_first_token) {
+            return Some(0);
+        }
+        t.strip_prefix("at-x")?.parse().ok()
+    }
+    fn inbox(f: &FakeGoogle, n: usize) -> &Vec<Value> {
+        if n == 0 { &f.messages } else { &f.messages_b }
     }
     let app = axum::Router::new()
         .route("/token", post(token))
@@ -3329,10 +3370,13 @@ async fn fake_google() -> (accounts::gmail::Endpoints, Fake) {
             "/gmail/messages",
             get(|State(fake): State<Fake>, headers: HeaderMap| async move {
                 let f = fake.lock().unwrap();
-                if !authorized(&f, &headers) {
+                let Some(n) = mailbox(&f, &headers) else {
                     return Err(StatusCode::UNAUTHORIZED);
-                }
-                let ids: Vec<Value> = f.messages.iter().map(|m| json!({"id": m["id"]})).collect();
+                };
+                let ids: Vec<Value> = inbox(&f, n)
+                    .iter()
+                    .map(|m| json!({"id": m["id"]}))
+                    .collect();
                 Ok(axum::Json(json!({ "messages": ids })))
             }),
         )
@@ -3341,10 +3385,10 @@ async fn fake_google() -> (accounts::gmail::Endpoints, Fake) {
             get(
                 |State(fake): State<Fake>, headers: HeaderMap, Path(id): Path<String>| async move {
                     let f = fake.lock().unwrap();
-                    if !authorized(&f, &headers) {
+                    let Some(n) = mailbox(&f, &headers) else {
                         return Err(StatusCode::UNAUTHORIZED);
-                    }
-                    f.messages
+                    };
+                    inbox(&f, n)
                         .iter()
                         .find(|m| m["id"] == id.as_str())
                         .cloned()
@@ -3457,7 +3501,7 @@ async fn gmail_connect_checks_state_pkce_and_nonce() {
     web.sign_in().await;
     assert_eq!(
         web.get("/api/me/connectors").await.json()["gmail"],
-        json!({"available": true, "connected": false})
+        json!({"available": true, "connected": false, "max": 5, "accounts": []})
     );
 
     // A forged or stale state is refused, and uses up the flow.
@@ -3556,9 +3600,10 @@ async fn gmail_connect_checks_state_pkce_and_nonce() {
     );
     let g = web.get("/api/me/connectors").await.json()["gmail"].clone();
     assert_eq!(g["connected"], true);
-    assert_eq!(g["email"], "pat@gmail.example");
+    assert_eq!(g["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(g["accounts"][0]["email"], "pat@gmail.example");
     assert!(
-        g["scopes"]
+        g["accounts"][0]["scopes"]
             .as_array()
             .unwrap()
             .contains(&json!("https://www.googleapis.com/auth/gmail.readonly"))
@@ -3873,6 +3918,297 @@ async fn gmail_codes_for_the_extension() {
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
 }
 
+/// Connects the fake Google's account `n`; the callback's result word.
+async fn connect_gmail(b: &mut Browser<'_>, fake: &Fake, n: usize) -> String {
+    let q = start_gmail(b, fake).await;
+    fake.lock().unwrap().account = n;
+    callback(
+        b,
+        &format!("state={}&code=good-code", urlencode(&q["state"])),
+    )
+    .await
+}
+
+fn gmail_accounts(list: &Value) -> Vec<(String, String)> {
+    list["gmail"]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["id"].as_str().unwrap().to_owned(),
+                a["email"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn gmail_several_accounts_each_read_the_same_way() {
+    let (endpoints, fake) = fake_google().await;
+    let Some(app) = gmail_app(endpoints) else {
+        return;
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let me = web.get("/api/auth/me").await.json()["user"]["email"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The first connect offers the board account's own address; another one
+    // lets Google ask which account.
+    let q = start_gmail(&mut web, &fake).await;
+    assert_eq!(q.get("login_hint"), Some(&me));
+    assert_eq!(
+        callback(
+            &mut web,
+            &format!("state={}&code=good-code", urlencode(&q["state"]))
+        )
+        .await,
+        "connected"
+    );
+    let q = start_gmail(&mut web, &fake).await;
+    assert_eq!(q.get("login_hint"), None, "another account: Google asks");
+    fake.lock().unwrap().account = 1;
+    assert_eq!(
+        callback(
+            &mut web,
+            &format!("state={}&code=good-code", urlencode(&q["state"]))
+        )
+        .await,
+        "connected"
+    );
+    let accounts = gmail_accounts(&web.get("/api/me/connectors").await.json());
+    let emails: Vec<&str> = accounts.iter().map(|a| a.1.as_str()).collect();
+    assert_eq!(emails, ["pat@gmail.example", "pat1@gmail.example"]);
+    let (first_id, second_id) = (accounts[0].0.clone(), accounts[1].0.clone());
+
+    // The same Google account again replaces its grant; it isn't added twice.
+    assert_eq!(connect_gmail(&mut web, &fake, 1).await, "connected");
+    let accounts = gmail_accounts(&web.get("/api/me/connectors").await.json());
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[1].0, second_id);
+
+    // Reconnect one account: Google is offered that account's address.
+    let res = web
+        .json(
+            Method::POST,
+            "/api/me/connectors/gmail/start",
+            json!({"account": second_id}),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let url = url::Url::parse(res.json()["url"].as_str().unwrap()).unwrap();
+    let hint = url
+        .query_pairs()
+        .find(|(k, _)| k == "login_hint")
+        .map(|(_, v)| v.into_owned());
+    assert_eq!(hint.as_deref(), Some("pat1@gmail.example"));
+    for bad in [
+        json!({"account": "nope"}),
+        json!({"account": Uuid::new_v4().to_string()}),
+    ] {
+        let res = web
+            .json(Method::POST, "/api/me/connectors/gmail/start", bad)
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    // Codes: every inbox, read the same way, the newest fitting mail wins.
+    let token = web
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ext = Browser::new(&app);
+    ext.bearer = Some(token);
+    ext.csrf = false;
+    let status = ext.get("/api/autofill/gmail").await.json();
+    assert_eq!(
+        status["emails"],
+        json!(["pat@gmail.example", "pat1@gmail.example"])
+    );
+    assert_eq!(status["email"], "pat@gmail.example");
+    {
+        let mut f = fake.lock().unwrap();
+        f.messages = vec![gmail_message(
+            "a1",
+            "Acme <acme@myworkday.com>",
+            3,
+            "text/plain",
+            "Your verification code is 111111",
+        )];
+        f.messages_b = vec![
+            gmail_message(
+                "b0",
+                "Other <other@myworkday.com>",
+                0,
+                "text/plain",
+                "Your verification code is 999999",
+            ),
+            gmail_message(
+                "b1",
+                "Acme <acme@myworkday.com>",
+                1,
+                "text/plain",
+                "Your verification code is 222222",
+            ),
+            gmail_message(
+                "bold",
+                "Acme <acme@myworkday.com>",
+                20,
+                "text/plain",
+                "Your verification code is 333333",
+            ),
+        ];
+    }
+    let body = |skip: &[&str]| json!({"site": "workday", "tenant": "acme", "length": 6, "charset": "digits", "skip": skip});
+    let r = ext
+        .json(Method::POST, "/api/autofill/gmail/code", body(&[]))
+        .await
+        .json();
+    assert_eq!(
+        r,
+        json!({"code": "222222", "messageId": "b1"}),
+        "the newest fitting mail, in whichever inbox it went to"
+    );
+    let r = ext
+        .json(Method::POST, "/api/autofill/gmail/code", body(&["b1"]))
+        .await
+        .json();
+    assert_eq!(
+        r,
+        json!({"code": "111111", "messageId": "a1"}),
+        "then the other inbox's; never another company's or old mail"
+    );
+    let r = ext
+        .json(
+            Method::POST,
+            "/api/autofill/gmail/code",
+            body(&["b1", "a1"]),
+        )
+        .await
+        .json();
+    assert_eq!(r["code"], Value::Null);
+
+    // One account removed at Google: that connection goes, the other still
+    // reads.
+    fake.lock().unwrap().dead.push("rt-x1".into());
+    sqlx::query("UPDATE gmail_connections SET access_data = NULL WHERE user_id = (SELECT id FROM users WHERE email = $1)")
+        .bind(me.as_str())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let res = ext
+        .json(Method::POST, "/api/autofill/gmail/code", body(&[]))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        res.json()["code"],
+        "111111",
+        "the other account still reads"
+    );
+    let accounts = gmail_accounts(&web.get("/api/me/connectors").await.json());
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].0, first_id);
+
+    // Up to five accounts.
+    for n in 2..=5 {
+        assert_eq!(connect_gmail(&mut web, &fake, n).await, "connected");
+    }
+    let res = web
+        .json(Method::POST, "/api/me/connectors/gmail/start", json!({}))
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert!(res.json()["error"].as_str().unwrap().contains("up to 5"));
+
+    // Disconnect one: its grant is revoked at Google, the others stay.
+    let accounts = gmail_accounts(&web.get("/api/me/connectors").await.json());
+    assert_eq!(accounts.len(), 5);
+    assert_eq!(accounts[4].1, "pat5@gmail.example");
+    let res = web
+        .send(
+            Method::DELETE,
+            &format!("/api/me/connectors/gmail/{}", accounts[4].0),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(fake.lock().unwrap().revoked.contains(&"rt-x5".to_owned()));
+    assert_eq!(
+        gmail_accounts(&web.get("/api/me/connectors").await.json()).len(),
+        4
+    );
+
+    // A sixth account that slips in past the start check (another one was
+    // added meanwhile) is refused at the callback, and its grant revoked.
+    let q = start_gmail(&mut web, &fake).await;
+    sqlx::query("INSERT INTO gmail_connections (user_id, grant_data, scopes) SELECT id, decode('00', 'hex'), 'x' FROM users WHERE email = $1")
+        .bind(me.as_str())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    fake.lock().unwrap().account = 6;
+    assert_eq!(
+        callback(
+            &mut web,
+            &format!("state={}&code=good-code", urlencode(&q["state"]))
+        )
+        .await,
+        "limit"
+    );
+    assert!(fake.lock().unwrap().revoked.contains(&"rt-x6".to_owned()));
+    sqlx::query("DELETE FROM gmail_connections WHERE scopes = 'x' AND user_id = (SELECT id FROM users WHERE email = $1)")
+        .bind(me.as_str())
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    // Only its owner can disconnect an account; odd ids are simply not found.
+    let mut other = Browser::new(&app);
+    other.sign_in().await;
+    let res = other
+        .send(
+            Method::DELETE,
+            &format!("/api/me/connectors/gmail/{first_id}"),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = web
+        .send(
+            Method::DELETE,
+            "/api/me/connectors/gmail/not-an-id",
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        gmail_accounts(&web.get("/api/me/connectors").await.json()).len(),
+        4
+    );
+
+    // Disconnect without an id: every account, each revoked.
+    let res = web
+        .send(Method::DELETE, "/api/me/connectors/gmail", None, Vec::new())
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let revoked = fake.lock().unwrap().revoked.clone();
+    for t in ["rt-1", "rt-x2", "rt-x3", "rt-x4"] {
+        assert!(revoked.contains(&t.to_owned()), "{t}");
+    }
+    assert_eq!(
+        web.get("/api/me/connectors").await.json()["gmail"]["connected"],
+        false
+    );
+}
+
 #[tokio::test]
 async fn gmail_routes_answer_503_when_not_configured() {
     let Some(app) = app() else { return };
@@ -3880,7 +4216,7 @@ async fn gmail_routes_answer_503_when_not_configured() {
     web.sign_in().await;
     assert_eq!(
         web.get("/api/me/connectors").await.json()["gmail"],
-        json!({"available": false, "connected": false})
+        json!({"available": false, "connected": false, "max": 5, "accounts": []})
     );
     let res = web
         .json(Method::POST, "/api/me/connectors/gmail/start", json!({}))

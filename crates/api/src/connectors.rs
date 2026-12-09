@@ -1,4 +1,6 @@
-//! Connectors: outside accounts a user links to theirs. Gmail today.
+//! Connectors: outside accounts a user links to theirs. Gmail today: up to
+//! `db::connectors::MAX_GMAIL` Google accounts per user, each read the same
+//! way.
 //!
 //! Connecting (Alerts & Connectors -> Connect Gmail), OAuth 2.0
 //! authorization code with PKCE plus OpenID Connect (`accounts::gmail`):
@@ -6,25 +8,30 @@
 //!   verifier, `state` and `nonce`, seals them with the user's id in an
 //!   AES-GCM cookie (`__Host-jb_gmail`, HttpOnly, SameSite=Lax, 10 minutes)
 //!   and returns Google's consent URL. Nothing is written to the database.
+//!   `{ "account": id }` reconnects that account (Google is told its
+//!   address); without it, a new one is added, refused at the cap.
 //! - `GET /api/connectors/gmail/callback` is where Google sends the browser.
 //!   The session cookie is SameSite=Strict, so it isn't sent on that
 //!   cross-site redirect; the sealed cookie is what ties the callback to the
 //!   browser and account that started it. `state` must match it (constant
 //!   time), the code is traded with the verifier and the client secret, the
 //!   ID token must carry the nonce and this client as audience, and the grant
-//!   must include `gmail.readonly`. The cookie is cleared whatever happens,
-//!   and the browser goes back to Settings with only a result word.
-//! - `DELETE /api/me/connectors/gmail` revokes the grant at Google and
-//!   deletes it.
+//!   must include `gmail.readonly`. A Google account already connected (same
+//!   `sub`) has its grant replaced; another one is added unless the user has
+//!   reached the cap ("limit"). The cookie is cleared whatever happens, and
+//!   the browser goes back to Settings with only a result word.
+//! - `DELETE /api/me/connectors/gmail/{id}` revokes one account's grant at
+//!   Google and deletes it; `DELETE /api/me/connectors/gmail` does that for
+//!   all of them.
 //!
 //! Using it (the extension, bearer token): `POST /api/autofill/gmail/code`
-//! and `/verify-link` read only this site's mail from the last 15 minutes and
-//! answer one code or one Workday verify link. The refresh token never leaves
-//! the server; access tokens are cached encrypted until a minute before they
-//! expire.
+//! and `/verify-link` read only this site's mail from the last 15 minutes in
+//! every connected account, and answer the newest fitting code or Workday
+//! verify link. The refresh tokens never leave the server; access tokens are
+//! cached encrypted until a minute before they expire.
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -45,12 +52,13 @@ use crate::AppState;
 use crate::auth::{Signed, rate_limit};
 use crate::autofill::TokenUser;
 use crate::error::{ApiError, ApiResult};
-use crate::http::{CookieSpec, JsonBody, cookie, set_cookie};
+use crate::http::{CookieSpec, JsonBody, cookie, parse_id, set_cookie};
 
 pub const FLOW_SECONDS: i64 = 600;
 /// Connect attempts per user per day.
 pub const STARTS_PER_DAY: i64 = 20;
-/// Gmail lookups per user per day. The extension asks every 1.5 s for the
+/// Gmail lookups per user per day (one lookup reads every connected account).
+/// The extension asks every 1.5 s for the
 /// first 45 s and every 4 s after that, for up to 3 minutes, while a code box
 /// is open: at most about 65 per code, usually a handful (mail arrives in
 /// seconds), and each lookup stops at the first fitting message.
@@ -63,6 +71,13 @@ const CONNECTORS_PAGE: &str = "/alerts";
 
 const NOT_CONNECTED: &str = "Connect Gmail in Alerts & Connectors on the job board to fill codes.";
 const RECONNECT: &str = "Gmail access was removed. Reconnect it in Alerts & Connectors.";
+
+fn at_cap() -> ApiError {
+    ApiError::Conflict(format!(
+        "You can connect up to {} Gmail accounts. Disconnect one first.",
+        db::connectors::MAX_GMAIL
+    ))
+}
 
 /// A connect in progress, sealed in the flow cookie.
 #[derive(Serialize, Deserialize)]
@@ -145,32 +160,43 @@ fn gmail_error(e: GmailError) -> ApiError {
 // ---------------------------------------------------------------------------
 // Alerts & Connectors (session)
 
-/// `GET /api/me/connectors`
+/// Which Google account a stored connection is.
+fn grant_of(
+    state: &AppState,
+    user_id: Uuid,
+    row: &db::connectors::GmailConnection,
+) -> ApiResult<Grant> {
+    Ok(state
+        .keyring()?
+        .decrypt_json(Field::GmailGrant, &user_id, &row.grant_data)?)
+}
+
+/// `GET /api/me/connectors`: every connected Gmail account, oldest first.
 pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
     let available = state.gmail.is_some();
-    let row = match state.db.as_ref() {
-        Some(pool) if available => db::connectors::gmail_connection(pool, signed.user.id).await?,
-        _ => None,
+    let rows = match state.db.as_ref() {
+        Some(pool) if available => db::connectors::gmail_connections(pool, signed.user.id).await?,
+        _ => Vec::new(),
     };
-    let gmail = match row {
-        Some(row) => {
-            let grant: Grant = state.keyring()?.decrypt_json(
-                Field::GmailGrant,
-                &signed.user.id,
-                &row.grant_data,
-            )?;
-            json!({
-                "available": true,
-                "connected": true,
-                "email": grant.email,
-                "scopes": row.scopes.split_whitespace().collect::<Vec<_>>(),
-                "connectedAt": rfc3339(row.created_at),
-                "lastUsedAt": row.last_used_at.map(rfc3339),
-            })
+    let mut accounts = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let grant = grant_of(&state, signed.user.id, row)?;
+        accounts.push(json!({
+            "id": row.id,
+            "email": grant.email,
+            "scopes": row.scopes.split_whitespace().collect::<Vec<_>>(),
+            "connectedAt": rfc3339(row.created_at),
+            "lastUsedAt": row.last_used_at.map(rfc3339),
+        }));
+    }
+    Ok(Json(json!({
+        "gmail": {
+            "available": available,
+            "connected": !accounts.is_empty(),
+            "max": db::connectors::MAX_GMAIL,
+            "accounts": accounts,
         }
-        None => json!({ "available": available, "connected": false }),
-    };
-    Ok(Json(json!({ "gmail": gmail })))
+    })))
 }
 
 fn rfc3339(t: OffsetDateTime) -> String {
@@ -178,10 +204,35 @@ fn rfc3339(t: OffsetDateTime) -> String {
         .unwrap_or_default()
 }
 
+#[derive(Deserialize)]
+pub struct StartBody {
+    /// Reconnect this connection (its id) rather than add another account.
+    #[serde(default)]
+    account: Option<String>,
+}
+
 /// `POST /api/me/connectors/gmail/start` -> `{ url }`, Google's consent page.
-pub async fn gmail_start(State(state): State<AppState>, signed: Signed) -> ApiResult<Response> {
+pub async fn gmail_start(
+    State(state): State<AppState>,
+    signed: Signed,
+    JsonBody(body): JsonBody<StartBody>,
+) -> ApiResult<Response> {
     let gmail = client(&state)?;
     let keys = state.keyring()?;
+    let rows = db::connectors::gmail_connections(state.pool()?, signed.user.id).await?;
+    // Which address Google should offer first: the account being
+    // reconnected; the user's own for the first one; none for another, so
+    // Google lets them choose.
+    let hint = match body.account.as_deref() {
+        Some(raw) => {
+            let id = parse_id(raw)?;
+            let row = rows.iter().find(|r| r.id == id).ok_or(ApiError::NotFound)?;
+            Some(grant_of(&state, signed.user.id, row)?.email)
+        }
+        None if rows.len() as i64 >= db::connectors::MAX_GMAIL => return Err(at_cap()),
+        None if rows.is_empty() => Some(signed.user.email.clone()),
+        None => None,
+    };
     rate_limit(
         &state,
         &signed.user.id.to_string(),
@@ -197,12 +248,7 @@ pub async fn gmail_start(State(state): State<AppState>, signed: Signed) -> ApiRe
         nonce: new_nonce(),
         exp: now() + FLOW_SECONDS,
     };
-    let url = gmail.authorize_url(
-        &flow.state,
-        &flow.nonce,
-        &pkce.challenge,
-        Some(&signed.user.email),
-    );
+    let url = gmail.authorize_url(&flow.state, &flow.nonce, &pkce.challenge, hint.as_deref());
     let sealed = keys.encrypt_json(Field::GmailFlow, &signed.user.id, &flow);
     let value = format!("{}.{}", signed.user.id, URL_SAFE_NO_PAD.encode(sealed));
     Ok((
@@ -331,14 +377,16 @@ async fn finish(
             return Err("error");
         }
     }
-    let previous = db::connectors::gmail_connection(pool, user_id)
+    // The same Google account connected before is replaced, not added again.
+    let rows = db::connectors::gmail_connections(pool, user_id)
         .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            keys.decrypt_json::<Grant>(Field::GmailGrant, &user_id, &row.grant_data)
-                .ok()
-        });
+        .map_err(|_| "unavailable")?;
+    let previous = rows.iter().find_map(|row| {
+        let old = keys
+            .decrypt_json::<Grant>(Field::GmailGrant, &user_id, &row.grant_data)
+            .ok()?;
+        (old.sub == identity.sub).then_some((row.id, old))
+    });
     let stored = Grant {
         sub: identity.sub,
         email: identity.email,
@@ -348,37 +396,78 @@ async fn finish(
         token: grant.access_token.clone(),
         exp: now() + grant.expires_in.clamp(60, 3600) - 60,
     };
-    let scopes: Vec<&str> = grant.scope.split_whitespace().collect();
-    db::connectors::put_gmail_connection(
-        pool,
-        user_id,
-        &keys.encrypt_json(Field::GmailGrant, &user_id, &stored),
-        &keys.encrypt_json(Field::GmailAccess, &user_id, &access),
-        &scopes.join(" "),
-    )
-    .await
-    .map_err(|_| "unavailable")?;
-    // A reconnect replaces the old grant; revoke it unless Google reused it.
-    if let Some(old) = previous
-        && old.refresh_token != stored.refresh_token
-    {
-        gmail.revoke(&old.refresh_token).await.ok();
+    let grant_data = keys.encrypt_json(Field::GmailGrant, &user_id, &stored);
+    let access_data = keys.encrypt_json(Field::GmailAccess, &user_id, &access);
+    let scopes = grant.scope.split_whitespace().collect::<Vec<_>>().join(" ");
+    match previous {
+        Some((id, old)) => {
+            db::connectors::replace_gmail_connection(
+                pool,
+                user_id,
+                id,
+                &grant_data,
+                &access_data,
+                &scopes,
+            )
+            .await
+            .map_err(|_| "unavailable")?;
+            // Revoke the replaced grant unless Google reused it.
+            if old.refresh_token != stored.refresh_token {
+                gmail.revoke(&old.refresh_token).await.ok();
+            }
+        }
+        None => {
+            let added = db::connectors::add_gmail_connection(
+                pool,
+                user_id,
+                &grant_data,
+                &access_data,
+                &scopes,
+                db::connectors::MAX_GMAIL,
+            )
+            .await
+            .map_err(|_| "unavailable")?;
+            if added.is_none() {
+                revoke_new(stored.refresh_token.clone()).await;
+                return Err("limit");
+            }
+        }
     }
     db::audit(pool, Some(user_id), "gmail_connect").await.ok();
     Ok(())
 }
 
-/// `DELETE /api/me/connectors/gmail`
+/// `DELETE /api/me/connectors/gmail`: every connected account.
 pub async fn gmail_disconnect(
     State(state): State<AppState>,
     signed: Signed,
 ) -> ApiResult<Json<Value>> {
     let pool = state.pool()?;
     let user_id = signed.user.id;
-    if let Some(row) = db::connectors::delete_gmail_connection(pool, user_id).await? {
-        revoke_row(&state, user_id, &row).await;
+    let rows = db::connectors::delete_gmail_connections(pool, user_id).await?;
+    for row in &rows {
+        revoke_row(&state, user_id, row).await;
+    }
+    if !rows.is_empty() {
         db::audit(pool, Some(user_id), "gmail_disconnect").await?;
     }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `DELETE /api/me/connectors/gmail/{id}`: one account; the others stay.
+pub async fn gmail_disconnect_one(
+    State(state): State<AppState>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let pool = state.pool()?;
+    let user_id = signed.user.id;
+    let row = db::connectors::delete_gmail_connection(pool, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    revoke_row(&state, user_id, &row).await;
+    db::audit(pool, Some(user_id), "gmail_disconnect").await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -395,51 +484,55 @@ pub async fn revoke_row(state: &AppState, user_id: Uuid, row: &db::connectors::G
     }
 }
 
-/// For the account export: which Gmail account is connected, never tokens.
+/// For the account export: which Gmail accounts are connected, never tokens.
 pub async fn export_json(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
     let Some(pool) = state.db.as_ref() else {
-        return Ok(Value::Null);
+        return Ok(json!([]));
     };
-    Ok(
-        match db::connectors::gmail_connection(pool, user_id).await {
-            Ok(Some(row)) => {
-                let grant: Grant =
-                    state
-                        .keyring()?
-                        .decrypt_json(Field::GmailGrant, &user_id, &row.grant_data)?;
-                json!({ "email": grant.email, "scopes": row.scopes, "connectedAt": rfc3339(row.created_at) })
-            }
-            // Not connected, or the table isn't there yet.
-            _ => Value::Null,
-        },
-    )
+    // Not connected, or the table isn't there yet: an empty list.
+    let rows = db::connectors::gmail_connections(pool, user_id)
+        .await
+        .unwrap_or_default();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let grant = grant_of(state, user_id, row)?;
+        out.push(json!({
+            "email": grant.email,
+            "scopes": row.scopes,
+            "connectedAt": rfc3339(row.created_at),
+        }));
+    }
+    Ok(Value::Array(out))
 }
 
 // ---------------------------------------------------------------------------
 // The extension (bearer token)
 
-/// A usable access token, refreshed when the cached one is about to expire.
-/// A revoked grant is deleted, so Settings shows it as not connected.
-async fn access_token(state: &AppState, user_id: Uuid, force: bool) -> ApiResult<String> {
+/// A usable access token for one connection, refreshed when the cached one is
+/// about to expire. A revoked grant is deleted, so Settings no longer lists
+/// that account.
+async fn access_token(
+    state: &AppState,
+    user_id: Uuid,
+    row: &db::connectors::GmailConnection,
+    force: bool,
+) -> ApiResult<String> {
     let gmail = client(state)?;
     let keys = state.keyring()?;
     let pool = state.pool()?;
-    let row = db::connectors::gmail_connection(pool, user_id)
-        .await?
-        .ok_or_else(|| ApiError::Conflict(NOT_CONNECTED.into()))?;
     if !force
         && let Some(data) = &row.access_data
         && let Ok(access) = keys.decrypt_json::<Access>(Field::GmailAccess, &user_id, data)
         && access.exp > now()
     {
-        db::connectors::touch_gmail(pool, user_id).await.ok();
+        db::connectors::touch_gmail(pool, row.id).await.ok();
         return Ok(access.token);
     }
     let mut grant: Grant = keys.decrypt_json(Field::GmailGrant, &user_id, &row.grant_data)?;
     let fresh = match gmail.refresh(&grant.refresh_token).await {
         Ok(fresh) => fresh,
         Err(GmailError::Revoked) => {
-            db::connectors::delete_gmail_connection(pool, user_id).await?;
+            db::connectors::delete_gmail_connection(pool, user_id, row.id).await?;
             db::audit(pool, Some(user_id), "gmail_revoked").await.ok();
             return Err(ApiError::Conflict(RECONNECT.into()));
         }
@@ -459,7 +552,7 @@ async fn access_token(state: &AppState, user_id: Uuid, force: bool) -> ApiResult
     };
     db::connectors::set_gmail_access(
         pool,
-        user_id,
+        row.id,
         &keys.encrypt_json(Field::GmailAccess, &user_id, &access),
         grant_data.as_deref(),
     )
@@ -479,9 +572,10 @@ struct For<'a> {
     domains: &'a [String],
 }
 
-/// The first of this site's unused mail from the last 15 minutes, newest
-/// first, that `pick` finds something in. Stops there: a code is usually in
-/// the newest message, so most lookups fetch one.
+/// What `pick` found in the newest fitting message of every connected
+/// account: the newest of those, with its message id. Each account is read
+/// the same way ([`newest_in`]). An account that fails is skipped while
+/// another could be searched; when none could, the first error is returned.
 async fn first<T>(
     state: &AppState,
     user_id: Uuid,
@@ -490,8 +584,50 @@ async fn first<T>(
     skip: &[String],
     pick: impl Fn(&Message) -> Option<T>,
 ) -> ApiResult<Option<(T, String)>> {
+    let rows = db::connectors::gmail_connections(state.pool()?, user_id).await?;
+    if rows.is_empty() {
+        return Err(ApiError::Conflict(NOT_CONNECTED.into()));
+    }
+    let mut best: Option<(T, String, i64)> = None;
+    let mut error = None;
+    let mut searched = false;
+    for row in &rows {
+        match newest_in(state, user_id, row, site, &who, skip, &pick).await {
+            Ok(found) => {
+                searched = true;
+                if let Some(found) = found
+                    && best.as_ref().is_none_or(|b| found.2 > b.2)
+                {
+                    best = Some(found);
+                }
+            }
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    match (best, error) {
+        (Some((value, id, _)), _) => Ok(Some((value, id))),
+        (None, Some(e)) if !searched => Err(e),
+        (None, _) => Ok(None),
+    }
+}
+
+/// The first of this site's unused mail from the last 15 minutes in one
+/// account, newest first, that `pick` finds something in, with when it
+/// arrived. Stops there: a code is usually in the newest message, so most
+/// lookups fetch one.
+async fn newest_in<T>(
+    state: &AppState,
+    user_id: Uuid,
+    row: &db::connectors::GmailConnection,
+    site: Site,
+    who: &For<'_>,
+    skip: &[String],
+    pick: &impl Fn(&Message) -> Option<T>,
+) -> ApiResult<Option<(T, String, i64)>> {
     let gmail = client(state)?;
-    let mut access = access_token(state, user_id, false).await?;
+    let mut access = access_token(state, user_id, row, false).await?;
     let since = now() - MAX_AGE_MINUTES * 60;
     let query = match site {
         Site::Other => gmail::domain_query(who.domains, since),
@@ -499,7 +635,7 @@ async fn first<T>(
     };
     let ids = match gmail.search(&access, &query).await {
         Err(GmailError::Unauthorized) => {
-            access = access_token(state, user_id, true).await?;
+            access = access_token(state, user_id, row, true).await?;
             gmail.search(&access, &query).await
         }
         other => other,
@@ -524,7 +660,7 @@ async fn first<T>(
             continue;
         }
         if let Some(found) = pick(&m) {
-            return Ok(Some((found, m.id)));
+            return Ok(Some((found, m.id, m.received_ms)));
         }
     }
     Ok(None)
@@ -593,19 +729,18 @@ pub async fn ext_status(State(state): State<AppState>, who: TokenUser) -> ApiRes
     if state.gmail.is_none() {
         return Ok(Json(json!({ "available": false, "connected": false })));
     }
-    let row = db::connectors::gmail_connection(state.pool()?, who.user.id).await?;
-    let email = match row {
-        Some(row) => Some(
-            state
-                .keyring()?
-                .decrypt_json::<Grant>(Field::GmailGrant, &who.user.id, &row.grant_data)?
-                .email,
-        ),
-        None => None,
-    };
-    Ok(Json(
-        json!({ "available": true, "connected": email.is_some(), "email": email }),
-    ))
+    let rows = db::connectors::gmail_connections(state.pool()?, who.user.id).await?;
+    let mut emails = Vec::with_capacity(rows.len());
+    for row in &rows {
+        emails.push(grant_of(&state, who.user.id, row)?.email);
+    }
+    // `email`: the first account, as before several could be connected.
+    Ok(Json(json!({
+        "available": true,
+        "connected": !emails.is_empty(),
+        "email": emails.first(),
+        "emails": emails,
+    })))
 }
 
 #[derive(Deserialize)]
