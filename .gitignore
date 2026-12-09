@@ -17,3 +17,5 @@ node_modules/
 # Resume-matcher eval set: your real resumes (crates/accounts/examples/match_eval.rs)
 /eval/
 .argos/
+.vercel
+.env*
