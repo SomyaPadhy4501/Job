@@ -1,0 +1,223 @@
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, usePrivateQuery } from '../account.js';
+import { Link } from '../router.jsx';
+import { passwordProblem } from './WorkdayLogin.jsx';
+
+// The apply agent's form for one "Needs you" job, always open on the Queue
+// page: everything the agent asked for, in one place. On "Send to the agent":
+// - each answer goes to your saved answers (the extension fills it on this
+//   form and on any later one that asks the same),
+// - a new job-site password, if you typed one, replaces the saved one,
+// - the job goes back to the agent with your choices as a tag in its note,
+//   `[form: signin=self; submit=yes]`, which the agent reads
+//   (agent/lib/lessons.js parseReply) and the page hides.
+// "Submit it for me" lets the agent press Submit on this one job when the
+// form is complete; its safety checks (CAPTCHA, empty fields, one submit
+// button, the daily cap…) still apply (agent/lib/rules.js).
+
+const TAG = /\s*\[form:[^\]]*\]\s*/i;
+// The agent's sign-in notes (agent/lib/pipeline.js STOPS), new and old.
+const SIGN_IN = /^sign-in needed:|sign-in step didn't finish|signing in or creating an account|asked to sign in/i;
+const VERIFY = /email verification/i;
+// Nothing for you to tell the agent: the job is closed or already done.
+const NOTHING = /posting looks closed|already applied/i;
+
+// The note without the form's tag, for display.
+export function noteText(note) {
+  return String(note || '').replace(TAG, ' ').trim();
+}
+
+// "Label [options: Yes | No]" → { label, options }.
+export function splitQuestion(raw) {
+  const m = /^(.*?)\s*\[options:\s*(.*)\]$/.exec(String(raw || ''));
+  if (!m) return { label: String(raw || ''), options: [] };
+  return { label: m[1], options: m[2].split(' | ').map((s) => s.trim()).filter(Boolean) };
+}
+
+// What the form asks, from the agent's note and questions.
+export function formFor(item) {
+  const note = noteText(item.note);
+  return {
+    questions: (item.questions || []).map((q) => ({ ...q, ...splitQuestion(q.label) })),
+    signIn: SIGN_IN.test(note),
+    verify: VERIFY.test(note),
+    nothing: NOTHING.test(note),
+  };
+}
+
+export default function NeedsForm({ item }) {
+  const form = formFor(item);
+  if (form.nothing) return null;
+  return <NeedsFormBody item={item} form={form} />;
+}
+
+function NeedsFormBody({ item, form }) {
+  const qc = useQueryClient();
+  const [answers, setAnswers] = useState(() => form.questions.map(() => ''));
+  const [companyOnly, setCompanyOnly] = useState(false);
+  const [signin, setSignin] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [submit, setSubmit] = useState(true);
+  const [problem, setProblem] = useState(null);
+  const login = usePrivateQuery(['workday-login'], '/api/me/workday-login', { enabled: form.signIn });
+
+  const send = useMutation({
+    mutationFn: async () => {
+      // Saved answers first: the agent's next fill reads them.
+      for (const [i, q] of form.questions.entries()) {
+        const answer = answers[i].trim();
+        if (!answer) continue;
+        await api('/api/me/answers', {
+          method: 'PUT',
+          body: { question: q.label, answer, scope: companyOnly ? 'company' : 'global', company: companyOnly ? item.company : '' },
+        });
+      }
+      if (form.signIn && signin === 'retry' && password) {
+        await api('/api/me/workday-login', { method: 'PUT', body: { email: login.data?.email || '', password } });
+      }
+      const said = [];
+      const answered = answers.filter((a) => a.trim()).length;
+      if (answered) said.push(`${answered} answer${answered === 1 ? '' : 's'} saved`);
+      if (signin === 'self') said.push('you’ll sign in yourself in the agent’s window');
+      if (signin === 'retry') said.push(password ? 'new job-site password saved; try it' : 'try the saved login again');
+      said.push(submit ? 'submit it when it’s filled' : 'leave it for you to submit');
+      const tag = `[form: ${signin ? `signin=${signin}; ` : ''}submit=${submit ? 'yes' : 'no'}]`;
+      return api(`/api/me/queue/${item.id}`, {
+        method: 'PATCH',
+        body: { status: 'queued', note: `You answered the agent: ${said.join('; ')}. ${tag}` },
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      qc.invalidateQueries({ queryKey: ['answers'] });
+      if (password) qc.invalidateQueries({ queryKey: ['workday-login'] });
+    },
+  });
+
+  const onSubmit = (e) => {
+    e.preventDefault();
+    setProblem(null);
+    if (form.signIn && !signin) return setProblem('Pick how to get past the sign-in.');
+    if (signin === 'retry' && (password || confirm)) {
+      const why = passwordProblem(password) || (password !== confirm ? "The passwords don't match." : null);
+      if (why) return setProblem(why);
+      if (!login.data?.email) return setProblem('Save your job-site email on the Autofill page first.');
+    }
+    send.mutate();
+  };
+
+  const host = (() => {
+    try {
+      return new URL(item.applyUrl).hostname;
+    } catch {
+      return 'the site';
+    }
+  })();
+
+  return (
+    <form className="needs-form" onSubmit={onSubmit}>
+      <h4>What the agent needs from you</h4>
+
+      {form.questions.length > 0 && (
+        <fieldset>
+          <legend>Questions on the application</legend>
+          <div className="form-grid">
+            {form.questions.map((q, i) => (
+              <label key={i} className="field field-wide">
+                <span>
+                  {q.label}
+                  {q.required ? ' *' : ''}
+                </span>
+                {q.options.length >= 2 ? (
+                  <select
+                    required={q.required}
+                    value={answers[i]}
+                    onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                  >
+                    <option value="">Choose…</option>
+                    {q.options.map((o) => (
+                      <option key={o} value={o}>
+                        {o}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <textarea
+                    rows={q.label.length > 80 ? 3 : 1}
+                    maxLength={4000}
+                    required={q.required}
+                    value={answers[i]}
+                    onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                  />
+                )}
+              </label>
+            ))}
+          </div>
+          <label className="field check">
+            <input type="checkbox" checked={companyOnly} onChange={(e) => setCompanyOnly(e.target.checked)} />
+            <span>Use these answers only for {item.company} (otherwise for any company that asks the same)</span>
+          </label>
+        </fieldset>
+      )}
+
+      {form.signIn && (
+        <fieldset>
+          <legend>Signing in on {host}</legend>
+          {form.verify && (
+            <p className="small">
+              The site wants you to verify your email. Connect Gmail on <Link to="/alerts">Alerts &amp; Connectors</Link> and the
+              link is opened for you, or open it yourself, then pick “Try again”.
+            </p>
+          )}
+          <label className="field check">
+            <input type="radio" name={`signin-${item.id}`} checked={signin === 'self'} onChange={() => setSignin('self')} />
+            <span>
+              <strong>I’ll sign in myself.</strong> The agent opens the job in its window and waits up to 15 minutes
+              (Telegram tells you when), then fills the application.
+            </span>
+          </label>
+          <label className="field check">
+            <input type="radio" name={`signin-${item.id}`} checked={signin === 'retry'} onChange={() => setSignin('retry')} />
+            <span>
+              <strong>Try my job-site login again.</strong> I fixed it: reset the password on {host} to my saved one, or
+              I’m saving a new one here.
+            </span>
+          </label>
+          {signin === 'retry' && (
+            <div className="form-grid">
+              <label className="field">
+                <span>New job-site password (optional)</span>
+                <input type="password" autoComplete="new-password" maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>Confirm it</span>
+                <input type="password" autoComplete="new-password" maxLength={128} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+              </label>
+              <p className="muted small field-wide">
+                Replaces the one on the <Link to="/autofill">Autofill page</Link> for every company
+                {login.data?.email ? ` (${login.data.email})` : ''}.
+              </p>
+            </div>
+          )}
+        </fieldset>
+      )}
+
+      <label className="field check">
+        <input type="checkbox" checked={submit} onChange={(e) => setSubmit(e.target.checked)} />
+        <span>
+          <strong>Submit it for me</strong> once everything is filled. The agent still stops for a CAPTCHA, an empty
+          required field, an AI-written answer or more than one Submit button.
+        </span>
+      </label>
+
+      {(problem || send.error) && <p className="error">{problem || send.error.message}</p>}
+      <div className="row-actions">
+        <button className="btn btn-small" disabled={send.isPending}>
+          {send.isPending ? 'Sending…' : 'Send to the agent'}
+        </button>
+      </div>
+    </form>
+  );
+}

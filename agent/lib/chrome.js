@@ -567,11 +567,28 @@ export class Browser {
   // job-site login when the run is approved (`accounts`); codes and verify
   // links come from Gmail (autofill-codes.js). This only waits, and presses
   // the one Verify / Continue button once a code is in.
-  async throughAccount({ accounts, hosts, firstUrl, timeoutMs = 180_000 }) {
+  // signIn (lessons.js signInPlan): 'try' as above; 'hold' (it failed on this
+  // site before and you haven't answered the agent's form): don't try again;
+  // 'self' (you said you'd sign in yourself): the extension stays out and
+  // this waits for you, up to selfMs, with the window in front.
+  async throughAccount({ accounts, hosts, firstUrl, timeoutMs = 180_000, signIn = 'try', selfMs = 15 * 60_000, onWait }) {
     const page = this.current();
     let g = await this.gate();
     if (!Browser.isGate(g)) return { state: 'none' };
     const host = new URL(page.url()).hostname;
+    if (signIn === 'hold') return { state: 'held', host, url: page.url() };
+    if (signIn === 'self') {
+      await this.allowAccounts([]).catch(() => {});
+      await this.ensureVisible();
+      await onWait?.(host);
+      const until = Date.now() + selfMs;
+      while (Date.now() < until) {
+        await page.waitForTimeout(3000);
+        g = await this.gate();
+        if (!Browser.isGate(g)) return { state: 'done', url: page.url(), by: 'you' };
+      }
+      return { state: 'failed', host, url: page.url(), verify: g.verify, why: "You didn't sign in within 15 minutes.", pageSays: (await this.errors()).join(' | ') };
+    }
     if (!accounts) return { state: 'needs_account', host, verify: g.verify };
     if (!hosts.includes(host)) {
       if (!this.sameApplication(host, firstUrl)) return { state: 'needs_account', host, why: `The sign-in is on ${host}, which isn't this application's site.` };
@@ -595,7 +612,16 @@ export class Browser {
         }
       }
     }
-    return { state: 'failed', url: page.url(), verify: g.verify, why: g.verify ? 'Waiting for the email verification.' : 'Still on the sign-in step.' };
+    return {
+      state: 'failed',
+      host,
+      url: page.url(),
+      verify: g.verify,
+      why: g.verify ? 'Waiting for the email verification.' : 'Still on the sign-in step.',
+      // What the site itself said (a wrong password, a locked account…): the
+      // agent's form for you starts from it, and lessons.js keeps it.
+      pageSays: (await this.errors()).join(' | ').slice(0, 300),
+    };
   }
 
   // The posting's control that opens its application (Workday: Apply, then
@@ -644,19 +670,21 @@ export class Browser {
   // From the opened link to the application form: decline cookies, through
   // any sign-in step, click Apply where the link was a posting. A direct
   // link that shows nothing falls back to the posting.
-  async toForm({ postingUrl, accounts, hosts, firstUrl }) {
+  async toForm({ postingUrl, accounts, hosts, firstUrl, signIn = 'try', onWait }) {
     let fellBack = false;
+    let signedIn = null;
     for (let hop = 0; hop < 5; hop++) {
       await this.settle();
       await this.declineCookies();
       const g = await this.gate();
       if (Browser.isGate(g)) {
-        const a = await this.throughAccount({ accounts, hosts, firstUrl });
+        const a = await this.throughAccount({ accounts, hosts, firstUrl, signIn, onWait });
         if (a.state !== 'done') return { ok: false, stop: a.state, account: a };
+        signedIn = { host: new URL(firstUrl).hostname, by: a.by || 'extension' };
         continue;
       }
       const probe = await this.probe(hop === 0 ? 8000 : 5000);
-      if (probe) return { ok: true, probe };
+      if (probe) return { ok: true, probe, fellBack, signedIn };
       const state = await this.pageState();
       if (state) return { ok: false, stop: state, url: this.current().url() };
       if (await this.clickApply()) continue;

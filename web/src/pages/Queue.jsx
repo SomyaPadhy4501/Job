@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
+import NeedsForm, { noteText } from '../components/NeedsForm.jsx';
 import RequireAuth from '../components/RequireAuth.jsx';
 import { Link } from '../router.jsx';
 import { webHref } from '../safe-url.js';
@@ -10,9 +11,10 @@ import { webHref } from '../safe-url.js';
 // link. Nothing here submits an application: the user opens the job and
 // submits it, then marks it applied. The apply agent (agent/) may submit one
 // itself under its auto-submit rules; it shows as "Agent applied". When the
-// agent is stuck ("Needs you") it lists the questions it couldn't answer:
-// answer them in Telegram (back to the agent on its own) or in Settings, then
-// "Try again" hands the job back to the agent.
+// agent is stuck ("Needs you") its form is open under the job: every
+// question it couldn't answer and what it needs to get past a sign-in, then
+// "Send to the agent" (components/NeedsForm.jsx). Telegram's Answer buttons
+// still work too.
 
 const DONE = ['submitted_by_you', 'submitted_by_agent', 'skipped'];
 
@@ -61,7 +63,10 @@ export default function Queue() {
 
 function QueuePage() {
   const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue');
-  const open = data?.items.filter((i) => !DONE.includes(i.status)) ?? [];
+  // What needs you first.
+  const open = (data?.items.filter((i) => !DONE.includes(i.status)) ?? []).sort(
+    (a, b) => (b.status === 'needs_you') - (a.status === 'needs_you')
+  );
   const done = data?.items.filter((i) => DONE.includes(i.status)) ?? [];
 
   return (
@@ -183,8 +188,8 @@ function Item({ item }) {
       <div className="alert-main">
         <strong>{item.title}</strong> <span className="muted">· {item.company}</span>{' '}
         <span className={`pill queue-${item.status}`}>{STATUS[item.status] ?? item.status}</span>
-        {item.note && <p className="small">{item.note}</p>}
-        {item.status === 'needs_you' && item.questions?.length > 0 && <Questions questions={item.questions} />}
+        {item.note && <p className="small">{noteText(item.note)}</p>}
+        {item.status === 'needs_you' && <NeedsForm item={item} />}
         <p className="muted small">
           Added {formatDate(item.createdAt)}
           {item.addedVia !== 'you' ? ` from ${item.addedVia}` : ''}
@@ -229,28 +234,6 @@ function Item({ item }) {
         </button>
       </div>
     </li>
-  );
-}
-
-// What the apply agent couldn't answer from the profile or saved answers.
-function Questions({ questions }) {
-  return (
-    <div className="small">
-      <p>The agent needs these answered:</p>
-      <ul>
-        {questions.map((q, i) => (
-          <li key={i}>
-            {q.label}
-            {q.required && <span className="muted"> (required)</span>}
-            {q.answered && <span className="muted"> · answered</span>}
-          </li>
-        ))}
-      </ul>
-      <p className="muted">
-        Tap “Answer” in the Telegram bot’s message, or save them under Saved answers in{' '}
-        <Link to="/settings">Settings</Link> and press “Try again”.
-      </p>
-    </div>
   );
 }
 

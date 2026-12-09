@@ -15,6 +15,13 @@ For each job it:
 
 The server sends each outcome to your linked Telegram chat. For `needs_you` it lists the questions, each with an Answer button. Your answer goes into your answer bank, the item goes back to `queued`, and the runner fills it again.
 
+**The agent's form (Queue page).** Every `needs_you` job has its form open under it (`web/src/components/NeedsForm.jsx`): a box for each open question (a dropdown when the page gave options), and, for a sign-in it couldn't do, a choice between *I'll sign in myself* (the agent opens the job, tells you on Telegram, and waits 15 minutes while you sign in in its window) and *Try my job-site login again* (with an optional new password). **Send to the agent** saves the answers to your answer bank and the password to the Autofill page, and puts the job back in the queue with your choices as a tag in its note (`[form: signin=self; submit=yes]`). With **Submit it for me** ticked, the background runner may submit that one job even in `dry_run`, and its score, fit warnings and "only you decide" answers don't hold it back. Every safety check still does.
+
+**What it learns (`lib/lessons.js`, `lessons.json`).** Per job site (e.g. `hpe.wd5.myworkdayjobs.com`, shared by every job at that company):
+- A failed sign-in, with what the site said. It isn't tried again the same way, on that job or any other there, until you answer its form. Repeating a wrong password is how accounts get locked.
+- A direct application link that showed no form: next time it starts from the posting.
+- A sign-in that worked, and the last problem it saw there.
+
 It submits only when **every rule passes** (below) and `mode` is `submit`. In Claude Code it also needs your yes in the chat. Every other application is left filled in its own tab.
 
 It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`, the macOS-only tailoring bridge.
@@ -140,6 +147,7 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | `lib/chrome.js` | The agent browser: tabs, the lock, the path to the form, sign-in waits, the page loop, Submit. |
 | `lib/rules.js` | The auto-submit decision and direct application links. Pure, tested in `test/agent-rules.test.mjs`. |
 | `lib/portal.js` | The board and agent API client, paced and cached. |
+| `lib/lessons.js` | What it learned per site (`lessons.json`), and your form answers read from the item's note. Tested in `test/agent-lessons.test.mjs`. |
 | `lib/tailor.js` | The company's tailored resume: find it, keep a local copy, or have the board make one. Tested in `test/agent-tailor.test.mjs`. |
 | `lib/config.js` | Config file and environment overrides. |
 | `startup.js` | `startup:on` / `startup:off`. |

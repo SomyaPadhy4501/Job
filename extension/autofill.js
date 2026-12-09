@@ -1264,6 +1264,8 @@
       reason: r.reason || '',
       value,
       drafted: r.group === 'AI drafts',
+      // A choice nothing settled: its options, for the agent's form for you.
+      options: Array.isArray(r.choice) ? r.choice.slice(0, 12).map((o) => F.clean(o).slice(0, 80)) : [],
       blank: (() => {
         try {
           return !!adapter.blank(d);

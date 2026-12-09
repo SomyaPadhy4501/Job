@@ -71,6 +71,8 @@ async function pass() {
       item,
       accounts: !!config.accounts,
       allowSubmit: config.mode === 'submit',
+      // "Submit it for me" in the Queue page's form: that one job, safety checks still on.
+      approvals: true,
       submitsLeft,
       submittedThisRun: submitted,
     });

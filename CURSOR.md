@@ -38,7 +38,8 @@ and ask. It assumes the assistant knows nothing about the project.
 - Never submit a real job application, in tests or by hand. The one exception
   (owner's call, 2026-12-09) is the apply agent in `agent/`, when every rule in
   `agent/lib/rules.js` passes, its mode is `submit` and the owner approved the
-  run in chat. Tests submit only to fake pages (`agent/checks/e2e.mjs`).
+  run in chat, or the owner ticked "Submit it for me" in that job's form on
+  the Queue page (owner's call, 2026-12-09; safety checks still apply). Tests submit only to fake pages (`agent/checks/e2e.mjs`).
 - Never commit secrets: `.env`, tokens, API keys, OAuth client **secrets**,
   `*.pem`. The Gmail OAuth **client ID** is fine to commit (it's public).
 - Never change `"key"` in `extension/manifest.json` (it fixes the extension

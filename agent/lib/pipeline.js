@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { HOME, log } from './config.js';
 import { decide, applicationUrl } from './rules.js';
 import { tailoredFor, withTailored } from './tailor.js';
+import { Lessons, parseReply, heldNote, hostOf } from './lessons.js';
 
 const RESULTS = join(HOME, 'results.json');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -60,14 +61,20 @@ function combine(pages, stop) {
   };
 }
 
-// The questions to put to you: required fields left open, by label.
+// The questions to put to you: required fields left open, by label. A
+// choice's options go after the label, ` [options: Yes | No]`, so the Queue
+// page's form can offer them (and Telegram shows them); the form saves the
+// answer under the bare label, the one the extension looks up.
 function openQuestions(fields) {
   const seen = new Set();
   const out = [];
   for (const f of fields || []) {
-    const label = clean(f.label || f.name || '').slice(0, 300);
-    if (!label || seen.has(label.toLowerCase())) continue;
-    seen.add(label.toLowerCase());
+    const bare = clean(f.label || f.name || '');
+    if (!bare || seen.has(bare.toLowerCase())) continue;
+    seen.add(bare.toLowerCase());
+    const options = (f.options || []).map(clean).filter(Boolean).slice(0, 12);
+    const tail = options.length >= 2 ? ` [options: ${options.join(' | ')}]` : '';
+    const label = tail && bare.length + tail.length <= 300 ? bare + tail : bare.slice(0, 300);
     out.push({ label, required: !!f.required });
     if (out.length >= 10) break;
   }
@@ -78,13 +85,14 @@ const STOPS = {
   needs_account: (a) =>
     a?.why ||
     `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or sign in yourself.`,
-  failed: (a) => `The sign-in step didn't finish on ${host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}.`,
+  failed: (a) =>
+    `Sign-in needed: the sign-in step didn't finish on ${a?.host || host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
   no_form: () => 'No application form opened from this link. Open it and apply yourself.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
   stuck: (x) => `A page didn't move on: ${(x.errors || []).join(' | ') || 'no error shown'}.`,
   fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
-  account_mid_way: () => 'The site asked to sign in part-way through the application.',
+  account_mid_way: () => 'Sign-in needed: the site asked to sign in part-way through the application.',
   too_many_pages: () => 'More than 10 pages: finish it yourself.',
 };
 
@@ -96,7 +104,12 @@ const STOPS = {
 // resume: go on from the item's open tab (after answers were typed into it)
 // instead of opening the application again. edited: answers typed by hand
 // (Claude, with yours) are in the form, so it is never auto-submitted.
-export async function applyItem({ config, portal, browser, item, accounts = false, allowSubmit = false, drafts = false, submitsLeft = 0, submittedThisRun = 0, resume = false, edited = 0 }) {
+// approvals: honour "submit it for me" from the Queue page's form (the
+// background runner only; Claude Code's tools never submit by themselves).
+export async function applyItem({ config, portal, browser, item, accounts = false, allowSubmit = false, approvals = false, drafts = false, submitsLeft = 0, submittedThisRun = 0, resume = false, edited = 0, lessons = new Lessons(HOME) }) {
+  // Your answers to the agent's form on the Queue page, if any.
+  const reply = parseReply(item.note);
+  const approved = !!(approvals && reply?.submit);
   const started = Date.now();
   const base = { itemId: item.id, jobId: item.jobId, company: item.company, title: item.title, at: new Date().toISOString() };
   const finish = async (r, status, statusNote, questions) => {
@@ -138,18 +151,33 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   const resumeId = match?.pick?.resumeId || '';
 
   const postingUrl = item.applyUrl;
-  const firstUrl = applicationUrl(postingUrl);
-  const hosts = accounts && host(firstUrl) ? [host(firstUrl)] : [];
+  const direct = applicationUrl(postingUrl);
+  const site = hostOf(direct) || hostOf(postingUrl);
+  // A direct link that showed no form on this site before: the posting.
+  const firstUrl = lessons.postingFirst(site) ? postingUrl : direct;
+  const signIn = lessons.signInPlan(site, reply);
+  const hosts = accounts && signIn === 'try' && host(firstUrl) ? [host(firstUrl)] : [];
   try {
     await browser.allowAccounts(hosts);
     if (resume) browser.use(item.id);
     else await browser.open(firstUrl, item.id);
-    const reach = resume ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl });
+    const onWait = (h) =>
+      portal
+        .notify(`${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then fills the application.`)
+        .catch(() => {});
+    const reach = resume ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
     if (!reach.ok) {
-      const note = (STOPS[reach.stop] || (() => reach.stop))(reach.account || reach);
+      const a = reach.account || reach;
+      // Learned: a failed sign-in isn't repeated here until you say what to do.
+      if (reach.stop === 'failed') lessons.signInFailed(site, a);
+      const note =
+        reach.stop === 'held' ? heldNote(a.host || site, lessons.get(site)) : (STOPS[reach.stop] || (() => reach.stop))(a);
+      if (reach.stop !== 'held' && reach.stop !== 'closed' && reach.stop !== 'applied') lessons.problem(site, note);
       const closeTab = reach.stop === 'closed' || reach.stop === 'applied';
       return finish({ outcome: 'needs_you', note, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', note);
     }
+    if (reach.signedIn) lessons.signInWorked(site, reach.signedIn.by);
+    if (reach.fellBack && firstUrl !== postingUrl) lessons.update(site, { postingFirst: true });
     const all = await browser.fillAll({ resumeId, drafts });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
@@ -159,6 +187,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
         all.stop === 'needs_you'
           ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => q.label).join('; ')}`.slice(0, 1000)
           : (STOPS[all.stop] || (() => all.stop))(all);
+      if (all.stop !== 'needs_you') lessons.problem(site, note);
       return finish({ outcome: 'needs_you', note, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', note, questions);
     }
 
@@ -169,7 +198,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       ats: fill.ats && fill.ats !== 'generic' ? fill.ats : page.ats,
       steps: fill.pages > 1 ? 2 : page.steps,
     };
-    const d = decide({ config, item, match, fill, page: pageForRules, submitsLeft, submittedThisRun });
+    const d = decide({ config, item, match, fill, page: pageForRules, submitsLeft, submittedThisRun, approved });
     if (edited) {
       d.reasons.unshift(`${edited} answer(s) were typed in by hand.`);
       d.submit = d.wouldSubmit = false;
@@ -177,10 +206,11 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     }
     const common = { url, ats: pageForRules.ats, pages: fill.pages, reasons: d.reasons.slice(0, 8) };
 
-    if (d.submit && allowSubmit) {
+    if (d.submit && (allowSubmit || approved)) {
+      const why = approved ? 'you asked for it in the form and every safety check passed' : 'every auto-submit rule passed';
       // The server takes submitted_by_agent only from prepared.
-      if (item.status !== 'prepared') await portal.setStatus(item.id, 'prepared', 'Filled by the agent; every auto-submit rule passed.');
-      await portal.setStatus(item.id, 'submitted_by_agent', 'Submitted by the agent: every auto-submit rule passed.');
+      if (item.status !== 'prepared') await portal.setStatus(item.id, 'prepared', `Filled by the agent; ${why}.`);
+      await portal.setStatus(item.id, 'submitted_by_agent', `Submitted by the agent: ${why}.`);
       const r = await browser.submit();
       if (r.confirmed) return finish({ ...common, outcome: 'submitted', note: `Submitted and confirmed (${r.how}).` });
       const note = `Submit ${r.pressed ? 'was pressed' : 'was not pressed'}, but ${r.why} Check the tab and finish it yourself.`;
@@ -195,6 +225,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     const why = d.reasons.slice(0, 3).join(' ');
     if (d.next === 'needs_you') {
       const note = `Filled, but: ${why}`;
+      lessons.problem(site, note);
       return finish({ ...common, outcome: 'needs_you', note }, 'needs_you', note);
     }
     const note = `Filled and waiting for you to check and press Submit. Not auto-submitted: ${why}`;

@@ -369,3 +369,16 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .siri-actions { margin-top: 6px; }
 .siri-actions summary { cursor: pointer; font-weight: 500; color: var(--accent); }
 .siri-actions[open] summary { margin-bottom: 4px; }
+
+/* The apply agent's form on a "Needs you" job (components/NeedsForm.jsx) */
+.needs-form {
+  margin: 10px 0 4px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: var(--radius-md);
+  background: var(--accent-soft); display: flex; flex-direction: column; gap: 10px;
+}
+.needs-form h4 { margin: 0; font-size: 14px; }
+.needs-form fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.needs-form legend { font-weight: 600; font-size: 13px; padding: 0; margin-bottom: 4px; }
+.needs-form .field.check { align-items: flex-start; }
+.needs-form .field.check > span { font-size: 13px; font-weight: 400; color: var(--text); }
+.needs-form .field.check input { margin-top: 3px; }
+.needs-form .row-actions { margin-top: 0; }

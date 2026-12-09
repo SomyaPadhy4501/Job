@@ -24,9 +24,15 @@ const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
  * @param {object} a.page        controller's look at the page: { ats, captcha, submitButtons, steps, passwordFields }
  * @param {number} a.submitsLeft from GET /api/agent/queue
  * @param {number} a.submittedThisRun
+ * @param {boolean} a.approved   you asked for this one to be submitted, in the
+ *   agent's form on the Queue page (2026-12-09). It waives only the calls that
+ *   are yours to make: the resume score, fit warnings and the answers only you
+ *   decide (you gave them). Every safety check still holds: a CAPTCHA, an
+ *   empty required field, an AI-written answer, one submit button, the
+ *   application system, the daily cap. It also stands in for mode "submit".
  * @returns {{ submit: boolean, mode: string, reasons: string[], next: 'submit'|'prepared'|'needs_you' }}
  */
-export function decide({ config, item, match, fill, page, submitsLeft, submittedThisRun = 0 }) {
+export function decide({ config, item, match, fill, page, submitsLeft, submittedThisRun = 0, approved = false }) {
   const reasons = []; // why not
   const missing = []; // why it needs the user (not only a review)
 
@@ -39,15 +45,15 @@ export function decide({ config, item, match, fill, page, submitsLeft, submitted
   else {
     if (item && match.job?.id != null && item.jobId != null && Number(match.job.id) !== Number(item.jobId))
       reasons.push('The match is for another job.');
-    if (match.job?.titleOnly) reasons.push('The posting has no description: scored on its title only.');
+    if (match.job?.titleOnly && !approved) reasons.push('The posting has no description: scored on its title only.');
     for (const c of match.checks || []) {
       if (c.status === 'block') reasons.push(`Fit check: ${clean(c.text)}`);
-      else if (c.status === 'warn' && !(config.allowWarnings || []).includes(c.kind)) reasons.push(`Fit warning: ${clean(c.text)}`);
+      else if (c.status === 'warn' && !approved && !(config.allowWarnings || []).includes(c.kind)) reasons.push(`Fit warning: ${clean(c.text)}`);
     }
     const best = (match.resumes || [])[0];
     if (!best?.readable) reasons.push('No readable resume to score.');
-    else if (best.score < config.minScore) reasons.push(`Resume score ${best.score} is under ${config.minScore}.`);
-    if (match.pick?.weak) reasons.push('Even the best resume is a weak match.');
+    else if (best.score < config.minScore && !approved) reasons.push(`Resume score ${best.score} is under ${config.minScore}.`);
+    if (match.pick?.weak && !approved) reasons.push('Even the best resume is a weak match.');
     if (fill?.resumeId && match.pick?.resumeId && fill.resumeId !== match.pick.resumeId)
       reasons.push('The resume attached is not the one the match picked.');
   }
@@ -79,7 +85,7 @@ export function decide({ config, item, match, fill, page, submitsLeft, submitted
         if (f.required) missing.push(`"${name}": ${f.reason || 'needs you'}.`);
         else reasons.push(`"${name}" is left for you: ${f.reason || 'needs you'}.`);
       } else if (f.required && f.blank) missing.push(`"${name}" is required and empty.`);
-      else if (f.group === 'Filled' && PERSONAL_KINDS.has(f.kind)) reasons.push(`"${name}" is for you to decide.`);
+      else if (f.group === 'Filled' && PERSONAL_KINDS.has(f.kind) && !approved) reasons.push(`"${name}" is for you to decide.`);
       if (f.kind === 'coverLetter' && f.required && f.blank) missing.push('A cover letter is required.');
     }
   }
@@ -91,11 +97,11 @@ export function decide({ config, item, match, fill, page, submitsLeft, submitted
   const all = [...missing, ...reasons];
   const ok = all.length === 0;
   return {
-    submit: ok && config.mode === 'submit',
+    submit: ok && (config.mode === 'submit' || approved),
     wouldSubmit: ok,
     mode: config.mode,
     reasons: all,
-    next: ok ? (config.mode === 'submit' ? 'submit' : 'prepared') : missing.length ? 'needs_you' : 'prepared',
+    next: ok ? (config.mode === 'submit' || approved ? 'submit' : 'prepared') : missing.length ? 'needs_you' : 'prepared',
   };
 }
 
