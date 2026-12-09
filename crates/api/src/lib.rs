@@ -46,6 +46,7 @@ pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
 pub mod matching;
+pub mod muse;
 pub mod notify;
 pub mod profile;
 pub mod queue;
@@ -434,6 +435,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
+        .route("/api/me/muse-tokens", post(muse::create_token))
         .route(
             "/api/me/workday-login",
             get(workday_login::show)
@@ -501,9 +503,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
+        .route("/api/agent/queue/{id}/claim", post(queue::agent_claim))
         .route("/api/agent/notify", post(queue::agent_notify))
         .route("/api/agent/tailored", get(tailor::for_agent))
         .route("/api/agent/tailored/{id}/file", get(tailor::agent_file))
+        // Muse (Meta's cloud agent): an MCP server, and its resume links.
+        .route("/api/mcp", post(muse::mcp).get(muse::mcp_get))
+        .route("/api/muse/resume", get(muse::resume_file))
         // Siri (an Apple Shortcut): a voice token.
         .route("/api/voice", post(voice::siri))
         // Telegram and the alert run: their own secrets, no cookies.

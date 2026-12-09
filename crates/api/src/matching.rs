@@ -498,6 +498,32 @@ pub async fn for_agent(
     Ok(Json(body))
 }
 
+/// The resume the match picks for a board job and its score, for an agent
+/// that fills the form itself (muse.rs): the pick, else the best readable
+/// resume. None when the user has no readable resume.
+pub(crate) async fn pick_for(
+    state: &AppState,
+    user_id: Uuid,
+    job_id: i32,
+) -> ApiResult<Option<(Uuid, String, u8)>> {
+    let target = board_target(state, &job_id.to_string()).await?;
+    let scored = evaluate(state, user_id, &target, None).await?;
+    let result = &scored.result;
+    let id = result
+        .pick
+        .as_ref()
+        .map(|p| p.resume_id)
+        .or_else(|| result.resumes.iter().find(|r| r.readable).map(|r| r.id));
+    Ok(id.and_then(|id| {
+        let score = result.resumes.iter().find(|r| r.id == id)?.score;
+        Some((
+            id,
+            result.resumes.iter().find(|r| r.id == id)?.title.clone(),
+            score,
+        ))
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageBody {

@@ -58,6 +58,11 @@ async function pass() {
   let submitted = 0;
   let submitsLeft = q.submitsLeft ?? 0;
   for (const item of todo) {
+    const claim = await portal.claim(item.id);
+    if (!claim.claimed) {
+      say(`  skipped ${item.company}: ${claim.reason}`);
+      continue;
+    }
     say(`→ ${item.company}: ${item.title}`);
     const r = await applyItem({
       config,

@@ -89,6 +89,16 @@ export default function Privacy() {
           Revoke the token in Settings to stop it.
         </li>
         <li>
+          <strong>Muse (optional, Auto-apply).</strong> If you create a Muse token and connect Meta's Muse agent, Muse
+          works your apply queue from its own cloud computer while the agent on your computer is off. Through this
+          site's MCP server it gets each queued job (company, title and link), the values for the form fields it asks
+          about (only the ones you already answered in your profile or saved answers), and the resume file the match
+          picks for that job, through a link that works for 15 minutes. That goes to Meta's servers, under Meta's terms.
+          It can't read your whole profile or answer bank, and it can only leave an application ready for you or
+          needing you, never mark it submitted. Each step it takes is in the queue's history. Revoke the "Muse" token
+          in Settings to stop it.
+        </li>
+        <li>
           <strong>LaTeX editor.</strong> Your LaTeX is compiled in your browser. The compiler and TeX's package files come
           from Siglum's public package service (packages.siglum.org); your resume's text is never sent there. What you
           save is stored like any other resume, with the source encrypted.

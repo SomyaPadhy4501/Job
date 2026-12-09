@@ -48,7 +48,7 @@ const safe = (fn) => async (args) => {
   }
 };
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.1.0' });
+const server = new McpServer({ name: 'jobboard-agent', version: '1.2.0' });
 
 server.registerTool(
   'agent_status',
@@ -163,6 +163,13 @@ server.registerTool(
     if (!st.connected) return text("The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.");
     const out = [];
     for (const item of todo) {
+      if (item.status === 'queued') {
+        const claim = await portal.claim(item.id);
+        if (!claim.claimed) {
+          out.push(`${item.id} ${item.company}: ${item.title} — skipped: ${claim.reason}`);
+          continue;
+        }
+      }
       const r = await applyItem({ config, portal, browser, item, accounts: accounts ?? !!config.accounts, allowSubmit: false, submitsLeft: q.submitsLeft ?? 0, submittedThisRun });
       edits.delete(item.id);
       out.push(line(r));

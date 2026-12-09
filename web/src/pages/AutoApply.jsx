@@ -136,6 +136,96 @@ function AgentToken({ onToken }) {
   );
 }
 
+// Muse (Meta's agent, which has a browser on a cloud computer of its own)
+// works the queue while this computer is off, through the board's MCP server
+// (/api/mcp, crates/api/src/muse.rs). It fills only; the user submits.
+function musePrompt(url, token) {
+  return [
+    'Connect this MCP server and save it as a skill named "Job Board apply queue":',
+    `- Address: ${url}`,
+    '- Transport: streamable HTTP (JSON-RPC 2.0 over POST, one JSON answer per request)',
+    `- Header: Authorization: Bearer ${token || 'PASTE-YOUR-MUSE-TOKEN-HERE'}`,
+    '',
+    'Then check my apply queue with it every hour, and whenever I ask. Follow the instructions the server',
+    'gives when you connect and with each job. Fill applications only: never press the final Submit.',
+    'For job-site sign-ins use the job-site email and password I saved with you. Never sign in with',
+    'Google, Apple, Microsoft or LinkedIn, and never solve a CAPTCHA: report the job back to the board instead.',
+  ].join('\n');
+}
+
+function MuseSetup() {
+  const qc = useQueryClient();
+  const [made, setMade] = useState(null);
+  const create = useMutation({
+    mutationFn: () => api('/api/me/muse-tokens', { method: 'POST', body: { label: 'Muse' } }),
+    onSuccess: (d) => {
+      setMade(d);
+      qc.invalidateQueries({ queryKey: ['tokens'] });
+    },
+  });
+  const url = made?.mcpUrl || `${window.location.origin}/api/mcp`;
+  const prompt = musePrompt(url, made?.token);
+  return (
+    <section className="card section">
+      <h3>When your computer is off: Muse</h3>
+      <p>
+        Muse, Meta's AI agent, has a browser on a cloud computer of its own, so it keeps going when your computer is
+        off or asleep. Connect it to this board and it takes over the queue whenever the agent on your computer hasn't
+        checked in for a few minutes. Never both on one job: the job is held for whichever one started it.
+      </p>
+      <ul className="substeps">
+        <li>
+          <strong>It only fills.</strong> Muse leaves each application at its final page as <em>Ready for you to
+          submit</em>, or as <em>Needs you</em> with its questions, and you hear about it on Telegram. It can't mark
+          anything submitted.
+        </li>
+        <li>
+          <strong>It never gets your profile.</strong> It sends the labels on the page and gets back values for those
+          fields only, from your profile and saved answers. What you haven't answered on the board stays empty.
+        </li>
+        <li>
+          <strong>Save your job-site email and password in Muse</strong> (it keeps logins in its own secure storage),
+          so it can sign in to job sites. The extension's copy stays on your computer.
+        </li>
+      </ul>
+      <ol className="substeps">
+        <li>
+          {made ? (
+            <div className="token-once">
+              <p>
+                <strong>Your Muse token.</strong> It's shown only once, and it's already in the message below.
+              </p>
+              <code>{made.token}</code>
+              <Copy value={made.token} />
+            </div>
+          ) : (
+            <button className="btn" disabled={create.isPending} onClick={() => create.mutate()}>
+              {create.isPending ? 'Creating…' : 'Create a Muse token'}
+            </button>
+          )}
+          <ReauthNotice error={create.error} onDone={() => create.reset()} />
+          {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
+        </li>
+        <li>
+          Send Muse this message (in the Muse app or at muse.ai):
+          <pre className="code-block">{prompt}</pre>
+          <Copy value={prompt} label="Copy message" />
+        </li>
+        <li>
+          Queue a job while your computer is off and ask Muse to check the queue. It should say it took the job, and
+          the job's note on the <Link to="/queue">Queue</Link> page starts with "Muse:" when it's done.
+        </li>
+      </ol>
+      <p className="muted small">
+        What Muse gets goes to Meta's servers, under Meta's terms: each queued job, the values for the fields it asks
+        about, and your resume file for that job (through a link that works for 15 minutes). Job sites see a cloud
+        computer, so expect more CAPTCHAs than on your own. To cut Muse off, revoke the "Muse" token in{' '}
+        <Link to="/settings">Settings</Link>.
+      </p>
+    </section>
+  );
+}
+
 function AutoApplyPage() {
   const info = useAgentBuild();
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
@@ -356,6 +446,8 @@ function AutoApplyPage() {
           </p>
         </li>
       </ol>
+
+      <MuseSetup />
 
       <section className="card section">
         <h3>When it submits by itself</h3>

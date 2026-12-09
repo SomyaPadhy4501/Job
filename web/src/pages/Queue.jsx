@@ -25,6 +25,16 @@ const STATUS = {
   skipped: 'Skipped',
 };
 
+// Who did it, and what the agents' own steps mean, in the history.
+const ACTOR = { you: 'You', agent: 'Apply agent', muse: 'Muse', telegram: 'Telegram', extension: 'Extension' };
+const ACTION = {
+  claim: 'took it to fill',
+  answers: 'asked the board for field values',
+  release: 'gave it back',
+  match: 'read the resume match',
+  list: 'read the queue',
+};
+
 // Points to the Auto-apply page, where the agent is set up.
 function AgentCard() {
   return (
@@ -252,14 +262,14 @@ function History({ id }) {
     <ul className="match-list">
       {data.events.map((e, i) => (
         <li key={i} className="small">
-          {formatDate(e.createdAt)} · {e.actor === 'you' ? 'You' : e.actor}:{' '}
+          {formatDate(e.createdAt)} · {ACTOR[e.actor] ?? e.actor}:{' '}
           {e.action === 'refused'
             ? `tried to set “${STATUS[e.toStatus] ?? e.toStatus}” (not allowed)`
             : e.action === 'add'
               ? 'added it'
               : e.action === 'status'
                 ? `${STATUS[e.fromStatus] ?? e.fromStatus} → ${STATUS[e.toStatus] ?? e.toStatus}`
-                : e.action}
+                : (ACTION[e.action] ?? e.action)}
         </li>
       ))}
     </ul>

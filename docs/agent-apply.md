@@ -112,3 +112,45 @@ Answers the agent can't find in the profile are always the user's, never
 the agent's guess (never sponsorship, qualifications, EEO or pay). Claude may
 type an answer the user gave it in chat (`answer_field`), but that
 application is then never auto-submitted.
+
+## Muse: the queue while the computer is off
+
+Added 2026-12-09 at the owner's request. Muse (Meta's personal agent) has a
+browser on a cloud computer of its own, so it can work the queue while the
+user's computer is off or asleep. It reaches the board through an MCP server
+(`POST /api/mcp`, `crates/api/src/muse.rs`) with a token of scope `muse`
+(`POST /api/me/muse-tokens`, a recent sign-in, shown once; the Auto-apply page
+makes it and the message to paste into Muse).
+
+- **Either, never both.** The computer's agent goes first. Muse gets a job
+  (`get_next_job`) only while no agent token has been used for 8 minutes (the
+  runner reads the queue every 2 minutes and its token is touched every 5).
+  The job it gets is claimed for it (`apply_queue.claimed_by/claimed_until`,
+  migration 021) for 30 minutes, renewed by each call about it. The runner
+  claims each job too (`POST /api/agent/queue/{id}/claim`, 409 while Muse
+  holds it) and skips one Muse holds. A claim that runs out frees the job.
+- **Fill only.** Muse may move a job to `prepared` or `needs_you`
+  (`Actor::Muse` in `may_move`), never to a submitted status, and its
+  instructions say never to press the final Submit. Its notes start with
+  "Muse:"; Telegram gets the same messages as for the runner.
+- **No profile.** Muse sends the labels on the page (`answer_fields`) and gets
+  values for those fields only (`accounts::fields`): contact details, links,
+  address, education and current job from the profile; work authorization and
+  sponsorship only from the user's own answers; self-identification only from
+  explicit choices; a saved answer to the exact question first. Agreements,
+  signatures, essays and years of experience are left empty unless the user
+  saved that exact answer. Anything empty and required comes back in
+  `leaveEmptyAndAskUser`, for Muse to report as questions.
+- **The resume** comes through a signed link (`GET /api/muse/resume`, 15
+  minutes, HMAC over user, resume and expiry), only while the user has a Muse
+  token.
+- **Tools:** `get_next_job`, `answer_fields`, `get_resume_link`,
+  `report_result` (`prepared` | `needs_you`, note, questions), `release_job`,
+  `queue_status`. At most 800 calls a day per user.
+
+What Muse gets goes to Meta under Meta's terms (the Privacy page says so).
+Sign-ins use the job-site login the user saves in Muse itself; the
+extension's copy never leaves the computer. Not verified against the real
+Muse: its MCP client is written by Muse itself, so the server keeps to plain
+JSON-RPC over POST (`initialize`, `ping`, `tools/list`, `tools/call`; a
+notification gets 202; `GET` gets 405).

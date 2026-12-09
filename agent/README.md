@@ -19,6 +19,8 @@ It submits only when **every rule passes** (below) and `mode` is `submit`. In Cl
 
 It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`, the macOS-only tailoring bridge.
 
+**While your computer is off**, Muse (Meta's cloud agent) can take over the queue through the board's MCP server. It only fills, and never takes a job this runner holds: the runner claims each job before it starts (`POST /api/agent/queue/{id}/claim`) and skips one Muse is filling. Set it up on the Auto-apply page; see `docs/agent-apply.md`.
+
 ## Set up (once)
 
 Most people should follow the board's **Auto-apply** page (`/auto-apply`). It has the download, and copy-paste commands with your token filled in.
