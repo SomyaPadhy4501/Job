@@ -3118,7 +3118,7 @@ async fn agent_notes_go_to_the_linked_chat_twenty_a_day() {
     assert_eq!(accepted, 20);
 
     // A server without a bot says so instead of failing.
-    let Some(plain) = app() else { return };
+    let Some(plain) = self::app() else { return };
     let mut c = Browser::new(&plain);
     c.sign_in().await;
     let token = agent_token(&mut c).await;
