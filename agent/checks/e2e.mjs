@@ -1,4 +1,4 @@
-// End-to-end check of the apply agent, opt-in: node agent/test/e2e.live.mjs
+// End-to-end check of the apply agent, opt-in: node agent/checks/e2e.mjs
 //
 // Real Chromium with the real extension, a stub portal on 127.0.0.1 and a
 // fake Greenhouse page served by Playwright (nothing reaches a real

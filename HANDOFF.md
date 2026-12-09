@@ -40,7 +40,7 @@ this codebase. It exists so you don't have to re-derive context.
 - **Tests:**
   - Rust: new integration tests in `crates/api/tests/api.rs`. fmt, clippy and the full suite pass against Postgres, in Docker.
   - Node: `test/agent-rules.test.mjs` (8).
-  - `node agent/test/e2e.live.mjs` passes. It runs real Chromium and the extension on a fake Greenhouse page: it fills, decides, submits once to the fake page and confirms. A required unknown question goes to needs_you, not submitted.
+  - `node agent/checks/e2e.mjs` passes. It runs real Chromium and the extension on a fake Greenhouse page: it fills, decides, submits once to the fake page and confirms. A required unknown question goes to needs_you, not submitted.
   - `test/extension-autofill-live.cjs --live` still passes.
 - **Not verified:** a real run against the live portal with a real agent token, and any real employer form. Start in `dry_run`.
 - **Owner steps:**

@@ -84,7 +84,7 @@ Every request to the live site waits at least 30 seconds after the previous one,
 | `lib/portal.js` | Board and agent API client, paced and cached. |
 | `lib/chrome.js` | The agent browser: opens pages, calls the extension's `agentFill`, reads the page, presses Submit. |
 | `lib/config.js` | Config file and environment overrides. |
-| `test/e2e.live.mjs` | Opt-in, `node agent/test/e2e.live.mjs`: real Chromium and the extension on a fake Greenhouse page with a stub portal. It submits only to the fake page. |
+| `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`: real Chromium and the extension on a fake Greenhouse page with a stub portal. It submits only to the fake page. |
 
 The extension side is `extension/agent-bridge.js`, the worker functions `agentFill` and `agentStatus`, plus `autofill:agentFill` in `extension/autofill.js`. Only a program that already controls the browser can call them, so no web page can reach them.
 

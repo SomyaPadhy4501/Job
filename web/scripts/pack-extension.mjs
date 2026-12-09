@@ -123,7 +123,7 @@ console.log(`packed ${entries.length} files from ${source} → downloads/job-boa
 // extension there by itself (agent/lib/config.js).
 const agentSource = resolve(process.env.AGENT_DIR || join(here, '../../agent'));
 const AGENT_FOLDER = 'job-board-agent';
-const agentEntries = files(agentSource, ['node_modules', 'test']).map((path) => ({
+const agentEntries = files(agentSource, ['node_modules', 'checks']).map((path) => ({
   name: AGENT_FOLDER + '/' + relative(agentSource, path).split('\\').join('/'),
   data: readFileSync(path),
 }));
