@@ -6001,6 +6001,12 @@ async fn siri_lists_jobs_queues_them_by_time_and_number_and_answers_the_agent() 
 /// first resume sent the clear fit, quoting it, and invents a quote for it
 /// too (which the server must drop).
 async fn fake_ai_match() -> (String, GeminiSeen) {
+    fake_ai_match_with(false).await
+}
+
+/// Like [`fake_ai_match`]; with `gemini_busy`, Gemini answers every review
+/// with 429, and Workers AI (`/ai/run/` with `messages`) answers it instead.
+async fn fake_ai_match_with(gemini_busy: bool) -> (String, GeminiSeen) {
     let seen: GeminiSeen = Default::default();
     let got = seen.clone();
     let app = Router::new().fallback(
@@ -6024,7 +6030,31 @@ async fn fake_ai_match() -> (String, GeminiSeen) {
                     v[2] = 0.3;
                     v
                 };
-                let reply = if uri.path().contains("/ai/run/") {
+                let review = json!({
+                    "requirements": [
+                        { "id": "q1", "text": "Go payment services", "tier": "must", "weight": 3 },
+                        { "id": "q2", "text": "Kafka", "tier": "must", "weight": 2 },
+                        { "id": "q3", "text": "Kubernetes", "tier": "nice", "weight": 1 },
+                    ],
+                    "resumes": [
+                        { "id": "r1", "verdict": "A clear fit for the payments work.", "checks": [
+                            { "req": "q1", "evidence": "Built payment services in Go handling 2M requests", "status": "met" },
+                            { "req": "q2", "evidence": "Ran Kafka clusters at a bank for five years", "status": "met" },
+                            { "req": "q3", "evidence": "", "status": "not_met" },
+                        ] },
+                        { "id": "r2", "verdict": "Mostly machine learning.", "checks": [
+                            { "req": "q1", "evidence": "", "status": "not_met" },
+                            { "req": "q2", "evidence": "", "status": "not_met" },
+                            { "req": "q3", "evidence": "", "status": "not_met" },
+                        ] },
+                    ],
+                    "pick": "r1",
+                    "why": "It shows the backend work this job asks for.",
+                });
+                let reply = if uri.path().contains("/ai/run/") && json.get("messages").is_some() {
+                    // Workers AI text generation, JSON mode: an object.
+                    json!({ "success": true, "result": { "response": review } })
+                } else if uri.path().contains("/ai/run/") {
                     // Cloudflare Workers AI (bge-m3: 1,024 numbers).
                     let texts = json["text"].as_array().cloned().unwrap_or_default();
                     let data: Vec<Value> = texts
@@ -6043,28 +6073,10 @@ async fn fake_ai_match() -> (String, GeminiSeen) {
                         })
                         .collect();
                     json!({ "embeddings": vectors })
+                } else if gemini_busy {
+                    let busy = json!({ "error": { "code": 429, "status": "RESOURCE_EXHAUSTED" } });
+                    return (StatusCode::TOO_MANY_REQUESTS, axum::Json(busy));
                 } else {
-                    let review = json!({
-                        "requirements": [
-                            { "id": "q1", "text": "Go payment services", "tier": "must", "weight": 3 },
-                            { "id": "q2", "text": "Kafka", "tier": "must", "weight": 2 },
-                            { "id": "q3", "text": "Kubernetes", "tier": "nice", "weight": 1 },
-                        ],
-                        "resumes": [
-                            { "id": "r1", "verdict": "A clear fit for the payments work.", "checks": [
-                                { "req": "q1", "evidence": "Built payment services in Go handling 2M requests", "status": "met" },
-                                { "req": "q2", "evidence": "Ran Kafka clusters at a bank for five years", "status": "met" },
-                                { "req": "q3", "evidence": "", "status": "not_met" },
-                            ] },
-                            { "id": "r2", "verdict": "Mostly machine learning.", "checks": [
-                                { "req": "q1", "evidence": "", "status": "not_met" },
-                                { "req": "q2", "evidence": "", "status": "not_met" },
-                                { "req": "q3", "evidence": "", "status": "not_met" },
-                            ] },
-                        ],
-                        "pick": "r1",
-                        "why": "It shows the backend work this job asks for.",
-                    });
                     json!({ "candidates": [{ "finishReason": "STOP",
                         "content": { "parts": [{ "text": review.to_string() }] } }] })
                 };
@@ -6349,7 +6361,8 @@ const CF_TOKEN: &str = "test-cloudflare-token-not-real";
 #[tokio::test]
 async fn the_ai_match_embeds_with_cloudflare_when_set() {
     let _turn = AI_MATCH.lock().await;
-    let (url, seen) = fake_ai_match().await;
+    // Gemini is busy: the review falls back to Workers AI.
+    let (url, seen) = fake_ai_match_with(true).await;
     let cf = url.clone();
     let Some(app) = gemini_app(&url, move |c| {
         c.cron_secret = Some("a-long-enough-cron-secret".into());
@@ -6430,6 +6443,41 @@ async fn the_ai_match_embeds_with_cloudflare_when_set() {
             .any(|j| j["id"] == job),
         "{near:#}"
     );
+
+    // Gemini answers 429 to the review; Cloudflare's Llama writes it, in
+    // the same checked shape.
+    let path = format!("/api/me/jobs/{job}/match/review");
+    let res = web.json(Method::POST, &path, json!({})).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let r = res.json();
+    assert_eq!(r["status"], "ok", "{r:#}");
+    assert_eq!(
+        r["model"],
+        "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    );
+    assert_eq!(r["pick"], backend.as_str());
+    assert_eq!(r["resumes"][0]["requirements"][1]["status"], "partial");
+    assert!(
+        calls(&seen, ":generateContent") >= 1,
+        "Gemini was asked first"
+    );
+    {
+        let log = seen.lock().unwrap();
+        let (path, _, body) = log
+            .iter()
+            .find(|(_, _, b)| b.get("messages").is_some())
+            .expect("Workers AI was asked for the review");
+        assert!(path.ends_with("/ai/run/@cf/meta/llama-3.3-70b-instruct-fp8-fast"));
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        let sent = body.to_string();
+        assert!(!sent.contains("jane.doe@example.com"), "{sent}");
+        assert!(sent.contains("not_met"), "the reply's shape is spelled out");
+    }
 }
 
 #[tokio::test]

@@ -49,16 +49,17 @@ export default function Privacy() {
           extension's settings, and delete "Your story" any time by emptying it on Profile.
         </li>
         <li>
-          <strong>AI resume match (Cloudflare Workers AI, Google Gemini).</strong> When you look at a job's match, this
+          <strong>AI resume match (Cloudflare Workers AI, Google Gemini, Groq).</strong> When you look at a job's match, this
           site sends Cloudflare's Workers AI (or, if this site isn't set up with Cloudflare, Google's Gemini API), from its
           own server, the job (title and description) and the text of your resumes with your email, phone, links, address
           and name removed, to turn each into an embedding (a list of numbers that stands for what the text is about) and
           score how close they are in meaning. A job's embedding is stored with the job; your resume's is
           stored encrypted with the resume and deleted when the resume changes or is deleted. Jobs that fit on Resumes
           compares that embedding with the jobs' in this site's database; nothing else is sent for it. The AI review also
-          sends the job and your best three resumes (redacted the same way) for Gemini to write how well each fits; the
-          review is stored encrypted for that job until a resume changes, the job is gone or you delete your account.
-          The review's Gemini use has the same free-tier terms as AI drafts. Turn it off with "Match my resumes to jobs with AI" on your
+          sends the job and your best three resumes (redacted the same way) to Google's Gemini API to judge how well each
+          fits; if Gemini is busy or can't answer, the same goes to Groq's API, and if Groq can't either, to Cloudflare's
+          Workers AI (an open model, Llama). The review is stored encrypted for that job until a resume changes, the job is
+          gone or you delete your account. The review's Gemini use has the same free-tier terms as AI drafts. Turn it off with "Match my resumes to jobs with AI" on your
           Profile; the match then uses only this site's rules.
         </li>
         <li>

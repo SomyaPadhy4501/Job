@@ -27,9 +27,8 @@ import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
 
 // The board's right pane: one job in full, what the user has done with it,
-// how their resumes match it (the rule-based matcher, plus Gemini embeddings
-// and Gemini's own review when AI match is on), and the company's other
-// open roles.
+// how their resumes match it (the rule-based matcher, plus embeddings and
+// an AI review when AI match is on), and the company's other open roles.
 
 const SPONSOR_TEXT = {
   YES: 'This employer has sponsored visas (H-1B filings or a source that says so).',
@@ -74,7 +73,8 @@ const STATUS_MARK = {
   unknown: ['?', 'unknown', 'Can’t tell'],
 };
 
-// Gemini's read of the user's best resumes for this job. Asked for when the
+// The AI's read of the user's best resumes for this job (Gemini, else Groq,
+// else Cloudflare Workers AI: the server falls back). Asked for when the
 // card opens (the server caches it, so a second look costs nothing). One
 // query, shared by the card's score and the review below it.
 function useAiReview(job, resumes, enabled) {
@@ -86,6 +86,14 @@ function useAiReview(job, resumes, enabled) {
     refetchOnWindowFocus: false,
     retry: false,
   });
+}
+
+// Who wrote the review, from its model ("groq:qwen/…", "cloudflare:@cf/…",
+// or a bare Gemini model).
+function providerName(model = '') {
+  if (model.startsWith('groq:')) return 'Groq';
+  if (model.startsWith('cloudflare:')) return 'Cloudflare';
+  return 'Gemini';
 }
 
 // The resume the AI review picked, when there's a review.
@@ -100,7 +108,7 @@ function AiReview({ q }) {
   if (q.isLoading) {
     return (
       <div className="ai-review">
-        <div className="ai-review-head"><strong>AI review</strong> <span className="muted small">Gemini is reading your resumes…</span></div>
+        <div className="ai-review-head"><strong>AI review</strong> <span className="muted small">Reading your resumes…</span></div>
         <div className="skeleton skeleton-row" />
       </div>
     );
@@ -124,7 +132,7 @@ function AiReview({ q }) {
     <div className="ai-review">
       <div className="ai-review-head">
         <strong>AI review</strong>
-        <span className="muted small"> · Gemini{r.cached ? ' · saved' : ''}</span>
+        <span className="muted small"> · {providerName(r.model)}{r.cached ? ' · saved' : ''}</span>
       </div>
       <p className="small">{best.verdict}</p>
       {!best.eligible && <p className="ai-cap"><strong>Not eligible:</strong> {best.blocked}</p>}

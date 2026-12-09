@@ -14,14 +14,16 @@
 //!   encrypted and made again when its text changes. Any failure (no key,
 //!   quota, migration 020 not applied, the user turned it off) leaves the
 //!   match as it was: rules only.
-//! - `POST /api/me/jobs/{id}/match/review`: [`review`], Gemini's read of the
-//!   best resumes against the job, cached per user and job.
+//! - `POST /api/me/jobs/{id}/match/review`: [`review`], the AI's read of the
+//!   best resumes against the job (Gemini, falling back to Groq, then
+//!   Cloudflare Workers AI), cached per user and job.
 //! - `GET /api/me/resumes/{id}/jobs`: [`jobs_for_resume`], the board's jobs
 //!   nearest a resume, by pgvector's HNSW index.
 //! - `POST /api/cron/embed` (`CRON_SECRET`): [`cron`], embeds new and
 //!   changed jobs, called after each collect (`.github/scripts/embed-jobs.sh`).
 //!
-//! What's sent (to Cloudflare or Google for embeddings, Google for reviews):
+//! What's sent (to Cloudflare or Google for embeddings; Google, Groq or
+//! Cloudflare for reviews):
 //! job postings, and resume text with contact details removed
 //! (`drafting::redact`), the same as AI drafts. Only for users who haven't
 //! turned "AI resume match" off on their Profile.
@@ -71,6 +73,8 @@ pub struct Settings {
     pub cf_base: String,
     /// `CF_EMBED_MODEL`, else `@cf/baai/bge-m3`.
     pub cf_model: String,
+    /// `CF_REVIEW_MODEL`, else Llama 3.3 70B: the review's last fallback.
+    pub cf_review_model: String,
     /// `GEMINI_EMBED_MODEL`, else `gemini-embedding-2`, without Cloudflare.
     pub gemini_model: String,
     /// What the cron may embed in a day (`EMBED_CHARS_PER_DAY`,
@@ -89,6 +93,7 @@ impl std::fmt::Debug for Settings {
             .field("cf_token", &self.cf_token.as_ref().map(|_| "<hidden>"))
             .field("cf_base", &self.cf_base)
             .field("cf_model", &self.cf_model)
+            .field("cf_review_model", &self.cf_review_model)
             .field("gemini_model", &self.gemini_model)
             .field("cron_chars_per_day", &self.cron_chars_per_day)
             .field("cron_texts_per_day", &self.cron_texts_per_day)
@@ -103,6 +108,7 @@ impl Default for Settings {
             cf_token: None,
             cf_base: cloudflare::DEFAULT_BASE.into(),
             cf_model: cloudflare::DEFAULT_MODEL.into(),
+            cf_review_model: cloudflare::REVIEW_MODEL.into(),
             gemini_model: semantic::DEFAULT_MODEL.into(),
             cron_chars_per_day: 28_000_000,
             cron_texts_per_day: 800,
@@ -145,6 +151,17 @@ impl Settings {
             }
             None => d.cf_model.clone(),
         };
+        let cf_review_model = match env_opt("CF_REVIEW_MODEL") {
+            Some(m) if cloudflare::valid_model(&m) => m,
+            Some(m) => {
+                eprintln!(
+                    "CF_REVIEW_MODEL {m:?} isn't a model id; using {}",
+                    d.cf_review_model
+                );
+                d.cf_review_model.clone()
+            }
+            None => d.cf_review_model.clone(),
+        };
         let gemini_model = match env_opt("GEMINI_EMBED_MODEL") {
             Some(m) if gemini::valid_model(&m) => m,
             Some(m) => {
@@ -161,6 +178,7 @@ impl Settings {
             cf_token: env_opt("CF_API_TOKEN"),
             cf_base: d.cf_base,
             cf_model,
+            cf_review_model,
             gemini_model,
             cron_chars_per_day: env_count("EMBED_CHARS_PER_DAY", d.cron_chars_per_day),
             cron_texts_per_day: env_count("EMBED_TEXTS_PER_DAY", d.cron_texts_per_day),
@@ -204,6 +222,15 @@ impl Embedder {
     pub fn model(&self) -> &str {
         match self {
             Embedder::Cloudflare { model, .. } | Embedder::Gemini { model, .. } => model.as_str(),
+        }
+    }
+
+    /// The Cloudflare client, when embeddings come from Cloudflare: the
+    /// review's last fallback uses the same account.
+    pub fn cloudflare(&self) -> Option<&CloudflareClient> {
+        match self {
+            Embedder::Cloudflare { client, .. } => Some(client),
+            Embedder::Gemini { .. } => None,
         }
     }
 
@@ -288,7 +315,7 @@ fn reviews_per_day() -> i64 {
 
 const OFF: &str = "AI resume match is off. Turn it on in Profile → AI.";
 const NOT_SET_UP: &str = "AI resume match isn't set up on this server (no AI key).";
-const NO_REVIEWS: &str = "AI reviews aren't set up on this server (no Gemini key).";
+const NO_REVIEWS: &str = "AI reviews aren't set up on this server (no AI key).";
 const NO_TABLES: &str = "AI resume match needs the database update (migration 020).";
 
 // ---------------------------------------------------------------------------
@@ -687,9 +714,123 @@ async fn meaning_ranks(state: &AppState, user_id: Uuid, job_id: i32) -> HashMap<
     out
 }
 
+/// Who can write reviews here, in the order asked.
+pub fn review_providers(state: &AppState) -> Vec<&'static str> {
+    [
+        state.gemini.as_ref().map(|_| "gemini"),
+        state.groq.as_ref().map(|_| "groq"),
+        state
+            .embedder
+            .as_ref()
+            .and_then(Embedder::cloudflare)
+            .map(|_| "cloudflare"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The least time worth giving a provider.
+const MIN_ASK: Duration = Duration::from_secs(2);
+
+/// Asks for the review, within the drafts' time budget: Gemini (its models
+/// in turn), then Groq, then Cloudflare Workers AI, each that's set up. A
+/// provider that fails, or answers with something [`match_review::read_reply`]
+/// refuses, passes to the next. While a later one is waiting, an earlier
+/// one gets only part of the time: Gemini half, Groq 60% of what's left
+/// (a busy provider fails in a second, leaving the rest to the next). The
+/// model's name comes back with the review ("groq:…", "cloudflare:…").
+async fn ask_review(
+    state: &AppState,
+    prompt: &str,
+    resumes: &[ReviewResume],
+    started: Instant,
+) -> Result<(String, Review), GeminiError> {
+    let settings = &state.config.drafts;
+    let left = || settings.budget.saturating_sub(started.elapsed());
+    let cloudflare = state.embedder.as_ref().and_then(Embedder::cloudflare);
+    let groq = state.groq.as_ref();
+    let mut last = GeminiError::Unavailable("no AI provider".into());
+    let checked = |model: String, raw: &str, last: &mut GeminiError| {
+        let got = match_review::read_reply(raw, resumes).map(|r| (model.clone(), r));
+        if got.is_none() {
+            eprintln!("match review: {model}: answer wasn't the JSON asked for");
+            *last = GeminiError::BadResponse;
+        }
+        got
+    };
+
+    if let Some(gemini) = &state.gemini {
+        let time = if groq.is_some() || cloudflare.is_some() {
+            left().mul_f32(0.5)
+        } else {
+            left()
+        };
+        match gemini
+            .generate_first("match", &settings.models, time, |m| {
+                match_review::gemini_body(m, prompt, resumes)
+            })
+            .await
+        {
+            Ok((model, raw)) => {
+                if let Some(done) = checked(model, &raw, &mut last) {
+                    return Ok(done);
+                }
+            }
+            Err(e) => {
+                eprintln!("match review: gemini: {e}");
+                last = e;
+            }
+        }
+    }
+
+    if let Some(groq) = groq
+        && left() >= MIN_ASK
+    {
+        let time = if cloudflare.is_some() {
+            left().mul_f32(0.6).max(MIN_ASK)
+        } else {
+            left()
+        };
+        let model = &settings.groq_model;
+        let body = match_review::chat_body(model, prompt, resumes);
+        match groq.chat(&body, time).await {
+            Ok(raw) => {
+                if let Some(done) = checked(format!("groq:{model}"), &raw, &mut last) {
+                    return Ok(done);
+                }
+            }
+            Err(e) => {
+                eprintln!("match review: groq: {e}");
+                last = e;
+            }
+        }
+    }
+
+    if let Some(cf) = cloudflare
+        && left() >= MIN_ASK
+    {
+        let model = &state.config.embed.cf_review_model;
+        let body = match_review::workers_body(prompt, resumes);
+        match cf.chat(model, &body, left()).await {
+            Ok(raw) => {
+                if let Some(done) = checked(format!("cloudflare:{model}"), &raw, &mut last) {
+                    return Ok(done);
+                }
+            }
+            Err(e) => {
+                eprintln!("match review: cloudflare: {e}");
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
 /// `POST /api/me/jobs/{id}/match/review`: the AI review of the user's best
-/// resumes (the scorer's top few) for a board job. Gemini judges each of
-/// the job's requirements with evidence; the fit is computed from those
+/// resumes (the scorer's top few) for a board job. The AI ([`ask_review`]:
+/// Gemini, else Groq, else Cloudflare) judges each of the job's
+/// requirements with evidence; the fit is computed from those
 /// judgments, the years asked for, any hard stop and where the job ranks
 /// in meaning ([`match_review::fit`]). Cached until the job or one of
 /// those resumes changes; `{"status":"off"}` when the user turned AI match
@@ -700,10 +841,9 @@ pub async fn review(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let started = Instant::now();
-    let gemini: &GeminiClient = state
-        .gemini
-        .as_ref()
-        .ok_or_else(|| ApiError::Unavailable(NO_REVIEWS.into()))?;
+    if review_providers(&state).is_empty() {
+        return Err(ApiError::Unavailable(NO_REVIEWS.into()));
+    }
     let user_id = signed.user.id;
     let stored = crate::profile::load(&state, user_id).await?;
     if !stored.profile.ai.resume_match_on() {
@@ -784,21 +924,12 @@ pub async fn review(
         },
         &resumes,
     );
-    let settings = &state.config.drafts;
-    let budget = settings.budget.saturating_sub(started.elapsed());
-    let (model, raw) = gemini
-        .generate_first("match", &settings.models, budget, |m| {
-            match_review::gemini_body(m, &prompt, &resumes)
-        })
+    let (model, review) = ask_review(&state, &prompt, &resumes, started)
         .await
         .map_err(|e| {
-            eprintln!("match review: {e}");
+            eprintln!("match review: every provider failed; last: {e}");
             busy(&e)
         })?;
-    let review = match_review::read_reply(&raw, &resumes).ok_or_else(|| {
-        eprintln!("match review: {model}: answer wasn't the JSON asked for");
-        busy(&GeminiError::BadResponse)
-    })?;
 
     // The number: from the judgments, the years, any hard stop, meaning.
     let needs = crate::matching::needs_sponsorship(&stored.profile);

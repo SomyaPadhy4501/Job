@@ -1,6 +1,7 @@
 //! Cloudflare Workers AI, for the resume match's embeddings
 //! ([`crate::matching::semantic`]): `@cf/baai/bge-m3` by default, 1,024
-//! numbers a text. The free plan gives 10,000 "neurons" a day (about nine
+//! numbers a text. Also the last fallback for the AI match review
+//! ([`CloudflareClient::chat`], `crate::match_review::workers_body`). The free plan gives 10,000 "neurons" a day (about nine
 //! million tokens of bge-m3) with no card, and isn't counted per text the
 //! way Gemini's free embeddings are (about 100 a minute, 1,000 a day).
 //!
@@ -21,6 +22,8 @@ use crate::gemini::GeminiError;
 
 pub const DEFAULT_BASE: &str = "https://api.cloudflare.com";
 pub const DEFAULT_MODEL: &str = "@cf/baai/bge-m3";
+/// The match review's last fallback: Llama 3.3 70B, JSON mode, quick.
+pub const REVIEW_MODEL: &str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 /// The most texts one request takes.
 pub const MAX_BATCH: usize = 100;
 /// Characters per request, about 15,000 tokens of English: well inside
@@ -195,6 +198,44 @@ impl CloudflareClient {
         dims: usize,
         timeout: Duration,
     ) -> Result<Vec<Vec<f32>>, GeminiError> {
+        let reply = self.post(model, &json!({ "text": texts }), timeout).await?;
+        parse_embeddings(&reply, texts.len(), dims)
+    }
+
+    /// Runs a text-generation `model` on `body` (`messages`, JSON mode) and
+    /// returns the answer's text. Shares the account's neurons, and its
+    /// rest after a failure, with the embeddings.
+    pub async fn chat(
+        &self,
+        model: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<String, GeminiError> {
+        if self.is_resting() {
+            return Err(GeminiError::Busy(429));
+        }
+        let reply = match self.post(model, body, timeout).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                self.rest(&e);
+                return Err(e);
+            }
+        };
+        let text = parse_chat(&reply)?;
+        eprintln!("cloudflare: {model}: answered, {} chars", text.len());
+        Ok(text)
+    }
+
+    /// POSTs `body` to `/ai/run/{model}`; the reply's JSON on HTTP 200.
+    async fn post(
+        &self,
+        model: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, GeminiError> {
+        if !valid_model(model) {
+            return Err(GeminiError::Refused(400));
+        }
         let url = format!(
             "{}/client/v4/accounts/{}/ai/run/{model}",
             self.base, self.account
@@ -204,7 +245,7 @@ impl CloudflareClient {
             .post(url)
             .timeout(timeout)
             .bearer_auth(&self.token)
-            .json(&json!({ "text": texts }))
+            .json(body)
             .send()
             .await
             .map_err(|e| {
@@ -232,15 +273,45 @@ impl CloudflareClient {
                 s => GeminiError::Refused(s),
             });
         }
-        let reply: Value = res.json().await.map_err(|e| {
+        res.json().await.map_err(|e| {
             if e.is_timeout() {
                 GeminiError::TimedOut
             } else {
                 GeminiError::BadResponse
             }
-        })?;
-        parse_embeddings(&reply, texts.len(), dims)
+        })
     }
+}
+
+/// The answer of a Workers AI text-generation reply: `result.response`, a
+/// string, or the object itself in JSON mode; or an OpenAI-style
+/// `result.choices[0].message.content`. A cut-off answer is
+/// [`GeminiError::Truncated`].
+pub fn parse_chat(reply: &Value) -> Result<String, GeminiError> {
+    if reply.get("success").and_then(Value::as_bool) == Some(false) {
+        return Err(GeminiError::BadResponse);
+    }
+    let result = reply.get("result").unwrap_or(reply);
+    let finish = result
+        .pointer("/choices/0/finish_reason")
+        .or_else(|| result.get("finish_reason"))
+        .and_then(Value::as_str);
+    if finish == Some("length") {
+        return Err(GeminiError::Truncated);
+    }
+    let answer = result
+        .get("response")
+        .or_else(|| result.pointer("/choices/0/message/content"))
+        .ok_or(GeminiError::BadResponse)?;
+    let text = match answer {
+        Value::String(s) => s.trim().to_owned(),
+        Value::Object(_) => answer.to_string(),
+        _ => return Err(GeminiError::BadResponse),
+    };
+    if text.is_empty() {
+        return Err(GeminiError::BadResponse);
+    }
+    Ok(text)
 }
 
 /// `texts` split into requests: at most [`MAX_BATCH`] texts and
@@ -335,6 +406,56 @@ mod tests {
     }
 
     #[test]
+    fn chat_answers_are_read() {
+        let text = json!({ "result": { "response": "  {\"a\":1} " } });
+        assert_eq!(parse_chat(&text).unwrap(), "{\"a\":1}");
+        let object = json!({ "success": true, "result": { "response": { "a": 1 } } });
+        assert_eq!(parse_chat(&object).unwrap(), r#"{"a":1}"#);
+        let openai = json!({ "result": { "choices": [
+            { "message": { "content": "hi" }, "finish_reason": "stop" }] } });
+        assert_eq!(parse_chat(&openai).unwrap(), "hi");
+        let cut = json!({ "result": { "response": "{\"a\":", "finish_reason": "length" } });
+        assert!(matches!(parse_chat(&cut), Err(GeminiError::Truncated)));
+        assert!(parse_chat(&json!({ "result": { "response": "" } })).is_err());
+        assert!(parse_chat(&json!({ "success": false })).is_err());
+    }
+
+    #[tokio::test]
+    async fn chats_and_shares_the_rest_with_embeddings() {
+        let (base, seen) = fake(200).await;
+        let client = CloudflareClient::new(&base, ACCOUNT, "tok");
+        let body = json!({ "messages": [{ "role": "user", "content": "hi" }] });
+        let model = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+        let got = client.chat(model, &body, Duration::from_secs(5)).await;
+        assert_eq!(got.unwrap(), r#"{"ok":true}"#);
+        assert!(
+            seen.lock().unwrap()[0]
+                .0
+                .contains("/ai/run/@cf/meta/llama-3.3-70b")
+        );
+        assert!(
+            client
+                .chat("@cf/../x", &body, Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+
+        // Out of neurons for embeddings: no chat either, nothing sent.
+        let (base, seen) = fake(429).await;
+        let client = CloudflareClient::new(&base, ACCOUNT, "tok");
+        let texts = vec!["a".to_owned()];
+        assert!(
+            client
+                .embed(DEFAULT_MODEL, &texts, 3, Duration::from_secs(5))
+                .await
+                .is_err()
+        );
+        let got = client.chat(model, &body, Duration::from_secs(5)).await;
+        assert!(matches!(got, Err(GeminiError::Busy(429))));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn texts_are_split_by_count_and_size() {
         let small: Vec<String> = (0..250).map(|i| format!("t{i}")).collect();
         let sizes: Vec<usize> = chunks(&small).iter().map(|c| c.len()).collect();
@@ -408,7 +529,10 @@ mod tests {
                         a.iter().map(|t| t.as_str().unwrap_or("").len()).sum()
                     });
                     let status = if chars > max_chars { 400 } else { status };
-                    let reply = if status == 200 {
+                    let reply = if status == 200 && sent.get("messages").is_some() {
+                        // JSON mode: the answer comes back as an object.
+                        json!({ "success": true, "result": { "response": { "ok": true } } })
+                    } else if status == 200 {
                         let data: Vec<Value> = (0..n).map(|_| json!([1.0, 0.0, 0.0])).collect();
                         json!({ "success": true, "result": { "shape": [n, 3], "data": data } })
                     } else {

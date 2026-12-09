@@ -567,6 +567,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "draftAnswers": !providers.is_empty(),
         "draftProviders": providers,
         "aiMatch": state.embedder.as_ref().map(|e| e.provider()),
+        "reviewProviders": semantic::review_providers(&state),
     }))
 }
 
