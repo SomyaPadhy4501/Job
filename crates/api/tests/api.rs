@@ -5373,3 +5373,286 @@ async fn choice_questions_are_answered_with_one_of_their_options() {
         "never sent to the model"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Talking to the board: Siri and the board's own box (voice.rs, 017)
+
+/// A word no other test's job titles have: letters only, so speech reads
+/// it as one word.
+fn spoken_tag() -> String {
+    let hex = Uuid::new_v4().simple().to_string();
+    let letters: String = hex
+        .chars()
+        .map(|c| match c.to_digit(16) {
+            Some(d) => char::from(b'g' + d as u8),
+            None => c,
+        })
+        .take(8)
+        .collect();
+    format!("zz{letters}")
+}
+
+async fn talk(b: &mut Browser<'_>, path: &str, text: &str) -> Value {
+    ok_json(&b.json(Method::POST, path, json!({ "text": text })).await)
+}
+
+#[tokio::test]
+async fn siri_lists_jobs_queues_them_by_time_and_number_and_answers_the_agent() {
+    let Some(app) = app_with(|c| c.notify.site_url = "https://board.example".into()) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let made = a
+        .json(Method::POST, "/api/me/voice-tokens", json!({}))
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let made = made.json();
+    assert_eq!(made["info"]["label"], "Siri");
+    assert_eq!(made["info"]["scopes"], json!(["voice"]));
+    assert_eq!(made["endpoint"], "https://board.example/api/voice");
+    let token = made["token"].as_str().unwrap().to_owned();
+    let mut siri = bearer_browser(&app, &token);
+
+    // Opening the conversation.
+    let hello = talk(&mut siri, "/api/voice", "").await;
+    assert!(
+        hello["speech"].as_str().unwrap().starts_with("Hi!"),
+        "{hello}"
+    );
+    assert_eq!(hello["expectsReply"], true);
+
+    // "Show me the … jobs from the past hour": three, newest first.
+    let tag = spoken_tag();
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        ids.push(
+            insert_job(
+                &app.pool,
+                &unique("Voiceco"),
+                &format!("{tag} Engineer {n}"),
+            )
+            .await,
+        );
+    }
+    let shown = talk(
+        &mut siri,
+        "/api/voice",
+        &format!("show me {tag} jobs from the past hour"),
+    )
+    .await;
+    let speech = shown["speech"].as_str().unwrap();
+    assert!(
+        speech.contains(&format!("I found 3 {tag} jobs from the last hour")),
+        "{speech}"
+    );
+    assert!(
+        speech.contains("Number 1:") && speech.contains("Number 3:"),
+        "{speech}"
+    );
+    let listed: Vec<i64> = shown["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| j["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(listed.len(), 3);
+    assert!(ids.iter().all(|id| listed.contains(&i64::from(*id))));
+
+    // "Queue number 2": that one, from the list just read out.
+    let one = talk(&mut siri, "/api/voice", "queue number two").await;
+    assert!(
+        one["speech"]
+            .as_str()
+            .unwrap()
+            .starts_with("Done. I queued"),
+        "{one}"
+    );
+    assert!(
+        one["speech"]
+            .as_str()
+            .unwrap()
+            .contains("set up the apply agent"),
+        "no agent yet: {one}"
+    );
+    let queue = a.get("/api/me/queue").await.json();
+    assert_eq!(queue["items"].as_array().unwrap().len(), 1);
+    assert_eq!(queue["items"][0]["jobId"].as_i64(), Some(listed[1]));
+    assert_eq!(queue["items"][0]["addedVia"], "voice");
+
+    // "Queue them": the rest; the one already queued is said so.
+    let rest = talk(&mut siri, "/api/voice", "queue them").await;
+    let speech = rest["speech"].as_str().unwrap();
+    assert!(speech.contains("I queued 2 jobs"), "{speech}");
+    assert!(speech.contains("1 was already in your queue"), "{speech}");
+
+    // "Queue all … jobs from today": twelve more, so it asks first.
+    for n in 0..12 {
+        insert_job(
+            &app.pool,
+            &unique("Batchco"),
+            &format!("{tag} Developer {n}"),
+        )
+        .await;
+    }
+    let offer = talk(
+        &mut siri,
+        "/api/voice",
+        &format!("Q all the {tag} jobs from today"),
+    )
+    .await;
+    let speech = offer["speech"].as_str().unwrap();
+    assert!(speech.contains("that aren't in your queue yet"), "{speech}");
+    assert!(speech.contains("Should I queue all 12?"), "{speech}");
+    assert_eq!(
+        a.get("/api/me/queue").await.json()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "nothing queued before the yes"
+    );
+    let yes = talk(&mut siri, "/api/voice", "yes").await;
+    assert!(
+        yes["speech"].as_str().unwrap().contains("I queued 12 jobs"),
+        "{yes}"
+    );
+    assert_eq!(
+        a.get("/api/me/queue").await.json()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        15
+    );
+    let again = talk(&mut siri, "/api/voice", "yes").await;
+    assert!(
+        again["speech"].as_str().unwrap().starts_with("Okay."),
+        "the offer is gone: {again}"
+    );
+
+    // The queue, out loud.
+    let status = talk(&mut siri, "/api/voice", "what's in my queue").await;
+    assert!(
+        status["speech"]
+            .as_str()
+            .unwrap()
+            .contains("15 waiting for the apply agent"),
+        "{status}"
+    );
+
+    // The agent is stuck on one: its question is read out and answered.
+    let agent_tok = agent_token(&mut a).await;
+    let mut agent = bearer_browser(&app, &agent_tok);
+    let item = queue["items"][0]["id"].as_str().unwrap().to_owned();
+    ok_json(
+        &agent
+            .json(
+                Method::POST,
+                &format!("/api/agent/queue/{item}"),
+                json!({
+                    "status": "needs_you",
+                    "questions": [{ "label": "Are you willing to relocate", "required": true }],
+                }),
+            )
+            .await,
+    );
+    let asked = talk(&mut siri, "/api/voice", "what questions do you have").await;
+    let speech = asked["speech"].as_str().unwrap();
+    assert!(speech.contains("Are you willing to relocate?"), "{speech}");
+    assert!(speech.contains("say skip"), "{speech}");
+    let saved = talk(&mut siri, "/api/voice", "Yes, anywhere in the US").await;
+    let speech = saved["speech"].as_str().unwrap();
+    assert!(speech.starts_with("Saved."), "{speech}");
+    assert!(speech.contains("back with the apply agent"), "{speech}");
+    let mine = a.get("/api/me/queue").await.json();
+    let back = mine["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(back["status"], "queued");
+    assert_eq!(back["note"], "Answered by voice");
+    let bank = a.get("/api/me/answers").await.json().to_string();
+    assert!(bank.contains("Yes, anywhere in the US"), "{bank}");
+    let dup = talk(&mut siri, "/api/voice", "queue number 1").await;
+    assert!(
+        dup["speech"]
+            .as_str()
+            .unwrap()
+            .contains("already in your queue"),
+        "{dup}"
+    );
+    // The agent has called in, so a new job is said to be on its way.
+    insert_job(&app.pool, &unique("Lateco"), &format!("{tag} Intern")).await;
+    let late = talk(
+        &mut siri,
+        "/api/voice",
+        &format!("queue the {tag} jobs from the past hour"),
+    )
+    .await;
+    let speech = late["speech"].as_str().unwrap();
+    assert!(speech.contains("I queued"), "{speech}");
+    assert!(speech.contains("Your apply agent is running"), "{speech}");
+
+    // The board's own box talks the same way, with the cookie.
+    let help = talk(&mut a, "/api/me/voice", "help").await;
+    assert!(
+        help["speech"].as_str().unwrap().starts_with("You can say"),
+        "{help}"
+    );
+    let bye = talk(&mut siri, "/api/voice", "that's all").await;
+    assert_eq!(bye["expectsReply"], false);
+
+    // Tokens reach only their own routes.
+    let mut wrong = bearer_browser(&app, &agent_tok);
+    let res = wrong
+        .json(Method::POST, "/api/voice", json!({ "text": "show jobs" }))
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        res.json()["speech"]
+            .as_str()
+            .unwrap()
+            .contains("voice token")
+    );
+    assert_eq!(
+        siri.get("/api/agent/queue").await.status,
+        StatusCode::UNAUTHORIZED,
+        "a voice token can't act as the agent"
+    );
+    assert_eq!(
+        siri.get("/api/autofill/profile").await.status,
+        StatusCode::UNAUTHORIZED,
+        "nor read the profile"
+    );
+    // Someone else's voice token sees only their own queue.
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let b_token = b
+        .json(
+            Method::POST,
+            "/api/me/voice-tokens",
+            json!({ "label": "Bob's phone" }),
+        )
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut bob = bearer_browser(&app, &b_token);
+    let empty = talk(&mut bob, "/api/voice", "status").await;
+    assert!(
+        empty["speech"].as_str().unwrap().contains("queue is empty"),
+        "{empty}"
+    );
+    let none = talk(&mut bob, "/api/voice", "queue number 1").await;
+    assert!(
+        none["speech"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ask me for jobs first"),
+        "{none}"
+    );
+}

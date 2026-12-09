@@ -60,12 +60,16 @@ const CODE_LEN: usize = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Telegram,
+    /// Siri (Apple Shortcuts) and the board's "Talk to the board" box
+    /// (`voice.rs`). Signed in with a token or a cookie, never linked.
+    Voice,
 }
 
 impl Channel {
     pub fn as_str(self) -> &'static str {
         match self {
             Channel::Telegram => "telegram",
+            Channel::Voice => "voice",
         }
     }
 
@@ -73,6 +77,7 @@ impl Channel {
     pub fn place(self) -> &'static str {
         match self {
             Channel::Telegram => "in Telegram",
+            Channel::Voice => "by voice",
         }
     }
 }

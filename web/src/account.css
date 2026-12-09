@@ -334,3 +334,29 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .check-row input {
   margin-top: 3px;
 }
+
+/* Siri & voice: the "Try it here" conversation. */
+.steps-title { margin: 22px 0 10px; font-size: 16px; }
+.talk { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.talk-log {
+  display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px; background: var(--panel-hover);
+}
+.talk-empty p { margin: 0 0 6px; }
+.talk .pill-btn { white-space: normal; height: auto; min-height: 34px; padding: 6px 14px; text-align: left; }
+.talk-msg { max-width: 88%; padding: 8px 12px; border-radius: var(--radius-lg); line-height: 1.45; }
+.talk-msg p { margin: 0; white-space: pre-wrap; }
+.talk-msg p + p, .talk-msg ol + p { margin-top: 6px; }
+.talk-you { align-self: flex-end; background: var(--accent); color: var(--accent-ink); border-bottom-right-radius: 4px; }
+.talk-board { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+.talk-error { border-color: var(--unknown-fg); color: var(--unknown-fg); }
+.talk-jobs { margin: 6px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 3px; }
+.talk-form { display: flex; gap: 8px; }
+.talk-form input { flex: 1; min-width: 0; }
+.talk-options { display: flex; align-items: center; justify-content: space-between; }
+.talk-options label { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 560px) {
+  .talk-msg { max-width: 100%; }
+  .talk-form { flex-wrap: wrap; }
+  .talk-form input { flex-basis: 100%; }
+}

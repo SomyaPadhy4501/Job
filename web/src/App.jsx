@@ -11,6 +11,7 @@ import Alerts from './pages/Alerts.jsx';
 import Queue from './pages/Queue.jsx';
 import Insights from './pages/Insights.jsx';
 import AutoApply from './pages/AutoApply.jsx';
+import Siri from './pages/Siri.jsx';
 import Shell from './components/Shell.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
@@ -29,6 +30,7 @@ const PAGES = {
   '/queue': Queue,
   '/insights': Insights,
   '/auto-apply': AutoApply,
+  '/siri': Siri,
 };
 
 const Loading = () => (

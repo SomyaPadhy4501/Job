@@ -22,6 +22,7 @@ const GROUPS = [
     { to: '/resumes', label: 'Resumes', icon: 'resumes' },
     { to: '/autofill', label: 'Autofill', icon: 'autofill' },
     { to: '/auto-apply', label: 'Auto-apply', icon: 'check' },
+    { to: '/siri', label: 'Siri & voice', icon: 'mic' },
     { to: '/alerts', label: 'Alerts & Connectors', icon: 'alerts' },
   ] },
   { label: 'You', items: [

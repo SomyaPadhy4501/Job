@@ -71,6 +71,8 @@ pub const MAX_QUESTION_CHARS: usize = 300;
 /// Messages an agent may send the user's chat a day (`/api/agent/notify`).
 pub const AGENT_NOTES_PER_DAY: i64 = 20;
 pub const MAX_AGENT_NOTE_CHARS: usize = 600;
+/// How often an agent token's `last_used_at` is refreshed.
+pub const AGENT_SEEN_MINUTES: i64 = 5;
 
 /// A question on the application form the agent couldn't answer from the
 /// profile or the answer bank.
@@ -627,7 +629,11 @@ impl FromRequestParts<AppState> for AgentUser {
             db::token_user(pool, &sha256(token.as_bytes()), AGENT_SCOPE)
                 .await?
                 .ok_or(ApiError::Unauthorized)?;
-        if last_used.is_none_or(|t| OffsetDateTime::now_utc() - t > Duration::hours(1)) {
+        // Every few minutes, not every hour like other tokens: "is the apply
+        // agent running?" (voice.rs) reads this.
+        if last_used
+            .is_none_or(|t| OffsetDateTime::now_utc() - t > Duration::minutes(AGENT_SEEN_MINUTES))
+        {
             db::touch_token(pool, token_id).await.ok();
         }
         Ok(AgentUser { user })

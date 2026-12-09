@@ -22,6 +22,7 @@ pub mod matching;
 pub mod queue;
 pub mod story;
 pub mod tailored;
+pub mod voice;
 pub mod workday;
 
 pub type Tx<'a> = Transaction<'a, Postgres>;
@@ -323,6 +324,30 @@ pub async fn create_token(
     .bind(&hash[..])
     .bind(prefix)
     .bind(label)
+    .bind(expires_at)
+    .fetch_one(db)
+    .await?)
+}
+
+/// A token that can reach only the routes of `scope` (`voice`: Siri).
+pub async fn create_scoped_token(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    hash: &[u8; 32],
+    prefix: &str,
+    label: &str,
+    scope: &str,
+    expires_at: Option<OffsetDateTime>,
+) -> Result<ApiToken> {
+    Ok(sqlx::query_as(&format!(
+        "INSERT INTO api_tokens (user_id, token_hash, token_prefix, label, scopes, expires_at)
+         VALUES ($1, $2, $3, $4, ARRAY[$5]::TEXT[], $6) RETURNING {TOKEN_COLUMNS}"
+    ))
+    .bind(user_id)
+    .bind(&hash[..])
+    .bind(prefix)
+    .bind(label)
+    .bind(scope)
     .bind(expires_at)
     .fetch_one(db)
     .await?)

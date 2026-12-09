@@ -23,6 +23,10 @@
 //!   tailoring (`tailor.rs`, docs/resume-tailoring.md): Honest or Aggressive
 //!   rewrites of bullet and skills text, one tailored resume per company, and
 //!   the agent's read of them.
+//! - `/api/voice` (bearer token, scope `voice`) and `/api/me/voice`
+//!   (cookie): talking to the board, from Siri or the board's own box
+//!   (`voice.rs`, read by `speech.rs`): list jobs, queue them by time window
+//!   or number, hear the queue, answer the agent's questions.
 //!
 //! Every response is `Cache-Control: private, no-store`. The Node routes
 //! (`/jobs`, `/companies`, …) are edge-cached for 30 s; nothing under `/api`
@@ -47,9 +51,11 @@ pub mod profile;
 pub mod queue;
 pub mod resumes;
 pub mod roles;
+pub mod speech;
 pub mod story;
 pub mod tailor;
 pub mod telegram;
+pub mod voice;
 pub mod workday_login;
 
 use std::sync::Arc;
@@ -423,6 +429,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/me/queue/{id}/events", get(queue::events))
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
+        .route("/api/me/voice", post(voice::web))
+        .route("/api/me/voice-tokens", post(voice::create_token))
         .route(
             "/api/me/workday-login",
             get(workday_login::show)
@@ -489,6 +497,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/agent/notify", post(queue::agent_notify))
         .route("/api/agent/tailored", get(tailor::for_agent))
         .route("/api/agent/tailored/{id}/file", get(tailor::agent_file))
+        // Siri (an Apple Shortcut): a voice token.
+        .route("/api/voice", post(voice::siri))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
         .route("/api/cron/alerts", post(alerts::run));
