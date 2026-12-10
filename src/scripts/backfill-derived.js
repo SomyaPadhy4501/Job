@@ -115,6 +115,24 @@ function changed(row, next) {
   );
 }
 
+// Rows a dry run would newly hide, with the words that decide it, so a new
+// pattern can be checked against real postings before --apply.
+const SAMPLES = 25;
+const DECIDING = /[^.;\n]{0,140}(?:sponsor|citizen|green card|permanent|clearance|u\.?s\.? person|itar|authori[sz]|h-?1-?b|opt\b|cpt\b|usc|gc\b)[^.;\n]{0,140}/i;
+function sample(samples, key, row) {
+  const list = samples.get(key) || [];
+  if (list.length >= SAMPLES) return;
+  const m = stripHtml(row.description || '').match(DECIDING);
+  list.push(`#${row.id} ${row.company_name} | ${row.job_title} | ${m ? m[0].trim() : '(no text)'}`);
+  samples.set(key, list);
+}
+function printSamples(samples) {
+  for (const [key, list] of samples) {
+    console.log(`\nSample ${key}:`);
+    for (const line of list) console.log(`  ${line}`);
+  }
+}
+
 function report(rows, toUpdate, transitions, started) {
   console.log(`Scanned ${rows} rows.`);
   console.log(`\nProposed transitions (${toUpdate} rows):`);
@@ -145,6 +163,7 @@ async function runPg() {
 
   const started = Date.now();
   const transitions = new Map();
+  const samples = new Map();
   const toUpdate = [];
   let scanned = 0;
 
@@ -170,6 +189,7 @@ async function runPg() {
         if (next.restriction !== cur) {
           const key = `${cur || "''"}->${next.restriction || "''"}`;
           transitions.set(key, (transitions.get(key) || 0) + 1);
+          if (DISQUALIFYING.has(next.restriction)) sample(samples, key, r);
         }
         if (next.yoe_min !== r.yoe_min) {
           const key = `yoe ${r.yoe_min < 0 ? 'none' : r.yoe_min}->${next.yoe_min < 0 ? 'none' : next.yoe_min}`;
@@ -180,6 +200,7 @@ async function runPg() {
     }
 
     report(scanned, toUpdate.length, transitions, started);
+    printSamples(samples);
 
     if (!APPLY) {
       console.log('\nDry run. Re-run with --apply to write changes.');
