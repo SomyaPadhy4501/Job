@@ -92,8 +92,9 @@ The prompt `apply_from_queue` walks through all of this.
 - **Sign-in steps:**
   - Workday's panel, password boxes, email-first logins (iCIMS and others) and emailed-code boxes all count as sign-in steps.
   - With `accounts` on, the run approves the application's host, plus any application system or same-site host it moves to (`agent-bridge.js` `agentAccounts`). The extension then acts on its own: `autofill-login.js` for Workday, `autofill-account.js` elsewhere.
-  - It signs in once. When that fails, it creates the account once, ticking only the boxes the sign-up form requires. When creating fails, it signs in once more.
-  - It makes at most 3 attempts per company every 10 minutes, and no retry after a failure until the password changes.
+  - Since 2026-12-10 the extension signs in for the agent exactly as it does in an auto-apply window (it used to have an older one-try path that reported nothing). It signs in; with no account there, it creates one with your job-site login, ticking only the boxes the sign-up form requires; when the site asks to verify the email, it waits for the link Gmail opens, then signs in. A locked account, or an account whose password doesn't work there, is never retried: it says what the site said, or hands the sign-in to you.
+  - The agent brings its window to the front and follows what the extension is doing (`agentSignIn`): it waits while an account is being made or a verification email is on its way (up to 12 minutes in all), stops at once when the extension stops, with the extension's and the site's own words in the note, and when the sign-in is yours it tells you on Telegram and waits for you in its window (8 minutes).
+  - It makes at most 5 attempts per company every 10 minutes (sign in, make the account, sign in once it's verified), and no retry after a failure until the password changes.
   - It never touches Apple ID, Google, Microsoft, LinkedIn, Amazon, Indeed or GitHub sign-in, or a CAPTCHA.
   - Gmail fills the code, and the agent presses the one Verify or Continue button.
 - **Pages:** it fills, then presses Next, Continue or Save and Continue when nothing required is left open.
@@ -147,8 +148,9 @@ The `checks/e2e.mjs` cases are:
 6. A closed posting.
 7. An iCIMS-style email-first login.
 8. A new Workday company, where the account is created.
+9. A locked Workday account: stopped in seconds with Workday's own words.
 
-The extension side is `extension/agent-bridge.js`: the worker functions `agentFill`, `agentSummary`, `agentCheck`, `agentProbe`, `agentAccounts` and `agentStatus`. Only a program that already controls the browser can call them. Content scripts can only ask "is this page approved?" (`autofill:agentAccounts`).
+The extension side is `extension/agent-bridge.js`: the worker functions `agentFill`, `agentSummary`, `agentCheck`, `agentSignIn`, `agentProbe`, `agentAccounts` and `agentStatus`. Only a program that already controls the browser can call them. Content scripts can only ask "is this page approved?" (`autofill:agentAccounts`).
 
 ## Logs
 

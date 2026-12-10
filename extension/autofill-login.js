@@ -55,7 +55,27 @@
   // script's globals). Then sign-in is pressed, and with `accounts` an
   // account is created, without waiting for a click, and what happened is
   // left in `__jobSignIn` for the auto-apply run to read.
-  const auto = () => globalThis.__jobAutoRun || null;
+  // The apply agent's run on a site you approved for it (agent-bridge.js
+  // agentAccounts, with "accounts" on) is run the same way (owner's call,
+  // 2026-12-10): sign in without waiting for a click, create the account
+  // when there's none, wait for the email verification Gmail opens, hand
+  // the sign-in to you when it can't, and leave what happened in
+  // `__jobSignIn`, which the agent reads (autofill.js agentSignIn). It was
+  // the older one-try path, which reported nothing.
+  let agentRun = null;
+  // Nothing is done on a page until it's known whether the agent's run was
+  // approved for it (stored before the agent opens or reloads it: one ask), so one
+  // path handles it, never both.
+  let agentChecked = false;
+  const auto = () => globalThis.__jobAutoRun || agentRun;
+  agentApproval(0).then((ok) => {
+    if (ok && !globalThis.__jobAutoRun) {
+      agentRun = { id: 'agent', accounts: true, agent: true };
+      globalThis.__jobAgentRun = agentRun;
+    }
+    agentChecked = true;
+    setTimeout(() => step(), 0);
+  });
   function report(state, extra = {}) {
     globalThis.__jobSignIn = { ...(globalThis.__jobSignIn || {}), ...extra, state, at: Date.now() };
     // What was tried, kept for this run on the site's next page (its sign-in
@@ -545,6 +565,7 @@
   }
 
   function step() {
+    if (!agentChecked) return;
     if (busy) return;
     // Your turn to sign in (yourTurn): the form is yours.
     if (auto() && globalThis.__jobSignIn?.state === 'your-turn') return;

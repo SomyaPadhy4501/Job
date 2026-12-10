@@ -169,9 +169,16 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     // A send always starts from a fresh application, as the approval was read.
     if (resume && !sending) browser.use(item.id);
     else await browser.open(firstUrl, item.id);
-    const onWait = (h) =>
+    // You sign in yourself in the agent's window: because you said so in its
+    // form (15 minutes), or because the extension couldn't (`said`, its own
+    // words; it waits up to 8 minutes).
+    const onWait = (h, said) =>
       portal
-        .notify(`${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then ${sending ? 'sends the application you approved' : 'fills the application'}.`)
+        .notify(
+          said
+            ? `${item.company}: ${clean(said).slice(0, 300)} The agent's window is open on ${h}: sign in there, and it carries on.`
+            : `${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then ${sending ? 'sends the application you approved' : 'fills the application'}.`
+        )
         .catch(() => {});
     const reach = resume && !sending ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
     if (!reach.ok) {

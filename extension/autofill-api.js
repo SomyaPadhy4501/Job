@@ -127,6 +127,9 @@
       // stands in for your click on the sign-in notice.
       const run = (await chrome.storage.session.get('autoApplyRun')).autoApplyRun;
       const autoRun = msg.autoRun === true && !!sender.tab && run?.tabId === sender.tab.id;
+      // The apply agent's run on a site you approved for it: signs in the
+      // same way (sign in, make the account, sign in once it's verified).
+      const agentRun = msg.autoRun === true && !autoRun && (await agentApproved(sender, url));
       if (
         isPopup ||
         url.protocol !== 'https:' ||
@@ -157,7 +160,7 @@
         return {};
       }
       // Read from the account once `request` exists, below.
-      workdayAsk = { tenant, ledger, entry, now, autoRun, run };
+      workdayAsk = { tenant, ledger, entry, now, autoRun, agentRun, run };
     }
     // ─── Gmail: codes and verify links (gmail.js) ───────────────────────
     // Gmail is connected on the portal (Alerts & Connectors); here only the
@@ -274,7 +277,7 @@
       return res;
     }
     if (workdayAsk) {
-      const { tenant, ledger, entry, now, autoRun, run } = workdayAsk;
+      const { tenant, ledger, entry, now, autoRun, agentRun, run } = workdayAsk;
       const res = await request('workday-login', undefined, true);
       const saved = res ? await res.json() : null;
       if (typeof saved?.password !== 'string' || !saved.password) return { password: null };
@@ -298,10 +301,12 @@
       // after a failed sign-in, no automatic attempt until the password
       // changes. The limit's message says what the site said last.
       entry.grants = entry.grants.filter((t) => now - t < 10 * 60_000);
-      if (entry.grants.length >= (autoRun ? 5 : 3)) {
+      if (entry.grants.length >= (autoRun || agentRun ? 5 : 3)) {
         const said = entry.lastError ? ` The site said: “${entry.lastError}”` : '';
         throw new Error(
-          autoRun
+          agentRun
+            ? `The agent stopped signing in here after several tries in 10 minutes.${said} Once that’s sorted on the site (if it needs you), send it back to the agent from the Queue page.`
+            : autoRun
             ? `Auto-apply stopped signing in here after several tries in 10 minutes.${said} Once that’s sorted on the site (if it needs you), press Retry: Retry starts the count over. Or use Open.`
             : `Too many sign-in attempts here. Sign in yourself.${said}`
         );

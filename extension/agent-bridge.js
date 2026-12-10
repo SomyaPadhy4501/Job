@@ -57,6 +57,20 @@
     }
   }
 
+  // What the extension's sign-in helper is doing on `url`'s page: { state:
+  // 'working' | 'verifying' | 'created' | 'signed-in' | 'your-turn' |
+  // 'failed' | 'needs-verify' | 'needs-account' | 'no-login' | 'captcha' |
+  // '', message, until, verify, code }. Never the password.
+  globalThis.agentSignIn = async ({ url } = {}) => {
+    const tab = await tabFor(url);
+    if (!tab) return { ok: false, error: 'no_tab' };
+    try {
+      return (await chrome.tabs.sendMessage(tab.id, { type: 'autofill:agentSignIn' }, { frameId: 0 })) || { ok: false, error: 'no_answer' };
+    } catch (err) {
+      return { ok: false, error: 'no_script', message: String(err?.message || err) };
+    }
+  };
+
   // The whole application for your approval on the Queue page, from every
   // step's `items` (agentFill with `summary: true`), in auto-apply's format.
   globalThis.agentSummary = async ({ url, items = [], resume = null, steps = [], pages = 1 } = {}) =>

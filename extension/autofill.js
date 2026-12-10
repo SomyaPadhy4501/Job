@@ -467,6 +467,23 @@
       if (!here) return;
       agentFill(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
       return true;
+    } else if (msg?.type === 'autofill:agentSignIn') {
+      // The apply agent's look at a sign-in on this page (the helpers in
+      // autofill-login.js / autofill-account.js leave it here): what state
+      // it's in, what it said, and Gmail's part. The top frame answers.
+      if (window !== window.top) return;
+      const s = globalThis.__jobSignIn || null;
+      reply({
+        ok: true,
+        agentRun: !!globalThis.__jobAgentRun,
+        state: s?.state || '',
+        message: F.clean(s?.message || '').slice(0, 400),
+        site: s?.site || location.hostname,
+        created: !!s?.created,
+        until: Number(s?.until) || 0,
+        verify: globalThis.__jobVerify?.state || '',
+        code: globalThis.__jobCodeState?.state || '',
+      });
     } else if (msg?.type === 'autofill:agentSummary') {
       // Putting the steps together needs no form (Workday's last step, its
       // Review, has none): the page itself answers.

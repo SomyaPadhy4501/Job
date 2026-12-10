@@ -73,6 +73,15 @@ function releaseLock() {
   } catch {}
 }
 process.on('exit', releaseLock);
+// The extension's sign-in states that end the wait, with what to say when
+// it gave no message (autofill-login.js / autofill-account.js report them).
+const SIGN_IN_STOPS = {
+  failed: 'The sign-in didn’t go through.',
+  'needs-verify': 'The account needs its email verified, and the link wasn’t opened (is Gmail connected on the board?).',
+  'needs-account': 'This site needs an account, and creating one is off.',
+  'no-login': 'No job-site email and password saved on the board (Autofill page).',
+  captcha: 'The site asks to prove you’re a person: do that yourself.',
+};
 const CONFIRMED =
   /thank(s| you)[^.]{0,40}(appl|interest|submitt)|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)/i;
 
@@ -573,7 +582,7 @@ export class Browser {
   // site before and you haven't answered the agent's form): don't try again;
   // 'self' (you said you'd sign in yourself): the extension stays out and
   // this waits for you, up to selfMs, with the window in front.
-  async throughAccount({ accounts, hosts, firstUrl, timeoutMs = 180_000, signIn = 'try', selfMs = 15 * 60_000, onWait }) {
+  async throughAccount({ accounts, hosts, firstUrl, timeoutMs = 180_000, maxMs = 12 * 60_000, signIn = 'try', selfMs = 15 * 60_000, onWait }) {
     const page = this.current();
     let g = await this.gate();
     if (!Browser.isGate(g)) return { state: 'none' };
@@ -599,12 +608,41 @@ export class Browser {
       // The helpers ask again for a few seconds; a reload starts them over.
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
     }
-    const until = Date.now() + timeoutMs;
+    // The extension's helper signs in (or makes the account, waits for the
+    // verification email Gmail opens, or hands it to you) on a page you can
+    // see: the window comes forward first. What it's doing is read from it
+    // (agentSignIn), so the wait follows it and a stop says why.
+    await this.ensureVisible();
+    const started = Date.now();
+    let until = started + timeoutMs;
+    const longest = started + maxMs;
     let codePressed = 0;
+    let s = {};
+    let toldYou = false;
     while (Date.now() < until) {
       await page.waitForTimeout(1500);
       g = await this.gate();
-      if (!Browser.isGate(g)) return { state: 'done', url: page.url() };
+      if (!Browser.isGate(g)) return { state: 'done', url: page.url(), by: s.state === 'signed-in' && toldYou ? 'you' : 'extension' };
+      s = await this.signInState();
+      if (SIGN_IN_STOPS[s.state]) {
+        const why = s.message || SIGN_IN_STOPS[s.state];
+        if (s.state === 'needs-account') return { state: 'needs_account', host, verify: g.verify, why };
+        return { state: 'failed', host, url: page.url(), verify: s.state === 'needs-verify' || g.verify, why, pageSays: (await this.errors()).join(' | ').slice(0, 300), by: 'extension' };
+      }
+      // Still at it: an account just made, a verification email on its way
+      // (Gmail), a code being read: more time, up to `maxMs` in all.
+      const busy = ['working', 'verifying', 'created'].includes(s.state) || ['looking', 'opened'].includes(s.verify) || s.code === 'looking';
+      if (busy) until = Math.min(longest, Math.max(until, Date.now() + 60_000));
+      // It's yours: the extension couldn't sign in. You're told once, with
+      // the window in front, and it waits as long as the extension does.
+      if (s.state === 'your-turn') {
+        until = Math.min(longest, Math.max(until, s.until || Date.now() + 8 * 60_000));
+        if (!toldYou) {
+          toldYou = true;
+          await this.ensureVisible();
+          await onWait?.(host, s.message);
+        }
+      }
       if (g.codes && g.codesFilled && codePressed < 2) {
         const b = page.getByRole('button', { name: CODE_DONE }).filter({ visible: true });
         if ((await b.count().catch(() => 0)) === 1) {
@@ -614,16 +652,32 @@ export class Browser {
         }
       }
     }
+    const verifying = g.verify || s.state === 'verifying' || s.verify === 'looking';
     return {
       state: 'failed',
       host,
       url: page.url(),
-      verify: g.verify,
-      why: g.verify ? 'Waiting for the email verification.' : 'Still on the sign-in step.',
+      verify: verifying,
+      why:
+        s.state === 'your-turn'
+          ? `${s.message || 'The extension couldn’t sign in.'} You didn't sign in in the agent's window in time.`
+          : s.message || (verifying ? 'Waiting for the email verification.' : 'Still on the sign-in step (the extension didn’t act on it).'),
       // What the site itself said (a wrong password, a locked account…): the
       // agent's form for you starts from it, and lessons.js keeps it.
       pageSays: (await this.errors()).join(' | ').slice(0, 300),
     };
+  }
+
+  // What the extension's sign-in helper is doing on this page (agentSignIn):
+  // { state, message, until, verify, code }; {} when it can't say.
+  async signInState() {
+    try {
+      const sw = await this.worker();
+      const r = await sw.evaluate((a) => globalThis.agentSignIn?.(a), { url: this.current().url() });
+      return r?.ok ? r : {};
+    } catch {
+      return {};
+    }
   }
 
   // The posting's control that opens its application (Workday: Apply, then

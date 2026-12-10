@@ -22,6 +22,9 @@
 //   7. iCIMS-style login (email, then password), accounts allowed: the
 //      extension does both steps, then the form is filled for approval.
 //   8. A new Workday company: sign-in fails, the account is created, filled.
+//   9. A locked Workday account: the extension's sign-in (auto-apply's, also
+//      the agent's since 2026-12-10) reads Workday's message and stops; the
+//      agent stops at once with those words, not after its 3-minute wait.
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -150,6 +153,18 @@ if (location.pathname.includes('/new/')) {
   app.querySelector('[data-automation-id=signInSubmitButton]').replaceWith(app.querySelector('[data-automation-id=signInSubmitButton]').cloneNode(true));
   app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', () => fetch('/__event/sign-in-failed', { method: 'POST' }));
   app.querySelector('[data-automation-id=createAccountLink]').addEventListener('click', createAccount);
+} else if (location.pathname.includes('/locked/')) {
+  // A locked account: Workday says so under the panel, and there's no way
+  // to make another one here.
+  signIn();
+  app.querySelector('[data-automation-id=createAccountLink]').remove();
+  const button = app.querySelector('[data-automation-id=signInSubmitButton]');
+  button.replaceWith(button.cloneNode(true));
+  app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', () => {
+    fetch('/__event/locked-sign-in', { method: 'POST' });
+    if (!app.querySelector('[data-automation-id=inputAlert]'))
+      app.querySelector('[data-automation-id=signInContent]').insertAdjacentHTML('beforeend', '<p data-automation-id="inputAlert">Your account is locked. Try again later.</p>');
+  });
 } else signIn();
 </script></body></html>`;
 
@@ -341,6 +356,16 @@ try {
   assert.ok(events.includes('email') && events.includes('icims-signed-in'), 'email step and sign-in by the extension: ' + JSON.stringify({ r7, events }));
   assert.equal(r7.outcome, 'awaiting_approval', JSON.stringify(r7));
   console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled for approval');
+
+  // 9. A locked account: stopped with Workday's own words, quickly.
+  const t9 = Date.now();
+  const r9 = await run(item('i9', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/locked/Software-Engineer_R9'), { accounts: true });
+  const took = Math.round((Date.now() - t9) / 1000);
+  assert.ok(events.includes('locked-sign-in'), 'the extension pressed Sign in: ' + JSON.stringify({ r9, events }));
+  assert.equal(r9.outcome, 'needs_you', JSON.stringify(r9));
+  assert.match(r9.note, /locked/i, 'the site\'s words: ' + r9.note);
+  assert.ok(took < 120, `stopped in ${took} s, not after the 3-minute wait`);
+  console.log(`ok 9 - locked Workday account: stopped in ${took} s with the site's words`);
   console.log('portal requests:', [...new Set(asked)].join(', '));
 } catch (err) {
   failed = true;

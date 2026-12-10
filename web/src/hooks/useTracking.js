@@ -25,7 +25,9 @@ export function useTracking() {
   const { data: account } = useAccount();
   const signedIn = !!account?.user;
   const qc = useQueryClient();
-  const queue = usePrivateQuery(['queue'], '/api/me/queue', { enabled: signedIn });
+  // Current when you come back to the tab (the Queue page itself also
+  // refreshes on a timer while it's open).
+  const queue = usePrivateQuery(['queue'], '/api/me/queue', { enabled: signedIn, refetchOnWindowFocus: true });
   const items = queue.data?.items;
 
   const byJob = useMemo(() => {

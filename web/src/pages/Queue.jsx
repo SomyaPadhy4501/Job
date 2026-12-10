@@ -93,8 +93,19 @@ export default function Queue() {
 
 function QueuePage() {
   const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue', {
-    // While your browser works on an auto-apply job: every few seconds.
-    refetchInterval: (q) => (q.state.data?.items?.some((i) => stateOf(i) === 'working') ? 4000 : false),
+    // The page keeps itself current, without a reload: every few seconds
+    // while something is being filled or sent; every 15 s while a job waits
+    // for the apply agent, Muse or your browser to pick it up (it may start,
+    // stop for you, or come back for approval at any moment); else every
+    // minute. Only while the tab is open in front, and at once when you
+    // come back to it.
+    refetchInterval: (q) => {
+      const items = q.state.data?.items || [];
+      if (items.some((i) => stateOf(i) === 'working')) return 4000;
+      if (items.some((i) => ['queued', 'approved'].includes(i.status))) return 15000;
+      return 60000;
+    },
+    refetchOnWindowFocus: true,
   });
   const items = data?.items ?? [];
   const byState = Object.fromEntries([...GROUPS.map((g) => [g.key, []]), ['done', []]]);
