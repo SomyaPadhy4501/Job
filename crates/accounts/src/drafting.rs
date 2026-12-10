@@ -499,7 +499,12 @@ impl Materials {
         let languages: Vec<Value> = profile
             .languages
             .iter()
-            .map(|l| (clean_line(truncate_chars(&l.name, 60)), clean_line(&l.level)))
+            .map(|l| {
+                (
+                    clean_line(truncate_chars(&l.name, 60)),
+                    clean_line(&l.level),
+                )
+            })
             .filter(|(name, _)| !name.is_empty())
             .take(20)
             .map(|(name, level)| json!({ "name": name, "level": level }))

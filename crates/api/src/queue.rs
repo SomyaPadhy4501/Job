@@ -1549,7 +1549,10 @@ mod tests {
             assert!(!auto_apply_supported(later), "{later}");
             assert_eq!(auto_apply_refusal(later), AUTO_APPLY_NOT_YET);
         }
-        assert_eq!(auto_apply_refusal("https://www.linkedin.com/jobs/view/1"), AUTO_APPLY_REFUSED);
+        assert_eq!(
+            auto_apply_refusal("https://www.linkedin.com/jobs/view/1"),
+            AUTO_APPLY_REFUSED
+        );
         for no in [
             "http://jobs.lever.co/acme/abc",
             "https://www.linkedin.com/jobs/view/1",

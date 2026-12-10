@@ -445,7 +445,11 @@ impl Profile {
             &mut self.work_auth.citizenship,
             100,
         )?;
-        one_of("Security clearance", &mut self.work_auth.clearance, CLEARANCES)?;
+        one_of(
+            "Security clearance",
+            &mut self.work_auth.clearance,
+            CLEARANCES,
+        )?;
 
         let p = &mut self.preferences;
         day("Earliest start date", &mut p.earliest_start)?;
@@ -726,8 +730,14 @@ mod tests {
         assert_eq!(
             p.languages,
             vec![
-                Language { name: "English".into(), level: "native".into() },
-                Language { name: "Hindi".into(), level: "".into() },
+                Language {
+                    name: "English".into(),
+                    level: "native".into()
+                },
+                Language {
+                    name: "Hindi".into(),
+                    level: "".into()
+                },
             ]
         );
         assert_eq!(p.certifications, Some(vec!["FINRA Series 7".to_owned()]));
@@ -737,7 +747,10 @@ mod tests {
         let mut none: Profile = serde_json::from_value(json!({"certifications": []})).unwrap();
         none.validate().unwrap();
         assert_eq!(none.certifications, Some(vec![]));
-        assert_eq!(serde_json::to_value(&none).unwrap()["certifications"], json!([]));
+        assert_eq!(
+            serde_json::to_value(&none).unwrap()["certifications"],
+            json!([])
+        );
 
         let bad = |patch: Value| {
             let mut p: Profile = serde_json::from_value(patch).unwrap();
