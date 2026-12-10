@@ -1328,10 +1328,7 @@ mod tests {
             queue("No queue number one number two"),
             Target::Numbers(vec![1, 2])
         );
-        assert_eq!(
-            queue("no, just queue number 3"),
-            Target::Numbers(vec![3])
-        );
+        assert_eq!(queue("no, just queue number 3"), Target::Numbers(vec![3]));
         assert_eq!(
             queue("actually only queue the first two"),
             Target::Numbers(vec![1, 2])
