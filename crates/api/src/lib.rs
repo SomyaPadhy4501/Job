@@ -112,6 +112,8 @@ pub struct Config {
     pub uploads_per_month_global: i64,
     /// Total resume bytes across all users before uploads are refused.
     pub max_storage_bytes: i64,
+    /// Active tokens per user, every kind together (extension, agent, voice,
+    /// muse): one for each browser, device and runner someone sets up.
     pub max_tokens: i64,
     pub signins_per_ip_per_day: i64,
     /// Users may share the listings their extension sees ("Share job
@@ -152,7 +154,7 @@ impl Default for Config {
             replaces_per_day: 50,
             uploads_per_month_global: 3000,
             max_storage_bytes: 9 * 1024 * 1024 * 1024,
-            max_tokens: 5,
+            max_tokens: 25,
             signins_per_ip_per_day: 40,
             sharing_open: true,
             ingest_url: None,
@@ -213,7 +215,7 @@ impl Config {
             replaces_per_day: env_int("REPLACES_PER_DAY", d.replaces_per_day),
             uploads_per_month_global: env_int("UPLOADS_PER_MONTH", d.uploads_per_month_global),
             max_storage_bytes: env_int("R2_MAX_BYTES", d.max_storage_bytes),
-            max_tokens: d.max_tokens,
+            max_tokens: env_int("MAX_TOKENS", d.max_tokens).max(1),
             signins_per_ip_per_day: env_int("SIGNINS_PER_IP_PER_DAY", d.signins_per_ip_per_day),
             sharing_open: std::env::var("SHARING_OPEN")
                 .map_or(true, |v| !matches!(v.trim(), "0" | "false" | "no" | "off")),

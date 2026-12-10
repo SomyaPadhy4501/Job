@@ -85,6 +85,12 @@ export function Tokens() {
         <button className="btn btn-small" disabled={create.isPending || (data && data.tokens.length >= data.max)}>
           Create token
         </button>
+        {data && (
+          <span className="muted small">
+            {data.tokens.length} of {data.max} in use
+            {data.tokens.length >= data.max ? ' — revoke one to make another' : ''}
+          </span>
+        )}
       </form>
       {isLoading ? (
         <div className="skeleton skeleton-row" />

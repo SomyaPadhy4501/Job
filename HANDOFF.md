@@ -1069,7 +1069,7 @@ their own `DATA_KEYS` and bucket).
 | `SITE_URL`           | Default `https://job-two-xi.vercel.app`: the address links in chat messages point to. |
 | `GEMINI_API_KEY`     | Google AI Studio API key for AI drafts (`POST /api/autofill/draft`). Without it the route answers 503 and `/api/health` says `draftAnswers: false`. Optional `GEMINI_MODELS` (comma-separated model ids, best first; default `gemini-3.1-pro-preview,gemini-3.8-flash,gemini-3-flash-preview,gemini-3.5-flash-lite`; `GEMINI_MODEL` alone means one model with no fallback), `DRAFTS_WEB_RESEARCH` (default on: company lookup for "why us" questions), `DRAFTS_PER_USER_PER_DAY` (40, owners not counted) and `DRAFTS_PER_DAY` (200, all users: keep it under the key's own daily request limit shown in AI Studio). |
 | `GROQ_API_KEY`       | Groq API key (free at console.groq.com): drafts ask Groq first, Gemini only when Groq fails. Optional `GROQ_MODEL` (default `qwen/qwen3.8-27b`; must support JSON schema output). Either this or `GEMINI_API_KEY` turns drafts on. |
-| Optional limits      | `MAX_RESUMES` (10), `MAX_USER_BYTES` (12 MB), `UPLOADS_PER_DAY` (5), `UPLOADS_PER_MONTH` (3000, all users), `R2_MAX_BYTES` (9 GB, all users), `SIGNINS_PER_IP_PER_DAY` (40). |
+| Optional limits      | `MAX_RESUMES` (10), `MAX_USER_BYTES` (12 MB), `UPLOADS_PER_DAY` (5), `UPLOADS_PER_MONTH` (3000, all users), `R2_MAX_BYTES` (9 GB, all users), `MAX_TOKENS` (25 active tokens per user, all kinds), `SIGNINS_PER_IP_PER_DAY` (40). |
 
 Without `DATA_KEYS`, R2 or `GOOGLE_CLIENT_ID`, the matching account routes
 answer 503 and the public board keeps working. `GET /api/health` reports which
