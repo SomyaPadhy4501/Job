@@ -32,6 +32,7 @@ on:
           - 'fix-builtin-links'
           - 'backfill-derived'
           - 'sponsorship-de'
+          - 'clear-ai-abroad'
 
 # The scripts keep AI-tagged sponsorship when AI tagging is on (see AI_TAGGING.md).
 env:
@@ -101,6 +102,19 @@ jobs:
             npm run backfill-derived -- --country DE --apply
           else
             npm run backfill-derived -- --country DE
+          fi
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+      # Un-hides rows the AI board check placed abroad though their location
+      # names a US place (src/scripts/clear-ai-abroad.js). Not part of `all`.
+      - name: Un-hide US rows the AI check placed abroad
+        if: ${{ github.event.inputs.step == 'clear-ai-abroad' }}
+        run: |
+          if [ "${{ github.event.inputs.apply }}" = "true" ]; then
+            node src/scripts/clear-ai-abroad.js --apply
+          else
+            node src/scripts/clear-ai-abroad.js
           fi
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -184,6 +184,27 @@ function prefixVerdict(office) {
   return null;
 }
 
+// Whether a location names the United States or a state in its own words
+// ("Pittsburgh, PA", "Austin, Texas", "Remote, USA", "US-CA-Dublin"). The AI
+// board check's "abroad" never overrides such a location (the same rule as
+// crates/accounts/src/board_check.rs `names_us_place`). Georgia is left out
+// (also a country); "Vancouver, BC, CA" is Canada.
+const PROVINCE_CODES = new Set('AB BC MB NB NL NS NT NU ON PE QC SK YT'.split(' '));
+function namesUSPlace(location) {
+  const l = String(location || '');
+  if (/\b(?:usa|united states)\b/i.test(l) || /\bU\.S\./.test(l) || /^\s*US\s?[-–]/.test(l)) return true;
+  const parts = l.split(/[,;|()/]/).map((s) => s.trim()).filter(Boolean);
+  const first = (p) => p.split(/\s+/)[0];
+  const canadian = parts.some((p) => PROVINCE_CODES.has(first(p)));
+  return parts.some((p) => {
+    const w = first(p);
+    if (w === 'US') return true;
+    if (/^[A-Z]{2}$/.test(w) && US_STATE_CODES.has(w.toLowerCase()) && !(canadian && w === 'CA')) return true;
+    const n = p.toLowerCase();
+    return n !== 'georgia' && US_STATE_NAMES.includes(n);
+  });
+}
+
 // One office's verdict from its own words: 'US' when it names the United
 // States, 'FOREIGN' when it names another country (and no US state) or a
 // city abroad (and no US state), else null for normalize.js's older rules.
@@ -280,6 +301,7 @@ module.exports = {
   FOREIGN_PLACES,
   officeVerdict,
   prefixVerdict,
+  namesUSPlace,
   offices,
   remoteAbroad,
   bareRemote,

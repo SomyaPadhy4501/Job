@@ -300,6 +300,100 @@ static CLEARANCE_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 /// The verdicts in a model's answer, checked against what was sent. A
 /// posting the answer leaves out gets no verdict (it is read again next
 /// time); `None` when the answer isn't the JSON asked for.
+const STATE_CODES: [&str; 51] = [
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS",
+    "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
+    "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
+    "WI", "WY", "DC",
+];
+/// Lowercase; Georgia is left out (also a country).
+const STATE_NAMES: [&str; 50] = [
+    "alabama",
+    "alaska",
+    "arizona",
+    "arkansas",
+    "california",
+    "colorado",
+    "connecticut",
+    "delaware",
+    "florida",
+    "hawaii",
+    "idaho",
+    "illinois",
+    "indiana",
+    "iowa",
+    "kansas",
+    "kentucky",
+    "louisiana",
+    "maine",
+    "maryland",
+    "massachusetts",
+    "michigan",
+    "minnesota",
+    "mississippi",
+    "missouri",
+    "montana",
+    "nebraska",
+    "nevada",
+    "new hampshire",
+    "new jersey",
+    "new mexico",
+    "new york",
+    "north carolina",
+    "north dakota",
+    "ohio",
+    "oklahoma",
+    "oregon",
+    "pennsylvania",
+    "rhode island",
+    "south carolina",
+    "south dakota",
+    "tennessee",
+    "texas",
+    "utah",
+    "vermont",
+    "virginia",
+    "washington",
+    "west virginia",
+    "wisconsin",
+    "wyoming",
+    "district of columbia",
+];
+/// Canada's province codes: "Vancouver, BC, CA" is Canada, not California.
+const PROVINCE_CODES: [&str; 13] = [
+    "AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT",
+];
+
+static US_NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:usa|united states)\b|\bU\.S\.|^\s*US\s?[-–]").expect("US words")
+});
+
+/// Whether a location names the United States or a state in its own words
+/// ("Pittsburgh, PA", "Austin, Texas", "Remote, USA", "US-CA-Dublin"): the
+/// board's rules put such a posting in the US, and the AI's "abroad" doesn't
+/// override that. A bare "Remote" names nothing (src/services/geo.js
+/// `namesUSPlace` is the same rule).
+pub fn names_us_place(location: &str) -> bool {
+    if US_NAMED.is_match(location) {
+        return true;
+    }
+    let parts: Vec<&str> = location
+        .split([',', ';', '|', '(', ')', '/'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let first = |p: &str| p.split_whitespace().next().unwrap_or("").to_owned();
+    let canadian = parts
+        .iter()
+        .any(|p| PROVINCE_CODES.contains(&first(p).as_str()));
+    parts.iter().any(|p| {
+        let w = first(p);
+        w == "US"
+            || (STATE_CODES.contains(&w.as_str()) && !(canadian && w == "CA"))
+            || STATE_NAMES.contains(&p.to_lowercase().as_str())
+    })
+}
+
 pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Verdict>> {
     let text = raw.trim();
     let start = text.find('{')?;
@@ -314,9 +408,17 @@ pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Ver
         let shown = format!("{}\n{}", p.location, lines.join("\n"));
         let evidence: String = item.evidence.trim().chars().take(240).collect();
         let proven = quoted(&shown, &evidence);
+        let country = item.country.trim().to_ascii_uppercase();
+        let country = (country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()))
+            .then_some(country);
+        // "Abroad" counts only where the location leaves it open: never on a
+        // location that names a US place ("Pittsburgh, PA" whose posting
+        // mentions UK work rights for another office), nor when the model
+        // itself says the country is the US.
+        let abroad_ok = country.as_deref() != Some("US") && !names_us_place(&p.location);
         let us = match item.us_ok.as_str() {
             "yes" => Some(true),
-            "no" if proven => Some(false),
+            "no" if proven && abroad_ok => Some(false),
             _ => None,
         };
         let restriction = if item.citizenship && proven {
@@ -330,9 +432,6 @@ pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Ver
         } else {
             ""
         };
-        let country = item.country.trim().to_ascii_uppercase();
-        let country = (country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()))
-            .then_some(country);
         let hides = us == Some(false) || !restriction.is_empty();
         out.push(Verdict {
             id: p.id,
@@ -511,5 +610,67 @@ mod tests {
     fn a_short_quote_proves_nothing() {
         let raw = r#"{"jobs":[{"id":2,"us_ok":"yes","country":"US","sponsorship":"no","citizenship":false,"evidence":"sponsor"}]}"#;
         assert_eq!(read_reply(raw, &batch()).unwrap()[0].restriction, "");
+    }
+
+    #[test]
+    fn a_us_location_is_never_hidden_as_abroad() {
+        // Live 2026-12-10: Confluence Technologies, "Pittsburgh, PA", hidden
+        // over a line about UK work rights.
+        let p = posting(
+            9,
+            "Pittsburgh, PA",
+            "You must have the right to work in the UK for our London office.",
+        );
+        let lines = excerpts(&p.description);
+        let batch = vec![(p, lines)];
+        let raw = r#"{"jobs":[{"id":9,"us_ok":"no","country":"GB","sponsorship":"unstated","citizenship":false,"evidence":"right to work in the UK"}]}"#;
+        let v = &read_reply(raw, &batch).unwrap()[0];
+        assert_eq!((v.us, v.note.as_deref()), (None, None));
+        // The model naming the US as the country can't hide it either.
+        let p = posting(
+            10,
+            "Remote",
+            "Remote. You must have the right to work in the UK.",
+        );
+        let lines = excerpts(&p.description);
+        let batch = vec![(p, lines)];
+        let raw = r#"{"jobs":[{"id":10,"us_ok":"no","country":"US","sponsorship":"unstated","citizenship":false,"evidence":"right to work in the UK"}]}"#;
+        assert_eq!(read_reply(raw, &batch).unwrap()[0].us, None);
+        // A location that names no US place still can be.
+        let p = posting(
+            11,
+            "Newcastle upon Tyne , Tyne and Wear, Remote",
+            "Whilst this is primarily a remote role, ad-hoc travel may be required.",
+        );
+        let lines = excerpts(&p.description);
+        let batch = vec![(p, lines)];
+        let raw = r#"{"jobs":[{"id":11,"us_ok":"no","country":"GB","sponsorship":"unstated","citizenship":false,"evidence":"Newcastle upon Tyne"}]}"#;
+        assert_eq!(read_reply(raw, &batch).unwrap()[0].us, Some(false));
+    }
+
+    #[test]
+    fn us_places_are_named_by_state_country_or_us_prefix() {
+        for loc in [
+            "Pittsburgh, PA",
+            "Sunnyvale, CA 94086",
+            "Austin, Texas",
+            "Remote, USA",
+            "Remote - United States",
+            "US-CA-Dublin",
+            "New York, NY; London, UK",
+            "Washington, D.C. (DC)",
+        ] {
+            assert!(names_us_place(loc), "{loc}");
+        }
+        for loc in [
+            "Remote",
+            "Vancouver, BC, CA",
+            "Newcastle upon Tyne , Tyne and Wear, Remote",
+            "IN-HYD-SAR1",
+            "Tbilisi, Georgia",
+            "Bangalore, India",
+        ] {
+            assert!(!names_us_place(loc), "{loc}");
+        }
     }
 }

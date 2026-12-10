@@ -232,3 +232,19 @@ test('a US code or a state code with a US place stays US', () => {
     assert.strictEqual(postingCountry(loc, undefined, ''), 'US', loc);
   }
 });
+
+test('a location naming a US place is never placed abroad by the AI check', () => {
+  const { namesUSPlace } = require('../src/services/geo');
+  const { wronglyAbroad } = require('../src/scripts/clear-ai-abroad');
+  for (const loc of ['Pittsburgh, PA', 'Sunnyvale, CA 94086', 'Austin, Texas', 'Remote, USA', 'Remote - United States', 'US-CA-Dublin', 'New York, NY; London, UK']) {
+    assert.strictEqual(namesUSPlace(loc), true, loc);
+  }
+  for (const loc of ['Remote', 'Vancouver, BC, CA', 'Newcastle upon Tyne , Tyne and Wear, Remote', 'IN-HYD-SAR1', 'Tbilisi, Georgia', 'Bangalore, India']) {
+    assert.strictEqual(namesUSPlace(loc), false, loc);
+  }
+  // Live 2026-12-10: Confluence Technologies' Pittsburgh role; the AI said US yet hid it.
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'US', location: 'Pittsburgh, PA' }), true);
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'GB', location: 'Remote' }), false);
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'GB', location: 'Newcastle upon Tyne , Tyne and Wear, Remote' }), false);
+  assert.strictEqual(wronglyAbroad({ ai_us: null, ai_country: null, location: 'Pittsburgh, PA' }), false);
+});
