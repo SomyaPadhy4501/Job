@@ -66,8 +66,11 @@ impl Stack {
     }
 }
 
-static CACHE: LazyLock<Mutex<HashMap<String, (Instant, Option<Stack>)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Per company key: until when the answer holds, and the answer (`None`:
+/// nothing found).
+type Cache = HashMap<String, (Instant, Option<Stack>)>;
+
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
