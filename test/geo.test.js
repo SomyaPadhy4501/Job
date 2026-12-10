@@ -180,6 +180,7 @@ test('open or neutral wording is left alone', () => {
     'We are an equal opportunity employer and do not discriminate on the basis of citizenship.',
     'Visa sponsorship is available for this role.',
     'Experience with GC tuning (garbage collection) in Java.',
+    'Bonus points: Eligible for CJIS clearance (requires U.S. citizenship).',
   ]) {
     assert.strictEqual(verdict(text), '', text);
   }

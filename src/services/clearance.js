@@ -150,7 +150,7 @@ const CITIZENSHIP_PATTERNS = [
 // sentence negates it ("you don't need to be a US citizen") or is the equal
 // opportunity statement ("without regard to … citizenship").
 const CITIZEN_SENTENCE = /\bbe (?:a |an )?us citizen\b|\brequires? (?:active |current )?us citizenship\b|\bus citizenship (?:is )?(?:a )?(?:requirement|must|prerequisite)\b/;
-const CITIZEN_EXCUSED = /\b(?:not|no need|regardless|without regard|discriminat|equal opportunity|preferred|a plus)\b|n't\b/;
+const CITIZEN_EXCUSED = /\b(?:not|no need|regardless|without regard|discriminat|equal opportunity|preferred|a plus|bonus|nice to have|desired|ideally)\b|n't\b/;
 function requiresCitizenship(t) {
   return t.split(/[.;!?\n]/).some((s) => CITIZEN_SENTENCE.test(s) && !CITIZEN_EXCUSED.test(s));
 }
