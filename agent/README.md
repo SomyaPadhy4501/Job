@@ -99,6 +99,7 @@ The prompt `apply_from_queue` walks through all of this.
   - Gmail fills the code, and the agent presses the one Verify or Continue button.
 - **Pages:** it fills, then presses Next, Continue or Save and Continue when nothing required is left open.
   - It stops at a Submit button, at open required fields (they become the questions), at validation errors, or after 10 pages.
+  - A page that won't move on usually says why under a field (Workday's `inputAlert`: "Enter a valid format for Phone Number", "… is required and must have a value"), not in a banner. The agent reads those (`fieldErrors`): each marked field becomes a question on the Queue page, and the note quotes the page.
   - Pages with nothing to fill, like Workday's Review, are just stepped through.
 - **It notices:**
   - "already applied" and closed postings;
@@ -149,6 +150,7 @@ The `checks/e2e.mjs` cases are:
 7. An iCIMS-style email-first login.
 8. A new Workday company, where the account is created.
 9. A locked Workday account: stopped in seconds with Workday's own words.
+10. A Workday page that won't move on because of a field it didn't mark required: that field is asked, with Workday's message.
 
 The extension side is `extension/agent-bridge.js`: the worker functions `agentFill`, `agentSummary`, `agentCheck`, `agentSignIn`, `agentProbe`, `agentAccounts` and `agentStatus`. Only a program that already controls the browser can call them. Content scripts can only ask "is this page approved?" (`autofill:agentAccounts`).
 

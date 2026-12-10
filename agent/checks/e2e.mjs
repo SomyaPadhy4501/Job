@@ -22,6 +22,8 @@
 //   7. iCIMS-style login (email, then password), accounts allowed: the
 //      extension does both steps, then the form is filled for approval.
 //   8. A new Workday company: sign-in fails, the account is created, filled.
+//  10. A Workday page that won't move on because of a field it didn't mark
+//      required: that field comes back as a question, with Workday's words.
 //   9. A locked Workday account: the extension's sign-in (auto-apply's, also
 //      the agent's since 2026-12-10) reads Workday's message and stops; the
 //      agent stops at once with those words, not after its 3-minute wait.
@@ -114,6 +116,11 @@ const PAGES = {
      '<div data-automation-id="formField-resume"><label for="cv">Resume/CV</label><input id="cv" type="file" required aria-required="true"></div>',
   3: '<h2 data-automation-id="pageHeaderTitle">Review</h2><div data-automation-id="progressBarActiveStep">Review</div><p>Check your application.</p>',
 };
+// /unmarked/: a field Workday needs that isn't marked required; Save and
+// Continue says so only under the field, and the page doesn't move on.
+const UNMARKED = location.pathname.includes('/unmarked/');
+if (UNMARKED)
+  PAGES[1] += '<div data-automation-id="formField-source"><label for="src">How Did You Hear About Us?</label><input id="src"></div>';
 function render(n) {
   app.innerHTML = '<div data-automation-id="applyFlowPage">' + PAGES[n] + '<div data-automation-id="errors"></div>' +
     '<button data-automation-id="pageFooterNextButton">' + (n === 3 ? 'Submit' : 'Save and Continue') + '</button></div>';
@@ -121,6 +128,14 @@ function render(n) {
     if (n === 3) {
       fetch('/__event/submitted', { method: 'POST' });
       app.innerHTML = '<h1>Your application has been submitted</h1>';
+      return;
+    }
+    const src = UNMARKED && n === 1 && app.querySelector('#src');
+    if (src && !src.value) {
+      if (!app.querySelector('#src-error')) {
+        src.setAttribute('aria-describedby', 'src-error');
+        src.closest('[data-automation-id=formField-source]').insertAdjacentHTML('beforeend', '<p data-automation-id="inputAlert" id="src-error">Error: The field How Did You Hear About Us? is required and must have a value.</p>');
+      }
       return;
     }
     const empty = [...app.querySelectorAll('[required]')].filter((el) => (el.type === 'file' ? !el.files.length : !el.value));
@@ -356,6 +371,14 @@ try {
   assert.ok(events.includes('email') && events.includes('icims-signed-in'), 'email step and sign-in by the extension: ' + JSON.stringify({ r7, events }));
   assert.equal(r7.outcome, 'awaiting_approval', JSON.stringify(r7));
   console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled for approval');
+
+  // 10. A field Workday wants but didn't mark: asked, with its message.
+  const r10 = await run(item('i10', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/unmarked/Software-Engineer_R10'), { accounts: true });
+  assert.equal(r10.outcome, 'needs_you', JSON.stringify(r10));
+  assert.ok(r10.questions?.some((q) => /How Did You Hear About Us/.test(q.label)), 'the marked field is asked: ' + JSON.stringify(r10));
+  assert.match(r10.note, /required and must have a value/, 'with Workday\'s words: ' + r10.note);
+  assert.ok(statuses.find((s) => s.id === 'i10')?.questions?.length, 'questions sent with the status');
+  console.log('ok 10 - Workday page that won\'t move on: the field it marked is asked, with its message');
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();

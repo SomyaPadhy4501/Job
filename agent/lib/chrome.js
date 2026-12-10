@@ -779,13 +779,59 @@ export class Browser {
     const out = [];
     for (const frame of this.current().frames()) {
       const t = await frame
-        .locator('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role=alert]')
+        .locator('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [data-automation-id="inputAlert"], [role=alert]')
         .filter({ visible: true })
         .allInnerTexts()
         .catch(() => []);
       out.push(...t.map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean));
     }
     return [...new Set(out)].slice(0, 8);
+  }
+
+  // The fields the page itself marked wrong, each with its label and what it
+  // says: Workday's message under a field (`inputAlert`, the "Errors Found"
+  // box's entries), or any box marked aria-invalid with its error text. A
+  // page that won't move on usually says why here, not in a banner.
+  async fieldErrors() {
+    const out = [];
+    for (const frame of this.current().frames()) {
+      const found = await frame
+        .evaluate(() => {
+          const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+          const bare = (t) => clean(t).replace(/\s*\*\s*$/, '').replace(/^error:\s*/i, '');
+          const labelOf = (field) => {
+            if (!field) return '';
+            const box = field.closest('[data-automation-id^="formField"],fieldset,.field-wrapper,[role=group]') || field.parentElement;
+            const l = box?.querySelector('label,legend,[data-automation-id="richText"]');
+            return bare(l?.innerText || field.getAttribute?.('aria-label') || '');
+          };
+          const list = [];
+          // Workday: the message paragraph under its field.
+          for (const alert of document.querySelectorAll('[data-automation-id="inputAlert"]')) {
+            if (!visible(alert)) continue;
+            const box = alert.closest('[data-automation-id^="formField"]');
+            const input = box?.querySelector('input,textarea,select,button,[role=combobox]');
+            const byId = alert.id && document.querySelector(`[aria-describedby~="${CSS.escape(alert.id)}"]`);
+            list.push({ label: labelOf(byId || input || box || alert), error: bare(alert.innerText) });
+          }
+          // Anything else marked invalid, with the text it points to.
+          for (const el of document.querySelectorAll('[aria-invalid="true"]')) {
+            if (!visible(el)) continue;
+            const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+            const said = ids.map((id) => document.getElementById(id)?.innerText).filter(Boolean).join(' ');
+            list.push({ label: labelOf(el), error: bare(said) || 'The page marked it as wrong.' });
+          }
+          return list;
+        })
+        .catch(() => []);
+      out.push(...found);
+    }
+    const seen = new Set();
+    return out
+      .filter((e) => e.label && !seen.has(e.label.toLowerCase()) && seen.add(e.label.toLowerCase()))
+      .slice(0, 10)
+      .map((e) => ({ label: e.label.slice(0, 200), error: (e.error || '').slice(0, 200) }));
   }
 
   // The button that moves a multi-page application on (Workday's footer
@@ -851,7 +897,12 @@ export class Browser {
         break;
       }
     }
-    if (!moved) return { stop: 'stuck', errors: await this.errors() };
+    if (!moved) {
+      // Why it stayed: the fields the page marked, with their messages.
+      const fields = await this.fieldErrors();
+      const errors = [...new Set([...fields.map((f) => `${f.label}: ${f.error}`), ...(await this.errors())])].slice(0, 8);
+      return { stop: 'stuck', errors, fields };
+    }
     await this.settle(1200);
     if (Browser.isGate(await this.gate())) return { stop: 'account_mid_way' };
     return {};

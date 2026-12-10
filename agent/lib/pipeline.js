@@ -201,11 +201,16 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
     if (all.stop !== 'final') {
-      const questions = all.stop === 'needs_you' ? openQuestions(all.open) : [];
+      // A page that wouldn't move on because of fields it marked wrong:
+      // those fields are the questions, with what the page said.
+      const flagged = all.stop === 'stuck' && all.fields?.length;
+      const questions = all.stop === 'needs_you' ? openQuestions(all.open) : flagged ? all.fields.map((f) => ({ label: f.label, required: true })) : [];
       const note =
         all.stop === 'needs_you'
           ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => q.label).join('; ')}`.slice(0, 1000)
-          : (STOPS[all.stop] || (() => all.stop))(all);
+          : flagged
+            ? `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000)
+            : (STOPS[all.stop] || (() => all.stop))(all);
       if (all.stop !== 'needs_you') lessons.problem(site, note);
       return finish({ outcome: 'needs_you', note, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', note, questions);
     }
