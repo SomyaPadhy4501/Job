@@ -5,6 +5,11 @@ this codebase. It exists so you don't have to re-derive context.
 
 ---
 
+### Done 2026-12-09 (board check over several Groq models at once)
+- **Why:** Groq's free tier limits each model on its own (8K tokens a minute, 200K a day on the developer table), and 200K a day is only ~50 batches: one model reads the backlog slowly.
+- **What:** `crates/api/src/board_check.rs` sends one batch to each model in the same call, at once: `GROQ_CHECK_MODELS` (comma-separated), else `GROQ_CHECK_MODEL`/the drafts' model + `openai/gpt-oss-120b` + `openai/gpt-oss-20b` (all three take strict JSON schemas). A batch whose model fails goes to a model the call hasn't used; `error` is set only when no model answered (`errors` lists each failure), so one model out of quota doesn't stop `board-check.sh`. Calls take turns at which model goes first (`usage_counters` `board_check_turn`). Cap per model a day: `BOARD_CHECKS_PER_DAY` (300), counter `board_check:<model>`. GPT-OSS gets `include_reasoning: false`, `reasoning_effort: low` (Groq refuses `reasoning_format` for it). Each verdict's `ai_model` says which model wrote it.
+- **Follow-up:** `accounts::drafting::reasons` also sends `reasoning_format` to GPT-OSS for drafts (`GROQ_MODEL`), which Groq's docs say it doesn't take; harmless while drafts use Qwen.
+
 ### Done 2026-12-09 (a cleaner US board: non-US and no-sponsor postings hidden) — needs migration 022
 - **Why:** Indian and other non-US jobs and postings that refuse sponsorship showed on the board.
 - **Location rules** (`src/services/geo.js`, used by `normalize.js` `looksUS` / `postingCountry`): every country name, a list of cities abroad (India first: Bangalore, Hyderabad, Pune, Noida, Gurgaon…), each office read on its own (a country or a city abroad and no US state → foreign), US city names matched as whole words (Workday's "1401-G-India: ASF Insignia Campus, …, Gurugram" had passed on "sf "), glued Workday text split ("Fort MillCharlotte", "SunnyvaleCA 94086"). A bare "Remote" posting whose description says it's abroad ("remote within India", "must reside in Canada", pay in LPA/₹) is left off (`remoteAbroad`). `prune-rejected.js` applies the same to stored rows (95 found on 2026-12-09: Bulgaria, Kenya, Cambridge UK, India…).

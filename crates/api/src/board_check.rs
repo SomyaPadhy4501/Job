@@ -3,19 +3,23 @@
 //!
 //! Each call takes the newest US-board postings not yet read as they are now,
 //! marks those with no sentence about a place or a visa as read (no AI), and
-//! sends up to [`board_check::BATCH`] of the rest to Groq in one request. The
-//! verdicts are stored on the job; the board (src/db/pg.js) hides a posting
-//! the check placed abroad (`?abroad=hide`, the default) or found refusing
-//! sponsorship or needing citizenship (`?restriction=hide`, the default).
-//! Never on a page view: only this cron, after each collect
-//! (`.github/scripts/board-check.sh`) and from `board-check.yml`.
+//! sends the rest to Groq, up to [`board_check::BATCH`] a request and one
+//! request to each of the check's models at once. The verdicts are stored on
+//! the job; the board (src/db/pg.js) hides a posting the check placed abroad
+//! (`?abroad=hide`, the default) or found refusing sponsorship or needing
+//! citizenship (`?restriction=hide`, the default). Never on a page view: only
+//! this cron, after each collect (`.github/scripts/board-check.sh`) and from
+//! `board-check.yml`.
 //!
-//! Groq's free tier: one request a call, and the caller waits `wait` seconds
-//! between calls (about 4,000 tokens a minute, under the 6,000 most free
-//! models allow). At most `BOARD_CHECKS_PER_DAY` requests a day (default
-//! 300), counted in `usage_counters`, so drafts and AI reviews keep their
-//! share of the day's requests.
+//! Groq's free tier counts tokens a minute and a day for each model on its
+//! own, so spreading the batches over several models multiplies what a day
+//! reads. Each model gets one request a call, and the caller waits `wait`
+//! seconds between calls (about 5,000 tokens a minute a model, under the
+//! 8,000 the free tier allows). At most `BOARD_CHECKS_PER_DAY` requests a
+//! model a day (default 300), counted in `usage_counters`, so drafts and AI
+//! reviews keep their share of the drafts' model.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -30,15 +34,20 @@ use accounts::groq;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 
-/// The Groq request's share of a call (Vercel stops the function at 30 s).
+/// The Groq requests' share of a call (Vercel stops the function at 30 s).
 const CALL_TIME: Duration = Duration::from_secs(22);
-/// Postings looked at per call: most have nothing worth sending.
+/// Postings looked at per call for each model: most have nothing worth sending.
 const LOOK_AT: i64 = 40;
 /// Seconds the caller waits between calls.
 const WAIT: u64 = 40;
 const DEFAULT_PER_DAY: i64 = 300;
 /// The board's window (src/config.js `visibleDays`).
 const DEFAULT_VISIBLE_DAYS: i64 = 30;
+/// Models besides the first, when `GROQ_CHECK_MODELS` isn't set: both take
+/// strict JSON schemas on Groq, and each has its own free quota.
+const MORE_MODELS: [&str; 2] = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+/// The most models one call sends to.
+const MAX_MODELS: usize = 4;
 
 fn env_number(name: &str, default: i64) -> i64 {
     std::env::var(name)
@@ -48,12 +57,28 @@ fn env_number(name: &str, default: i64) -> i64 {
         .unwrap_or(default)
 }
 
-/// `GROQ_CHECK_MODEL` when set to a valid id, else the drafts' model.
-fn model(state: &AppState) -> String {
-    match std::env::var("GROQ_CHECK_MODEL") {
-        Ok(m) if groq::valid_model(m.trim()) => m.trim().to_owned(),
-        _ => state.config.drafts.groq_model.clone(),
+/// The models the check spreads its batches over: `GROQ_CHECK_MODELS`
+/// (comma-separated ids) when it names a valid one; else `GROQ_CHECK_MODEL`
+/// (or the drafts' model) followed by [`MORE_MODELS`].
+fn models(state: &AppState) -> Vec<String> {
+    let mut list: Vec<String> = std::env::var("GROQ_CHECK_MODELS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|m| groq::valid_model(m))
+        .map(str::to_owned)
+        .collect();
+    if list.is_empty() {
+        list.push(match std::env::var("GROQ_CHECK_MODEL") {
+            Ok(m) if groq::valid_model(m.trim()) => m.trim().to_owned(),
+            _ => state.config.drafts.groq_model.clone(),
+        });
+        list.extend(MORE_MODELS.iter().map(|m| (*m).to_owned()));
     }
+    let mut seen = HashSet::new();
+    list.retain(|m| seen.insert(m.clone()));
+    list.truncate(MAX_MODELS);
+    list
 }
 
 /// The start of the board's window, as the ISO-8601 text the jobs table stores.
@@ -78,12 +103,19 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("The board check needs GROQ_API_KEY.".into()))?;
     let pool = state.pool()?;
-    let model = model(&state);
-    let since = since();
     let started = Instant::now();
+    let mut models = models(&state);
+    // Calls take turns at which model gets the first batch, so near the end
+    // of the backlog (one batch a call) no one model's quota does it all.
+    let today = crate::http::today();
+    let turn = db::bump_counter(pool, "global", "board_check_turn", &today, 1).await?;
+    let turn = usize::try_from(turn.unsigned_abs() % models.len() as u64).unwrap_or(0);
+    models.rotate_left(turn);
+    let since = since();
 
-    let jobs = db::board_check::to_check(pool, VERSION, &since, LOOK_AT).await?;
-    let mut batch = Vec::new();
+    let look_at = LOOK_AT * i64::try_from(models.len()).unwrap_or(1);
+    let jobs = db::board_check::to_check(pool, VERSION, &since, look_at).await?;
+    let mut ready = Vec::new();
     let mut skipped = 0usize;
     for j in jobs {
         let description = crate::matching::plain_text(j.description.as_deref().unwrap_or(""));
@@ -94,7 +126,7 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
             skipped += 1;
             continue;
         }
-        if batch.len() < BATCH {
+        if ready.len() < BATCH * models.len() {
             let posting = Posting {
                 id: j.id,
                 title: j.job_title,
@@ -102,48 +134,97 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
                 location: j.location.unwrap_or_default(),
                 description,
             };
-            batch.push((posting, lines));
+            ready.push((posting, lines));
         }
     }
 
     let mut checked = 0usize;
     let mut hidden = 0usize;
-    let mut error: Option<String> = None;
+    let mut errors: Vec<String> = Vec::new();
+    let mut used_models: Vec<String> = Vec::new();
     let mut capped = false;
-    if !batch.is_empty() {
-        let today = crate::http::today();
-        let used = db::bump_counter(pool, "global", "board_check", &today, 0).await?;
-        if used >= env_number("BOARD_CHECKS_PER_DAY", DEFAULT_PER_DAY) {
-            capped = true;
-        } else {
-            // Counted before sending: a refused request still spends quota.
-            db::bump_counter(pool, "global", "board_check", &today, 1).await?;
-            let body = board_check::chat_body(&model, &batch);
-            let left = CALL_TIME.saturating_sub(started.elapsed());
-            match client.chat(&body, left).await {
-                Ok(raw) => match board_check::read_reply(&raw, &batch) {
-                    Some(verdicts) => {
-                        for v in verdicts {
-                            let saved = db::board_check::Saved {
-                                us: v.us,
-                                country: v.country.as_deref(),
-                                restriction: v.restriction,
-                                note: v.note.as_deref(),
-                                model: Some(&model),
-                            };
-                            db::board_check::save(pool, VERSION, v.id, &saved).await?;
-                            checked += 1;
-                            if v.us == Some(false) || !v.restriction.is_empty() {
-                                hidden += 1;
-                            }
-                        }
+    if !ready.is_empty() {
+        let per_day = env_number("BOARD_CHECKS_PER_DAY", DEFAULT_PER_DAY);
+        let mut open = Vec::new();
+        for model in &models {
+            let used = db::bump_counter(pool, "global", &counter(model), &today, 0).await?;
+            if used < per_day {
+                open.push(model.clone());
+            }
+        }
+        capped = open.is_empty();
+
+        let mut batches: Vec<Vec<(Posting, Vec<String>)>> = Vec::new();
+        let mut ready = ready.into_iter();
+        while batches.len() < open.len() {
+            let batch: Vec<_> = ready.by_ref().take(BATCH).collect();
+            if batch.is_empty() {
+                break;
+            }
+            batches.push(batch);
+        }
+        // One request a model, all at once. A batch whose model failed goes
+        // to a model this call hasn't sent to yet, so one model out of quota
+        // doesn't hold postings back.
+        let mut spare = std::collections::VecDeque::from(open);
+        while !batches.is_empty() && !spare.is_empty() {
+            if CALL_TIME.saturating_sub(started.elapsed()) < Duration::from_secs(4) {
+                break;
+            }
+            let mut sends = Vec::new();
+            for batch in std::mem::take(&mut batches) {
+                let Some(model) = spare.pop_front() else {
+                    batches.push(batch);
+                    continue;
+                };
+                // Counted before sending: a refused request still spends quota.
+                db::bump_counter(pool, "global", &counter(&model), &today, 1).await?;
+                let body = board_check::chat_body(&model, &batch);
+                let left = CALL_TIME.saturating_sub(started.elapsed());
+                let client = client.clone();
+                let answer = tokio::spawn(async move { client.chat(&body, left).await });
+                sends.push((model, batch, answer));
+            }
+            for (model, batch, answer) in sends {
+                let raw = match answer.await {
+                    Ok(Ok(raw)) => raw,
+                    Ok(Err(e)) => {
+                        errors.push(format!("{model}: {e}"));
+                        batches.push(batch);
+                        continue;
                     }
-                    None => error = Some("unexpected answer from the AI".into()),
-                },
-                Err(e) => error = Some(e.to_string()),
+                    Err(_) => {
+                        errors.push(format!("{model}: the request stopped"));
+                        batches.push(batch);
+                        continue;
+                    }
+                };
+                let Some(verdicts) = board_check::read_reply(&raw, &batch) else {
+                    errors.push(format!("{model}: unexpected answer from the AI"));
+                    batches.push(batch);
+                    continue;
+                };
+                used_models.push(model.clone());
+                for v in verdicts {
+                    let saved = db::board_check::Saved {
+                        us: v.us,
+                        country: v.country.as_deref(),
+                        restriction: v.restriction,
+                        note: v.note.as_deref(),
+                        model: Some(&model),
+                    };
+                    db::board_check::save(pool, VERSION, v.id, &saved).await?;
+                    checked += 1;
+                    if v.us == Some(false) || !v.restriction.is_empty() {
+                        hidden += 1;
+                    }
+                }
             }
         }
     }
+    // An error only when no model answered: one model's quota or outage
+    // doesn't stop the others.
+    let error = (used_models.is_empty() && !errors.is_empty()).then(|| errors.join("; "));
 
     let remaining = db::board_check::remaining(pool, VERSION, &since).await?;
     let (abroad, restricted) = db::board_check::hidden(pool).await?;
@@ -154,10 +235,16 @@ pub async fn cron(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
         "remaining": remaining,
         "abroad": abroad,
         "restricted": restricted,
-        "model": model,
+        "models": used_models,
+        "errors": errors,
         "wait": WAIT,
         "capped": capped,
         "error": error,
         "seconds": (started.elapsed().as_secs_f32() * 10.0).round() / 10.0,
     })))
+}
+
+/// Each model's requests today, in `usage_counters`.
+fn counter(model: &str) -> String {
+    format!("board_check:{model}")
 }

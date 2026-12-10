@@ -219,8 +219,16 @@ fn schema() -> Value {
     })
 }
 
+/// GPT-OSS on Groq refuses `reasoning_format`; its reasoning is left out of
+/// the reply with `include_reasoning` instead, and kept short.
+fn gpt_oss(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("gpt-oss")
+}
+
 /// The chat completion body (Groq, OpenAI-compatible) for one batch.
 pub fn chat_body(model: &str, batch: &[(Posting, Vec<String>)]) -> Value {
+    // GPT-OSS's reasoning counts against the answer's token limit.
+    let room = if gpt_oss(model) { 2048 } else { 1024 };
     let mut body = json!({
         "model": model,
         "messages": [
@@ -232,9 +240,12 @@ pub fn chat_body(model: &str, batch: &[(Posting, Vec<String>)]) -> Value {
             "json_schema": { "name": "board_check", "strict": true, "schema": schema() },
         },
         "temperature": 0,
-        "max_completion_tokens": 120 * batch.len() + 1024,
+        "max_completion_tokens": 120 * batch.len() + room,
     });
-    if crate::drafting::reasons(model) {
+    if gpt_oss(model) {
+        body["include_reasoning"] = json!(false);
+        body["reasoning_effort"] = json!("low");
+    } else if crate::drafting::reasons(model) {
         body["reasoning_format"] = json!("hidden");
     }
     body
@@ -400,6 +411,21 @@ mod tests {
         assert_eq!(body["reasoning_format"], json!("hidden"));
         let user = body["messages"][1]["content"].as_str().unwrap();
         assert!(user.contains("### id 7") && user.contains("- Remote within India"));
+    }
+
+    #[test]
+    fn gpt_oss_gets_include_reasoning_not_reasoning_format() {
+        let p = posting(7, "Remote", "Remote within India.");
+        let lines = excerpts(&p.description);
+        let body = chat_body("openai/gpt-oss-120b", &[(p, lines)]);
+        assert!(body.get("reasoning_format").is_none(), "{body}");
+        assert_eq!(body["include_reasoning"], json!(false));
+        assert_eq!(body["reasoning_effort"], json!("low"));
+        assert_eq!(
+            body["response_format"]["json_schema"]["strict"],
+            json!(true)
+        );
+        assert_eq!(body["max_completion_tokens"], json!(120 + 2048));
     }
 
     fn batch() -> Vec<(Posting, Vec<String>)> {

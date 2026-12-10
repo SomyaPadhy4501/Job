@@ -6693,9 +6693,11 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
 
 /// A fake Groq that answers the board check for every posting it is sent:
 /// `verdicts` by id, "unsure" for the rest (other tests' jobs share the
-/// database). Records each request's body.
+/// database). Records each request's body. Requests naming `refuse` as
+/// their model get a 429, as a model out of quota would.
 async fn fake_board_groq(
     verdicts: std::collections::HashMap<i64, Value>,
+    refuse: &'static str,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
     let seen: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
     let got = seen.clone();
@@ -6705,7 +6707,14 @@ async fn fake_board_groq(
         async move {
             let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let user = sent["messages"][1]["content"].as_str().unwrap_or("").to_owned();
+            let refused = sent["model"] == json!(refuse);
             got.lock().unwrap().push(sent);
+            if refused {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(json!({ "error": { "code": "rate_limit_exceeded" } })),
+                );
+            }
             let jobs: Vec<Value> = user
                 .lines()
                 .filter_map(|l| l.strip_prefix("### id "))
@@ -6716,13 +6725,16 @@ async fn fake_board_groq(
                     })
                 })
                 .collect();
-            axum::Json(json!({
-                "choices": [{
-                    "finish_reason": "stop",
-                    "message": { "role": "assistant", "content": json!({ "jobs": jobs }).to_string() },
-                }],
-                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
-            }))
+            (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": { "role": "assistant", "content": json!({ "jobs": jobs }).to_string() },
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+                })),
+            )
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6781,7 +6793,8 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
         i64::from(made_up),
         json!({ "id": made_up, "us_ok": "no", "country": "CA", "sponsorship": "no", "citizenship": true, "evidence": "must live in Toronto, Canada" }),
     );
-    let (groq_url, seen) = fake_board_groq(verdicts).await;
+    // One of the three models is out of quota: the other two read its share.
+    let (groq_url, seen) = fake_board_groq(verdicts, "openai/gpt-oss-20b").await;
     let Some(app) = app_with(move |c| {
         c.cron_secret = Some("a-long-enough-cron-secret".into());
         c.drafts.groq_key = Some(GROQ_KEY.into());
@@ -6826,6 +6839,12 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
             String::from_utf8_lossy(&res.body)
         );
         assert_eq!(res.json()["error"], Value::Null, "{}", res.json());
+        for e in res.json()["errors"].as_array().unwrap() {
+            assert!(
+                e.as_str().unwrap().starts_with("openai/gpt-oss-20b: "),
+                "{e}"
+            );
+        }
         if read(abroad).await.0.is_some()
             && read(refuses).await.0.is_some()
             && read(made_up).await.0.is_some()
@@ -6855,6 +6874,35 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
         sent[0]["response_format"]["json_schema"]["strict"],
         json!(true)
     );
+    // Spread over the check's models; GPT-OSS without `reasoning_format`.
+    let models: std::collections::HashSet<&str> =
+        sent.iter().filter_map(|b| b["model"].as_str()).collect();
+    for m in &models {
+        assert!(
+            [
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b"
+            ]
+            .contains(m),
+            "{m}"
+        );
+    }
+    for b in sent
+        .iter()
+        .filter(|b| b["model"].as_str().unwrap().contains("gpt-oss"))
+    {
+        assert!(b.get("reasoning_format").is_none(), "{b}");
+        assert_eq!(b["include_reasoning"], json!(false));
+    }
+    let (abroad_model,): (Option<String>,) =
+        sqlx::query_as("SELECT ai_model FROM jobs WHERE id = $1")
+            .bind(abroad)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_ne!(abroad_model.as_deref(), Some("openai/gpt-oss-20b"));
+    assert!(abroad_model.is_some());
 
     // Read once: a second pass sends nothing new about these jobs.
     let before = seen.lock().unwrap().len();

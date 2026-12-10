@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The board's AI check (crates/api/src/board_check.rs): asks the Rust API
 # (POST /api/cron/board-check) to read the newest US-board postings the rules
-# couldn't settle, one Groq request a call, until none are left, Groq says
-# stop (quota), the day's cap is reached, or MAX_CALLS calls.
+# couldn't settle, one Groq request a model a call (several models at once),
+# until none are left, every model says stop (quota),
+# the day's cap is reached, or MAX_CALLS calls.
 #
 #   CRON_SECRET=… SITE_URL=https://job-two-xi.vercel.app board-check.sh
 #
