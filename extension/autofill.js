@@ -670,7 +670,7 @@
   // Redraft replaces. Answers come back in the records' order.
   async function askDrafts(list, binding, resumeId, previous = []) {
     const title = F.clean(document.querySelector('h1')?.textContent || document.title);
-    const company = F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName();
+    const company = jobCompany();
     const questions = list.map((r, i) =>
       r.choice
         ? { id: 'q' + i, label: F.clean(r.d.label).slice(0, 1000), kind: 'choice', options: r.choice }
@@ -1193,6 +1193,24 @@
           records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
         }
       }
+      // What the page cleared again after it was filled (a postal code that
+      // looks up the address resets State; a country redraws the fields
+      // under it): filled once more, else it's yours.
+      await pause(600);
+      for (const r of records) {
+        if (!active()) return;
+        if (!r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
+        const kind = F.classify(r.d).kind;
+        if (['resume', 'coverLetter', 'protected', 'question', 'manual'].includes(kind)) continue;
+        const missed = r.group === 'Needs you' && !r.action && /^(?:Check the value|Choose )/.test(r.reason || '');
+        if (r.group !== 'Filled' && !missed) continue;
+        const ok = await adapter.write(r.d, r.values, null, active).catch(() => false);
+        if (ok && missed) Object.assign(r, { group: 'Filled', reason: SENSITIVE[kind] || '' });
+        else if (!ok && r.group === 'Filled') {
+          r.group = 'Needs you';
+          r.reason = 'The page cleared this after it was filled: check it';
+        }
+      }
       if (app) offerDrafts(records, app);
       // AI drafts for the open questions still empty (not with a tailored
       // application, whose answers come from Claude above). Asked now, typed
@@ -1310,6 +1328,8 @@
     if (ats === 'greenhouse')
       return new URLSearchParams(location.search).get('for') || (parts[0] !== 'embed' ? parts[0] : '') || '';
     if (ats === 'workday') return location.hostname.split('.')[0];
+    // SmartRecruiters: /BoschGroup/744…, or /oneclick-ui/company/BoschGroup/… on its form.
+    if (ats === 'smartrecruiters') return (parts[0] === 'oneclick-ui' ? parts[parts.indexOf('company') + 1] : parts[0]) || '';
     return location.hostname.replace(/^(?:www|careers|jobs|apply)\./, '').split('.')[0];
   }
   // Custom questions answered on this page (or step). Compared with the answer
@@ -1337,7 +1357,7 @@
   const finalWords = /^(?:submit|send|apply|finish|complete)\b|\bsubmit\b|\b(?:send|complete|finish) (?:my |your )?application\b/i;
   const stepWords = /^(?:next|continue|save and continue|save & continue|review)\b/i;
   const confirmation =
-    /thank you for (?:applying|your application|your interest)|application (?:has been |was )?(?:submitted|received)|(?:we(?:'ve| have)|we) received your application|successfully (?:submitted|applied)/i;
+    /thank you for (?:applying|your application|your interest|submitting)|thanks for (?:applying|your application|your interest)|application (?:has been |was |is )?(?:submitted|received|sent|complete)|(?:we(?:'ve| have)|we) received your application|your application (?:has been )?(?:sent|submitted|received)|successfully (?:submitted|applied|received)/i;
   let watching = 0;
   // Single-page forms (Ashby, Workday) stay on this document: offer once the
   // page confirms the submission, never while the form is still being edited.
@@ -1512,6 +1532,17 @@
   const CAPTCHA_STOP = 'This application has an “I’m not a robot” check, so auto-apply leaves it to you. Use Open to apply yourself.';
   const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
   const APPROVED_GONE = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.';
+  // The job's company as the board lists it, for an auto-apply run
+  // (Bosch Group on SmartRecruiters' /oneclick-ui/ page).
+  let autoCompany = '';
+  // The company an application goes to: the board's, else the page's
+  // (its posting, then its address). A job added by its link on a hiring
+  // system's address may carry only the system's name ("Smartrecruiters").
+  function jobCompany() {
+    const bare = (s) => F.clean(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const board = autoCompany && bare(autoCompany) !== bare(ats) ? autoCompany : '';
+    return board || F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName();
+  }
   let autoTask = '', // the queue item this page works on
     autoClicked = null, // { id, at } once Submit was pressed on this page
     autoResume; // the resume this page attaches, once chosen
@@ -1570,7 +1601,7 @@
     const summary = F.autoSummary(items, {
       url: location.href,
       title: F.clean(document.querySelector('h1')?.textContent || document.title),
-      company: F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName(),
+      company: jobCompany(),
       resume: resume ? { id: resume.id, name: resume.title || resume.fileName } : null,
       filledAt: new Date().toISOString(),
     });
@@ -1668,6 +1699,10 @@
     }
   }
   const SIGN_IN_STOPS = ['failed', 'captcha', 'no-login', 'needs-account', 'needs-verify'];
+  // A closed posting's own words (NetApp on Eightfold: "The job you are
+  // looking for may have closed.").
+  const CLOSED =
+    /\b(?:this |the )?(?:job|position|posting|role|opening|requisition)(?: you are looking for| you're looking for)? (?:has|may have|is no longer|was|has been) (?:closed|expired|filled|been filled|no longer (?:available|open|accepting applications))\b[^.]{0,60}|\bno longer (?:accepting applications|available)\b|\bthis job has expired\b|\bjob (?:not found|is closed)\b/i;
   function signInStop() {
     const s = globalThis.__jobSignIn;
     if (s && SIGN_IN_STOPS.includes(s.state)) throw new Error(s.message || 'Couldn’t sign in here. Use Open to do it yourself.');
@@ -1677,11 +1712,41 @@
   // Where the page is: its address, step title and first fields.
   const signature = () =>
     [location.href, Flows.stepTitle(document), appFields().slice(0, 3).map((d) => d.el?.id || d.label).join(',')].join('|');
+  // Oracle Recruiting's first step: your email and its terms, then Next.
+  // The terms are the site's own, ticked only when you allowed accounts
+  // (Workday's are the same); its honey-pot box is never filled. True once
+  // Next was pressed.
+  let oracleTries = 0;
+  async function oracleEmailStep() {
+    if (Flows.system(location.href) !== 'oracle') return false;
+    const email = [...document.querySelectorAll('input[name="primary-email"],input[type="email"]')].find(shows);
+    if (!email) return false;
+    // Still here after Next: Oracle didn't take it, and trying again won't help.
+    if (oracleTries++ > 0) {
+      const said = [...document.querySelectorAll('[role="alert"],.input-row__error,[class*="error" i]')].map((n) => F.clean(n.textContent)).find(Boolean);
+      throw new Error((said ? `Oracle says: “${said.slice(0, 200)}” ` : 'Oracle didn’t go past its email step. ') + 'Use Open to apply yourself.');
+    }
+    const account = await api('getProfile').catch(() => null);
+    const own = F.clean(account?.profile?.contact?.email || account?.user?.email || '');
+    if (!own) throw new Error('Oracle asks for your email first, and your profile has none. Add it on the Profile page.');
+    const terms = document.querySelector('#legal-disclaimer-checkbox');
+    if (terms && !terms.checked && globalThis.__jobAutoRun?.accounts === false)
+      throw new Error('Oracle asks you to agree to its terms first. Turn on account creation in the extension, or use Open.');
+    if (!(await adapter.write({ el: email, anchor: email, type: 'email', label: 'Email Address', options: [] }, [own], null, () => true)))
+      throw new Error('Couldn’t type your email into Oracle’s first step. Use Open to apply yourself.');
+    if (terms && !terms.checked) (terms.closest('label') || terms).click();
+    if (terms && !terms.checked) throw new Error('Couldn’t tick Oracle’s terms. Use Open to do it yourself.');
+    const next = Flows.nextButton(document);
+    if (!next) return false;
+    Flows.press(next);
+    await pause(4000);
+    return true;
+  }
   // Presses a step's button and waits for the next step (on this page; a
   // new page ends this script, and the worker sends the run on to it).
   async function goOn(button, step) {
     const before = signature();
-    button.click();
+    Flows.press(button);
     const moved = await waitFor(() => signature() !== before, 20000, 400);
     if (!moved) {
       const why = adapter.formError();
@@ -1710,7 +1775,13 @@
     for (const a of list) {
       const key = F.entryKey({ ...a, page });
       const d = byKey.get(key);
-      if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
+      // A dropdown whose options show only once it's open (Coinbase's
+      // "Please confirm receipt…", one choice): read from its open list, as
+      // the fill read it. One already holding the approved answer is fine.
+      let item = d ? summaryItem(d) : null;
+      if (item && !item.options.length && (d.type === 'combo' || d.picker) && shownValue(d) !== F.clean(a.answer))
+        item = { ...item, options: F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected).catch(() => []), 250) };
+      if (!d || (shownValue(d) !== F.clean(a.answer) && F.agreementAnswer(item) !== a.answer))
         throw stopped('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”.', {
           problems: [problemOf({ ...a, page }, 'This agreement changed on the form', '')],
           retry: true,
@@ -1760,6 +1831,10 @@
     // Since the page last moved on (a sign-in, a start button): the form
     // gets 25 s from then to show.
     let started = Date.now();
+    // How often each step (its title and fields) has come round, and how
+    // often this page's Apply button was pressed.
+    const repeats = new Map();
+    let startPresses = 0;
     let first = true;
     for (let turn = 0; turn < 80; turn++) {
       await settle(() => true);
@@ -1818,7 +1893,7 @@
       }
       const fields = appFields();
       const final = Flows.isFinal(document);
-      if (!fields.length && !final) {
+      if (!fields.length && (!final || page === 0)) {
         if (Flows.waitingForEmail(document)) {
           // The site's verify link is opened from Gmail (autofill-codes.js);
           // then the application starts over, signed in.
@@ -1838,21 +1913,62 @@
           continue;
         }
         const start = Flows.startButton(document);
-        if (start) {
-          start.click();
+        // At most twice on a page: a button that opens nothing here (Coinbase's
+        // "Apply now" opened Greenhouse in a new tab, pressed again and again).
+        if (start && startPresses < 2) {
+          startPresses++;
+          // A link to the application on another page, maybe in a new tab:
+          // followed in this tab, where the run goes on.
+          const href = start.matches?.('a[href]') ? start.href : '';
+          if (/^https:/i.test(href) && (start.target === '_blank' || new URL(href).origin !== location.origin)) {
+            status.textContent = 'Opening the application form…';
+            return void location.assign(href);
+          }
+          Flows.press(start);
           started = Date.now();
           await pause(3000);
+          continue;
+        }
+        // The form is another system's page in a frame here: open that page.
+        const framed = Flows.applicationFrame(document);
+        if (framed && framed !== location.href) {
+          status.textContent = 'Opening the application form…';
+          return void location.assign(framed);
+        }
+        // Oracle's first step asks only your email (and its terms).
+        if (await oracleEmailStep()) {
+          started = Date.now();
           continue;
         }
         if (Date.now() - started < 25000) {
           await pause(1500);
           continue;
         }
+        // A posting the board still lists but the company has closed.
+        const closed = CLOSED.exec(document.body?.innerText || '');
+        if (closed) throw new Error(`This job seems to have closed (the page says “${F.clean(closed[0]).slice(0, 120)}”). Skip it, or check with Open.`);
         throw new Error('Couldn’t find the application form on this page. Use Open to apply yourself.');
       }
-      if (first && page === 0) await toFirstStep();
+      if (first && page === 0) {
+        let count = fields.length;
+        for (let i = 0; i < 8; i++) {
+          await pause(1500);
+          const now = appFields().length;
+          if (now === count) break;
+          count = now;
+        }
+        await toFirstStep();
+      }
       first = false;
       const title = Flows.stepTitle(document) || `Step ${page + 1}`;
+      const shape = title + '|' + appFields().map((d) => F.clean(d.label).slice(0, 40)).join(',');
+      repeats.set(shape, (repeats.get(shape) || 0) + 1);
+      if (repeats.get(shape) > 2) {
+        const why = adapter.formError();
+        throw new Error(
+          (why ? `The site didn’t accept “${title}”: ${why}` : `The site kept showing “${title}” after Next.`) + ' Use Open to finish it yourself.'
+        );
+      }
       if (submit) {
         // A step found by its title (Workday reopens where you left off).
         const at = (task.summary.steps || []).indexOf(title);
@@ -1877,7 +1993,7 @@
       if (r.group !== 'Needs you' || !d.el?.isConnected || !adapter.blank(d)) continue;
       try {
         const options = F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected), 250);
-        if (options.length >= 2) r.options = options;
+        if (options.length >= 2 || (options.length === 1 && F.classify(d).kind === 'protected')) r.options = options;
       } catch {}
       await pause(150);
     }
@@ -1896,14 +2012,18 @@
     await pause(800);
     const mine = itemsOf(out.records, page, title);
     const check = F.autoSummary(mine);
-    if (final || check.missing.length) {
+    // The last step, as the page is now that it's filled: Rippling's Apply
+    // is held back until its form is complete, so it looked like a middle
+    // step before (and "couldn't find how to go on" after).
+    const last = final || Flows.isFinal(document) || (!Flows.nextButton(document) && !!Flows.pendingSubmit(document));
+    if (last || check.missing.length) {
       // The last step (never sent), or a required question nothing
       // answered: the summary goes to the job board.
       const summary = summaryOf([...items, ...mine], out.resume, steps);
       summary.pages = page + 1;
       if (!summary.account && task.account?.created) summary.account = { ...task.account, created: true };
       await report({ id: task.id, stage: 'filled', summary });
-      status.textContent = final
+      status.textContent = last
         ? 'Filled. Read it and press Submit on the job board’s Queue page to send it.'
         : 'Stopped: a required question needs your answer on the Queue page.';
       return true;
@@ -1927,6 +2047,7 @@
     const summary = task.summary;
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
+    if (!final && page === pages - 1 && !Flows.nextButton(document) && Flows.pendingSubmit(document)) final = true;
     if (final !== (page === pages - 1))
       throw new Error('The form isn’t what you approved any more (its steps changed). Press Retry to fill it again.');
     const resumeId = await ready(summary.resume?.id || '', APPROVED_GONE);
@@ -2017,7 +2138,7 @@
     if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
     autoClicked = { id: task.id, at: Date.now(), page };
     status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
-    button.click();
+    Flows.press(button);
     return true;
   }
 
@@ -2115,6 +2236,14 @@
     // The worker asks again until a page answers: one run per page.
     if (autoTask) return void reply({ accepted: autoTask === msg.id });
     autoTask = msg.id;
+    autoCompany = typeof msg.company === 'string' ? F.clean(msg.company).slice(0, 120) : '';
+    // A search box that lists nothing while this window is hidden (adapters'
+    // search): the worker brings the window forward a few seconds.
+    globalThis.__jobReveal = async () => {
+      const r = await report({ id: msg.id, stage: 'reveal', ms: 8000 }).catch(() => null);
+      if (r?.shown) await pause(1500);
+      return !!r?.shown;
+    };
     reply({ accepted: true });
     if (msg.type === 'autoapply:prefill') {
       autoPrefill(msg.answers, msg.resumeId).catch((err) => (status.textContent = explain(err)));

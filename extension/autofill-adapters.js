@@ -6,7 +6,27 @@
   const Pages =
     typeof module !== 'undefined' && module.exports ? require('./application-pages') : root.JobApplicationPages;
   const all = (el, selector) => [...el.querySelectorAll(selector)];
-  const text = (el) => F.clean(el?.textContent);
+  // What an element shows as text. A <slot> in it shows the nodes put into
+  // it from outside its shadow root, not its own fallback: a web
+  // component's label (SmartRecruiters' <label> holds a <slot> that shows
+  // <span slot="label-content">Are you authorized…?</span>).
+  function shownText(node, depth = 0) {
+    if (!node || depth > 40) return '';
+    if (node.nodeType === 3) return node.data;
+    if (node.nodeType !== 1 && node.nodeType !== 11) return '';
+    if (node.localName === 'slot') {
+      const put = node.assignedNodes?.({ flatten: true }) || [];
+      if (put.length) return put.map((n) => shownText(n, depth + 1)).join('');
+    }
+    if (node.localName === 'style' || node.localName === 'script') return '';
+    let out = '';
+    for (const c of node.childNodes) out += shownText(c, depth + 1);
+    return out;
+  }
+  const text = (el) => F.clean(el?.querySelector?.('slot') ? shownText(el) : el?.textContent);
+  // An element named by id from `el`'s own shadow root (where a web
+  // component's aria-labelledby points), else from the page.
+  const byId = (el, id) => (id && (el?.getRootNode?.()?.getElementById?.(id) || el?.ownerDocument?.getElementById?.(id))) || null;
   const attr = (el, name) => el?.getAttribute(name) || '';
   const typeOf = (el) =>
     (attr(el, 'type') || (el.localName === 'input' ? 'text' : el.localName)).toLowerCase();
@@ -55,7 +75,7 @@
       );
       if (inputs.length < 2) continue;
       const score = inputs.length + (el.querySelector('input[type="file"]') ? 6 : 0) +
-        (/(?:first name|last name|resume|cv|apply|application)/i.test(text(el).slice(0, 4000)) ? 3 : 0);
+        (/\b(?:first name|last name|resume|cv|apply|application)\b/i.test(text(el).slice(0, 4000)) ? 3 : 0);
       // A form inside a larger candidate wins ties: it is the tighter scope.
       if (score > bestScore || (score === bestScore && best?.contains(el))) {
         best = el;
@@ -101,6 +121,9 @@
       const others = all(p, controls).filter(
         (c) =>
           c !== el &&
+          // A control's own parts (the search box inside Rippling's drawn
+          // dropdown) are no other question.
+          !el.contains(c) &&
           fillable(c) &&
           // A hidden copy of a field (Pinpoint's <select> for small screens
           // beside each dropdown) is no other question; styled radios and
@@ -126,7 +149,10 @@
             text(n).length >= 2 &&
             text(n).length <= 300 &&
             ![...n.children].some((c) => text(c) === text(n)) && // the innermost one
-            !emphasis(n)
+            !emphasis(n) &&
+            // A placeholder's word ("Select", read out beside Rippling's
+            // drawn dropdowns) names no question.
+            !genericAria.test(text(n))
         )
         .pop();
       if (before) return text(before);
@@ -187,7 +213,7 @@
   // Bot traps ("Enter website. This input is for robots only"): never filled.
   function honeypot(el) {
     const id = [attr(el, 'data-automation-id'), el.id, attr(el, 'name')].join(' ');
-    if (/beecatcher|honeypot|hp_?field/i.test(id)) return true;
+    if (/beecatcher|honey-?pot|hp_?field/i.test(id)) return true;
     const label = [attr(el, 'aria-label'), text(el.closest('label')), text(el.labels?.[0])].join(' ');
     if (/for robots only|leave (?:this )?(?:field )?(?:blank|empty)|do not (?:fill|enter)|if you(?:'re| are) (?:a )?human/i.test(label))
       return true;
@@ -197,6 +223,7 @@
     // Workday's month and year boxes are see-through inputs under the
     // "MM" / "YYYY" they show: a spin button is a real field.
     if (attr(el, 'role') === 'spinbutton' && el.hasAttribute('aria-valuemax')) return false;
+    if (attr(el, 'role') === 'combobox' || attr(el, 'aria-autocomplete') === 'list' || attr(el, 'aria-haspopup') === 'listbox') return false;
     const style = el.ownerDocument.defaultView?.getComputedStyle?.(el);
     if (style && (style.opacity === '0' || style.clipPath === 'inset(100%)' || style.clip === 'rect(0px, 0px, 0px, 0px)'))
       return true;
@@ -379,7 +406,19 @@
   // What an upload box's own button says ("Choose file" on Workable,
   // "file-input" on BambooHR, "Choose a file or drop it here"): no question.
   const UPLOAD_ONLY =
-    /^(?:(?:choose|select|browse(?: for)?|add|attach|upload)(?: an?| your)? files?\*?(?: or drag (?:and|&) drop(?: (?:it|them))? here| or drop (?:it|them) here)?|choose a file or drop it here|(?:or )?drag (?:and|&) drop.*|or drop .*|click to upload.*|file-?input|file input|no file (?:selected|chosen))$/i;
+    /^(?:(?:choose|select|browse(?: for)?|add|attach|upload)(?: an?| your)? files?\*?(?: or drag (?:and|&) drop(?: (?:it|them))? here| or drop (?:it|them) here)?|choose a file or drop it here|(?:or )?drag (?:and|&) drop.*|or drop .*|click to upload.*|file-?input|file input|no file (?:selected|chosen)|or|select file|(?:accepted|supported|allowed) file (?:formats?|types?)\b.*|drag (?:&|and) drop files?.*|(?!.*\b(?:resume|résumé|cv|cover letter|transcript|portfolio)\b).*\b(?:pdf|docx?|txt|rtf|html?|odt)\b.*\b(?:pdf|docx?|txt|rtf|html?|odt)\b.*)$/i;
+  // A label's first line, when a line break parts a short title from long
+  // help text after it ("Veteran Status<br>If you believe…"); else ''.
+  function leadLine(node) {
+    if (!node?.innerHTML) return '';
+    const at = node.innerHTML.search(/<br\s*\/?>/i);
+    if (at < 0) return '';
+    const head = node.ownerDocument.createElement('div');
+    head.innerHTML = node.innerHTML.slice(0, at);
+    const first = F.clean(head.textContent);
+    const rest = F.clean(node.textContent).slice(first.length);
+    return first && first.length <= 100 && rest.length >= 40 ? first : '';
+  }
   // The question above an upload box: the nearest text before it, in the
   // wrappers holding no other field.
   function uploadQuestion(el) {
@@ -661,7 +700,9 @@
           // control; a choice's own <label> ("Yes") is not the question.
           (ats === 'generic' && box
             ? all(box, 'legend,[class*="label" i],[class*="Label"],h3,h4,p').find(
-                (n) => !n.querySelector(controls) && !n.closest('label') && text(n)
+                // Never the box's own text: the "Select" a drawn dropdown
+                // shows inside itself (Rippling) is no question.
+                (n) => !n.querySelector(controls) && !n.closest('label') && !el.contains(n) && text(n) && !genericAria.test(text(n))
               )
             : null) ||
           box?.querySelector('legend,label');
@@ -673,7 +714,7 @@
         )
           .split(/\s+/)
           .filter((id) => id && id !== el.id)
-          .map((id) => text(doc.getElementById(id)))
+          .map((id) => text(byId(el, id)))
           .filter((t) => !fileCount.test(t))
           .join(' ');
         const root = el.getRootNode?.();
@@ -690,12 +731,26 @@
             attr(group, 'aria-labelledby')
               .split(/\s+/)
               .filter(Boolean)
-              .map((id) => text(doc.getElementById(id)))
+              .map((id) => text(byId(group, id)))
               .join(' ') ||
             nearbyLabel(group, (c) => group.contains(c), 6)
           : '';
+        // A choice whose own label points at "<the question> yes" (Pinpoint
+        // hides each Yes/No question that way, under one "3. Questions"
+        // legend): the question is that text without the choice.
+        let choiceQuestion = '';
+        const ownLabel = ['radio', 'checkbox'].includes(type) ? linked || el.closest('label') : null;
+        const ownRef = attr(ownLabel, 'aria-labelledby');
+        if (ownRef) {
+          const said = F.clean(ownRef.split(/\s+/).map((ref) => text(byId(ownLabel, ref))).join(' '));
+          const own = text(ownLabel);
+          if (own && said.length > own.length + 3 && said.toLowerCase().endsWith(own.toLowerCase()))
+            choiceQuestion = F.clean(said.slice(0, said.length - own.length));
+        }
+        const ownWords = type === 'checkbox' && boxCount <= 1 ? text(linked || el.closest('label')) : '';
         let label =
-          (['radio', 'checkbox', 'yesno'].includes(type) && (F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
+          (['radio', 'checkbox', 'yesno'].includes(type) &&
+            (choiceQuestion || (ownWords.length >= 15 ? ownWords : '') || F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
           ariaLabel ||
           text(linked) ||
           labelledBy ||
@@ -705,8 +760,13 @@
           (root && root !== doc ? hostChain(el).reverse().map((h) => attr(h, 'label')).find(Boolean) : '') ||
           // A dropdown sits deeper under its label (Pinpoint's react-select: five
           // wrappers down from "Country").
-          (ats === 'generic' ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || attr(el, 'placeholder') : '');
+          // Rippling's custom dropdowns sit deeper still (their question is a
+          // <p> ten wrappers up, the box itself says only "Select").
+          (ats === 'generic'
+            ? nearbyLabel(el, undefined, type === 'combo' ? 6 : 4) || (type === 'combo' ? nearbyLabel(el, undefined, 10) : '') || attr(el, 'placeholder')
+            : '');
         if (ashbyTitle && text(ashbyTitle)) label = text(ashbyTitle);
+        const labelLead = leadLine(linked) || leadLine(attr(el, 'aria-labelledby') ? byId(el, attr(el, 'aria-labelledby').split(/\s+/)[0]) : null);
         // Radios and boxes with no name on a company-built form (Gem): the
         // choices under one question are that question, titled by its text.
         const unnamed = ats === 'generic' && (type === 'radio' || type === 'checkbox') && !name ? unnamedChoices(el, type) : null;
@@ -717,7 +777,7 @@
           const said = attr(el, 'aria-labelledby')
             .split(/\s+/)
             .filter(Boolean)
-            .map((ref) => text(doc.getElementById(ref)))
+            .map((ref) => text(byId(el, ref)))
             .filter((t) => t && !UPLOAD_ONLY.test(t))
             .join(' ');
           label = said || uploadQuestion(el) || label;
@@ -746,6 +806,7 @@
           name,
           id,
           label: label || meta.label || '',
+          labelLead: labelLead && labelLead !== F.clean(label) ? labelLead : '',
           datePart,
           automationId:
             attr(el, 'data-automation-id') || attr(box, 'data-automation-id').replace(/^formField-/, ''),
@@ -830,6 +891,63 @@
         if (el.localName === 'input' && el.matches('[data-uxi-widget-type="selectinput"]')) d.picker = true;
         fields.push(d);
       }
+      // Choices drawn as role="radio" elements with no input of their own
+      // (SmartRecruiters' <spl-radio>s, put into a <fieldset
+      // role="radiogroup"> from outside its shadow root): one radio question
+      // per group, in its place among the others.
+      const drawnIn = (g) => {
+        const found = all(g, '[role="radio"]');
+        for (const slot of all(g, 'slot'))
+          for (const n of slot.assignedElements?.({ flatten: true }) || []) {
+            if (n.matches('[role="radio"]')) found.push(n);
+            found.push(...all(n, '[role="radio"]'));
+          }
+        return [...new Set(found)];
+      };
+      for (const g of [doc, ...shadows].flatMap((r) => all(r, '[role="radiogroup"]'))) {
+        const drawn = drawnIn(g);
+        const members = drawn.filter((m) => !m.matches('input') && !m.querySelector('input') && !m.shadowRoot?.querySelector('input'));
+        if (members.length < 2 || members.length !== drawn.length) continue;
+        const el = members[0];
+        // A group that holds a field already found (Rippling's drawn choices
+        // over real radios) is that field.
+        if (fields.some((f) => f.members?.some((m) => members.includes(m)) || within(f.el, g) || members.some((m) => within(f.el, m))) || !inScope(el) || el.closest(captcha) || honeypot(el)) continue;
+        const anchor = members.find(visible);
+        if (!anchor || members.every((m) => attr(m, 'aria-disabled') === 'true')) continue;
+        const label = F.clean(
+          attr(g, 'aria-label') ||
+            attr(g, 'aria-labelledby')
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((id) => text(byId(g, id)))
+              .join(' ') ||
+            nearbyLabel(g, (c) => members.includes(c), 6)
+        );
+        const d = {
+          el,
+          anchor,
+          box: null,
+          type: 'radio',
+          name: '',
+          id: (g.getRootNode?.()?.host || g).id || g.id || '',
+          label,
+          labelLead: '',
+          datePart: '',
+          automationId: '',
+          required: attr(g, 'aria-required') === 'true' || /[✱*]/.test(label),
+          autocomplete: '',
+          placeholder: '',
+          maxLength: 0,
+          pattern: '',
+          boxId: '',
+          datePicker: false,
+          safetyText: label,
+          eeo: false,
+          members,
+        };
+        const at = fields.findIndex((f) => composedOrder(el, f.el) < 0);
+        fields.splice(at < 0 ? fields.length : at, 0, d);
+      }
       // Drop-only upload zones (no file input anywhere inside them).
       const taken = fields.filter((d) => d.type === 'file');
       const zones = [doc, ...shadows].flatMap((r) => all(r, dropZone));
@@ -850,7 +968,7 @@
         const labelledBy = attr(zone, 'aria-labelledby')
           .split(/\s+/)
           .filter(Boolean)
-          .map((id) => text(doc.getElementById(id)))
+          .map((id) => text(byId(zone, id)))
           .join(' ');
         const own = text(zone);
         const label =
@@ -909,7 +1027,7 @@
             // Ashby labels each radio with a sibling <label for=…>, not a wrapper.
             m.localName === 'input'
               ? text(m.closest('label')) || text(labels.get(m.id)) || text(m.closest('[role="radio"]')) || attr(m, 'value')
-              : text(m)
+              : text(m) || attr(m, 'label') || attr(m, 'aria-label')
           );
       }
       return fields;
@@ -920,16 +1038,18 @@
     const boxGroup = (d) => d.type === 'checkbox' && (d.members?.length || 0) > 1;
     const ticked = (m) => !!m.checked || attr(m, 'aria-checked') === 'true';
     // The boxes an answer names (by place), or null when a part names none.
-    function groupPicks(d, value) {
-      const v = F.clean(value);
+    function groupPicks(d, values) {
+      const list = Array.isArray(values) ? values : [values];
+      const v = F.clean(list[0]);
       if (!v) return null;
-      const whole = F.pick(d.options, [v]);
+      const whole = F.pick(d.options, list);
       if (whole >= 0) return [whole];
       const parts = v.split(/\s*;\s*/).filter(Boolean);
       const picks = parts.map((p) => F.pick(d.options, [p]));
       return parts.length && picks.every((i) => i >= 0) ? [...new Set(picks)] : null;
     }
     function read(d) {
+      refresh(d);
       const el = d.el;
       if (d.type === 'file' || d.type === 'drop') {
         if (d.type === 'file' && (el.files?.[0]?.name || el.value)) return el.files?.[0]?.name || el.value;
@@ -988,6 +1108,21 @@
         (n, i, list) => n?.isConnected && list.indexOf(n) === i
       );
     }
+    // The web component a file box sits in (SmartRecruiters' <spl-dropzone>),
+    // which draws the attached file's name in its own shadow root.
+    const fileHost = (d) => {
+      const chain = hostChain(d.el);
+      return chain.length > 1 ? chain[chain.length - 2] : null;
+    };
+    // An element's text with what its open shadow roots draw.
+    function deepText(node, depth = 0) {
+      if (!node) return '';
+      // A shadow root's text is its children's.
+      let out = node.nodeType === 11 ? [...node.childNodes].map((c) => c.textContent || '').join(' ') : node.textContent || '';
+      if (depth > 6) return out;
+      for (const root of [node.shadowRoot, ...all(node, '*').map((n) => n.shadowRoot)]) if (root) out += ' ' + deepText(root, depth + 1);
+      return out;
+    }
     // A file the ATS shows as attached: its file-name chip, or a file name
     // in the upload widget's text.
     function attachedName(d) {
@@ -999,7 +1134,9 @@
         const match = fileInText.exec(text(scope));
         if (match) return match[0];
       }
-      return '';
+      const host = fileHost(d);
+      const drawn = host && fileInText.exec(F.clean(deepText(host)));
+      return drawn ? drawn[0] : '';
     }
     // The answer the user gave, for the answer bank: only an option of this
     // control itself (never the "Already selected" stand-in), never a file.
@@ -1016,6 +1153,9 @@
         // Greenhouse swaps the input for an upload widget, then a file chip.
         const named = (scope) => values.some((v) => v && text(scope).includes(v));
         if (widgets(d).some((box) => !!box.querySelector('[role="progressbar"]') || named(box))) return true;
+        // Drawn in its upload component's own shadow root (SmartRecruiters).
+        const host = fileHost(d);
+        if (host && values.some((v) => v && F.clean(deepText(host)).includes(v))) return true;
         // Workday can replace the whole drop zone; its section still shows the name.
         return !!d.area?.isConnected && named(d.area);
       }
@@ -1024,7 +1164,7 @@
       if (placeSearch(d)) return F.pickPlace([read(d)], values.place || values[0]) === 0;
       if (d.type === 'checkbox') {
         if (!boxGroup(d)) return read(d) === values[0];
-        const picks = groupPicks(d, values[0]);
+        const picks = groupPicks(d, values);
         return !!picks && d.members.every((m, i) => ticked(m) === picks.includes(i));
       }
       if (datePicker(d.el)) return !!values[0] && read(d) === F.usDate(values[0]);
@@ -1073,6 +1213,20 @@
     }
     // The same box after the page drew it again (Workday redraws a row on
     // each change), found by its id; `d` itself while it's on the page.
+    // A field the page drew again (choosing a country redraws the fields
+    // under it: HPE's State and Phone Device Type): the same field by its
+    // id, in place, a dropdown with its new options.
+    function refresh(d) {
+      if (!d?.el || d.el.isConnected || !d.el.id || ['file', 'drop', 'radio', 'checkbox'].includes(d.type)) return d;
+      const el = doc.getElementById(d.el.id);
+      if (!el || el.localName !== d.el.localName) return d;
+      Object.assign(d, { el, anchor: el, box: el.closest(wrapper) || d.box });
+      if (d.type === 'select') {
+        d.members = all(el, 'option');
+        d.options = d.members.map((m) => text(m));
+      }
+      return d;
+    }
     function again(d) {
       if (d.el.isConnected || !d.el.id || d.members || ['file', 'drop'].includes(d.type)) return d;
       const el = doc.getElementById(d.el.id);
@@ -1155,8 +1309,16 @@
       } else {
         el.focus();
         const win = doc.defaultView;
+        // A web component's box (SmartRecruiters' <spl-autocomplete>: Gender,
+        // Race) hears focus and keys only from events that leave its shadow
+        // root, and a background window gives no real focus.
+        if (el.getRootNode?.() !== doc) {
+          const Focus = typeof win.FocusEvent === 'function' ? win.FocusEvent : win.Event;
+          el.dispatchEvent(new Focus('focusin', { bubbles: true, composed: true }));
+          el.dispatchEvent(new Focus('focus', { composed: true }));
+        }
         el.dispatchEvent(
-          new win.KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true })
+          new win.KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, composed: true })
         );
       }
       try {
@@ -1190,7 +1352,7 @@
             if (how !== 'exact' && n < 3) index = -1;
             if (index >= 0) {
               const label = F.clean(options[index].label);
-              options[index].el.click();
+              landing(options[index].el).click();
               // Workday redraws the button after a pick: read the one now there.
               for (let wait = 0; wait < 12 && !picked; wait++) {
                 await pause(wait ? 50 : 35);
@@ -1233,7 +1395,7 @@
       } finally {
         if (typed && !picked && el.isConnected && el.value === values.query) type('');
         if (el.isConnected && attr(el, 'aria-expanded') === 'true') {
-          el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
           el.blur();
         }
       }
@@ -1515,16 +1677,80 @@
       values.picked = label;
       values.note = F.nearNote(values, label, how);
     }
+    // Whether `node` is `host` or drawn inside it (through slots and
+    // shadow roots).
+    function within(node, host) {
+      for (let n = node, i = 0; n && i < 200; i++, n = n.assignedSlot || n.parentNode || n.host || null) if (n === host) return true;
+      return false;
+    }
+    // The first option or button a web component draws, however deep in
+    // its shadow roots (SmartRecruiters' option draws a <spl-dropdown-item>
+    // whose own shadow root holds the [role=option]).
+    function innerOption(node, depth = 0) {
+      const root = node?.shadowRoot;
+      if (!root || depth > 8) return null;
+      const own = root.querySelector('[role="option"],[role="menuitem"],[role="menuitemradio"],[role="treeitem"],button');
+      if (own) return innerOption(own, depth + 1) || own;
+      for (const host of all(root, '*')) {
+        const found = host.shadowRoot && innerOption(host, depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+    // Where a person's click on an option lands. A web component's option
+    // (SmartRecruiters' City list) takes a click inside its own drawing: on
+    // the outer element a press reaches only the click() the page's code
+    // gives that element, which this script's separate copy of the page
+    // never sees. So: the innermost element drawn at its middle, down
+    // through its open shadow roots (brought into view first if it's out
+    // of sight), else the first option or button inside it however deep
+    // (a dialog over the page covers its middle). An element with no
+    // shadow root is pressed itself.
+    function landing(el) {
+      if (!el?.shadowRoot) return el;
+      const hit = () => {
+        const r = el.getBoundingClientRect?.();
+        if (!r || !r.width || !r.height) return null;
+        const x = r.left + r.width / 2,
+          y = r.top + r.height / 2;
+        let at = el;
+        for (let n = 0; at.shadowRoot && n < 12; n++) {
+          const next = at.shadowRoot.elementFromPoint?.(x, y);
+          if (!next || next === at || !within(next, at)) break;
+          at = next;
+        }
+        return at === el ? null : at;
+      };
+      let at = hit();
+      if (!at) {
+        el.scrollIntoView?.({ block: 'nearest' });
+        at = hit();
+      }
+      return at || innerOption(el) || el;
+    }
     // A full press on a result (Workday's options act on mouse down).
     // On Workday a row's inner "promptLeafNode" takes it, not the row.
     function press(el) {
       const win = doc.defaultView;
-      const target = (el.matches?.('[role="option"]') && el.querySelector('[data-automation-id="promptLeafNode"]')) || el;
+      const target = landing((el.matches?.('[role="option"]') && el.querySelector('[data-automation-id="promptLeafNode"]')) || el);
       for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup'])
-        target.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
+        target.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, composed: true, view: win }));
       target.click();
     }
     async function search(d, values, active, how = {}) {
+      const found = await searchOnce(d, values, active, how);
+      if (found || !d.el.isConnected || !active()) return found;
+      // Nothing listed while this window is hidden behind yours: a list
+      // drawn only on screen never shows. Once per box, the window is
+      // brought forward a few seconds (by auto-apply, which puts yours back)
+      // and the search tried again.
+      const reveal = typeof globalThis.__jobReveal === 'function' ? globalThis.__jobReveal : null;
+      if (!reveal || d.revealed || doc.visibilityState !== 'hidden') return found;
+      d.revealed = true;
+      if (!(await reveal().catch(() => false))) return found;
+      return searchOnce(d, values, active, how);
+    }
+    async function searchOnce(d, values, active, how = {}) {
       const el = d.el,
         win = doc.defaultView,
         value = values[0],
@@ -1550,6 +1776,17 @@
         else if (lever) el.dispatchEvent(new win.KeyboardEvent('keydown', { key: q.slice(-1) || 'a', bubbles: true, cancelable: true }));
       };
       const before = new Set(all(doc, '[role="listbox"]').filter(visible));
+      // Entered as a person enters it: a background window gives no real
+      // focus, and a search web component (SmartRecruiters' City) may wait
+      // for focus before it suggests anything.
+      // Only inside a web component: react-select (Greenhouse) opens on
+      // focus, and its own press below would close it again.
+      if (el.getRootNode?.() !== doc) {
+        el.focus?.();
+        const Focus = typeof win.FocusEvent === 'function' ? win.FocusEvent : win.Event;
+        el.dispatchEvent(new Focus('focusin', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Focus('focus', { composed: true }));
+      }
       // react-select (Greenhouse) only opens its menu from a mouse press.
       if (el.matches('.select__input')) {
         for (const kind of ['mousedown', 'mouseup', 'click'])
@@ -1606,7 +1843,9 @@
           // Suggestions come from the ATS's server: allow ~3 s (2 s a query
           // when there are several), and let a list left over from an
           // earlier query be replaced before giving up.
-          for (let n = 0; n < (queries.length > 1 ? 40 : 60); n++) {
+          // By the clock, not a count: a slow search (SmartRecruiters' City)
+          // or a background window's slowed timers still get their time.
+          for (const until = Date.now() + (queries.length > 1 ? 5000 : 9000); Date.now() < until; ) {
             await pause(50);
             if (!active() || !el.isConnected) return false;
             // Workday takes a search's one result by itself on Enter (seen
@@ -1666,6 +1905,7 @@
     // authorization worded its own way, an agreement). Hidden, disabled,
     // CAPTCHA, password and trap fields stay refused either way.
     async function write(d, values, getFile, active = () => true, { own = false } = {}) {
+      refresh(d);
       if (!active() || !available(d)) return false;
       const kind = F.classify(d).kind;
       if (!own && (kind === 'protected' || kind === 'manual')) return false;
@@ -1689,7 +1929,7 @@
       if (!values.length) return false;
       if (d.type === 'checkbox' && boxGroup(d)) {
         // Only ever your own answer (a group is never answered for you).
-        const picks = groupPicks(d, values[0]);
+        const picks = groupPicks(d, values);
         if (!picks) return false;
         for (const i of picks) {
           const m = d.members[i];
@@ -1700,7 +1940,8 @@
         return picks.every((i) => ticked(d.members[i]));
       }
       if (d.type === 'checkbox') {
-        if (values[0] !== 'Checked' || !safeButton(d.el)) return false;
+        const tick = /^(?:checked|yes|y|true|tick(?:ed)?|i (?:agree|accept|consent|confirm|acknowledge)|agree(?:d)?|accept(?:ed)?|ok(?:ay)?)$/i.test(F.clean(values[0]));
+        if (!tick || !safeButton(d.el)) return false;
         if (!d.el.checked) d.el.click();
         await pause(0);
         return d.el.checked;

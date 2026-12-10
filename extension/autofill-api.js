@@ -366,7 +366,9 @@
     if (msg.type === 'autofill:getResume') {
       if (typeof msg.id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(msg.id))
         throw new Error('Invalid resume.');
-      const res = await request('resumes/' + encodeURIComponent(msg.id) + '/file');
+      const res = await request('resumes/' + encodeURIComponent(msg.id) + '/file', undefined, true);
+      // The resume is listed but its file is gone from the board's storage.
+      if (!res) throw new Error('Your resume’s file is missing on the job board. Upload it again on the Resumes page, then press Retry.');
       const bytes = new Uint8Array(await res.arrayBuffer());
       let raw = '';
       for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));

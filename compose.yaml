@@ -62,9 +62,10 @@ services:
       DATA_KEYS: "1:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
       # No sign-up cap locally: test runs leave hundreds of users behind.
       MAX_USERS: "0"
-      # Resume files go to the build-cache volume, not the repository.
+      # Resume files go to their own volume: never the repository, and never
+      # the build cache (a rebuilt or cleared /target took every upload with it).
       STORAGE_DRIVER: fs
-      STORAGE_FS_ROOT: /target/blobs
+      STORAGE_FS_ROOT: /blobs
       # Set this to try real Google sign-in locally (the dev server also
       # offers an email-only sign-in).
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -87,8 +88,14 @@ services:
       DRAFTS_PER_DAY: ${DRAFTS_PER_DAY:-10000}
     ports:
       - "127.0.0.1:4100:4100"
+    volumes:
+      - .:/work
+      - cargo-registry:/usr/local/cargo/registry
+      - cargo-target:/target
+      - blobs:/blobs
 
 volumes:
   pgdata:
   cargo-registry:
   cargo-target:
+  blobs:

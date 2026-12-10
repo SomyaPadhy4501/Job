@@ -41,13 +41,17 @@
   const ALARM = 'autoApply';
   const PORTAL = 'https://job-two-xi.vercel.app';
   const WORK_MINUTES = 20; // a fill or a submit (sign-in, codes, every step), at most
-  const CONFIRM_MS = 45_000; // after Submit, for the site to confirm
+  const CONFIRM_MS = 120_000; // after Submit, for the site to confirm (Greenhouse took over 45 s)
   const IDLE_POLL_MINUTES = 5; // with nothing to do: a look now and then
   const AWAKE_HOURS = 6; // after the job board says there's work
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-  const current = async () => (await chrome.storage.session.get(RUN))[RUN] || null;
-  const save = (run) => (run ? chrome.storage.session.set({ [RUN]: run }) : chrome.storage.session.remove(RUN));
+  // The run in progress, kept where reloading the extension doesn't wipe it
+  // (session storage does: a reload mid-submit forgot an application it had
+  // sent, and the job sat in "Submitting"). A run whose window is gone ends
+  // by its own time limits (expire).
+  const current = async () => (await chrome.storage.local.get(RUN))[RUN] || null;
+  const save = (run) => (run ? chrome.storage.local.set({ [RUN]: run }) : chrome.storage.local.remove(RUN));
   async function portal() {
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: PORTAL });
     try {
@@ -159,7 +163,9 @@
   // `sections`/`steps`: what the steps before held), and the settings.
   async function taskFor(run) {
     const { autoApplyAccounts } = await chrome.storage.local.get({ autoApplyAccounts: true });
-    const base = { id: run.id, entry: run.entry, page: run.page || 0, accounts: autoApplyAccounts !== false, account: run.account || null };
+    // `company`: the job's company as the board lists it (the page's own
+    // address may name only the hiring system).
+    const base = { id: run.id, entry: run.entry, page: run.page || 0, company: run.company || '', accounts: autoApplyAccounts !== false, account: run.account || null };
     return run.task === 'submit'
       ? { ...base, type: 'autoapply:submit', summary: run.summary }
       : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', sections: run.sections || [], steps: run.steps || [] };
@@ -269,7 +275,12 @@
       if (r.error)
         return finish(run, 'needs_you', 'The site didn’t take the application: ' + r.error, true, cleanProblems(r.problems));
     }
-    return finish(run, 'needs_you', 'Submit was pressed, but no confirmation showed up. Check the open window, then mark it.', true);
+    return finish(
+      run,
+      'needs_you',
+      'Submit was pressed and the application may well have gone through, but the site showed no confirmation in time. Check the open window or your email before anything else, then mark it Submitted. Don’t press Retry unless you know it wasn’t sent.',
+      true
+    );
   }
 
   // What the page reports: filled (a summary for you to approve), about to
@@ -328,6 +339,17 @@
       await chrome.windows.update(run.windowId, { drawAttention: true }).catch(() => {});
       notify(run.id, 'Sign in to go on', jobName(run) + ': sign in yourself in the auto-apply window (click here to open it). It goes on by itself once you’re in.');
       return { ok: true };
+    }
+    // A search box on the page lists nothing while its window is hidden:
+    // the window comes forward a few seconds, then yours goes back on top.
+    if (msg.stage === 'reveal') {
+      const yours = await chrome.windows.getLastFocused().catch(() => null);
+      if (!(await chrome.windows.update(run.windowId, { focused: true }).catch(() => null))) return {};
+      const ms = Math.min(Math.max(Number(msg.ms) || 6000, 2000), 10_000);
+      setTimeout(() => {
+        if (yours?.id != null && yours.id !== run.windowId) chrome.windows.update(yours.id, { focused: true }).catch(() => {});
+      }, ms);
+      return { shown: true };
     }
     if (msg.stage === 'clicking' && run.task === 'submit' && run.stage !== 'clicked') {
       const clicked = { ...run, stage: 'clicked', clicked: Date.now() };

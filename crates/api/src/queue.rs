@@ -109,7 +109,6 @@ pub const AUTO_APPLY_READY: &[&str] = &[
     "lever.co",
     "ashbyhq.com",
     "gem.com",
-    "smartrecruiters.com",
     "workable.com",
     "rippling.com",
     "rippling-ats.com",
@@ -117,7 +116,7 @@ pub const AUTO_APPLY_READY: &[&str] = &[
     "recruitee.com",
     "bamboohr.com",
 ];
-pub const AUTO_APPLY_NOT_YET: &str = "Auto-apply works on Greenhouse, Lever, Ashby, Gem, SmartRecruiters, Workable, Rippling, Pinpoint, Recruitee and BambooHR for now. Apply to this one yourself.";
+pub const AUTO_APPLY_NOT_YET: &str = "Auto-apply works on Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee and BambooHR for now. Apply to this one yourself.";
 /// The longest a summary may be, as stored.
 pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
 /// A browser that took an item this long ago and never finished has stopped
@@ -1031,13 +1030,15 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
     let user_id = who.user.id;
     let pool = state.pool()?;
     for (id, from) in db::queue::reap_stale(pool, user_id, STALE_MINUTES).await? {
-        note_on(
-            &state,
-            user_id,
-            id,
-            "Your browser stopped before it finished. Press Retry to try again.",
-        )
-        .await?;
+        // Stopped while sending: the application may well have gone through
+        // (a reloaded extension forgets it was waiting for the confirmation),
+        // and Retry would send it again.
+        let note = if from == "submitting" {
+            "Your browser stopped while it was sending this application, so it may well have gone through. Check your email or the site first, then mark it Submitted. Don't press Retry unless you know it wasn't sent."
+        } else {
+            "Your browser stopped before it finished. Press Retry to try again."
+        };
+        note_on(&state, user_id, id, note).await?;
         log(
             &state,
             user_id,
@@ -1524,13 +1525,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_apply_runs_on_the_ten_ready_systems_only() {
+    fn auto_apply_runs_on_the_ready_systems_only() {
         for ok in [
             "https://job-boards.greenhouse.io/anthropic/jobs/123",
             "https://jobs.lever.co/acme/abc-123",
             "https://jobs.ashbyhq.com/ramp/f564dcf9/application",
             "https://jobs.gem.com/retool/am9icG9zdDox",
-            "https://jobs.smartrecruiters.com/AbbVie/744000",
             "https://apply.workable.com/mindex/j/ABC123/",
             "https://ats.rippling.com/opendoor/jobs/123",
             "https://confluence.pinpointhq.com/en/postings/1",
@@ -1539,8 +1539,10 @@ mod tests {
         ] {
             assert!(auto_apply_supported(ok), "{ok}");
         }
-        // Not yet: Workday, Oracle, company sites and every other system.
+        // Not yet: SmartRecruiters (until a real run goes through), Workday,
+        // Oracle, company sites and every other system.
         for later in [
+            "https://jobs.smartrecruiters.com/AbbVie/744000",
             "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/X_R1",
             "https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/1/job/1",
             "https://stripe.com/jobs/listing/123?gh_jid=1",

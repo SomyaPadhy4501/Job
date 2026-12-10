@@ -88,6 +88,19 @@
     rows.push(r);
   }
   await new Promise((r) => setTimeout(r, 1500));
+  // As the extension does after a fill (autofill.js): a profile answer the
+  // page cleared again (a postal code resetting State) is filled once more.
+  for (const [i, d] of fields.entries()) {
+    const r = rows[i];
+    if (!r.values?.length || r.probe || d.type === 'file' || !a.blank(d)) continue;
+    try {
+      r.rewrote = await timed(a.write(d, F.resolve(d, profile, [], 'Example Co'), null, () => true), 20000);
+    } catch (e) {
+      r.rewrote = 'ERR ' + short(e.message, 80);
+    }
+    r.read = short(a.read(d), 50);
+  }
+  await new Promise((r) => setTimeout(r, 800));
   // Still there after the page settles (React can put a value back).
   for (const [i, d] of fields.entries()) if (rows[i].read !== undefined) rows[i].kept = short(a.read(d), 50) === rows[i].read ? true : short(a.read(d), 50);
   const submit = a.submitButton?.();

@@ -11,7 +11,7 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // background window of this browser and sends what it filled here. You read
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
-export const AUTO_APPLY_VERSION = '1.27.18';
+export const AUTO_APPLY_VERSION = '1.27.28';
 // Job boards whose own rules forbid automated applying (the extension and
 // the server refuse them too).
 const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
@@ -25,7 +25,6 @@ const READY = [
   'lever.co',
   'ashbyhq.com',
   'gem.com',
-  'smartrecruiters.com',
   'workable.com',
   'rippling.com',
   'rippling-ats.com',
@@ -296,8 +295,14 @@ export function MissingAnswers({ item }) {
   // What a failed submit turned up: the site's own message for each field,
   // with what it holds now.
   const problems = Array.isArray(s.problems) ? s.problems : [];
+  // An agreement the site or the check turned down is asked as it is on the
+  // form: a dropdown with its options (its agreeing one, from an older
+  // summary that kept no others).
+  const agreed = (Array.isArray(s.agreements) ? s.agreements : []).map((a) =>
+    !a.options?.length && a.answer && ['select', 'radio', 'yesno', 'combo'].includes(a.type) ? { ...a, options: [a.answer] } : a
+  );
   for (const p of problems) {
-    const f = fields.find((x) => place(x) === place(p));
+    const f = fields.find((x) => place(x) === place(p)) || agreed.find((x) => place(x) === place(p));
     const q = questions.find((x) => place(x) === place(p));
     if (q) q.error = p.error;
     else

@@ -124,11 +124,30 @@ const started = await evaluate(`(() => {
   const b = ApplyFlows.startButton(document);
   if (!b) return '';
   const said = (b.innerText || b.textContent || '').trim().slice(0, 40);
+  // A link to the application on another page (Coinbase's opens a new tab):
+  // followed here, as the extension does.
+  const href = b.matches('a[href]') ? b.href : '';
+  if (/^https:/i.test(href) && (b.target === '_blank' || new URL(href).origin !== location.origin)) {
+    location.assign(href);
+    return said || 'start';
+  }
   b.click();
   return said || 'start';
 })()`);
 if (started) {
   await sleep(7000);
+  await load();
+}
+// The form inside another system's frame (Greenhouse in Stripe's page): its
+// page, opened as the extension opens it (ApplyFlows.applicationFrame).
+const framed = await evaluate(`(() => {
+  const ats = JobApplicationPages.ats(location.hostname) || 'generic';
+  if (AutofillAdapters.create(document, ats).collect().length >= 3) return '';
+  return ApplyFlows.applicationFrame(document);
+})()`);
+if (framed) {
+  await send('Page.navigate', { url: framed });
+  await sleep(8000);
   await load();
 }
 

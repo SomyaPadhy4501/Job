@@ -245,6 +245,88 @@
     if (d.type === 'text' && /\bhow many\b|\bwhich\b|\bwhat\b|\bwhen\b/.test(label)) return null;
     return { kind: 'office', scope: OFFICE_FULL.test(label) ? 'full' : OFFICE_HYBRID.test(label) ? 'hybrid' : 'any' };
   }
+  // ─── Years of experience, from your work history ───────────────────────
+  // "Years of experience", "How many years of related experience do you
+  // have?", "…of hands on experience do you have with Python?": worked out
+  // from the dates of your jobs (overlaps counted once), never guessed. A
+  // skill counts the jobs whose title or description names it; a skill no
+  // job names is left for you. Shown as "from your work history, check it".
+  const YEARS_ASKED =
+    /^(?:how many |total |number of )?years? of ((?:(?:total|relevant|related|professional|work|industry|hands-on|hands on|full-time|full time|commercial|practical) )*)experience(?: do you have)?(?: (?:with|in|using|working with|working in) ([a-z0-9+#.\/ -]{1,40}?))?(?: do you have)?$/;
+  function experienceQuestion(d, label) {
+    if (!['text', 'number', 'select', 'radio', 'combo'].includes(d.type) || d.row) return null;
+    const m = YEARS_ASKED.exec(label.replace(/\s*\(.*\)$/, '').replace(/[\s?*:.]+$/, ''));
+    if (!m) return null;
+    return { kind: 'experienceYears', skill: (m[2] || '').trim() };
+  }
+  const monthOf = (value, end) => {
+    const v = clean(value);
+    if (/^(?:present|current|now|today)$/i.test(v)) return null;
+    const m = /^(\d{4})(?:-(\d{2}))?/.exec(v);
+    return m ? Number(m[1]) * 12 + (m[2] ? Number(m[2]) - 1 : end ? 11 : 0) : NaN;
+  };
+  // Months worked, in the jobs that name `skill` (all jobs when none).
+  function experienceMonths(experience, skill) {
+    const today = new Date();
+    const now = today.getFullYear() * 12 + today.getMonth();
+    const word = skill ? new RegExp('(?:^|[^a-z0-9+#])' + skill.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9+#])', 'i') : null;
+    const spans = [];
+    for (const j of experience || []) {
+      if (!j || !(clean(j.company) || clean(j.title))) continue;
+      if (word && !word.test([j.title, j.description].join(' '))) continue;
+      const start = monthOf(j.startDate, false);
+      const end = j.current === true || /^(?:present|current|now)$/i.test(clean(j.endDate)) ? now : monthOf(j.endDate, true);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+      spans.push([start, Math.min(end, now) + 1]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let months = 0,
+      at = -Infinity;
+    for (const [s, e] of spans) {
+      const from = Math.max(s, at);
+      if (e > from) months += e - from;
+      at = Math.max(at, e);
+    }
+    return spans.length ? months : null;
+  }
+  // The range an option names, in years: "1-3 years", "3+", "Less than 1".
+  function yearsRange(option) {
+    const t = key(option).replace(/,/g, '');
+    let m;
+    if (/^(?:none|no experience|no|0 years?)$/.test(t)) return [0, 0];
+    if ((m = /^(?:less than|under|fewer than|<)\s*(\d+(?:\.\d+)?)/.exec(t))) return [0, Number(m[1]) - 0.001];
+    if ((m = /(\d+(?:\.\d+)?)\s*(?:\+|or more|and above|and up|plus|or above|or greater)/.exec(t))) return [Number(m[1]), Infinity];
+    if ((m = /(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)/.exec(t))) return [Number(m[1]), Number(m[2])];
+    if ((m = /^(\d+(?:\.\d+)?)\s*(?:years?|yrs?)?$/.exec(t))) return [Number(m[1]), Number(m[1])];
+    return null;
+  }
+  function experienceValues(c, d, profile) {
+    let months = experienceMonths(profile.experience, c.skill);
+    let note = 'From the dates in your work history (' + months + ' months' + (c.skill ? ' in jobs naming ' + c.skill : '') + '), check it';
+    const listed = c.skill && (profile.skills || []).some((s) => clean(s).toLowerCase() === c.skill.toLowerCase());
+    if (months === null && listed) {
+      months = experienceMonths(profile.experience, '');
+      note = c.skill + ' is in your skills and no job names it: all your work history counted (' + months + ' months), check it';
+    }
+    if (months === null) return [];
+    const years = months / 12;
+    // Whole years when typed (7 months is 1); a list's option by its ranges (pick).
+    const values = Object.defineProperty([String(Math.round(years))], 'years', { value: years });
+    values.note = note;
+    return values;
+  }
+  // The option whose range holds `years` ("1-3 years"), else the nearest
+  // plain number; -1 when the list says neither.
+  function pickYears(options, years) {
+    const ranged = options.map((o, i) => [i, yearsRange(o)]).filter(([, r]) => r);
+    if (ranged.length < 2) return -1;
+    // Completed years, as ranges count them (2 years 4 months is in "0-2 years").
+    const whole = Math.floor(years);
+    const held = ranged.filter(([, [lo, hi]]) => lo !== hi && whole >= lo && (hi === Infinity || whole <= hi));
+    if (held.length === 1) return held[0][0];
+    const plain = ranged.filter(([, [lo, hi]]) => lo === hi).sort((a, b) => Math.abs(a[1][0] - Math.round(years)) - Math.abs(b[1][0] - Math.round(years)));
+    return plain.length && (!held.length || held.length > 1) ? plain[0][0] : -1;
+  }
   // ─── Qualifications in your profile ───────────────────────────────────
   // Languages, licenses and certifications, a security clearance, a
   // driver's license, travel and notice period: a question about one of
@@ -285,6 +367,9 @@
   const LANGUAGE_ASK = /\b(?:speak|spoken|fluent|fluency|fluently|proficien\w*|bilingual|native|conversational|language|read|write|working knowledge|command of)\b/;
   function languageQuestion(d, label, plain) {
     if (/\b(?:programming|coding|code|software|scripting|query)\b/.test(label)) return null;
+    // A list of languages to tick, each box one language.
+    if (d.type === 'checkbox' && (d.members?.length || 0) > 2 && (d.options || []).filter((o) => languagesIn(o).length === 1).length >= 3)
+      return { kind: 'profile', path: 'languages', mode: 'boxes', ask: true };
     if (d.type === 'text' && (LANGUAGE_LIST.test(plain) || LANGUAGE_LIST.test(label))) return { kind: 'profile', path: 'languages', mode: 'text' };
     if (!CHOICE_TYPES.includes(d.type)) return null;
     const names = languagesIn(label.split('?')[0]);
@@ -302,9 +387,15 @@
           : 'any';
     return { kind: 'profile', path: 'languages', mode: 'yesno', languages: names, need, any: /\bor\b|\beither\b/.test(label), ask: true };
   }
-  function languageValues(c, profile) {
+  function languageValues(c, profile, d = {}) {
     const list = (profile.languages || []).filter((l) => l && clean(l.name));
     if (!list.length) return [];
+    // The boxes that are languages you speak (all of them, "; "-joined).
+    if (c.mode === 'boxes') {
+      const spoken = new Set(list.flatMap((l) => languagesIn(l.name)));
+      const picks = (d.options || []).filter((o) => languagesIn(o).length === 1 && spoken.has(languagesIn(o)[0]));
+      return picks.length ? [picks.join('; ')] : [];
+    }
     if (c.mode !== 'yesno' && c.mode !== 'scale')
       return [list.map((l) => clean(l.name) + (LANGUAGE_TEXT[l.level] ? ' (' + LANGUAGE_TEXT[l.level] + ')' : '')).join(', ')];
     const held = (name) => list.find((l) => languagesIn(l.name).includes(name));
@@ -465,7 +556,7 @@
     const asked = label.split('?')[0];
     if (CHOICE_TYPES.includes(d.type) && /^(?:do|does|will|would|are|is) (?:you|your)\b/.test(asked)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'yesno' };
     if (CHOICE_TYPES.includes(d.type)) return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'scale', ask: true };
-    if (d.type === 'text') return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'text' };
+    if (d.type === 'text' || d.type === 'textarea') return { kind: 'profile', path: 'preferences.noticeWeeks', mode: 'text' };
     return null;
   }
   const LESS_THAN_A_MONTH = ['Less than 1 month', 'Less than a month', 'Within 1 month', 'Within a month', 'Up to 1 month', '< 1 month', '0-30 days', '1-4 weeks', '2-4 weeks'];
@@ -549,7 +640,7 @@
   // Also "Are you a US citizen or lawful permanent resident?" (Robinhood on
   // Greenhouse): the same two answers.
   const US_PERSON =
-    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b|^are you an? (?:united states|us) citizen or (?:an? )?(?:lawful |legal )?permanent resident(?: of the (?:united states|us))?$/;
+    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b|^are you an? (?:united states|us) citizen or (?:an? )?(?:lawful |legal )?permanent resident(?: of the (?:united states|us))?$|^are you an? (?:united states|us) citizen or (?:an? )?green card holder$/;
   // "If no, please identify your most recent country of citizenship or
   // permanent residency. If yes, select 'N/A'."
   const CITIZENSHIP_COUNTRY = /\bcountry of (?:citizenship|nationality)\b|\bcitizenship country\b|\bnationality\b/;
@@ -642,7 +733,8 @@
       '(?:require|need) (?:employment |employer |immigration |visa |work visa )?sponsorship(?: ' +
       time +
       ')?' +
-      '(?: for (?:an? )?(?:employment visa status|work visa)| (?:to work|for employment) in (?:the )?(?:us|united states)| to work at [\\w.-]+)?' +
+      // "…sponsorship for work authorization in the U.S.?" (Bosch on SmartRecruiters).
+      '(?: for (?:an? )?(?:employment visa status|work visa)| for (?:work|employment) authori[sz]ation(?: in (?:the )?(?:us|u\\.s\\.?|united states))?| (?:to work|for employment) in (?:the )?(?:us|united states)| to work at [\\w.-]+)?' +
       // "...in this country" / "...where the job is located": every job on
       // this board is in the US, so these mean the US (marked "check it").
       '(?: in (?:this country|the country where (?:the|this) (?:job|role|position) is located))?$'
@@ -692,7 +784,8 @@
       };
     }
     if (
-      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country where (?:the|this) (?:job|role|position) is located)$/.test(
+      // "…in the job's location" (SmartRecruiters): where the job is, the US here.
+      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country where (?:the|this) (?:job|role|position) is located|the (?:job|role|position)(?:'s|’s)? location|the location of (?:the|this) (?:job|role|position))$/.test(
         q
       )
     )
@@ -722,7 +815,7 @@
   const CONCEPT = {};
   const concept = (name, words) => words.split(' ').forEach((w) => (CONCEPT[w] = name));
   concept('need', 'need needs needed require requires required requiring requirement');
-  concept('sponsor', 'sponsor sponsors sponsored sponsoring sponsorship');
+  concept('sponsor', 'sponsor sponsors sponsored sponsoring sponsorship sponsorships');
   concept('authorized', 'authorized authorised authorization authorisation eligible eligibility permitted allowed entitled');
   concept('legal', 'legal legally lawful lawfully');
   concept('work', 'work working employment employed');
@@ -743,7 +836,7 @@
   const INTENTS = [
     {
       need: ['sponsor', 'need'],
-      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going order'),
+      allow: words_(ASK + ' sponsor need visa work employer company immigration status h1b tn permit now future us country job role position where located point time new eg etc going order might may could'),
       result: (w) => {
         const now = w.includes('now'),
           future = w.includes('future');
@@ -808,6 +901,9 @@
       // "now or in the future": one timeframe, not two questions.
       // ("now, or will you in the future,": Flatiron Health's wording.)
       .replace(/\bnow,? \(?or (?:will you |would you |do you )?(?:in the )?(?:near )?(?:future|later)\b\)?/g, ' now future ')
+      // "Do you currently require VISA Sponsorship, or might you in the
+      // future?" (Pinpoint): the same one timeframe.
+      .replace(/,? or (?:might|may|could|will|would) you(?: need(?: it| one)?| require(?: it| one)?)? (?:in the )?(?:near )?(?:future|later)\b/g, ' future ')
       .replace(/\bor (?:older|over|above)\b/g, ' older ')
       .replace(/['’]/g, '')
       .replace(/[^a-z0-9]+/g, ' ')
@@ -836,7 +932,7 @@
   const eduQuestions = [
     [
       'school',
-      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college) (?:do|did) you (?:attend|go to)|(?:what|which) (?:school|university|college) (?:are you (?:currently )?attending|do you (?:currently )?attend)(?: or (?:did|have) you (?:last|most recently) attend(?:ed)?)?|where (?:do|did) you (?:go to school|study))$/,
+      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college|college\/university|university\/college|school\/university) (?:do|did) you (?:attend|go to)|(?:what|which) (?:school|university|college) (?:are you (?:currently )?attending|do you (?:currently )?attend)(?: or (?:did|have) you (?:last|most recently) attend(?:ed)?)?|where (?:do|did) you (?:go to school|study))$/,
     ],
     [
       'highest',
@@ -856,7 +952,7 @@
     ],
     [
       'endDate',
-      /^(?:(?:expected |anticipated )?(?:date of )?graduation(?: date| month| year| month\/year| date \(.*\))?|when (?:do|will|did) you graduate|grad(?:uation)? year|class year|expected completion date|graduation date \(actual or expected\))$/,
+      /^(?:(?:expected |anticipated )?(?:date of )?graduation(?: date| month| year| month\/year| date \(.*\))?|when (?:do|will|did) you graduate|grad(?:uation)? year|class year|expected completion date|graduation date \(actual or expected\)|(?:the |what )?year (?:did )?you (?:last )?graduated?(?: from (?:your )?(?:highest|most recent|latest) degree)?)$/,
     ],
   ];
   const jobQuestions = [
@@ -1073,7 +1169,7 @@
     return words ? norm.findIndex((l) => words.test(l)) : -1;
   }
   const OTHER_OPTION =
-    /^(?:others?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
+    /^(?:(?:\d+\s*[-–:.)]\s*)?others?|others?\s*[-–(:,]\s*(?:(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? )?(?:is )?not (?:listed|(?:in|on) (?:the|this) list)\)?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
   // The option to choose for `values` among `labels`: { index, how, tier }.
   // how: 'exact' (your own answer), 'closest' or 'other'; index -1 if none.
   function listPick(labels, values) {
@@ -1336,6 +1432,12 @@
   const TAIL = '(?: (?:upload|file|document|attachment))?(?: here)?';
   const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\/|or|and|&) ?(?:${DOC}))?${TAIL}$`);
   const COVER_LABEL = new RegExp(`^${VERB}cover(?:ing)? ?letter${TAIL}$`);
+  // A sentence that says to upload your resume ("Make completing your job
+  // application easier by uploading your resume or CV.", Phenom's upload
+  // box): a resume, when nothing else is named (NOT_RESUME is checked first).
+  const RESUME_SENTENCE = new RegExp(
+    `\\b(?:upload(?:ing)?|attach(?:ing)?|add(?:ing)?|submit(?:ting)?) (?:a |an |your |the |my )?(?:most recent |recent |current |latest |updated )?(?:${DOC})(?: (?:or|and|/) (?:${DOC}))?\\b`
+  );
   const PROMPT_WORDS = new Set(
     'attach attached upload browse choose select add drop drag and or & a an your the file files document documents here to click tap no chosen from computer device my this enter manually dropbox google drive'.split(' ')
   );
@@ -1358,7 +1460,7 @@
     if (cover && resume) return 'excluded';
     if (cover) return NOT_RESUME.test(raw.replace(COVER_WORD, ' ')) ? 'excluded' : COVER_LABEL.test(n) ? 'coverLetter' : '';
     if (NOT_RESUME.test(raw)) return 'excluded';
-    return resume && RESUME_LABEL.test(n) ? 'resume' : '';
+    return resume && (RESUME_LABEL.test(n) || RESUME_SENTENCE.test(n)) ? 'resume' : '';
   }
   // A label that only says how to upload ("Attach", "Choose file", "Drop
   // files here", "Drop or select (.doc / .docx / .pdf)"), naming no document.
@@ -1410,9 +1512,26 @@
   }
 
   const PHONE_TYPE = /^(?:phone|telephone|contact number)(?: device| number| line)? type$|^(?:phone )?device type$|^type of (?:phone|telephone|phone number|number)$/;
+  // A label whose first line is the question ("Veteran Status") and the
+  // rest help text that reads like an agreement ("…by selecting the box"):
+  // the first line decides, when it is a question the rules know.
   function classify(d) {
-    const label = key(d.label);
-    const plain = labelKey(d.label);
+    const whole = classifyLabel(d);
+    if (!d.labelLead || !['protected', 'question', 'manual'].includes(whole.kind)) return whole;
+    // Without the help text around it (`safetyText`), which is what read as an agreement.
+    const lead = classifyLabel({ ...d, label: d.labelLead, labelLead: '', safetyText: '' });
+    return ['protected', 'question', 'manual'].includes(lead.kind) ? whole : lead;
+  }
+  // Race and ethnicity as a group of boxes, named only by its section
+  // ("Application questions" on Eightfold): known by its choices.
+  const RACE_CHOICE = /american indian|alaska|\basian\b|black|african american|hispanic|latin[oax]|native hawaiian|pacific islander|\bwhite\b|two or more races/i;
+  // A link word after a question ("Are you a protected veteran?
+  // (definitions)" on SmartRecruiters) is no part of it.
+  const LINK_WORDS = /\s*\((?:see )?(?:definitions?|details|more info(?:rmation)?|learn more|click here|read more)\)/gi;
+  function classifyLabel(d) {
+    const said = clean(d.label).replace(LINK_WORDS, ' ');
+    const label = key(said);
+    const plain = labelKey(said);
     const ids = [d.automationId, d.name, d.id].filter(Boolean).map(idKey);
     const context = [label, ...ids, d.safetyText, ...(d.options || [])].join(' ');
     if (d.type === 'checkbox' && d.row?.section === 'experience' && CURRENT_JOB.test(label) && !protectedText.test(context))
@@ -1422,6 +1541,8 @@
     // "Have you ever been previously employed by Spotify?" No / Yes - Intern /
     // Yes - Full Time (Lever), how you heard of the job (Notion on Ashby).
     // Any other group of boxes stays yours.
+    if (d.type === 'checkbox' && (d.members?.length || 0) > 2 && (d.options || []).filter((o) => RACE_CHOICE.test(o)).length >= 3)
+      return { kind: 'eeo', field: 'race' };
     if (d.type === 'checkbox' && (d.members?.length || 0) > 1 && !protectedText.test(context)) {
       const asked = classify({ ...d, type: 'radio' });
       if (asked.kind === 'workedAt' || (asked.kind === 'profile' && asked.path === 'misc.howDidYouHear')) return asked;
@@ -1456,9 +1577,10 @@
     }
     // A list of skills to pick from (Workday's "Type to Add Skills").
     if (/^(?:(?:type )?to add |add |your )?skills$/.test(plain) || /^type to add skills$/.test(label)) return { kind: 'skills' };
-    const auth = authQuestion(label);
+    const employer = clean(d.label).replace(/\s+(?:for|by|at|with)\s+[A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*){0,3}(?=[\s?*:.]*$)/, '');
+    const auth = authQuestion(label) || (employer !== clean(d.label) ? authQuestion(key(employer)) : null);
     if (auth) return auth;
-    const meant = d.type !== 'textarea' && d.type !== 'file' && reworded(label);
+    const meant = d.type !== 'textarea' && d.type !== 'file' && (reworded(label) || (employer !== clean(d.label) ? reworded(key(employer)) : null));
     if (meant) return meant;
     const settled = d.type !== 'textarea' && d.type !== 'file' && settledByProfile(label);
     if (settled) return settled;
@@ -1469,10 +1591,13 @@
     if (eeoText.test(label) || d.eeo || ids.some((id) => id.startsWith('eeo '))) return { kind: 'manual' };
     const edu = eduQuestion(label) || (plain !== label && eduQuestion(plain));
     if (edu && d.type !== 'file') return edu;
+    const years = experienceQuestion(d, label) || (plain !== label && experienceQuestion(d, plain));
+    if (years) return years;
     // A county (Workday's "County" box is "regionSubdivision1", which reads
     // as a region, so a state): not in your profile, so it's left for you.
     if (/^(?:county|parish|borough|county or parish)$/.test(plain)) return { kind: 'manual' };
-    if (/^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
+    if (/^how did you (?:first )?hear about,? or where did you (?:first )?(?:find|see|come across),? (?:this|the|our) (?:job|role|position|posting|job posting|opportunity|opening)$/.test(plain) ||
+      /^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
       return { kind: 'profile', path: 'misc.howDidYouHear' };
     // "Phone Device Type", "Phone Type", "Type of phone": the phone in your
     // profile, as a mobile.
@@ -1482,6 +1607,14 @@
       return { kind: 'profile', path: 'identity.preferredName' };
     if (/^(?:are you|confirm (?:that )?you are|i am) (?:at least |over )?(?:18|eighteen)(?: years(?: of age| old)?)?(?: or older| and older| or over)?$/.test(plain))
       return { kind: 'profile', path: 'misc.over18' };
+    if (
+      !d.row &&
+      ['radio', 'select', 'combo', 'yesno'].includes(d.type) &&
+      /^(?:do you (?:currently )?(?:live|reside)|are you (?:currently )?(?:living|residing|located|based)) in (?:the )?united states$/.test(plain || label)
+    )
+      return { kind: 'livesInUS' };
+    if (!d.row && ['text', 'search'].includes(d.type) && /\b(?:what|which) city and state do you (?:currently )?(?:reside|live|reside in|live in)\b/.test(label))
+      return { kind: 'profile', path: 'cityState' };
     if (/^(?:are you |would you be )?(?:willing|open|able) to relocate(?: for this (?:role|position|job|opportunity))?$/.test(plain))
       return { kind: 'profile', path: 'preferences.relocate' };
     const office = officeQuestion(d, label);
@@ -1701,8 +1834,24 @@
     // Rippling and others.
     'Choose not to disclose',
     'I choose not to disclose',
+    'Do not wish to identify',
+    'I do not wish to identify',
+    'I do not wish to self-identify',
+    "I don't wish to self-identify",
+    'Do not wish to self-identify',
+    'Not declared',
+    'Prefer not to declare',
+    'I prefer not to declare',
+    "I don't wish to identify",
+    'Do not wish to answer',
     'Prefer not to disclose',
     'I prefer not to disclose',
+    // SmartRecruiters and others.
+    'Prefer not to answer',
+    'I prefer not to answer',
+    'Prefer not to respond',
+    'I prefer not to respond',
+    'Decline to state',
   ];
   // The profile stores one wording per veteran answer; forms use others
   // (Ashby: "I identify as one or more of the classifications of protected
@@ -1762,7 +1911,6 @@
       future = auth.requiresSponsorshipFuture;
     if (when === 'now') return now;
     if (when === 'future') return future;
-    if (when === 'unspecified' && now !== future) return null;
     if (now === true || future === true) return true;
     return now === false && future === false ? false : null;
   }
@@ -1778,7 +1926,7 @@
         if (c.path === 'address.country') return addressCountryValues(profile);
         if (c.path === 'currentCompany') return companyNow(profile);
         if (c.path === 'links.website') return websiteLink(profile);
-        if (c.path === 'languages') return languageValues(c, profile);
+        if (c.path === 'languages') return languageValues(c, profile, d);
         if (c.path === 'certifications') {
           const list = profile.certifications;
           if (c.mode === 'yesno') {
@@ -1795,6 +1943,8 @@
         // except where it's asked only "if different".
         if (c.path === 'identity.preferredName') {
           const own = clean(profile.identity?.preferredName);
+          const yesNo = (d.options || []).filter((o) => /^(?:yes|no)$/i.test(clean(o))).length === 2;
+          if (yesNo) return [own && own !== clean(profile.identity?.firstName) ? 'Yes' : 'No'];
           if (own || c.strict) return own ? [own] : [];
           const first = clean(profile.identity?.firstName);
           if (!first) return [];
@@ -1857,7 +2007,12 @@
       case 'eeo':
         value = profile.eeo?.[c.field];
         if (value === 'decline') return decline;
-        if (c.field === 'veteran' && veteranLabels[value]) return veteranLabels[value];
+        if (c.field === 'veteran' && veteranLabels[value]) {
+          // A Yes/No question ("Are you a protected veteran?"): Yes for a
+          // protected veteran; No only when it asks about a protected one.
+          const yesNo = value === 'I am a protected veteran' ? 'Yes' : /\bprotected\b/.test(key(d.label)) ? 'No' : '';
+          return yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value];
+        }
         if (c.field === 'gender' && genderLabels[value]) return genderLabels[value];
         if (c.field === 'disability' && disabilityLabels[value]) return disabilityLabels[value];
         if (c.field === 'race' && (value || profile.eeo?.hispanicLatino === 'Yes'))
@@ -1866,6 +2021,12 @@
       case 'question':
         value = savedAnswer(d.label, answers, company);
         break;
+      case 'livesInUS': {
+        const home = homeCountry(profile);
+        if (!home) return [];
+        value = home.iso === 'US';
+        break;
+      }
       case 'usPerson':
         value = usPerson(profile.workAuth);
         if (value === null) return [];
@@ -1880,6 +2041,8 @@
       }
       case 'clearance':
         return clearanceValues(c, profile);
+      case 'experienceYears':
+        return experienceValues(c, d, profile);
       case 'ifDifferent':
         return [];
       case 'sponsorFollowUp': {
@@ -1947,6 +2110,8 @@
   function pick(options, values) {
     // A country (or its calling code) in any of the ways forms list it.
     if (values.country) return pickCountry(options, values.country);
+    // Years of experience: the range that holds it.
+    if (typeof values.years === 'number') return pickYears(options, values.years);
     const norm = norms[values.match] || key;
     const tiers = values.tiers || [values];
     for (const tier of tiers) {
@@ -2511,7 +2676,7 @@ ZW|Zimbabwe|ZWE|263`;
   // "Have you worked here before?": a fact about you, not something to draft.
   const YES_NO = /^\s*(?:are|do|did|have|has|were|will|would|is|was)\s+(?:you|your)\b/i;
   const OPEN_QUESTION =
-    /\b(?:why|describe|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates))\b/i;
+    /\b(?:why|describe|description of|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates)|in (?:one|a single|1|two|2) sentences?|single sentence)\b/i;
   const MAX_DRAFTS = 8;
   function draftable(label) {
     const text = clean(label);
@@ -2631,7 +2796,7 @@ ZW|Zimbabwe|ZWE|263`;
   // Words that ask you to agree to something, and questions about facts
   // ("Have you signed a non-compete agreement?") that only you can answer.
   const AGREE_LABEL =
-    /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking))\b/i;
+    /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking)|allow us to (?:process|store|use|keep|retain)|(?:please )?confirm (?:receipt|(?:that )?you (?:have )?(?:read|received|understand|agree|acknowledge))|acknowledge receipt|(?:process|processing|storage|use|retention) of (?:my|your) (?:personal )?(?:information|data)|data (?:protection|privacy|processing)|gdpr)\b/i;
   const NOT_AN_AGREEMENT = /^(?:have|has|had|did|do you have|were|was|are|is)\b|non-?compete|convict|criminal|felony|disciplin|terminat|sanction|relocat|sponsor/i;
   // The answer that agrees: a single checkbox ticked, or the one option of a
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
@@ -2669,6 +2834,8 @@ ZW|Zimbabwe|ZWE|263`;
         // `continued`: a step that wouldn't go on without it, so it was
         // ticked during the fill (nothing was sent).
         const question = clean(it.question).slice(0, 2000);
+        // A dropdown's or Yes/No's options, so the Queue page can ask it as one.
+        const options = ['select', 'radio', 'yesno', 'combo'].includes(it.type) || it.picker ? realOptions(it.options || [], 250) : [];
         agreements.push({
           label,
           type: it.type,
@@ -2676,6 +2843,7 @@ ZW|Zimbabwe|ZWE|263`;
           required,
           answer: required ? answer : '',
           ...(question ? { question } : {}),
+          ...(options.length ? { options } : {}),
           ...where,
           ...(it.ticked ? { continued: true } : {}),
         });

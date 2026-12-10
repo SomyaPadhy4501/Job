@@ -304,7 +304,9 @@
     let u;
     try { u = new URL(pageUrl); } catch { return ''; }
     const host = u.hostname.toLowerCase();
-    const seg = u.pathname.split('/').filter(Boolean)[0] || '';
+    const parts = u.pathname.split('/').filter(Boolean);
+    // SmartRecruiters' application page: /oneclick-ui/company/BoschGroup/…
+    const seg = (parts[0] === 'oneclick-ui' && parts.includes('company') ? parts[parts.indexOf('company') + 1] : parts[0]) || '';
     const cap = (x) => x ? x.charAt(0).toUpperCase() + x.slice(1) : '';
     if (/(^|\.)(workable\.com|ashbyhq\.com|lever\.co|greenhouse\.io|smartrecruiters\.com|gem\.com)$/.test(host) && seg) {
       return cap(seg.replace(/[-_]+/g, ' '));

@@ -239,7 +239,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       if (async !== true) setImmediate(() => resolve(undefined));
     });
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.session.get('autoApplyRun')).autoApplyRun };
+  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.local.get('autoApplyRun')).autoApplyRun };
 }
 const BOARD_TAB = { id: 'ext', url: 'https://board.example/queue', tab: { id: 1 } };
 const ID = '00000000-0000-4000-8000-000000000001';
@@ -255,7 +255,7 @@ test('worker: a wake from the board opens the job in a background window and sta
   assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
   assert.deepEqual(w.calls.sent[0], {
     tabId: 100,
-    msg: { type: 'autoapply:fill', id: ID, entry: 'https://jobs.lever.co/acme/1111/apply', page: 0, accounts: true, account: null, answers: [], resumeId: '', sections: [], steps: [] },
+    msg: { type: 'autoapply:fill', id: ID, entry: 'https://jobs.lever.co/acme/1111/apply', page: 0, company: 'Acme', accounts: true, account: null, answers: [], resumeId: '', sections: [], steps: [] },
     opts: { frameId: 0 },
   });
   assert.equal((await w.run()).stage, 'working');
