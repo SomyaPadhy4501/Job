@@ -67,6 +67,8 @@ fn app_built(
     // Every test signs up new users and the database outlives a run (the
     // local compose volume), so the default cap of 500 would fill up.
     config.max_users = None;
+    // Pasted links are named from the link alone: no calls to job boards.
+    config.look_up_links = false;
     tweak(&mut config);
     let state = AppState::new(
         Some(pool.clone()),
@@ -1717,6 +1719,24 @@ async fn every_per_user_route_refuses_another_users_data() {
     }
     assert_eq!(bob.get("/api/me/profile").await.json()["version"], 0);
     assert_eq!(bob.get("/api/me/workday-login").await.json()["set"], false);
+    // Auto-apply: Alice's item can't be read, approved or started by Bob.
+    for res in [
+        bob.get(&format!("/api/me/queue/{item}/summary")).await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": "0".repeat(64) }),
+        )
+        .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await,
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
     assert_eq!(bob.get("/api/me/story").await.json()["user"], "");
     let m = bob.get(&format!("/api/me/jobs/{job}/match")).await;
     assert_eq!(m.status, StatusCode::OK);
@@ -1761,6 +1781,32 @@ async fn every_per_user_route_refuses_another_users_data() {
     );
     let login = bob_ext.get("/api/autofill/workday-login").await.json();
     assert!(login["email"].is_null() && login["password"].is_null());
+    // Auto-apply: Bob's extension never gets or changes Alice's items.
+    assert!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    for res in [
+        bob_ext
+            .json(
+                Method::PUT,
+                &format!("/api/autofill/autoapply/{item}/summary"),
+                json!({ "summary": { "fields": [] } }),
+            )
+            .await,
+        bob_ext
+            .json(
+                Method::POST,
+                &format!("/api/autofill/autoapply/{item}/result"),
+                json!({ "outcome": "needs_you" }),
+            )
+            .await,
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
     // Matching scores Bob's resumes only, and won't log a pick of Alice's.
     let job_url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
         .bind(job)
@@ -7139,5 +7185,1348 @@ async fn siri_reads_loose_bodies_and_says_when_no_words_come() {
                 b"help".to_vec(),
             )
             .await,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Auto-apply (migrations/023_auto_apply.sql)
+
+/// A board job whose apply link is a Greenhouse application page.
+async fn insert_greenhouse_job(pool: &sqlx::PgPool, company: &str) -> i32 {
+    let id = insert_job(pool, company, "Software Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(id)
+        .bind(format!(
+            "https://job-boards.greenhouse.io/{}/jobs/{id}",
+            unique("acme")
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+/// A signed-in user and their extension.
+async fn auto_user(app: &TestApp) -> (Browser<'_>, Browser<'_>) {
+    let mut web = Browser::new(app);
+    web.sign_in().await;
+    let token = web
+        .json(Method::POST, "/api/me/tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut ext = Browser::new(app);
+    ext.bearer = Some(token);
+    ext.csrf = false;
+    (web, ext)
+}
+
+async fn status_of(pool: &sqlx::PgPool, item: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM apply_queue WHERE id = $1::uuid")
+        .bind(item)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn a_summary(missing: &[&str]) -> Value {
+    json!({
+        "version": 1,
+        "fields": [
+            { "label": "First name", "value": "Jane", "group": "filled", "required": true },
+            { "label": "Why do you want to work here?", "value": "I build payment services.", "group": "drafted" },
+        ],
+        "agreements": [{ "label": "I certify that the information above is true.", "required": true }],
+        "missing": missing,
+    })
+}
+
+#[tokio::test]
+async fn auto_apply_fills_waits_for_approval_and_submits_only_what_was_approved() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Acme")).await;
+
+    let res = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(res.json()["item"]["autoApply"], true);
+    assert_eq!(res.json()["item"]["status"], "queued");
+
+    // The extension takes it to fill.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.status, StatusCode::OK);
+    assert_eq!(next.json()["item"]["id"], item.as_str());
+    assert_eq!(next.json()["item"]["task"], "fill");
+    assert!(
+        next.json()["item"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("greenhouse.io")
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "filling");
+    // One at a time: nothing else to do.
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+
+    // It can't submit what nobody approved.
+    let early = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({ "outcome": "submitted" }),
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::FORBIDDEN);
+
+    // The summary: waiting for the user's approval.
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[]) }),
+        )
+        .await;
+    assert_eq!(
+        saved.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(saved.json()["status"], "prepared");
+    assert_eq!(saved.json()["hasSummary"], true);
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null(),
+        "prepared waits for the user"
+    );
+
+    // The user reads it; the summary is stored encrypted.
+    let shown = web.get(&format!("/api/me/queue/{item}/summary")).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.json()["summary"]["fields"][0]["value"], "Jane");
+    let sha = shown.json()["summarySha"].as_str().unwrap().to_owned();
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT summary FROM apply_queue WHERE id = $1::uuid")
+        .bind(&item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("Jane"),
+        "the summary is encrypted"
+    );
+
+    // Neither the user by hand nor the extension can approve.
+    let by_hand = web
+        .json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "approved" }),
+        )
+        .await;
+    assert_eq!(by_hand.status, StatusCode::FORBIDDEN);
+    let wrong = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": "0".repeat(64) }),
+        )
+        .await;
+    assert_eq!(
+        wrong.status,
+        StatusCode::CONFLICT,
+        "a summary the user didn't read"
+    );
+    let approved = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await;
+    assert_eq!(approved.status, StatusCode::OK);
+    assert_eq!(approved.json()["status"], "approved");
+
+    // The extension takes it to submit, with the approved summary.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.json()["item"]["task"], "submit");
+    assert_eq!(next.json()["item"]["summarySha"], sha.as_str());
+    assert_eq!(
+        next.json()["item"]["summary"]["fields"][1]["value"],
+        "I build payment services."
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "submitting");
+    let done = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({ "outcome": "submitted" }),
+        )
+        .await;
+    assert_eq!(
+        done.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&done.body)
+    );
+    assert_eq!(done.json()["status"], "submitted");
+
+    // Every step is in the history.
+    let events = web
+        .get(&format!("/api/me/queue/{item}/events"))
+        .await
+        .json();
+    let actions: Vec<&str> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    for want in ["auto", "claim", "summary", "approve", "status"] {
+        assert!(actions.contains(&want), "{want} in {actions:?}");
+    }
+    assert!(
+        actions.contains(&"refused"),
+        "the early submit was logged as refused"
+    );
+}
+
+#[tokio::test]
+async fn auto_apply_stops_for_missing_answers_a_stopped_browser_and_the_daily_limit() {
+    let Some(app) = app_with(|c| c.auto_apply_per_day = 2) else {
+        return;
+    };
+    let (mut web, mut ext) = auto_user(&app).await;
+
+    // Never through the job boards that forbid it.
+    let plain = insert_job(&app.pool, &unique("Plain"), "Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(plain)
+        .bind(format!(
+            "https://www.linkedin.com/jobs/view/{}",
+            unique("li")
+        ))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": plain, "auto": true }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("LinkedIn")
+    );
+
+    // A required question it couldn't answer: needs you, with the question.
+    let job = insert_greenhouse_job(&app.pool, &unique("Missing")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&["What is your notice period?"]) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+    assert!(
+        saved.json()["note"]
+            .as_str()
+            .unwrap()
+            .contains("notice period")
+    );
+
+    // Moved back to "prepared" by hand, it still can't be approved.
+    let sha = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        web.json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "prepared" })
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let refused = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("still empty")
+    );
+
+    // Retry: queued again, filled again.
+    let retry = web
+        .json(
+            Method::PATCH,
+            &format!("/api/me/queue/{item}"),
+            json!({ "status": "queued" }),
+        )
+        .await;
+    assert_eq!(retry.status, StatusCode::OK);
+    assert_eq!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]["task"],
+        "fill"
+    );
+
+    // A browser that took it and stopped: needs you after a while.
+    sqlx::query(
+        "UPDATE apply_queue SET claimed_at = now() - interval '40 minutes' WHERE id = $1::uuid",
+    )
+    .bind(&item)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert!(next.json()["item"].is_null());
+    assert_eq!(status_of(&app.pool, &item).await, "needs_you");
+    let note = web.get("/api/me/queue").await.json()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item.as_str())
+        .unwrap()["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains("browser stopped"), "{note}");
+
+    // Two starts a day here: the third is refused.
+    let second = insert_greenhouse_job(&app.pool, &unique("Second")).await;
+    assert_eq!(
+        web.json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": second, "auto": true })
+        )
+        .await
+        .status,
+        StatusCode::CREATED
+    );
+    let third = insert_greenhouse_job(&app.pool, &unique("Third")).await;
+    let capped = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": third, "auto": true }),
+        )
+        .await;
+    assert_eq!(capped.status, StatusCode::TOO_MANY_REQUESTS);
+    // Adding it without auto-apply still works.
+    assert_eq!(
+        web.json(Method::POST, "/api/me/queue", json!({ "jobId": third }))
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn auto_apply_is_private_to_its_owner() {
+    let Some(app) = app() else { return };
+    let (mut alice, mut alice_ext) = auto_user(&app).await;
+    let (mut bob, mut bob_ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Private")).await;
+    let item = alice
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Bob's browser never gets Alice's work.
+    assert!(
+        bob_ext
+            .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    alice_ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    alice_ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[]) }),
+        )
+        .await;
+    let sha = alice
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for res in [
+        bob.get(&format!("/api/me/queue/{item}/summary")).await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha }),
+        )
+        .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await,
+        bob_ext
+            .json(
+                Method::PUT,
+                &format!("/api/autofill/autoapply/{item}/summary"),
+                json!({ "summary": a_summary(&[]) }),
+            )
+            .await,
+        bob_ext
+            .json(
+                Method::POST,
+                &format!("/api/autofill/autoapply/{item}/result"),
+                json!({ "outcome": "needs_you" }),
+            )
+            .await,
+        bob_ext
+            .get(&format!("/api/autofill/autoapply/{item}"))
+            .await,
+        bob.json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Q", "value": "A" }] }),
+        )
+        .await,
+    ] {
+        assert_eq!(
+            res.status,
+            StatusCode::NOT_FOUND,
+            "{}",
+            String::from_utf8_lossy(&res.body)
+        );
+    }
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
+}
+
+#[tokio::test]
+async fn answers_typed_on_the_queue_page_go_to_the_next_fill_and_to_open_and_fill() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Answers")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let question = "Do you have work authorization to work in that country?";
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": a_summary(&[question]) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+
+    // Answered on the Queue page, then filled again with it.
+    let retry = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": question, "value": "Yes" }] }),
+        )
+        .await;
+    assert_eq!(
+        retry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&retry.body)
+    );
+    assert_eq!(retry.json()["status"], "queued");
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT answers FROM apply_queue WHERE id = $1::uuid")
+        .bind(&item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("authorization"),
+        "kept encrypted"
+    );
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["task"], "fill");
+    assert_eq!(
+        next["item"]["answers"],
+        json!([{ "label": question, "value": "Yes" }, { "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }])
+    );
+
+    // "Open and fill" reads the job and its answers, and changes nothing.
+    let open = ext.get(&format!("/api/autofill/autoapply/{item}")).await;
+    assert_eq!(open.status, StatusCode::OK);
+    assert!(
+        open.json()["item"]["url"]
+            .as_str()
+            .unwrap()
+            .contains("greenhouse.io")
+    );
+    assert_eq!(open.json()["item"]["answers"][0]["value"], "Yes");
+    assert_eq!(
+        open.json()["item"]["status"],
+        "filling",
+        "so the extension sees a stopped job"
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "filling");
+
+    // The same question again replaces it; an empty answer takes it away.
+    let answers =
+        |v: &str| json!({ "answers": [{ "label": format!("  {question} "), "value": v }] });
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        answers("No"),
+    )
+    .await;
+    assert_eq!(
+        ext.get(&format!("/api/autofill/autoapply/{item}"))
+            .await
+            .json()["item"]["answers"],
+        json!([{ "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }, { "label": question, "value": "No" }])
+    );
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        answers(""),
+    )
+    .await;
+    assert_eq!(
+        ext.get(&format!("/api/autofill/autoapply/{item}"))
+            .await
+            .json()["item"]["answers"],
+        json!([{ "label": "Why do you want to work here?", "value": "I build payment services.", "ai": true }])
+    );
+    let unlabelled = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": " ", "value": "x" }] }),
+        )
+        .await;
+    assert_eq!(unlabelled.status, StatusCode::BAD_REQUEST);
+    let many: Vec<Value> = (0..31)
+        .map(|i| json!({ "label": format!("Question {i}"), "value": "x" }))
+        .collect();
+    let too_many = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": many }),
+        )
+        .await;
+    assert_eq!(too_many.status, StatusCode::BAD_REQUEST);
+
+    // "Fill again" from "Approval needed" starts over.
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
+    let again = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(again.json()["status"], "queued");
+    assert_eq!(again.json()["hasSummary"], false);
+}
+
+#[tokio::test]
+async fn auto_apply_uses_the_picked_resume_and_keeps_ai_drafts_across_refills() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let file = docx_resume(RESUME);
+    let res = web.upload("cv.docx", &file, "Backend", "").await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let resume = res.json()["resume"]["id"].as_str().unwrap().to_owned();
+    let job = insert_greenhouse_job(&app.pool, &unique("Resume")).await;
+
+    // Someone else's resume can't be picked.
+    let (mut other, _) = auto_user(&app).await;
+    let theirs = other.upload("cv.docx", &file, "Theirs", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true, "resumeId": theirs }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true, "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    assert_eq!(added.json()["item"]["resumeId"], resume.as_str());
+    let item = added.json()["item"]["id"].as_str().unwrap().to_owned();
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["resumeId"], resume.as_str());
+
+    // The fill drafted one answer and couldn't answer another.
+    let summary = |draft: &str, missing: bool| {
+        json!({ "fields": [
+            { "label": "Why Acme?", "value": draft, "group": "drafted", "type": "textarea", "n": 0 },
+            { "label": "Notice period", "value": if missing { "" } else { "Two weeks" }, "group": if missing { "needs" } else { "filled" }, "type": "text", "n": 0, "required": true },
+        ], "missing": if missing { json!(["Notice period"]) } else { json!([]) } })
+    };
+    let saved = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            json!({ "summary": summary("Because payments.", true) }),
+        )
+        .await;
+    assert_eq!(saved.json()["status"], "needs_you");
+
+    // Answered and filled again, now with the best match: the AI draft is
+    // kept for the next fill instead of asking the AI again.
+    let retry = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Notice period", "value": "Two weeks" }], "resumeId": "" }),
+        )
+        .await;
+    assert_eq!(
+        retry.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&retry.body)
+    );
+    assert_eq!(retry.json()["resumeId"], Value::Null);
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["resumeId"], Value::Null);
+    assert_eq!(
+        next["item"]["answers"],
+        json!([
+            { "label": "Notice period", "value": "Two weeks" },
+            { "label": "Why Acme?", "value": "Because payments.", "ai": true },
+        ])
+    );
+
+    // "New AI answers": the kept drafts go, your own answers stay.
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": summary("Because payments.", false) }),
+    )
+    .await;
+    assert_eq!(status_of(&app.pool, &item).await, "prepared");
+    let redraft = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "redraft": true }),
+        )
+        .await;
+    assert_eq!(redraft.json()["status"], "queued");
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(
+        next["item"]["answers"],
+        json!([{ "label": "Notice period", "value": "Two weeks" }])
+    );
+}
+
+#[tokio::test]
+async fn a_link_from_anywhere_joins_the_queue_and_greenhouse_lever_ashby_links_auto_apply() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let link = format!(
+        "https://job-boards.greenhouse.io/{}/jobs/8968702002",
+        unique("flagship-labs")
+    );
+
+    // Not on the board: added as it is, named from the link, and auto-applied.
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": link, "auto": true }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let item = added.json()["item"].clone();
+    assert_eq!(item["jobId"], Value::Null);
+    assert_eq!(item["applyUrl"], link.as_str());
+    assert_eq!(item["title"], "Job application");
+    assert!(
+        item["company"]
+            .as_str()
+            .unwrap()
+            .starts_with("Flagship Labs"),
+        "{}",
+        item["company"]
+    );
+    assert_eq!(item["status"], "queued");
+    assert_eq!(item["autoApply"], true);
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["url"], link.as_str());
+
+    // The same link again is the same item.
+    let again = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": format!(" {link} ") }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["item"]["id"], item["id"]);
+
+    // Any other site's link joins the queue, but can't be auto-applied.
+    let other = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": "https://careers.example-corp.com/jobs/42" }),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::CREATED);
+    assert_eq!(other.json()["item"]["company"], "Example Corp");
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": "https://www.linkedin.com/jobs/view/43", "auto": true }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    for bad in [
+        "http://jobs.lever.co/acme/1",
+        "javascript:alert(1)",
+        "not a link",
+        "",
+    ] {
+        let res = web
+            .json(Method::POST, "/api/me/queue", json!({ "url": bad }))
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // The board's own button, for a job this database doesn't have: its
+    // link, title and company come along.
+    let from_board = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({
+                "jobId": 2_000_000_000,
+                "url": format!("https://jobs.ashbyhq.com/{}/450adff0", unique("clera")),
+                "title": "Software Engineer, Video Pipeline",
+                "company": "Clera",
+                "auto": true,
+            }),
+        )
+        .await;
+    assert_eq!(
+        from_board.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&from_board.body)
+    );
+    assert_eq!(
+        from_board.json()["item"]["title"],
+        "Software Engineer, Video Pipeline"
+    );
+    assert_eq!(from_board.json()["item"]["company"], "Clera");
+    let missing = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": 2_000_000_001 }),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+
+    // A board job pasted by its link is still that job.
+    let job = insert_greenhouse_job(&app.pool, &unique("Board")).await;
+    let url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let board = web
+        .json(Method::POST, "/api/me/queue", json!({ "url": url }))
+        .await;
+    assert_eq!(board.json()["item"]["jobId"], job);
+}
+
+#[tokio::test]
+async fn edits_on_the_approval_page_are_kept_per_field_for_the_next_fill() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Edits")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    let edit = |answers: Value| json!({ "answers": answers });
+    // Two jobs in a work history share their labels: each edit keeps its place.
+    let res = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            edit(json!([
+                { "label": "Company name", "type": "text", "n": 0, "value": "Old Co" },
+                { "label": "Company name", "type": "text", "n": 1, "value": "Acme" },
+            ])),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let answers = |v: Value| {
+        v["item"]["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["ai"] != true)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(
+        answers(next),
+        vec![
+            json!({ "label": "Company name", "type": "text", "n": 0, "value": "Old Co" }),
+            json!({ "label": "Company name", "type": "text", "n": 1, "value": "Acme" }),
+        ]
+    );
+    // Changing the second one leaves the first alone.
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/auto"),
+        edit(json!([{ "label": "Company name", "type": "text", "n": 1, "value": "Acme Labs" }])),
+    )
+    .await;
+    let open = ext
+        .get(&format!("/api/autofill/autoapply/{item}"))
+        .await
+        .json();
+    assert_eq!(
+        answers(open),
+        vec![
+            json!({ "label": "Company name", "type": "text", "n": 0, "value": "Old Co" }),
+            json!({ "label": "Company name", "type": "text", "n": 1, "value": "Acme Labs" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_submit_keeps_what_went_wrong_per_field_for_the_queue_page() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_greenhouse_job(&app.pool, &unique("Failed")).await;
+    let item = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    ext.json(
+        Method::PUT,
+        &format!("/api/autofill/autoapply/{item}/summary"),
+        json!({ "summary": a_summary(&[]) }),
+    )
+    .await;
+    let sha = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/approve"),
+        json!({ "summarySha": sha }),
+    )
+    .await;
+    assert_eq!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]["task"],
+        "submit"
+    );
+
+    // The site turned it down: the reason, and each field with its message.
+    let failed = ext
+        .json(
+            Method::POST,
+            &format!("/api/autofill/autoapply/{item}/result"),
+            json!({
+                "outcome": "needs_you",
+                "reason": "The site didn't take the application: Enter a valid email address",
+                "problems": [
+                    { "label": "Email", "type": "email", "n": 0, "error": "Enter a valid email address", "value": "jane@" },
+                    { "label": " ", "error": "no label: dropped" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(
+        failed.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&failed.body)
+    );
+    assert_eq!(failed.json()["status"], "needs_you");
+    let shown = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json();
+    assert_eq!(
+        shown["summary"]["problems"],
+        json!([{ "label": "Email", "type": "email", "n": 0, "error": "Enter a valid email address", "value": "jane@" }])
+    );
+    assert_eq!(
+        shown["summary"]["fields"][0]["value"], "Jane",
+        "the rest of the summary is as it was"
+    );
+    assert_ne!(shown["summarySha"], sha.as_str());
+
+    // Fixed on the Queue page: filled again with the answer.
+    let fixed = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/auto"),
+            json!({ "answers": [{ "label": "Email", "type": "email", "n": 0, "value": "jane@example.com" }] }),
+        )
+        .await;
+    assert_eq!(fixed.json()["status"], "queued");
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert!(
+        next["item"]["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["value"] == "jane@example.com")
+    );
+}
+
+/// A Groq chat completion holding these AI resume scores.
+fn groq_scores(list: Value) -> (u16, Value) {
+    (
+        200,
+        json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": json!({ "scores": list }).to_string() },
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+        }),
+    )
+}
+
+#[tokio::test]
+async fn ai_scores_score_every_resume_once_per_job_and_again_when_resumes_change() {
+    let (groq_url, groq_seen, groq_reply) = fake_groq().await;
+    let Some(app) = app_with(move |c| {
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+        c.drafts.research = false;
+        c.drafts.board_pages = false;
+        c.drafts.per_day = i64::MAX / 2;
+    }) else {
+        return;
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let job = insert_job(&app.pool, &unique("Scored"), "Backend Engineer").await;
+
+    // No resumes yet: nothing to score, and the AI isn't asked.
+    let none = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(none.status, StatusCode::OK);
+    assert_eq!(none.json()["noResumes"], true);
+
+    let file = docx_resume(RESUME);
+    let backend = web
+        .upload("backend.docx", &file, "Backend", "")
+        .await
+        .json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ml = web.upload("ml.pdf", &pdf_v("ml"), "ML", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A job with no description: nothing to score against.
+    let bare = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(bare.status, StatusCode::BAD_REQUEST);
+    assert!(groq_seen.lock().unwrap().is_empty());
+    sqlx::query("UPDATE jobs SET description = $2 WHERE id = $1")
+        .bind(job)
+        .bind("We build payment services in Rust and Postgres. You have 2+ years of backend experience, care about reliability, and like owning services end to end. ".repeat(3))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    *groq_reply.lock().unwrap() = groq_scores(json!([
+        { "id": ml, "score": 61, "verdict": "Some backend work, mostly ML.", "strengths": ["Python"], "gaps": ["Little Rust"] },
+        { "id": backend, "score": 86, "verdict": "Strong Rust and Postgres fit.", "strengths": ["Rust", "Postgres"], "gaps": [] },
+        { "id": "someone-else", "score": 99, "verdict": "not asked", "strengths": [], "gaps": [] },
+    ]));
+    let first = web.get(&format!("/api/me/jobs/{job}/ai-scores")).await;
+    assert_eq!(
+        first.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    let got = first.json();
+    assert_eq!(got["cached"], false);
+    assert_eq!(got["provider"], "groq");
+    let rows = got["scores"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "only the user's own resumes");
+    assert_eq!(
+        (
+            rows[0]["resumeId"].as_str().unwrap(),
+            rows[0]["score"].as_i64().unwrap()
+        ),
+        (backend.as_str(), 86),
+        "best first"
+    );
+    assert_eq!(rows[0]["strengths"], json!(["Rust", "Postgres"]));
+    assert_eq!(rows[1]["verdict"], "Some backend work, mostly ML.");
+    {
+        let seen = groq_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one request for all the resumes");
+        let sent = seen[0].2["messages"][1]["content"].as_str().unwrap();
+        assert!(sent.contains("payment services in Rust"));
+        assert!(
+            !sent.contains("jane.doe@example.com") && !sent.contains("@example."),
+            "no email in what's sent"
+        );
+    }
+    // Stored encrypted.
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT scores FROM resume_ai_scores WHERE job_id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("Postgres fit"));
+
+    // Opened again: the same scores, the AI not asked.
+    let again = web
+        .get(&format!("/api/me/jobs/{job}/ai-scores"))
+        .await
+        .json();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["scores"], got["scores"]);
+    assert_eq!(groq_seen.lock().unwrap().len(), 1);
+
+    // "Score again", and a new resume: asked again.
+    assert_eq!(
+        web.json(
+            Method::POST,
+            &format!("/api/me/jobs/{job}/ai-scores"),
+            json!({})
+        )
+        .await
+        .json()["cached"],
+        false
+    );
+    assert_eq!(groq_seen.lock().unwrap().len(), 2);
+    let third = web.upload("pm.docx", &pdf_v("v3"), "PM", "").await;
+    assert_eq!(
+        third.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&third.body)
+    );
+    let changed = web
+        .get(&format!("/api/me/jobs/{job}/ai-scores"))
+        .await
+        .json();
+    assert_eq!(changed["cached"], false);
+    assert_eq!(changed["scores"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        changed["scores"][2]["score"],
+        Value::Null,
+        "a resume the AI left out has no score"
+    );
+
+    // Someone else gets their own (none), never these.
+    let mut bob = Browser::new(&app);
+    bob.sign_in().await;
+    assert_eq!(
+        bob.get(&format!("/api/me/jobs/{job}/ai-scores"))
+            .await
+            .json()["noResumes"],
+        true
+    );
+    // Signed out: no scores.
+    assert_eq!(
+        Browser::new(&app)
+            .get(&format!("/api/me/jobs/{job}/ai-scores"))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Who works which job (owner's call, 2026-12-10): auto-apply in the
+// extension on the systems it's ready for, the apply agent and Muse on
+// every other site.
+
+#[tokio::test]
+async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    // A Greenhouse job (auto-apply's, though auto-apply wasn't started) is
+    // queued first, so it's the oldest; then a job on a company's own site.
+    let greenhouse = insert_greenhouse_job(&app.pool, &unique("Ready")).await;
+    let own_site = insert_job(&app.pool, &unique("Elsewhere"), "Engineer").await;
+    let mut items = Vec::new();
+    for job in [greenhouse, own_site] {
+        let res = a
+            .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        let item = res.json()["item"].clone();
+        items.push(item);
+    }
+    assert_eq!(items[0]["forAutoApply"], true, "{}", items[0]);
+    assert_eq!(items[1]["forAutoApply"], false, "{}", items[1]);
+    let (gh, own) = (
+        items[0]["id"].as_str().unwrap().to_owned(),
+        items[1]["id"].as_str().unwrap().to_owned(),
+    );
+
+    // Muse (while the computer is off) skips the Greenhouse job.
+    let made = a
+        .json(Method::POST, "/api/me/muse-tokens", json!({}))
+        .await
+        .json();
+    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
+    let next = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(1, "get_next_job", json!({})))
+            .await,
+    );
+    assert_eq!(
+        next["result"]["structuredContent"]["job"]["itemId"],
+        own.as_str(),
+        "{next}"
+    );
+    let again = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", tool(2, "get_next_job", json!({})))
+            .await,
+    );
+    assert!(
+        again["result"]["structuredContent"]["job"].is_null(),
+        "{again}"
+    );
+    let freed = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                tool(3, "release_job", json!({ "itemId": own })),
+            )
+            .await,
+    );
+    assert_eq!(
+        freed["result"]["structuredContent"]["released"], true,
+        "{freed}"
+    );
+
+    // The computer's agent doesn't see it, can't claim it, can't move it.
+    let agent = agent_token(&mut a).await;
+    let mut pc = bearer_browser(&app, &agent);
+    let listed = pc.get("/api/agent/queue").await.json();
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&own.as_str()) && !ids.contains(&gh.as_str()),
+        "{listed}"
+    );
+    let claim = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{gh}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(claim.status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&claim.body).contains("Auto-apply"));
+    let moved = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{gh}"),
+            json!({ "status": "needs_you" }),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::FORBIDDEN);
+    let claim = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{own}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        claim.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&claim.body)
     );
 }

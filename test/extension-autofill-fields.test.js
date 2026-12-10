@@ -17,6 +17,90 @@ const profile = {
 };
 const field = (label, extra = {}) => ({ label, type: 'text', ...extra });
 const answer = (label, p = profile) => F.resolve(field(label), p)[0];
+test('a "select all that apply" group in the summary: its options, several allowed, and never an agreement to tick', () => {
+  const s = F.autoSummary(
+    [
+      { label: 'I certify that I hold the following certifications*', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: false, options: ['Chartered Financial Analyst (CFA)', 'Certified Financial Planner (CFP)', 'None'] },
+      { label: 'I certify that the information in this application is true.', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true },
+    ],
+    { url: 'https://vanguard.wd5.myworkdayjobs.com/x', title: 'X', company: 'Vanguard', filledAt: 'now' }
+  );
+  const group = s.fields.find((f) => /following certifications/.test(f.label));
+  assert.equal(group.multiple, true);
+  assert.deepEqual(group.options, ['Chartered Financial Analyst (CFA)', 'Certified Financial Planner (CFP)', 'None']);
+  assert.deepEqual(
+    s.agreements.map((a) => a.label),
+    ['I certify that the information in this application is true.'],
+    'the group is yours to answer, however it is worded'
+  );
+});
+
+test('Workday\'s County box ("regionSubdivision1") is left for you, never given the state', () => {
+  const c = (label, id, type = 'text') => F.classify({ label, type, id, automationId: 'formField-' + id, name: id });
+  assert.deepEqual(c('County', 'regionSubdivision1'), { kind: 'manual' });
+  assert.deepEqual(c('State*', 'countryRegion', 'combo'), { kind: 'profile', path: 'address.state' });
+  assert.deepEqual(c('Country*', 'country', 'combo'), { kind: 'profile', path: 'address.country' });
+  assert.deepEqual(c('Postal Code*', 'postalCode'), { kind: 'profile', path: 'address.postalCode' });
+});
+
+test('questions as live Greenhouse, Lever and Ashby forms word them (2026-12-06)', () => {
+  const f1 = { ...profile, education: [{ school: 'Northeastern University', degree: 'M.S.', endDate: '2026-05' }], experience: [{ company: 'Acme', title: 'SWE' }] };
+  // Sponsorship: Robinhood (Greenhouse), Notion (Ashby), Spotify (Lever).
+  for (const label of [
+    'Will you now (or in the future) require visa sponsorship in order to work in the US?*',
+    'Will you now or in the future require Notion to sponsor an immigration case in order to employ you?',
+    'Would you now or in the future require work authorization to accept employment where this role is based?',
+  ]) {
+    assert.deepEqual(F.classify(field(label)), { kind: 'sponsorship', when: 'either' }, label);
+    assert.equal(answer(label, f1), 'Yes', label);
+  }
+  const spotify = {
+    label: 'Would you now or in the future require work authorization to accept employment where this role is based?',
+    type: 'select',
+    options: ['Select...', 'Yes, I will require work authorization now and/or in the future', 'No, I will not require work authorization now or in the future'],
+  };
+  assert.equal(F.pick(spotify.options, F.resolve(spotify, f1)), 1);
+  // A US citizen or permanent resident (Robinhood), from your visa status.
+  const citizen = 'Are you a US citizen or lawful permanent resident?';
+  assert.equal(answer(citizen, f1), 'No');
+  assert.equal(answer(citizen, { workAuth: { visaStatus: 'permanent_resident' } }), 'Yes');
+  assert.equal(answer(citizen, { workAuth: {} }), undefined);
+  // Worked here before, its options saying so (Robinhood), and with a note after the question.
+  const robinhood = {
+    label: 'Have you ever worked for Robinhood as an employee, intern or contractor? Note that providing false or misleading information may result in disqualification from the hiring process.',
+    type: 'combo',
+    options: [
+      'I currently work at Robinhood as a full-time employee or intern',
+      'I have previously worked at Robinhood as a full-time employee or intern (Hoodie Alumni)',
+      'I have never worked at Robinhood',
+    ],
+  };
+  assert.deepEqual(F.classify(robinhood), { kind: 'workedAt', names: ['robinhood'] });
+  assert.equal(robinhood.options[F.pick(robinhood.options, F.resolve(robinhood, f1))], 'I have never worked at Robinhood');
+  // Worked there: "Yes" names none of those options, so it's yours to pick.
+  assert.equal(F.pick(robinhood.options, F.resolve(robinhood, { experience: [{ company: 'Robinhood Markets' }] })), -1);
+  // The same asked with boxes (Spotify on Lever): the "No" box.
+  const boxes = { label: 'Have you ever been previously employed by Spotify?✱', type: 'checkbox', members: [{}, {}, {}], options: ['No', 'Yes - Intern', 'Yes - Full Time Employment'] };
+  assert.equal(F.classify(boxes).kind, 'workedAt');
+  assert.deepEqual([...F.resolve(boxes, f1)].slice(0, 1), ['No']);
+  // How you heard, asked with boxes, from your profile; any other group of boxes stays yours.
+  const heard = { label: 'How did you hear about this opportunity? (select all that apply)', type: 'checkbox', members: [{}, {}], options: ['LinkedIn', 'Glassdoor'] };
+  assert.deepEqual(F.classify(heard), { kind: 'profile', path: 'misc.howDidYouHear' });
+  assert.equal(F.classify({ ...heard, label: 'What technologies are you most comfortable with? (check all that apply)' }).kind, 'protected');
+  assert.equal(F.classify({ ...heard, members: undefined }).kind, 'protected', 'a single box is never answered this way');
+  // A university question with an instruction after it (Palantir on Lever).
+  assert.equal(
+    answer('Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if not listed', f1),
+    'Northeastern University'
+  );
+  // "What is your location?" over a list of countries (Spotify on Lever): your country.
+  const countries = ['Select...', 'Afghanistan', 'Albania', 'Algeria', 'Andorra', 'Angola', 'Korea, Republic of', 'Canada', 'Mexico', 'France', 'Germany', 'India', 'Japan', 'Brazil', 'Chile', 'China', 'Peru', 'Spain', 'Italy', 'Kenya', 'Nepal', 'United States'];
+  const home = { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } };
+  const where = { label: 'What is your location?', type: 'select', options: countries };
+  assert.equal(countries[F.pick(countries, F.resolve(where, home))], 'United States');
+  assert.deepEqual([...F.resolve({ ...where, type: 'text', options: undefined }, home)], ['Boston, Massachusetts, United States']);
+});
+
 test('sponsorship distinguishes present, future, either, and unknown', () => {
   for (const label of [
     'Do you now or will you in the future require immigration sponsorship to work at Cloudflare?',
@@ -27,7 +111,8 @@ test('sponsorship distinguishes present, future, either, and unknown', () => {
   ])
     assert.equal(answer(label), 'Yes', label);
   assert.equal(answer('Do you currently require visa sponsorship?'), 'No');
-  assert.equal(answer('Do you require visa sponsorship?'), undefined);
+  // No time given: Yes when you need it now or later (the owner's call, 2026-12-09).
+  assert.equal(answer('Do you require visa sponsorship?'), 'Yes');
   const label = 'Will you require sponsorship now or in the future?';
   for (const [now, future, expected] of [
     [false, null, undefined],
@@ -277,8 +362,8 @@ test('"require <employer> to sponsor you" wording: US or unstated only, timefram
     assert.equal(F.classify(radio(q)).kind, 'sponsorship', q);
     assert.deepEqual(F.resolve(radio(q), profile), ['Yes'], q);
   }
-  // No timeframe, and now/future differ: left for the applicant.
-  assert.deepEqual(F.resolve(radio('Will you require us to sponsor you for a work visa?'), profile), []);
+  // No time given: Yes when you need it now or later (the owner's call, 2026-12-09).
+  assert.deepEqual(F.resolve(radio('Will you require us to sponsor you for a work visa?'), profile), ['Yes']);
   for (const q of [
     'Will you require Stripe to sponsor you for a work permit in Canada now or in the future?',
     'Will you require Stripe to sponsor you for a UK work permit?',
@@ -524,7 +609,6 @@ test('field names inside other wordings fill from the profile', () => {
     'Do you have a LinkedIn?',
     'Have you lived in this state for 2 years?',
     'Company website',
-    'Phone Type',
     'Opt in to SMS',
     'Statement of purpose',
   ])
@@ -871,4 +955,339 @@ test('Workday rows the page filled: each takes the profile entry it holds, blank
   // Nothing filled anywhere: the usual order.
   const blank = F.matchRows(fields.map((d) => ({ ...d, shown: '' })), p, (d) => d.shown);
   assert.deepEqual([rowA, rowB, rowC, rowD].map((r) => blank.get(r)), [0, 1, 2, 3]);
+});
+
+test('questions worded their own way still fill from the profile: phone type, state names, how you heard', () => {
+  const p = { contact: { phone: '617 555 0100' }, address: { state: 'MA' }, misc: { howDidYouHear: 'LinkedIn' } };
+  // "Phone Device Type": your phone, as a mobile.
+  for (const label of ['Phone Device Type', 'Phone Type', 'Type of phone', 'Device Type'])
+    assert.deepEqual(F.classify({ label, type: 'combo' }), { kind: 'profile', path: 'contact.phoneType' }, label);
+  const type = F.resolve({ label: 'Phone Device Type', type: 'combo' }, p);
+  assert.equal(F.pick(['Home', 'Mobile', 'Work'], type), 1);
+  assert.equal(F.pick(['Home Phone', 'Personal Cell', 'Work Phone'], type), 1);
+  assert.deepEqual(F.resolve({ label: 'Phone Device Type', type: 'combo' }, {}), []);
+  // A Workday "State" dropdown (no option list until it opens): "MA" is Massachusetts.
+  const state = F.resolve({ label: 'State', type: 'combo' }, p);
+  assert.equal(F.pick(['Maine', 'Massachusetts', 'Michigan'], state), 1);
+  // "LinkedIn" fits the one option that names it.
+  const heard = F.resolve({ label: 'How Did You Hear About Us?', type: 'combo' }, p);
+  assert.deepEqual(heard, ['LinkedIn']);
+  assert.equal(F.pick(['Company Website', 'Job Board - LinkedIn', 'Employee Referral'], heard), 1);
+  assert.equal(F.pick(['LinkedIn Job Posting', 'LinkedIn Recruiter Message'], heard), -1, 'two options name it: ambiguous');
+  assert.equal(F.pick(['Company Website', 'Indeed'], heard), -1);
+  // Loose matching is only for how you heard: a state stays exact.
+  assert.equal(F.pick(['North Massachusetts Region'], state), -1);
+});
+
+test('choices the profile answers in other words go to the AI; fact boxes are looked up in the profile', () => {
+  const heard = { label: 'How did you hear about us?', type: 'combo', kind: 'profile' };
+  assert.deepEqual(F.choiceCandidates([heard]), []);
+  assert.deepEqual(F.choiceCandidates([{ ...heard, retry: true }]).map((x) => x.label), [heard.label]);
+  assert.deepEqual(F.choiceCandidates([{ label: 'Were you referred by an employee?', type: 'combo', kind: 'question' }]), []);
+
+  const q = (label, type = 'text') => ({ label, type, kind: F.classify({ label, type }).kind });
+  const asked = [
+    q('Which state do you currently reside in?'),
+    q('Mobile #'),
+    q('Your current place of residence'),
+  ];
+  const refused = [
+    q('Reference phone number'),
+    q('Emergency contact name'),
+    q('Why do you want to work here?'),
+    q('Describe your last project', 'textarea'),
+    q('Gender'),
+    q('What are your salary expectations?'),
+  ];
+  const got = F.lookupCandidates([...asked, ...refused]).map((x) => x.label);
+  for (const r of refused) assert.ok(!got.includes(r.label), r.label);
+  for (const a of asked.filter((x) => x.kind === 'question')) assert.ok(got.includes(a.label), a.label);
+
+  // The AI names a path; the value comes from the profile.
+  const p = { address: { state: 'MA', city: 'Boston' }, contact: { phone: '617 555 0100' } };
+  const state = F.lookupValues({ label: 'Which state do you currently reside in?', type: 'text' }, p, 'address.state');
+  assert.deepEqual([...state], ['MA']);
+  assert.equal(state.from, 'state');
+  assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'eeo.gender'), []);
+  assert.deepEqual(F.lookupValues({ label: 'x', type: 'text' }, p, 'address.postalCode'), []);
+});
+
+test('the summary keeps a dropdown or search picker’s options for the job board, up to 250', () => {
+  const states = Array.from({ length: 60 }, (_, i) => 'State ' + i);
+  const s = F.autoSummary(
+    [
+      { label: 'State', type: 'combo', group: 'Needs you', required: true, value: '', options: ['Select One', ...states] },
+      { label: 'How Did You Hear About Us?', type: 'text', picker: true, group: 'Needs you', required: true, value: '', options: ['Job Board', 'Company Website'] },
+      { label: 'City', type: 'text', group: 'Needs you', required: true, value: '', options: ['ignored'] },
+    ],
+    { url: 'https://example.invalid' }
+  );
+  const by = Object.fromEntries(s.fields.map((f) => [f.label, f]));
+  assert.equal(by.State.options.length, 60);
+  assert.equal(by.State.options[0], 'State 0');
+  assert.deepEqual(by['How Did You Hear About Us?'].options, ['Job Board', 'Company Website']);
+  assert.equal(by.City.options, undefined);
+  assert.equal(F.realOptions(states).length, 30, 'the AI still gets 30');
+  assert.deepEqual(F.realOptions(['Yes', 'Yes', 'No']), ['Yes', 'No']);
+});
+
+test('languages, licenses, a clearance, a driver\'s license, travel and notice period come from the profile', () => {
+  const radio = (label, options = ['Yes', 'No']) => ({ label, type: 'radio', options });
+  const select = (label, options) => ({ label, type: 'select', options });
+  const p = {
+    workAuth: { visaStatus: 'f1_opt', clearance: 'none' },
+    languages: [
+      { name: 'English', level: 'fluent' },
+      { name: 'Hindi', level: 'native' },
+      { name: 'Farsi', level: 'conversational' },
+    ],
+    certifications: ['FINRA Series 7', 'AWS Certified Solutions Architect'],
+    preferences: { travel: 25, noticeWeeks: 2 },
+    misc: { driversLicense: true },
+  };
+  const one = (d, profile = p) => F.resolve(d, profile)[0] ?? null;
+
+  // Languages: yes/no by name and level, a level list, a typed list.
+  assert.equal(one(radio('Do you speak Hindi?')), 'Yes');
+  assert.equal(one(radio('Are you fluent in English?')), 'Yes');
+  assert.equal(one(radio('Are you a native English speaker?')), 'No');
+  assert.equal(one(radio('Do you speak Spanish?')), 'No');
+  assert.equal(one(radio('Are you fluent in Persian?')), 'No');
+  assert.equal(one(radio('Do you have conversational Persian?')), 'Yes');
+  assert.equal(one(radio('Do you speak Spanish or Hindi?')), 'Yes');
+  assert.equal(one(radio('Are you proficient in Python?')), null);
+  assert.equal(F.classify(radio('Are you proficient in Python?')).path, undefined);
+  const level = select('Hindi proficiency', ['Select...', 'Basic', 'Conversational', 'Fluent', 'Native or bilingual']);
+  assert.equal(level.options[F.pick(level.options, F.resolve(level, p))], 'Native or bilingual');
+  assert.equal(one({ label: 'What languages do you speak?', type: 'text' }), 'English (fluent), Hindi (native), Farsi (conversational)');
+  // Nothing listed: left for you.
+  assert.equal(one(radio('Do you speak Spanish?'), {}), null);
+
+  // Licenses and certifications.
+  assert.equal(one(radio('Do you hold an active FINRA Series 7 license?')), 'Yes');
+  assert.equal(one(radio('Are you Series 7 registered?')), 'Yes');
+  assert.equal(one(radio('Are you a CFA charterholder?')), 'No');
+  assert.equal(one(radio('Do you have any certifications?')), 'Yes');
+  // Shares a word with one of yours: the AI decides, with your list.
+  assert.equal(one(radio('Do you hold an AWS certification?')), null);
+  assert.equal(F.classify(radio('Do you hold an AWS certification?')).ask, true);
+  assert.equal(one(radio('Do you hold your Series 7 and Series 63 licenses?')), null);
+  // None held; not filled in.
+  assert.equal(one(radio('Do you have any professional certifications?'), { certifications: [] }), 'No');
+  assert.equal(one(radio('Are you a CFA charterholder?'), { certifications: [] }), 'No');
+  assert.equal(one(radio('Are you a CFA charterholder?'), {}), null);
+  assert.equal(one({ label: 'Certifications', type: 'text' }), 'FINRA Series 7, AWS Certified Solutions Architect');
+  assert.equal(one({ label: 'Certifications', type: 'text' }, { certifications: [] }), 'None');
+  // Agreements and plans stay what they were.
+  assert.equal(F.classify({ label: 'I certify that the information above is true', type: 'checkbox' }).kind, 'protected');
+  assert.notEqual(F.classify(radio('Are you willing to obtain your Series 7 within 90 days?')).path, 'certifications');
+
+  // A security clearance: none held, and on a visa it can't be had.
+  assert.equal(one(radio('Do you have an active security clearance?')), 'No');
+  assert.equal(one(radio('Are you able to obtain a security clearance?')), 'No');
+  assert.equal(one(radio('Are you able to obtain a security clearance?'), { workAuth: { visaStatus: 'citizen' } }), null);
+  assert.equal(one(radio('Do you hold an active TS/SCI clearance?'), { workAuth: { clearance: 'secret' } }), 'No');
+  assert.equal(one(radio('Do you hold an active Secret clearance?'), { workAuth: { clearance: 'ts_sci' } }), 'Yes');
+  const levels = select('What is your current security clearance level?', ['None', 'Secret', 'Top Secret', 'TS/SCI']);
+  assert.equal(levels.options[F.pick(levels.options, F.resolve(levels, { workAuth: { clearance: 'top_secret' } }))], 'Top Secret');
+  assert.equal(F.choosable('Do you have an active security clearance?', true), false);
+
+  // A driver's license, alone.
+  assert.equal(one(radio("Do you have a valid driver's license?")), 'Yes');
+  assert.equal(one(radio("Do you have a valid driver's license and reliable transportation?")), null);
+  assert.notEqual(F.classify({ label: "Driver's license number", type: 'text' }).path, 'misc.driversLicense');
+
+  // Travel: at most 25%.
+  assert.equal(one(radio('Are you willing to travel up to 25% of the time?')), 'Yes');
+  assert.equal(one(radio('Are you willing to travel up to 50% of the time?')), 'No');
+  assert.equal(one(radio('Are you willing to travel?')), 'Yes');
+  assert.equal(one(radio('Are you comfortable with frequent travel?')), null);
+  assert.equal(one(radio('Are you willing to travel?'), { preferences: { travel: 0 } }), 'No');
+  assert.equal(one(radio('Are you willing to travel to our New York office for an onsite interview?')), null);
+  const travel = select('How much are you willing to travel?', ['0%', 'Up to 25%', 'Up to 50%', '75%+']);
+  assert.equal(travel.options[F.pick(travel.options, F.resolve(travel, p))], 'Up to 25%');
+
+  // Notice period: two weeks.
+  assert.equal(one({ label: 'What is your notice period?', type: 'text' }), '2 weeks');
+  const notice = select('Notice period', ['Immediately', '2 weeks', '1 month', '2 months', '3 months']);
+  assert.equal(notice.options[F.pick(notice.options, F.resolve(notice, p))], '2 weeks');
+  assert.equal(one(radio('Do you have a notice period?')), 'Yes');
+  assert.equal(one({ label: 'What is your notice period?', type: 'text' }, { preferences: { noticeWeeks: 0 } }), 'None (available immediately)');
+
+  // A field lookup may name them; a choice the profile didn't settle may go to the AI.
+  assert.equal(F.lookupValues({ label: 'Spoken languages and level', type: 'text' }, p, 'languages')[0], 'English (fluent), Hindi (native), Farsi (conversational)');
+  assert.equal(F.lookupValues({ label: 'Required notice', type: 'text' }, p, 'preferences.noticeWeeks')[0], '2 weeks');
+  assert.deepEqual(F.choiceCandidates([{ label: 'Do you hold an AWS certification?', type: 'radio', kind: 'profile', retry: true }]).length, 1);
+});
+
+
+test('Eightfold and Phenom wordings: a title over help text, race as boxes, the employer named at the end, declines, preferred-name Yes/No, a resume sentence', () => {
+  // "Veteran Status<br>If you believe you belong to … by selecting the box":
+  // the first line decides; the whole reads like an agreement.
+  const veteran = { label: 'Veteran StatusIf you believe you belong to any of the categories of protected veterans listed above, please indicate by selecting the appropriate box below.', labelLead: 'Veteran Status', safetyText: 'please indicate by selecting the appropriate box below', type: 'combo' };
+  assert.deepEqual(F.classify(veteran), { kind: 'eeo', field: 'veteran' });
+  assert.equal(F.classify({ ...veteran, labelLead: '' }).kind, 'protected');
+  // A first line that is no known question changes nothing.
+  assert.equal(F.classify({ label: 'Terms I agree to the terms of this application', labelLead: 'Terms', type: 'checkbox' }).kind, 'protected');
+  // Race as a group of boxes named only by its section.
+  const race = { label: 'Application questions', type: 'checkbox', members: [1, 2, 3, 4, 5, 6, 7], options: ['American Indian or Alaskan Native', 'Asian', 'Black or African American', 'Hispanic or Latino', 'Native Hawaiian or Other Pacific Islander', 'White (Not of Hispanic Origin)', 'Do not wish to identify'] };
+  assert.deepEqual(F.classify(race), { kind: 'eeo', field: 'race' });
+  const declined = F.resolve(race, { eeo: { race: 'decline' } });
+  assert.equal(race.options[F.pick(race.options, declined)], 'Do not wish to identify');
+  // "… for PayPal?", "… by PayPal?": the employer at the end changes nothing.
+  assert.deepEqual(F.classify({ label: 'Are you legally authorized to work in the United States for PayPal?', type: 'combo' }), { kind: 'authorizedUS' });
+  assert.deepEqual(F.classify({ label: 'Will you now or in the future require work sponsorship by PayPal?', type: 'combo' }), { kind: 'sponsorship', when: 'either' });
+  // A place still isn't stripped as if it were an employer.
+  assert.equal(F.classify({ label: 'Are you legally authorized to work in the United States for the next 3 years?', type: 'combo' }).kind, 'manual');
+  // Eightfold's decline wordings.
+  const vet = ['I IDENTIFY AS ONE OR MORE OF THE CLASSIFICATIONS OF PROTECTED VETERANS LISTED ABOVE', 'I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN', 'I AM NOT A VETERAN', 'I DO NOT WISH TO SELF-IDENTIFY'];
+  assert.equal(vet[F.pick(vet, F.resolve({ label: 'Veteran Status', type: 'select', options: vet }, { eeo: { veteran: 'decline' } }))], 'I DO NOT WISH TO SELF-IDENTIFY');
+  const gender = ['Female', 'Male', 'Non binary', 'Not declared'];
+  assert.equal(gender[F.pick(gender, F.resolve({ label: 'Gender:', type: 'select', options: gender }, { eeo: { gender: 'decline' } }))], 'Not declared');
+  // "I have a preferred name": Yes / No, never the name typed in.
+  const preferred = { label: 'I have a preferred name', type: 'select', options: ['Please Select', 'Yes', 'No'] };
+  assert.deepEqual(F.resolve(preferred, { identity: { firstName: 'Pat' } }), ['No']);
+  assert.deepEqual(F.resolve(preferred, { identity: { firstName: 'Patricia', preferredName: 'Pat' } }), ['Yes']);
+  // A sentence that says to upload your resume is the resume box; one that
+  // names another document isn't.
+  assert.equal(F.classify({ label: '* Make completing your job application easier by uploading your resume or CV.', type: 'file' }).kind, 'resume');
+  assert.equal(F.classify({ label: 'Please upload your transcript and resume', type: 'file' }).kind, 'protected');
+});
+
+test('wordings from a real local auto-apply run (2026-12-09): language boxes, city and state, notice period in a text area', () => {
+  const p = { languages: [{ name: 'English', level: 'fluent' }, { name: 'Hindi', level: 'native' }], address: { city: 'Boston', state: 'MA' }, preferences: { noticeWeeks: 2 } };
+  // Lever's "Language Skill(s) (Check all that apply)": the languages you speak.
+  const langs = { label: 'Language Skill(s) (Check all that apply)✱', type: 'checkbox', members: [1, 2, 3, 4, 5], options: ['English', 'Spanish', 'French', 'Hindi', 'Mandarin'] };
+  assert.equal(F.classify(langs).mode, 'boxes');
+  assert.deepEqual(F.resolve(langs, p), ['English; Hindi']);
+  assert.deepEqual(F.resolve({ ...langs, options: ['Spanish', 'French', 'German'] }, p), []);
+  // A box group that isn't languages stays an agreement or yours.
+  assert.notEqual(F.classify({ label: 'Which of these apply?', type: 'checkbox', members: [1, 2, 3], options: ['Python', 'Java', 'Go'] }).path, 'languages');
+  // Stripe: "If located in the US, in what city and state do you reside?"
+  assert.deepEqual(F.resolve({ label: 'If located in the US, in what city and state do you reside?', type: 'text' }, p), ['Boston, MA']);
+  // Pinpoint asks the notice period in a text area.
+  assert.deepEqual(F.resolve({ label: 'What is your notice period?', type: 'textarea' }, p), ['2 weeks']);
+});
+
+test('"Do you live in the United States?" comes from your address (Workable, real local run)', () => {
+  const ask = (label) => ({ label, type: 'radio', options: ['Yes', 'No'] });
+  assert.deepEqual(F.resolve(ask('Do you live in the United States?'), { address: { country: 'United States' } }), ['Yes']);
+  assert.deepEqual(F.resolve(ask('Are you currently based in the U.S.?'), { address: { country: 'Canada' } }), ['No']);
+  assert.deepEqual(F.resolve(ask('Do you live in the United States?'), {}), []);
+  // Mixed with anything else, it stays yours.
+  assert.notEqual(F.classify(ask('Are you based in the US or willing to relocate?')).kind, 'livesInUS');
+});
+
+test('years of experience from the dates of your jobs, and more education and sponsorship wordings (your queue, 2026-12-09)', () => {
+  const p = {
+    experience: [
+      { company: 'Example AI', title: 'Software Engineer (AI/ML) Intern', startDate: '2025-06', endDate: '2025-12', description: 'Built ML pipelines in Python and SQL' },
+      { company: 'Acme', title: 'Data Analyst', startDate: '2023-01', endDate: '2024-06', description: 'SQL dashboards' },
+      // Overlapping months count once.
+      { company: 'Acme', title: 'Analyst (part time)', startDate: '2024-01', endDate: '2024-03', description: 'Reports' },
+    ],
+    education: [{ school: 'Example University', degree: 'Master of Science', field: 'Computer Science', endDate: '2026-05' }],
+    workAuth: { visaStatus: 'f1_opt', requiresSponsorshipNow: false, requiresSponsorshipFuture: true },
+    misc: { howDidYouHear: 'LinkedIn' },
+  };
+  const text = (label) => ({ label, type: 'text' });
+  assert.deepEqual([...F.resolve(text('Years of experience *'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of related experience do you have?'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of hands on experience do you have with SQL?'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of hands on experience do you have with Python?'), p)], ['1']);
+  // A skill no job names is left for you, as is an empty work history.
+  assert.deepEqual([...F.resolve(text('How many years of experience do you have with Kubernetes?'), p)], []);
+  assert.deepEqual([...F.resolve(text('Years of experience'), {})], []);
+  // A list of ranges: the one that holds it.
+  const ranges = { label: 'Years of experience', type: 'select', options: ['Select', '0-1 years', '1-3 years', '3-5 years', '5+ years'] };
+  assert.equal(ranges.options[F.pick(ranges.options, F.resolve(ranges, p))], '1-3 years');
+  const bins = { label: 'Years of experience *', type: 'select', options: ['Select...', '0-2 years', '3-5 years', '6-10 years', '10+ years'] };
+  assert.equal(bins.options[F.pick(bins.options, F.resolve(bins, p))], '0-2 years');
+  // A threshold question isn't a count: the AI or you.
+  assert.notEqual(F.classify({ label: 'Do you have a minimum of 2 years of mobile engineering experience?', type: 'radio' }).kind, 'experienceYears');
+  // Education asked in other words.
+  assert.deepEqual([...F.resolve(text('What college/university did you attend?'), p)], ['Example University']);
+  assert.deepEqual([...F.resolve(text('The year you last graduated from highest degree'), p)], ['2026']);
+  // "sponsorships", "Green Card holder", "or where did you find".
+  assert.equal(F.classify({ label: 'Do you require work sponsorships? *', type: 'combo' }).kind, 'sponsorship');
+  assert.deepEqual([...F.resolve({ label: 'Are you a US citizen or Green Card holder?', type: 'radio', options: ['Yes', 'No'] }, p)], ['No']);
+  assert.deepEqual([...F.resolve(text('How did you hear about, or where did you find, this job posting?'), p)], ['LinkedIn']);
+});
+
+test('years for a skill on your skills list, years as choice buttons, and sponsorship with no time (retried queue, 2026-12-09)', () => {
+  const p = {
+    skills: ['Python', 'SQL'],
+    experience: [
+      { company: 'Example AI', title: 'ML Engineer Intern', startDate: '2025-06', endDate: '2025-12', description: 'Built agents' },
+      { company: 'Acme', title: 'Research Assistant', startDate: '2023-09', endDate: '2025-05', description: 'Deep learning research' },
+    ],
+    workAuth: { requiresSponsorshipNow: false, requiresSponsorshipFuture: true },
+  };
+  // Python is a skill no job names: all the work history, said so.
+  const python = F.resolve({ label: 'How many years of hands on experience do you have with Python?', type: 'number' }, p);
+  assert.deepEqual([...python], ['2']);
+  assert.match(python.note, /in your skills/);
+  // Neither in a job nor in the skills: left for you.
+  assert.deepEqual([...F.resolve({ label: 'How many years of experience do you have with Rust?', type: 'number' }, p)], []);
+  // Choice buttons (Obin AI on Gem): the range that holds the completed years.
+  const radio = { label: 'Years of experience *', type: 'radio', options: ['0-2 years', '3-5 years', '6-10 years', '10+ years'] };
+  assert.equal(radio.options[F.pick(radio.options, F.resolve(radio, p))], '0-2 years');
+  // No time given, needed later: Yes.
+  assert.deepEqual(F.resolve({ label: 'Do you require work sponsorships? *', type: 'radio', options: ['Yes', 'No'] }, p), ['Yes']);
+  // A one-sentence project description is written by the AI, not looked up.
+  const project = { label: 'Single sentence description of your last project in building AI agents *', type: 'text', kind: 'question' };
+  assert.equal(F.draftCandidates([project]).length, 1);
+  assert.equal(F.lookupCandidates([project]).length, 0);
+});
+
+test('"(Required) Allow us to process your personal information." is an agreement, ticked when you approve (Pinpoint)', () => {
+  const s = F.autoSummary(
+    [{ label: '(Required) Allow us to process your personal information. *', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true }],
+    { url: 'https://confluence.pinpointhq.com/x', title: 'X', company: 'C', filledAt: 'now' }
+  );
+  assert.equal(s.agreements[0]?.answer, 'Checked');
+  assert.deepEqual(s.missing, []);
+  // A fact question about data still isn't one.
+  const fact = F.autoSummary([{ label: 'Have you read our data protection policy before?', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true }], { url: 'https://x.example/y', title: 'X', company: 'C', filledAt: 'now' });
+  assert.equal(fact.agreements.length ? fact.agreements[0].answer : '', '');
+});
+
+test('a list\'s "0 - Other", one-choice agreement dropdowns, and "confirm receipt" (Coinbase on Greenhouse, 2026-12-09)', () => {
+  // A school not in the list takes its catch-all, however it's spelled.
+  for (const other of ['0 - Other', 'Other (School Not Listed)', 'Other - not listed']) {
+    const labels = ['Aalborg University', other, 'Abilene Christian University'];
+    assert.equal(F.listPick(labels, Object.defineProperty(['Example Institute of Technology'], 'near', { value: { kind: 'name', other: true } })).index, 1, other);
+  }
+  const summary = (label, options) =>
+    F.autoSummary([{ label, type: 'combo', group: 'Needs you', required: true, value: '', kind: 'protected', options }], { url: 'https://job-boards.greenhouse.io/x', title: 'X', company: 'C', filledAt: 'now' });
+  assert.deepEqual(summary('Please confirm receipt of the above linked Global Data Privacy Notice and US Arbitration Agreement.*', ['Yes, I confirm']).agreements.map((a) => a.answer), ['Yes, I confirm']);
+  assert.deepEqual(summary('I understand that the company may use AI tools to assist in the application process. *', ['I understand']).agreements.map((a) => a.answer), ['I understand']);
+  // Confirming a fact is no agreement.
+  assert.deepEqual(summary('Please confirm your phone number', ['Yes', 'No']).agreements.map((a) => a.answer), []);
+});
+
+test("SmartRecruiters' screening wordings (live, Bosch): the job's location, sponsorship for work authorization, a link word, decline and veteran answers", () => {
+  const radio = (label, options = ['Yes', 'No']) => ({ type: 'radio', label, options, members: options.map(() => ({})) });
+  assert.deepEqual(F.classify(radio("Are you authorized to work in the job's location? *")), { kind: 'authorizedUS' });
+  assert.deepEqual(F.classify(radio('Will you now or in the future require sponsorship for work authorization in the U.S.? *')), { kind: 'sponsorship', when: 'either' });
+  assert.deepEqual(F.classify(radio('Are you a protected veteran? (definitions) *', ['Yes', 'No', 'Prefer not to answer'])), { kind: 'eeo', field: 'veteran' });
+  const pick = (d, profile) => d.options[F.pick(d.options, F.resolve(d, profile))] || '';
+  const gender = { type: 'combo', label: 'Gender', options: ['Male', 'Female', 'Prefer not to answer'] };
+  assert.equal(pick(gender, { eeo: { gender: 'decline' } }), 'Prefer not to answer');
+  const veteran = radio('Are you a protected veteran? (definitions) *', ['Yes', 'No', 'Prefer not to answer']);
+  assert.equal(pick(veteran, { eeo: { veteran: 'I am not a protected veteran' } }), 'No');
+  assert.equal(pick(veteran, { eeo: { veteran: 'I am a protected veteran' } }), 'Yes');
+  // Not being a protected veteran doesn't say whether you served: yours.
+  const served = radio('Are you a veteran? *');
+  assert.equal(pick(served, { eeo: { veteran: 'I am not a protected veteran' } }), '');
+  assert.equal(pick(served, { eeo: { veteran: 'I am a protected veteran' } }), 'Yes');
+});
+
+test("a dropdown agreement keeps its options in the summary, so the Queue page can ask it as a dropdown (Coinbase's \"Please confirm receipt\")", () => {
+  const label = 'Please confirm receipt of the above linked Global Data Privacy Notice and US Arbitration Agreement.*';
+  const s = F.autoSummary([{ label, type: 'combo', kind: 'protected', required: true, options: ['Confirmed'], value: '', group: 'Needs you' }]);
+  assert.deepEqual(s.agreements.map((a) => [a.answer, a.options]), [['Confirmed', ['Confirmed']]]);
+  // A single box has no options to keep.
+  const box = F.autoSummary([{ label: 'I agree to the privacy policy', type: 'checkbox', kind: 'protected', required: true, options: [''], value: '', single: true }]);
+  assert.equal(box.agreements[0].options, undefined);
 });

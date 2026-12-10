@@ -401,6 +401,11 @@ pub async fn pc_running(state: &AppState, user_id: Uuid) -> ApiResult<bool> {
     Ok(seen.is_some_and(|t| OffsetDateTime::now_utc() - t < Duration::minutes(PC_FRESH_MINUTES)))
 }
 
+/// No job for Muse: auto-apply in the user's browser takes the jobs on the
+/// systems it's ready for (owner's call, 2026-12-10).
+const NOTHING_FOR_MUSE: &str = "No job is waiting in the queue for Muse. Jobs on Greenhouse, \
+     Lever, Ashby and the other systems auto-apply is ready for are applied to in the user's browser.";
+
 async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
     let pool = state.pool()?;
     if pc_running(state, user_id).await? {
@@ -409,17 +414,23 @@ async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
             "reason": "The apply agent on the user's computer is running, so it has the queue.",
         }));
     }
-    let Some(id) = db::claims::claim_next(pool, user_id, MUSE, MUSE_CLAIM_MINUTES, 0).await? else {
-        return Ok(json!({ "job": null, "reason": "No job is waiting in the queue." }));
+    let Some(id) = db::claims::claim_next(
+        pool,
+        user_id,
+        MUSE,
+        MUSE_CLAIM_MINUTES,
+        0,
+        crate::queue::AUTO_APPLY_READY,
+    )
+    .await?
+    else {
+        return Ok(json!({ "job": null, "reason": NOTHING_FOR_MUSE }));
     };
     let Some(row) = db::queue::get_item(pool, user_id, id).await? else {
         return Ok(json!({ "job": null, "reason": "No job is waiting in the queue." }));
     };
     crate::queue::log(state, user_id, id, Actor::Muse, "claim", None, None).await?;
-    let pick = crate::matching::pick_for(state, user_id, row.job_id)
-        .await
-        .ok()
-        .flatten();
+    let pick = pick_for_item(state, user_id, &row).await.ok().flatten();
     let resume = match &pick {
         Some((resume_id, title, _)) => json!({
             "title": title,
@@ -438,7 +449,7 @@ async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
             "title": row.title,
             "postingUrl": row.apply_url,
             "applicationUrl": application_url(&row.apply_url),
-            "matchScore": pick.as_ref().map(|p| p.2),
+            "matchScore": pick.as_ref().and_then(|p| p.2),
             "resume": resume,
             "heldUntil": until,
         },
@@ -488,9 +499,16 @@ async fn held(state: &AppState, user_id: Uuid, item: &str) -> ApiResult<db::queu
     let row = db::queue::get_item(pool, user_id, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    if db::claims::claim(pool, user_id, id, MUSE, MUSE_CLAIM_MINUTES)
-        .await?
-        .is_none()
+    if db::claims::claim(
+        pool,
+        user_id,
+        id,
+        MUSE,
+        MUSE_CLAIM_MINUTES,
+        crate::queue::AUTO_APPLY_READY,
+    )
+    .await?
+    .is_none()
     {
         return Err(ApiError::Conflict(
             "You don't hold this job (it isn't queued, or the user's computer took it). \
@@ -534,10 +552,29 @@ async fn answer_fields(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult
     }))
 }
 
+/// The resume for a queue item and the match's score: the match's pick for
+/// a board job; for a link pasted from elsewhere (no board job, so no match),
+/// the user's default resume, with no score.
+async fn pick_for_item(
+    state: &AppState,
+    user_id: Uuid,
+    row: &db::queue::QueueRow,
+) -> ApiResult<Option<(Uuid, String, Option<u8>)>> {
+    if let Some(job_id) = row.job_id {
+        let pick = crate::matching::pick_for(state, user_id, job_id).await?;
+        return Ok(pick.map(|(id, title, score)| (id, title, Some(score))));
+    }
+    Ok(db::list_resumes(state.pool()?, user_id)
+        .await?
+        .into_iter()
+        .find(|r| r.status == "stored")
+        .map(|r| (r.id, r.title, None)))
+}
+
 async fn resume_link_tool(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value> {
     let a: ItemArgs = args(raw)?;
     let row = held(state, user_id, &a.item_id).await?;
-    let pick = crate::matching::pick_for(state, user_id, row.job_id).await?;
+    let pick = pick_for_item(state, user_id, &row).await?;
     let Some((resume_id, title, _)) = pick else {
         return Err(ApiError::bad(
             "The user has no readable resume on the board: report needs_you.",

@@ -469,6 +469,82 @@ test('Greenhouse education: degree and discipline selects, month and year select
   assert.equal(endY.value, '2026');
 });
 
+// The employment section of a live job-boards.greenhouse.io form (2026-12-05),
+// trimmed: rows are ".employment-form" (one hyphen) in ".employment--container",
+// months are react-select comboboxes, years are text boxes.
+function greenhouseEmploymentRow(i) {
+  const text = (id, label, max = 255) =>
+    `<div class="text-input-wrapper"><div class="input-wrapper"><label id="${id}-${i}-label" for="${id}-${i}" class="label label">${label}</label>` +
+    `<input id="${id}-${i}" class="input input__single-line" aria-label="${label}" aria-required="false" type="text" maxLength="${max}"/></div></div>`;
+  const month = (id, label) =>
+    `<div class="select"><div class="select__container"><label id="${id}-${i}-label" for="${id}-${i}" class="label select__label">${label}</label>` +
+    `<div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div>` +
+    `<div class="select__input-container" data-value=""><input class="select__input" id="${id}-${i}" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="${id}-${i}-label" aria-required="false" role="combobox" value=""/></div></div></div></div></div></div>`;
+  return (
+    '<div class="employment-form"><hr/><div class="header-row"><p class="body body--medium">Employment</p></div>' +
+    text('company-name', 'Company name') +
+    text('title', 'Title') +
+    `<div class="date-row">${month('start-date-month', 'Start date month')}${text('start-date-year', 'Start date year', 4)}</div>` +
+    `<div class="date-row">${month('end-date-month', 'End date month')}${text('end-date-year', 'End date year', 4)}</div>` +
+    `<div class="checkbox" id="current-role-${i}"><div class="checkbox__wrapper"><div class="checkbox__input"><input aria-required="false" type="checkbox" id="current-role-${i}_1" name="current-role-${i}" value="1"/></div><label for="current-role-${i}_1">Current role</label></div></div>` +
+    '</div>'
+  );
+}
+
+test('Greenhouse employment (newer boards): each row is a job from your profile, its dates never your start date', async () => {
+  const { adapter, document, window } = fixture(
+    'greenhouse',
+    '<form id="application-form" class="application--form"><div class="employment--container">' +
+      greenhouseEmploymentRow(0) +
+      greenhouseEmploymentRow(1) +
+      '<button class="add-another-button" type="button">Add another</button></div><button type="submit">Submit application</button></form>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const byId = (id) => fields.find((d) => d.el.id === id);
+  for (const i of [0, 1]) {
+    const kinds = ['company-name', 'title', 'start-date-month', 'start-date-year', 'end-date-month', 'end-date-year', 'current-role'].map((id) => {
+      const d = byId(id === 'current-role' ? `current-role-${i}_1` : `${id}-${i}`);
+      assert.ok(d, `${id}-${i} collected`);
+      assert.deepEqual(d.row && [d.row.section, d.row.index], ['experience', i], `${id}-${i} is in row ${i}`);
+      return F.classify(d);
+    });
+    assert.deepEqual(
+      kinds.map((c) => c.field),
+      ['company', 'title', 'startDate', 'startDate', 'endDate', 'endDate', 'current']
+    );
+    assert.ok(kinds.every((c) => c.kind === 'row'));
+  }
+  // The months come from the same entries (June 2022, December 2023).
+  assert.ok(F.resolve(byId('start-date-month-0'), eduProfile).includes('06'));
+  assert.ok(F.resolve(byId('end-date-month-0'), eduProfile).includes('12'));
+  // The month dropdowns are react-select (opened with mouse events this test
+  // DOM lacks); their values are checked above.
+  for (const d of adapter.collect().filter((x) => x.type !== 'combo')) {
+    const values = F.resolve(d, eduProfile);
+    if (values.length) await adapter.write(d, values);
+  }
+  const value = (id) => document.getElementById(id).value;
+  assert.equal(value('company-name-0'), 'Old Co');
+  assert.equal(value('title-0'), 'Analyst');
+  assert.equal(value('start-date-year-0'), '2022');
+  assert.equal(value('end-date-year-0'), '2023');
+  assert.equal(value('company-name-1'), 'Acme');
+  assert.equal(value('title-1'), 'Software Engineer');
+  assert.equal(value('start-date-year-1'), '2024');
+  assert.equal(value('end-date-year-1'), '', 'a current job has no end');
+  assert.equal(document.getElementById('current-role-1_1').checked, true);
+  assert.equal(document.getElementById('current-role-0_1').checked, false);
+});
+
+test('outside a work history, "Start date year" is never your earliest start date, and the AI never picks a date', () => {
+  for (const label of ['Start date month', 'Start date year', 'End date month', 'End date year']) {
+    assert.notEqual(F.classify({ label, type: 'text' }).path, 'preferences.earliestStart', label);
+    assert.equal(F.choosable(label), false, label);
+  }
+  assert.equal(F.classify({ label: 'Earliest start date', type: 'text' }).path, 'preferences.earliestStart');
+});
+
 test('an empty profile fills no education or experience field', async () => {
   const { adapter, document } = fixture(
     'greenhouse',
@@ -1391,4 +1467,822 @@ test('a search list without your field searches related fields, and takes a weak
   assert.deepEqual(searched, ['Data Analytics Engineering', 'Data Analytics', 'Computer Science']);
   assert.equal(adapter.read(field), 'Computer Science');
   assert.match(values.note, /closest option/);
+});
+
+test('Workday "How Did You Hear About Us?": searched, and the one result that names your answer picked', async () => {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr>*</abbr></span></label>' +
+      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer">' +
+      '<input enterkeyhint="search" placeholder="Search" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source">' +
+      '</div></div></div></div>'
+  );
+  formPolyfill(window);
+  window.KeyboardEvent = class extends window.Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key;
+    }
+  };
+  const input = document.getElementById('source--source');
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<div role="listbox" data-automation-id="activeListContainer"><div role="option">Job Board - LinkedIn</div><div role="option">Company Website</div></div>'
+    );
+    for (const option of document.querySelectorAll('[data-automation-id="activeListContainer"] [role="option"]'))
+      option.addEventListener('click', () => {
+        input
+          .closest('[data-uxi-widget-type="multiselect"]')
+          .insertAdjacentHTML(
+            'beforeend',
+            `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${option.textContent}</p></div></li></ul>`
+          );
+        document.querySelector('[data-automation-id="activeListContainer"]').remove();
+        input.value = '';
+      });
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  const values = F.resolve(field, { misc: { howDidYouHear: 'LinkedIn' } });
+  assert.ok(await adapter.write(field, values));
+  assert.equal(adapter.read(field), 'Job Board - LinkedIn');
+  assert.ok(adapter.holds(field, values));
+});
+
+// A Workday search picker as it is on a live form (Vanguard's "How Did You
+// Hear About Us?", inspected Dec 2026): a press on the box opens a list in a
+// popup; each row is a "menuItem" whose inner "promptLeafNode" takes a press
+// (the row itself doesn't); a category (side arrow, no radio) opens its own
+// choices under a Back arrow; only 14 rows are drawn until the list is
+// scrolled; a press on a chosen row un-chooses it; Enter searches (results
+// may name one choice twice, from two categories); Escape does nothing, and
+// only a press elsewhere on the page closes the list.
+function liveWorkdayPicker({ tree, picked = [], searchable = true, enterTakesLone = false }) {
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><h2>My Information</h2><div data-automation-id="formField-source"><label for="source--source"><span>How Did You Hear About Us?<abbr aria-hidden="true">*</abbr></span></label>' +
+      '<div data-automation-id="multiSelectContainer" data-uxi-widget-type="multiselect"><div data-automation-id="multiselectInputContainer"><div>' +
+      '<input enterkeyhint="search" placeholder="Search" aria-required="true" autocomplete="off" data-uxi-widget-type="selectinput" id="source--source" value="">' +
+      '</div></div><div data-pills></div></div></div></div>'
+  );
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('source--source');
+  const state = { open: false, level: null, rows: [], scrollTop: 0, presses: [], picked: [...picked] };
+  const ROW = 32,
+    DRAWN = 14;
+  const pills = () => {
+    document.querySelector('[data-pills]').innerHTML = state.picked.length
+      ? '<ul role="listbox" data-automation-id="selectedItemList">' +
+        state.picked
+          .map((l) => `<li role="presentation" data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem"><p data-automation-id="promptOption" data-automation-label="${l}">${l}</p></div></li>`)
+          .join('') +
+        '</ul>'
+      : '';
+  };
+  const levelRows = (level) =>
+    level === null
+      ? Object.keys(tree).map((k) => ({ label: k, category: Array.isArray(tree[k]) }))
+      : tree[level].map((l) => ({ label: l, category: false, path: level }));
+  let box = null;
+  const draw = () => {
+    if (!state.open) {
+      document.querySelector('[data-automation-id="responsiveMonikerPrompt"]')?.remove();
+      box = null;
+      return;
+    }
+    let popup = document.querySelector('[data-automation-id="responsiveMonikerPrompt"]');
+    if (!popup) {
+      document.body.insertAdjacentHTML(
+        'beforeend',
+        '<div data-automation-id="responsiveMonikerPrompt"><div data-automation-id="multiSelectHeader"></div><div role="listbox" data-automation-id="activeListContainer"><div role="presentation"></div></div></div>'
+      );
+      popup = document.querySelector('[data-automation-id="responsiveMonikerPrompt"]');
+      box = popup.querySelector('[data-automation-id="activeListContainer"]');
+      // The list draws the rows in view; scrolling draws others.
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => DRAWN * ROW });
+      Object.defineProperty(box, 'scrollHeight', { configurable: true, get: () => Math.max(DRAWN, state.rows.length) * ROW });
+      Object.defineProperty(box, 'scrollTop', {
+        configurable: true,
+        get: () => state.scrollTop,
+        set: (v) => (state.scrollTop = Math.max(0, Math.min(v, Math.max(0, state.rows.length - DRAWN) * ROW))),
+      });
+      box.addEventListener('scroll', () => draw());
+    }
+    popup.querySelector('[data-automation-id="multiSelectHeader"]').innerHTML =
+      typeof state.level === 'string' && tree[state.level] ? `<span data-automation-id="backButton"></span><span data-automation-id="promptTitle">${state.level}</span>` : '';
+    const first = Math.floor(state.scrollTop / ROW);
+    box.firstElementChild.innerHTML = state.rows
+      .slice(first, first + DRAWN)
+      .map((r, i) => {
+        const on = !r.category && state.picked.includes(r.label);
+        return (
+          `<div role="option" data-automation-id="menuItem" data-row="${first + i}" aria-label="${r.label} ${on ? 'checked' : 'not checked'}">` +
+          `<div data-automation-id="promptLeafNode" data-automation-checked="${on ? 'Checked' : 'Not Checked'}" data-uxi-multiselectlistitem-hassidecharm="${r.category}" data-uxi-multiselectlistitem-isselected="${on}">` +
+          (r.category ? '' : '<div data-automation-id="radioBtn"></div>') +
+          `<div data-automation-id="promptOption" data-automation-label="${r.label}">${r.label}</div></div></div>`
+        );
+      })
+      .join('');
+  };
+  const show = (level, rows) => {
+    state.open = true;
+    state.level = level;
+    state.rows = rows;
+    state.scrollTop = 0;
+    draw();
+  };
+  input.addEventListener('click', () => state.open || show(null, levelRows(null)));
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !searchable || !input.value) return;
+    const q = input.value.toLowerCase();
+    const found = Object.entries(tree).flatMap(([k, v]) =>
+      Array.isArray(v) ? v.filter((l) => l.toLowerCase().includes(q)).map((l) => ({ label: l, category: false, path: k })) : k.toLowerCase().includes(q) ? [{ label: k, category: false }] : []
+    );
+    show('§search', found);
+    // Workday on Enter, with one result: takes it by itself (Vanguard's Skills).
+    if (enterTakesLone && found.length === 1) {
+      state.picked = [found[0].label];
+      pills();
+      draw();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('[data-automation-id="backButton"]')) return show(null, levelRows(null));
+    const leaf = e.target.closest?.('[data-automation-id="promptLeafNode"]');
+    if (!leaf || !state.open) return;
+    const row = state.rows[Number(leaf.parentElement.getAttribute('data-row'))];
+    state.presses.push(row.path ? row.path + ' > ' + row.label : row.label);
+    if (row.category) return show(row.label, levelRows(row.label));
+    // One answer (radio): a press chooses it, or un-chooses it if chosen.
+    state.picked = state.picked.includes(row.label) ? [] : [row.label];
+    pills();
+    draw();
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (e.target === input || e.target.closest?.('[data-automation-id="responsiveMonikerPrompt"]')) return;
+    state.open = false;
+    draw();
+  });
+  pills();
+  const field = adapter.collect().find((d) => d.el === input);
+  return { adapter, document, window, input, field, state, popup: () => document.querySelector('[data-automation-id="responsiveMonikerPrompt"]') };
+}
+const JOB_BOARDS = ['12twenty', 'AboveBoard', 'Brokerhunter.com', 'CFA Institute', 'CFP Board', 'Entelo', 'Glassdoor', 'Hackajob', 'Handshake', 'Indeed', 'LinkedIn', 'Naukri', 'Other', 'RecruitMilitary', 'Simply Hired', 'The Muse'];
+const VANGUARD_SOURCES = { 'Job Board': JOB_BOARDS, 'Social Media': ['Facebook', 'LinkedIn'], 'Company Website': null };
+
+test('Gem (live, Retool): a form of plain <div>s is found; unnamed Yes/No radios are one question; its drop box is the resume; links in text areas', async () => {
+  const text = (label, i) =>
+    `<div class="flex-30"><span class="bodyImportant-47">${label}<span class="requiredAsterisk-76"> *</span></span><div class="textField-77"><div class="inputWrapper-80"><div><input class="input-84 input-d${i}-90" type="text" value=""></div></div></div></div>`;
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<div id="content"><div class="jobPostingContent-15"><h1>Software Engineer</h1><div class="formContainer-25"><div class="form-38">' +
+      text('First name', 0) + text('Last name', 1) + text('Email', 2) +
+      '<div class="flex-30"><span class="bodyImportant-47">Resume<span> *</span></span><div><div><div class="container-105" role="presentation" tabindex="0"><input accept="application/pdf,.pdf" tabindex="-1" type="file"><div><span>Click to upload or drag and drop here</span></div></div></div></div></div>' +
+      '<div class="flex-30"><div class="flex-30"><span class="bodyImportant-47">Are you willing to work hybrid (3-days a week) in our San Francisco office?<span> *</span></span></div><div><div class="flex-30"><div class="flex-30">' +
+      '<div><input class="radioInput-112" id="hy-yes" type="radio"><label for="hy-yes"><span></span><div>Yes</div></label><div class="helpTextContainer-122"></div></div>' +
+      '<div><input class="radioInput-112" id="hy-no" type="radio"><label for="hy-no"><span></span><div>No</div></label><div class="helpTextContainer-122"></div></div>' +
+      '</div></div></div></div>' +
+      '<div class="flex-30"><div class="flex-30"><span class="bodyImportant-47">Github URL</span></div><div class="textareaField-123"><div class="growWrap-124"><textarea class="textarea-125"></textarea></div></div></div>' +
+      '</div></div></div></div>'
+  );
+  formPolyfill(window);
+  for (const r of document.querySelectorAll('input[type=radio]'))
+    r.click = function () {
+      for (const o of document.querySelectorAll('input[type=radio]')) o.checked = o === this;
+    };
+  const fields = adapter.collect();
+  assert.deepEqual(
+    fields.map((d) => [d.label, d.type]),
+    [
+      ['First name *', 'text'],
+      ['Last name *', 'text'],
+      ['Email *', 'text'],
+      ['Resume *', 'file'],
+      ['Are you willing to work hybrid (3-days a week) in our San Francisco office? *', 'radio'],
+      ['Github URL', 'textarea'],
+    ]
+  );
+  const [, , , resume, hybrid, github] = fields;
+  assert.equal(F.classify(resume).kind, 'resume');
+  assert.deepEqual(hybrid.options, ['Yes', 'No']);
+  assert.equal(F.classify(hybrid).kind, 'office');
+  assert.deepEqual(F.classify(github), { kind: 'profile', path: 'links.github' });
+  assert.equal(await adapter.write(hybrid, F.resolve(hybrid, { preferences: { inOffice: true, workMode: 'hybrid' } })), true);
+  assert.equal(document.getElementById('hy-yes').checked, true);
+});
+
+test('Workable (live, Mindex): a drawn radio that takes its answer from its hidden input; the resume named by its title, not its button', async () => {
+  const choice = (id, value, shown) =>
+    `<div data-ui="option" aria-labelledby="q_label radio_label_${id}" id="wrapper_${id}" role="radio" aria-checked="false" tabindex="0"><label><input aria-required="true" required="" id="${id}" tabindex="-1" aria-hidden="true" type="radio" name="QA_12725707" value="${value}"><div><div><span id="radio_label_${id}">${shown}</span></div></div></label></div>`;
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<form><input name="firstname" aria-labelledby="fn_label"><span id="fn_label">First name</span><input name="lastname" aria-label="Last name">' +
+      '<div><div><span><strong>*</strong></span><span><span id="q_label"><strong>Are you legally authorized to work in the United States?</strong></span></span></div>' +
+      '<div><fieldset role="radiogroup" aria-labelledby="q_label">' + choice('yes1', 'true', 'YES') + choice('no1', 'false', 'NO') + '</fieldset></div></div>' +
+      '<div><div><span><strong>*</strong></span><span><span id="res_label"><strong>Resume</strong></span></span></div><div data-role="dropzone"><div><div data-role="preview"><label for="input_files_input_z"></label></div></div>' +
+      '<div><label tabindex="0" role="button" for="input_files_input_z" id="description_input_z">Choose file</label> <span>or drag and drop here</span></div>' +
+      '<input data-ui="resume" tabindex="-1" id="input_files_input_z" type="file" aria-labelledby="res_label description_input_z" required=""></div></div>' +
+      '</form>'
+  );
+  formPolyfill(window);
+  // Workable's React reads the hidden input; a press on the drawn box does nothing.
+  for (const r of document.querySelectorAll('input[type=radio]'))
+    r.click = function () {
+      for (const o of document.querySelectorAll('input[type=radio]')) {
+        o.checked = o === this;
+        o.closest('[role=radio]').setAttribute('aria-checked', String(o === this));
+      }
+    };
+  const fields = adapter.collect();
+  const auth = fields.find((d) => d.type === 'radio');
+  assert.equal(auth.label, 'Are you legally authorized to work in the United States?');
+  assert.equal(await adapter.write(auth, F.resolve(auth, { workAuth: { authorizedUS: true } })), true);
+  assert.equal(document.getElementById('yes1').checked, true);
+  const resume = fields.find((d) => d.type === 'file');
+  assert.equal(resume.label, 'Resume');
+  assert.equal(F.classify(resume).kind, 'resume');
+});
+
+test('BambooHR (live, Billigence): its resume box named by the text above it; "dd/mm/yyyy" is a whole date, typed that way', async () => {
+  const { adapter, document } = fixture(
+    'generic',
+    '<form><label for="firstName">First Name<span> *</span></label><input id="firstName" name="firstName" type="text"><label for="lastName">Last Name<span> *</span></label><input id="lastName" name="lastName" type="text">' +
+      '<div data-fabric-component="Flex"><p data-fabric-component="BodyText">Resume*</p><div data-fabric-component="FileUpload"><div data-fabric-component="FileUploadInput"><div data-fabric-component="FileUploadToggle"><div data-fabric-component="Flex">' +
+      '<button tabindex="0" type="button" data-fabric-component="Button"><span></span><span>Choose File*</span></button><div data-fabric-component="Flex"><p data-fabric-component="BodyText">No file selected</p></div></div></div>' +
+      '<input accept=".pdf,.doc,.docx" aria-invalid="false" aria-label="file-input" required="" tabindex="-1" type="file"></div><input name="resumeFileId" type="hidden" value=""></div></div>' +
+      '<div data-fabric-component="DatePicker"><div><div data-fabric-component="TextField InputWrapper"><div><label for="FabricTextField-52">Date Available</label></div><div><div><input id="FabricTextField-52" placeholder="dd/mm/yyyy" type="text" value=""><div><button aria-label="Pick a date." type="button"></button></div></div></div></div></div></div>' +
+      '</form>'
+  );
+  const fields = adapter.collect();
+  const resume = fields.find((d) => d.type === 'file');
+  assert.equal(resume.label, 'Resume*');
+  assert.equal(F.classify(resume).kind, 'resume');
+  const date = fields.find((d) => d.label === 'Date Available');
+  assert.equal(date.datePart, '');
+  const values = F.resolve(date, { preferences: { earliestStart: '2027-01-15' } });
+  assert.deepEqual([...values], ['15/01/2027']);
+  assert.equal(await adapter.write(date, values), true);
+  assert.equal(document.getElementById('FabricTextField-52').value, '15/01/2027');
+});
+
+test('Pinpoint (live, Confluence): an older react-select, named past what it shows and its small-screen <select>, opened from the keyboard, its options named by class', async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<form><div><label for="fn">First name</label><input id="fn"></div><div><label for="ln">Last name</label><input id="ln"></div><div><label for="em">Email</label><input id="em" type="email"></div>' +
+      '<div class="col-1-1"><label class="external-form__label external-form__label--required">State</label><div class="react-select css-b62m3t-container">' +
+      '<div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-3-placeholder">State</div>' +
+      '<div class="react-select__input-container"><input class="react-select__input" id="application_form[application][town]" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" role="combobox" aria-describedby="react-select-3-placeholder" value=""></div></div>' +
+      '<div class="react-select__indicators"></div></div><input name="application_form[application][town]" type="hidden" value=""></div>' +
+      '<select class="hide-at-sm-block" id="application_form[application][town]" hidden><option value="blank">Select...</option><option value="MA">Massachusetts</option></select></div>' +
+      '</form>'
+  );
+  // linkedom has no KeyboardEvent: one that carries its key.
+  window.KeyboardEvent = class extends window.Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key;
+    }
+  };
+  window.MouseEvent = window.MouseEvent || window.Event;
+  const input = document.querySelector('.react-select__input');
+  // Opens on ArrowDown only (a press does nothing), like Pinpoint's.
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' || document.getElementById('react-select-3-listbox')) return;
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-controls', 'react-select-3-listbox');
+    const menu = document.createElement('div');
+    menu.className = 'react-select__menu';
+    menu.id = 'react-select-3-listbox';
+    menu.innerHTML =
+      '<div class="react-select__menu-list"><div class="react-select__option" id="react-select-3-option-0">Alaska</div><div class="react-select__option" id="react-select-3-option-1">Massachusetts</div><div class="react-select__option" id="react-select-3-option-2">Michigan</div></div>';
+    for (const o of menu.querySelectorAll('.react-select__option'))
+      o.addEventListener('click', () => {
+        document.querySelector('.react-select__placeholder').outerHTML = `<div class="react-select__single-value">${o.textContent}</div>`;
+        menu.remove();
+        input.setAttribute('aria-expanded', 'false');
+      });
+    input.closest('.react-select').appendChild(menu);
+  });
+  const state = adapter.collect().find((d) => d.type === 'combo');
+  assert.equal(state.label, 'State');
+  assert.deepEqual(F.classify(state), { kind: 'profile', path: 'address.state' });
+  assert.equal(await adapter.write(state, F.resolve(state, { address: { state: 'Massachusetts' } })), true);
+  assert.equal(adapter.read(state), 'Massachusetts');
+});
+
+test('Recruitee (live, Addepto): a phone code named without the country it shows; its list, drawn a few at a time, scrolled to yours', async () => {
+  const countries = ['Afghanistan', 'Brazil', 'Canada', 'Denmark', 'France', 'Germany', 'India', 'Japan', 'Kenya', 'Mexico', 'Norway', 'Poland', 'Spain', 'Turkey', 'United Kingdom', 'United States', 'Vietnam'];
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<form id="offer-application-form"><label for="nm">Full name</label><input id="nm" name="candidate.name"><label for="em">Email address</label><input id="em" type="email" name="candidate.email">' +
+      '<div><label for="tel">Phone number</label><div><div><button type="button" aria-controls="cc-menu" aria-expanded="false" aria-haspopup="listbox" id="country-select-input-candidate.phone" role="combobox" aria-label="Select country calling code: "><span></span></button>' +
+      '<div aria-expanded="false" id="cc-menu" role="listbox"><div class="scroller"><ul></ul></div></div></div><input type="tel" name="candidate.phone" id="tel" value=""></div></div></form>'
+  );
+  window.KeyboardEvent = window.Event;
+  const button = document.querySelector('button');
+  const scroller = document.querySelector('.scroller');
+  let top = 0;
+  // A virtual list: 3 rows of 40px shown, 680px in all.
+  Object.defineProperty(scroller, 'clientHeight', { get: () => 120 });
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => countries.length * 40 });
+  Object.defineProperty(scroller, 'scrollTop', { get: () => top, set: (v) => (top = Math.max(0, Math.min(v, countries.length * 40 - 120))) });
+  const draw = () => {
+    const first = Math.floor(top / 40);
+    scroller.querySelector('ul').innerHTML = countries
+      .slice(first, first + 3)
+      .map((c) => `<li><div role="option" aria-label="${c}"><div>${c}</div></div></li>`)
+      .join('');
+    for (const o of scroller.querySelectorAll('[role=option]'))
+      o.addEventListener('click', () => {
+        button.querySelector('span').textContent = o.getAttribute('aria-label');
+        button.setAttribute('aria-label', 'Select country calling code: ' + o.getAttribute('aria-label'));
+        button.setAttribute('aria-expanded', 'false');
+      });
+  };
+  scroller.addEventListener('scroll', draw);
+  button.addEventListener('click', () => {
+    button.setAttribute('aria-expanded', 'true');
+    top = 11 * 40; // opens around Poland
+    draw();
+  });
+  const code = adapter.collect().find((d) => d.el === button);
+  assert.equal(code.label, 'Phone country code');
+  const values = F.resolve(code, { contact: { phone: '+1 617 555 0123' }, address: { country: 'United States' } });
+  assert.equal(await adapter.write(code, values), true);
+  assert.equal(button.textContent, 'United States');
+});
+
+test('SmartRecruiters (live, AbbVie): a City search picked by the whole place, from <spl-select-option> rows', async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email">' +
+      '<label for="city">City</label><input id="city" type="text" role="combobox" aria-autocomplete="list" aria-controls="menu-city" aria-expanded="false" aria-haspopup="listbox">' +
+      '<div id="menu-city" role="listbox"></div></main>'
+  );
+  const city = document.getElementById('city');
+  const menu = document.getElementById('menu-city');
+  city.addEventListener('input', () => {
+    if (!city.value) return (menu.innerHTML = '');
+    menu.innerHTML = ['Boston, NY, US', 'Boston, MA, US', 'Boston, ENG, GB']
+      .map((p) => `<spl-select-option value="${p}"><div><spl-truncate title="${p}">${p}</spl-truncate></div></spl-select-option>`)
+      .join('');
+    for (const o of menu.children)
+      o.addEventListener('click', () => {
+        city.value = o.getAttribute('value');
+        menu.innerHTML = '';
+      });
+  });
+  const d = adapter.collect().find((f) => f.el === city);
+  const values = F.resolve(d, { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } });
+  assert.deepEqual([...values], ['Boston']);
+  assert.equal(await adapter.write(d, values), true);
+  assert.equal(city.value, 'Boston, MA, US');
+  void window;
+});
+
+test('Lever location (live, Spotify): searched on a key press, a place picked from its rows, and kept after the box loses focus', async () => {
+  const { adapter, document, window } = fixture(
+    'lever',
+    '<form id="application-form"><ul><li class="application-question" data-qa="structured-contact-location-question"><label><div class="application-label">Current location <span class="required">✱</span></div>' +
+      '<div class="application-field"><input class="location-input" data-qa="location-input" id="location-input" type="text" maxlength="100" name="location" required="">' +
+      '<input id="selected-location" type="hidden" name="selectedLocation">' +
+      '<div class="dropdown-container"><div class="dropdown-results"></div></div></div></label></li></ul></form>'
+  );
+  window.KeyboardEvent = window.Event;
+  window.MouseEvent = window.MouseEvent || window.Event;
+  // Lever's own script (retrieveLocations.js): a key press searches; a press
+  // on a row takes it; leaving the box with the list open empties it.
+  const input = document.getElementById('location-input');
+  const hidden = document.getElementById('selected-location');
+  const results = document.querySelector('.dropdown-results');
+  const searches = [];
+  input.addEventListener('keydown', () => {
+    searches.push(input.value);
+    setTimeout(() => {
+      results.innerHTML =
+        '<div class="dropdown-location" id="location-0">Boston, MA, USA</div><div class="dropdown-location" id="location-1">Boston, Lincolnshire, United Kingdom</div>';
+    }, 30);
+  });
+  document.addEventListener('mousedown', (e) => {
+    const row = e.target.closest?.('.dropdown-location');
+    if (!row) return;
+    input.value = row.textContent;
+    hidden.value = JSON.stringify({ name: row.textContent });
+    results.innerHTML = '';
+  });
+  input.addEventListener('blur', () => {
+    if (results.children.length) input.value = hidden.value = '';
+  });
+  const [d] = adapter.collect();
+  const values = F.resolve(d, { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.deepEqual(searches, ['Boston']);
+  assert.equal(input.value, 'Boston, MA, USA');
+  assert.equal(JSON.parse(hidden.value).name, 'Boston, MA, USA');
+  void window;
+});
+
+test('select2 over a hidden <select> (live, Spotify on Lever): the <select> is the field, picked by its own option', async () => {
+  const { adapter, document, window } = fixture(
+    'lever',
+    '<form id="application-form"><ul><li class="application-question custom-question"><div><div class="application-label full-width university"><div class="text">What University do you attend?<span class="required">✱</span></div></div>' +
+      '<div class="application-field full-width required-field"><div class="application-university">' +
+      '<select data-qa="university-dropdown" name="cards[0bb3][field2]" id="university-picker-0bb3-2" required="" tabindex="-1" class="select2-hidden-accessible" aria-hidden="true">' +
+      '<option value="">if you do not see your university listed, please select ‘other’</option><option value="Boston University">Boston University</option><option value="Northeastern University">Northeastern University</option><option value="Other">Other</option></select>' +
+      '<span class="select2 select2-container select2-container--default"><span class="selection"><span class="select2-selection select2-selection--single" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" tabindex="0" aria-labelledby="select2-u-container">' +
+      '<span class="select2-selection__rendered" id="select2-u-container"><span class="select2-selection__placeholder">if you do not see your university listed, please select ‘other’</span></span></span></span></span>' +
+      '</div></div></div></li></ul></form>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  assert.equal(fields.length, 1, 'the drawn box is not a second field');
+  const [d] = fields;
+  assert.equal(d.type, 'select');
+  assert.equal(d.label, 'What University do you attend?✱');
+  assert.ok(d.anchor.classList.contains('select2-container'));
+  const values = F.resolve(d, { education: [{ school: 'Northeastern University', degree: 'M.S.', endDate: '2026-05' }] });
+  assert.equal(await adapter.write(d, values), true);
+  assert.equal(document.querySelector('select').value, 'Northeastern University');
+});
+
+test('Ashby "select all that apply" (live, Notion): one question named by its title; your profile\'s answer ticks its box', async () => {
+  const box = (i, name) =>
+    `<div class="ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox"><input type="checkbox" id="q-${i}" name="${name}"></span><label for="q-${i}" class="ashby-application-form-input-checkbox-group-option-label">${name}</label></div>`;
+  const { adapter, document, window } = fixture(
+    'ashby',
+    '<div class="ashby-application-form-field-entry" data-field-path="hear"><fieldset class="_fieldEntry_1 ashby-application-form-input-checkbox-group">' +
+      '<label class="_heading_1 ashby-application-form-question-title" for="hear">How did you hear about this opportunity? (select all that apply)</label>' +
+      box(0, 'LinkedIn') + box(1, 'Glassdoor') + box(2, 'Notion Blog') +
+      '</fieldset></div>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  assert.equal(fields.length, 1, 'one question, not three boxes');
+  const [d] = fields;
+  assert.equal(d.label, 'How did you hear about this opportunity? (select all that apply)');
+  assert.deepEqual(d.options, ['LinkedIn', 'Glassdoor', 'Notion Blog']);
+  assert.equal(d.required, false);
+  const values = F.resolve(d, { misc: { howDidYouHear: 'LinkedIn' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.deepEqual([...document.querySelectorAll('input')].map((b) => b.checked), [true, false, false]);
+  assert.equal(adapter.read(d), 'LinkedIn');
+});
+
+test('the site\'s errors: a placeholder ("Select...") or a hint is not one, a message the field points to is', () => {
+  const { adapter } = fixture(
+    'greenhouse',
+    '<form id="application-form">' +
+      // react-select points at its placeholder.
+      '<div class="field-wrapper"><label for="pr">Pronouns</label><div class="select__control"><div id="react-select-pr-placeholder" class="select__placeholder">Select...</div><input id="pr" class="select__input" role="combobox" aria-describedby="react-select-pr-placeholder"></div></div>' +
+      // A hint under the question.
+      '<div class="field-wrapper"><label for="why">Why do you want to join Figma?</label><textarea id="why" aria-describedby="why-description"></textarea><p id="why-description">Please share 3-4 sentences on why you want to join Figma</p></div>' +
+      // Marked wrong: the error, not the placeholder before it.
+      '<div class="field-wrapper"><label for="hub">From which US hub do you prefer to work?</label><div class="select__control"><div id="react-select-hub-placeholder" class="select__placeholder">Select...</div><input id="hub" class="select__input" role="combobox" aria-invalid="true" aria-describedby="react-select-hub-placeholder hub-error"></div><p id="hub-error" class="helper-text helper-text--error">This field is required.</p></div>' +
+      '</form>'
+  );
+  assert.deepEqual(
+    adapter.fieldErrors().map((e) => [e.d.label, e.error]),
+    [['From which US hub do you prefer to work?', 'This field is required.']]
+  );
+});
+
+test('Workday "select all that apply" (live layout, Vanguard): one question with its options; only your answer ticks its boxes', async () => {
+  const box = (id, label) =>
+    `<div role="row"><div role="cell"><div><div><input id="${id}-Q1" type="checkbox" aria-checked="false" aria-required="true"><span></span></div><label for="${id}-Q1">${label}</label></div></div></div>`;
+  const { adapter, document, window } = fixture(
+    'workday',
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="applyFlowPrimaryQuestionsPage">' +
+      '<div data-automation-id="formField-Q1" data-fkit-id="primaryQuestionnaire--Q1"><fieldset><legend><div><div data-automation-id="richText"><p>Have you ever taken a FINRA or any other self-regulatory organization licensing exam? (Select all that apply) (required)<abbr title="required">*</abbr></p></div></div></legend>' +
+      '<div><span><fieldset data-automation-id="Q1-CheckboxGroup" id="primaryQuestionnaire--Q1" aria-required="true"><div role="grid">' +
+      box('a', 'SIE') + box('b', 'S6') + box('c', 'S7') + box('d', 'No') +
+      '</div></fieldset></span></div></fieldset></div>' +
+      // A single checkbox elsewhere stays one agreement box.
+      '<div data-automation-id="formField-terms"><input type="checkbox" id="terms" aria-required="true"><label for="terms">I certify that the information in this application is true.</label></div>' +
+      '</div></div>'
+  );
+  formPolyfill(window);
+  const fields = adapter.collect();
+  const group = fields.find((d) => /FINRA/.test(d.label));
+  assert.equal(fields.filter((d) => /FINRA/.test(d.label)).length, 1, 'one question, not four boxes');
+  assert.deepEqual(group.options, ['SIE', 'S6', 'S7', 'No']);
+  assert.equal(group.members.length, 4);
+  assert.equal(fields.find((d) => d.el.id === 'terms').members.length, 1);
+  assert.equal(adapter.read(group), '');
+  // Never answered for you.
+  assert.equal(await adapter.write(group, ['No']), false);
+  assert.equal(adapter.read(group), '');
+  // Your answer from the Queue page: the boxes it names.
+  assert.equal(await adapter.write(group, ['S7; SIE'], null, () => true, { own: true }), true);
+  assert.equal(adapter.read(group), 'SIE; S7');
+  assert.ok(adapter.holds(group, ['S7; SIE']));
+  assert.ok(!adapter.holds(group, ['SIE']));
+  // A part that names no box: nothing ticked for it.
+  const other = adapter.collect().find((d) => /FINRA/.test(d.label));
+  assert.equal(await adapter.write(other, ['Series 99'], null, () => true, { own: true }), false);
+});
+
+test('Workday picker (live layout): its choices read through every category and the whole list, with nothing picked', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  assert.ok(w.field.picker);
+  const options = await w.adapter.peekOptions(w.field);
+  assert.deepEqual(options, [...JOB_BOARDS.map((l) => 'Job Board > ' + l), 'Social Media > Facebook', 'Social Media > LinkedIn', 'Company Website']);
+  assert.ok(options.includes('Job Board > The Muse'), 'rows drawn only after scrolling');
+  assert.deepEqual(w.state.picked, [], 'nothing picked');
+  assert.equal(w.popup(), null, 'and the list is closed (a press elsewhere: Escape does nothing)');
+});
+
+test('Workday picker (live layout): an answer it holds already is left alone (a press would un-choose it)', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, picked: ['LinkedIn'] });
+  const values = F.loosely(['LinkedIn']);
+  // A box that holds an answer isn't written: the run counts it as answered.
+  assert.equal(await w.adapter.write(w.field, values), false);
+  assert.ok(w.adapter.holds(w.field, values));
+  assert.deepEqual(w.state.presses, []);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+});
+
+test('Workday picker (live layout): "LinkedIn" found twice by the search is one answer, and the list is closed after', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  const values = F.loosely(['LinkedIn']);
+  assert.equal(await w.adapter.write(w.field, values), true);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+  assert.deepEqual(w.state.presses, ['Job Board > LinkedIn']);
+  assert.equal(values.picked, 'LinkedIn');
+  assert.equal(w.popup(), null);
+  assert.equal(w.input.value, '', 'no search text left behind');
+});
+
+test('Workday picker (live layout): a search\'s one result taken by Workday on Enter counts, with nothing pressed', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, enterTakesLone: true });
+  const values = F.loosely(['The Muse']);
+  assert.equal(await w.adapter.write(w.field, values), true);
+  assert.deepEqual(w.state.picked, ['The Muse']);
+  assert.deepEqual(w.state.presses, [], 'a press would have un-chosen it');
+  assert.equal(w.popup(), null);
+});
+
+test('Workday picker (live layout): without a search, the answer is found in its category, scrolled to', async () => {
+  const w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, searchable: false });
+  assert.equal(await w.adapter.write(w.field, F.loosely(['The Muse'])), true);
+  assert.deepEqual(w.state.picked, ['The Muse']);
+  assert.equal(w.state.presses.at(-1), 'Job Board > The Muse');
+  assert.equal(w.popup(), null);
+});
+
+test('Workday picker (live layout): "Social Media > LinkedIn" picks that one; a category alone lists its choices', async () => {
+  let w = liveWorkdayPicker({ tree: VANGUARD_SOURCES });
+  assert.equal(await w.adapter.write(w.field, F.loosely(['Social Media > LinkedIn'])), true);
+  assert.deepEqual(w.state.presses, ['Social Media', 'Social Media > LinkedIn']);
+  assert.deepEqual(w.state.picked, ['LinkedIn']);
+
+  w = liveWorkdayPicker({ tree: VANGUARD_SOURCES, searchable: false });
+  const values = F.loosely(['Job Board']);
+  assert.equal(await w.adapter.write(w.field, values), false, 'a category is not an answer');
+  assert.deepEqual(values.choices, JOB_BOARDS.map((l) => 'Job Board > ' + l));
+  assert.deepEqual(w.state.picked, []);
+  assert.equal(w.popup(), null);
+});
+
+test("Workday's phone number: the national number only, a filled-in \"+1 (…)\" replaced, and Workday's own error read", async () => {
+  // Workday checks the number with /^[\d\s\-().]{3,20}$/ ("Enter a valid
+  // format for Phone Number.", Stevens 2026-12-07) and asks the code in
+  // its own Country Phone Code box.
+  const page = (value = '') =>
+    fixture(
+      'workday',
+      '<div data-automation-id="applicationForm"><div data-automation-id="formField-phoneNumber">' +
+        '<label for="phoneNumber--phoneNumber">Phone Number*</label>' +
+        `<input id="phoneNumber--phoneNumber" data-automation-id="phone-number" type="text" aria-required="true" value="${value}">` +
+        '</div></div>'
+    );
+  const { adapter, document } = page('+1 (617) 555-0123');
+  const [phone] = adapter.collect();
+  assert.equal(F.classify(phone).path, 'contact.phone');
+  assert.equal(phone.phoneSplit, true);
+  // Filled in from the account with a "+": Workday refuses it, so it's no answer.
+  assert.equal(adapter.blank(phone), true);
+  const values = F.resolve(phone, { contact: { phone: '+1 617 555 0123' } });
+  assert.equal(values[0], '617 555 0123');
+  assert.ok(await adapter.write(phone, values));
+  assert.equal(document.getElementById('phoneNumber--phoneNumber').value, '617 555 0123');
+  assert.equal(adapter.blank(phone), false);
+  // Another country's number: still without its "+code".
+  const india = page();
+  const [other] = india.adapter.collect();
+  assert.equal(F.resolve(other, { contact: { phone: '+91 98765 43210' } })[0], '98765 43210');
+  // What Workday said under the field it marked, with the field's name.
+  const input = document.getElementById('phoneNumber--phoneNumber');
+  input.setAttribute('aria-invalid', 'true');
+  input.insertAdjacentHTML('afterend', '<p data-automation-id="inputAlert">Error: Enter a valid format for Phone Number.</p>');
+  assert.match(adapter.formError(), /^Phone Number\*?: Enter a valid format for Phone Number\.$/);
+});
+
+test('a typed box is left as a person leaves it: focusout, which React forms listen for, and never Enter', async () => {
+  // Live on Ashby (Ramp, 2026-12-07): every field's onBlur heard focusout,
+  // none heard the plain "blur" event sent before.
+  const { adapter, document } = fixture('greenhouse', '<form id="application-form"><label for="n">First Name</label><input id="n" name="first_name"></form>');
+  const heard = [];
+  for (const name of ['input', 'change', 'focusout', 'keydown', 'keyup', 'submit']) document.addEventListener(name, (e) => heard.push(e.type));
+  const [name] = adapter.collect();
+  assert.ok(await adapter.write(name, ['Pat']));
+  assert.ok(heard.includes('focusout'), heard.join(','));
+  assert.ok(heard.indexOf('input') < heard.indexOf('focusout'));
+  assert.ok(!heard.some((t) => ['keydown', 'keyup', 'submit'].includes(t)), heard.join(','));
+});
+
+
+test('upload boxes named by a format hint or "or", a title over help text, a "honey-pot" trap, and a redrawn dropdown', async () => {
+  // Eightfold: "Upload your resume" above a box labelled by its formats.
+  const ef = fixture(
+    'generic',
+    '<form><div><div><h4>Upload your resume</h4><div><label for="f">Accepted file format: .pdf, .doc, .docx, .txt</label><input type="file" id="f"></div></div></div>' +
+      '<label for="first">First Name</label><input id="first"><label for="last">Last Name</label><input id="last">' +
+      '<label id="vl" for="v"><span>Veteran Status<br>If you believe you belong to any of the categories of protected veterans listed above, please indicate it below.</span></label>' +
+      '<select id="v" aria-labelledby="vl"><option>I AM NOT A VETERAN</option><option>I DO NOT WISH TO SELF-IDENTIFY</option></select>' +
+      '<label for="hp">honeypot</label><input id="hp" name="honey-pot"></form>'
+  );
+  const fields = ef.adapter.collect();
+  const file = fields.find((d) => d.type === 'file');
+  assert.equal(file.label, 'Upload your resume');
+  assert.equal(F.classify(file).kind, 'resume');
+  const veteran = fields.find((d) => d.el.id === 'v');
+  assert.equal(veteran.labelLead, 'Veteran Status');
+  assert.deepEqual(F.classify(veteran), { kind: 'eeo', field: 'veteran' });
+  // Oracle's "honey-pot" is a bot trap: never a field.
+  assert.ok(!fields.some((d) => d.el.id === 'hp'));
+  // A dropdown the page drew again (a country change redraws the fields
+  // under it): found again by its id, with its new options.
+  const hpe = fixture('generic', '<form><label for="s">State</label><select id="s"><option value="">Please Select</option></select><label for="a">City</label><input id="a"><label for="b">Postal Code</label><input id="b"></form>');
+  const state = hpe.adapter.collect().find((d) => d.el.id === 's');
+  hpe.document.getElementById('s').outerHTML = '<select id="s"><option value="">Please Select</option><option value="USA-MA">Massachusetts</option></select>';
+  assert.ok(await hpe.adapter.write(state, ['Massachusetts', 'MA']));
+  assert.equal(hpe.document.getElementById('s').value, 'USA-MA');
+});
+
+test('a Yes/No question hidden behind its choices, and a drawn dropdown that shows only "Select" (real local run, 2026-12-09)', async () => {
+  // Pinpoint: each choice's <label> points at "<question> yes", under one
+  // "3. Questions" legend for every question.
+  const pp = fixture(
+    'generic',
+    '<form><fieldset><legend>3. Questions</legend>' +
+      '<div><input type="radio" id="q0y" name="a0" value="true"><label for="q0y" aria-labelledby="h0y">Yes</label><div id="h0y" style="display:none">Do you currently require VISA Sponsorship, or might you in the future? yes</div>' +
+      '<input type="radio" id="q0n" name="a0" value="false"><label for="q0n" aria-labelledby="h0n">No</label><div id="h0n" style="display:none">Do you currently require VISA Sponsorship, or might you in the future? no</div></div>' +
+      '</fieldset><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l"></form>'
+  );
+  const visa = pp.adapter.collect().find((d) => d.type === 'radio');
+  assert.equal(visa.label, 'Do you currently require VISA Sponsorship, or might you in the future?');
+  assert.deepEqual(F.classify(visa), { kind: 'sponsorship', when: 'either' });
+  // Rippling: the question is a <p> far above a drawn dropdown that shows "Select".
+  const rp = fixture(
+    'generic',
+    '<form><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l">' +
+      '<div class="q"><p>Are you authorized to work in Canada?</p><div><div><div><div><div><div>' +
+      '<div id="field-55" role="combobox" aria-haspopup="listbox" aria-label="Select" tabindex="0"><p>Select</p></div>' +
+      '</div></div></div></div></div></div></div></form>'
+  );
+  const canada = rp.adapter.collect().find((d) => d.el.id === 'field-55');
+  assert.equal(canada.label, 'Are you authorized to work in Canada?');
+});
+
+test("a filled react-select stays a field (its search box goes see-through), and Rippling's held-back Apply ends the form (2026-12-09)", () => {
+  // Greenhouse: once Phone country code holds "+1" and focus leaves, its
+  // search box is opacity 0. Taken for a bot trap, filled dropdowns dropped
+  // out and the submit check called them "gone from the form".
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label id="country-label" for="country">Phone country code</label>' +
+      '<div class="select__control"><div class="select__value-container"><div class="select__single-value">+1</div>' +
+      '<div class="select__input-container"><input class="select__input" id="country" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-labelledby="country-label" style="opacity: 0" value=""></div></div></div>' +
+      '<label for="first">First Name</label><input id="first"><label for="last">Last Name</label><input id="last">' +
+      '<label for="trap">Website</label><input id="trap" name="beecatcher" style="opacity: 0"></form>'
+  );
+  const fields = adapter.collect();
+  assert.ok(fields.some((d) => d.el.id === 'country'), fields.map((d) => d.label).join(','));
+  assert.ok(!fields.some((d) => d.el.id === 'trap'));
+  // Rippling: "Apply" is aria-disabled until the form is complete.
+  const A = require('../extension/apply-flows');
+  const { document: rp } = parseHTML('<html><body><form><input name="a"><button type="submit" data-disabled="true" aria-disabled="true"><span>Apply</span></button></form></body></html>');
+  Object.defineProperty(rp, 'location', { value: new URL('https://ats.rippling.com/acme/jobs/1/apply?step=application') });
+  assert.ok(A.pendingSubmit(rp));
+  assert.equal(A.nextButton(rp), null);
+});
+
+test("a city search that lists nothing while its window is hidden: brought forward once, searched again (SmartRecruiters' City)", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<form><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l">' +
+      '<label for="city">City</label><input id="city" role="combobox" aria-autocomplete="list" aria-controls="list"><ul id="list" role="listbox"></ul></form>'
+  );
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  window.MouseEvent ||= window.Event;
+  window.KeyboardEvent ||= window.Event;
+  const city = adapter.collect().find((d) => d.el.id === 'city');
+  // The list only fills once the window is shown.
+  let shown = 0;
+  const list = document.getElementById('list');
+  city.el.addEventListener('input', () => {
+    if (shown && city.el.value) list.innerHTML = '<li role="option">Boston, MA, US</li><li role="option">Boston, NY, US</li>';
+  });
+  // Picking a suggestion puts it in the box, as the page does.
+  list.addEventListener('click', (e) => (city.el.value = e.target.textContent));
+  globalThis.__jobReveal = async () => {
+    shown++;
+    return true;
+  };
+  try {
+    const values = F.resolve(city, { address: { city: 'Boston', state: 'MA', country: 'United States' } });
+    const ok = await adapter.write(city, values);
+    assert.equal(shown, 1);
+    assert.ok(ok);
+    // Once per box: a second failure doesn't bring it forward again.
+    list.innerHTML = '';
+    city.el.value = '';
+    shown = 0;
+    city.el.addEventListener('input', () => (list.innerHTML = ''));
+    await adapter.write(city, values);
+    assert.equal(shown, 0);
+  } finally {
+    delete globalThis.__jobReveal;
+  }
+});
+
+test("a web component's option takes the press inside its own drawing (SmartRecruiters' City, from the extension's own copy of the page)", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><label for="city">City</label><input id="city" type="text" role="combobox" aria-autocomplete="list" aria-controls="menu-city" aria-expanded="false" aria-haspopup="listbox">' +
+      '<div id="menu-city" role="listbox"></div></main>'
+  );
+  window.MouseEvent = window.MouseEvent || window.Event;
+  const city = document.getElementById('city');
+  const menu = document.getElementById('menu-city');
+  // Each option draws a <spl-dropdown-item> whose own shadow root holds the
+  // [role=option] that takes a click; the outer element has no handler (the
+  // page's click() on it is never seen from the extension's copy).
+  city.addEventListener('input', () => {
+    if (!city.value) return (menu.innerHTML = '');
+    menu.innerHTML = ['Boston, NY, US', 'Boston, MA, US'].map((p) => `<spl-select-option value="${p}">${p}</spl-select-option>`).join('');
+    for (const o of menu.children) {
+      const item = document.createElement('spl-dropdown-item');
+      o.attachShadow({ mode: 'open' }).appendChild(item);
+      const inner = document.createElement('div');
+      inner.setAttribute('role', 'option');
+      item.attachShadow({ mode: 'open' }).appendChild(inner);
+      inner.addEventListener('click', () => {
+        city.value = o.getAttribute('value');
+        menu.innerHTML = '';
+      });
+    }
+  });
+  const d = adapter.collect().find((f) => f.el === city);
+  const values = F.resolve(d, { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.equal(city.value, 'Boston, MA, US');
+});
+
+test("SmartRecruiters' screening step (live, Bosch): labels slotted in from outside, drawn Yes/No choices, a ticked agreement", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><spl-radio-group id="g"><span slot="label-content">Are you authorized to work in the job\'s location?</span>' +
+      '<spl-radio id="g1" role="radio" label="Yes" value="1" aria-checked="false"></spl-radio><spl-radio id="g2" role="radio" label="No" value="0" aria-checked="false"></spl-radio></spl-radio-group>' +
+      '<spl-checkbox id="c"><span slot="label-content">I certify that I am at least 18 years of age</span></spl-checkbox></main>'
+  );
+  window.MouseEvent = window.MouseEvent || window.Event;
+  // As drawn: the question's text comes into the label through a <slot>; the
+  // choices into the radiogroup's.
+  document.getElementById('g').attachShadow({ mode: 'open' }).innerHTML =
+    '<label id="g-label"><slot name="label-content"></slot><span>*</span></label><fieldset role="radiogroup" aria-labelledby="g-label" aria-required="true"><slot></slot></fieldset>';
+  document.getElementById('c').attachShadow({ mode: 'open' }).innerHTML =
+    '<label id="c-label"><slot name="label-content"></slot><span>*</span></label><input type="checkbox" aria-labelledby="c-label" aria-required="true">';
+  for (const id of ['g1', 'g2'])
+    document.getElementById(id).addEventListener('click', () => {
+      for (const r of document.querySelectorAll('spl-radio')) r.setAttribute('aria-checked', String(r.id === id));
+    });
+  const fields = adapter.collect();
+  const radio = fields.find((f) => f.type === 'radio');
+  const box = fields.find((f) => f.type === 'checkbox');
+  assert.equal(radio.label, "Are you authorized to work in the job's location?*");
+  assert.deepEqual(radio.options, ['Yes', 'No']);
+  assert.equal(radio.required, true);
+  assert.deepEqual(F.classify(radio), { kind: 'authorizedUS' });
+  assert.equal(await adapter.write(radio, F.resolve(radio, { workAuth: { authorizedUS: true } })), true);
+  assert.equal(document.getElementById('g1').getAttribute('aria-checked'), 'true');
+  assert.equal(adapter.read(radio), 'Yes');
+  assert.equal(box.label, 'I certify that I am at least 18 years of age*');
+  assert.equal(F.agreementAnswer({ label: box.label, type: 'checkbox', options: [''] }), 'Checked');
+});
+
+test("an attached file's name drawn in its upload component's own shadow root counts as attached (SmartRecruiters' Resume)", async () => {
+  const { adapter, document } = fixture('generic', '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><oc-resume-upload><h2>Resume *</h2><spl-dropzone data-test="resume-upload"></spl-dropzone></oc-resume-upload></main>');
+  const zone = document.querySelector('spl-dropzone');
+  const root = zone.attachShadow({ mode: 'open' });
+  root.innerHTML = '<div class="c-spl-dropzone"><input type="file" accept=".pdf"></div><spl-file-list></spl-file-list>';
+  const d = adapter.collect().find((f) => f.type === 'file');
+  assert.equal(d.label, 'Resume');
+  assert.equal(adapter.holds(d, ['Devarshi-Resume.pdf']), false);
+  // After the upload: the list draws the stored file, in its own shadow root.
+  root.querySelector('spl-file-list').attachShadow({ mode: 'open' }).innerHTML = '<span class="c-spl-file-list-item-name">Devarshi-Resume.pdf</span>';
+  assert.equal(adapter.holds(d, ['Devarshi-Resume.pdf']), true);
+  assert.equal(adapter.read(d), 'Devarshi-Resume.pdf');
 });

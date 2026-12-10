@@ -57,6 +57,29 @@ export const BOARD_OPTIONS = {
 };
 export const BOARD_LABELS = { role: 'Role type', level: 'Level', sponsorship: 'Sponsorship', restriction: 'Clearance / citizenship roles', view: 'Layout' };
 
+// Held now; "None" answers "Do you have an active clearance?" with No.
+const CLEARANCE = [
+  ['', 'Not set (leave for me)'],
+  ['none', 'None'],
+  ['confidential', 'Confidential'],
+  ['secret', 'Secret'],
+  ['top_secret', 'Top Secret'],
+  ['ts_sci', 'TS/SCI'],
+];
+// At most this much of the time, in percent.
+const TRAVEL = [['', 'Not set (leave for me)'], ['0', 'No travel'], ['10', 'Up to 10%'], ['25', 'Up to 25%'], ['50', 'Up to 50%'], ['75', 'Up to 75%'], ['100', 'Any amount']];
+// In weeks.
+const NOTICE = [['', 'Not set (leave for me)'], ['0', 'None (can start right away)'], ['1', '1 week'], ['2', '2 weeks'], ['3', '3 weeks'], ['4', '1 month'], ['6', '6 weeks'], ['8', '2 months'], ['12', '3 months']];
+const LANGUAGE_LEVELS = [
+  ['', 'Level (not said)'],
+  ['native', 'Native or bilingual'],
+  ['fluent', 'Fluent'],
+  ['professional', 'Professional working'],
+  ['conversational', 'Conversational'],
+  ['basic', 'Basic'],
+];
+const numberOrNull = (v) => (v === '' ? null : Number(v));
+
 const EMPTY_EDU = { school: '', degree: '', field: '', gpa: '', startDate: '', endDate: '' };
 const EMPTY_JOB = { company: '', title: '', location: '', startDate: '', endDate: '', current: null, description: '' };
 
@@ -180,6 +203,7 @@ function ProfilePage() {
         <SelectField label="Current status" value={draft.workAuth.visaStatus ?? ''} options={VISA} onChange={(v) => set('workAuth.visaStatus', v || null)} />
         {text('workAuth.optEndDate', 'OPT end (YYYY-MM)', { placeholder: '2027-06' })}
         {text('workAuth.citizenship', 'Country of citizenship', { placeholder: 'India' })}
+        <SelectField label="Security clearance (held now)" value={draft.workAuth.clearance ?? ''} options={CLEARANCE} onChange={(v) => set('workAuth.clearance', v)} />
       </Section>
 
       <Section title="Preferences">
@@ -202,6 +226,18 @@ function ProfilePage() {
         />
         <TextField label="Earliest start date" type="date" value={draft.preferences.earliestStart} onChange={(v) => set('preferences.earliestStart', v)} />
         {text('preferences.salaryExpectation', 'Salary expectation (optional)')}
+        <SelectField
+          label="How much can you travel for work?"
+          value={draft.preferences.travel == null ? '' : String(draft.preferences.travel)}
+          options={TRAVEL}
+          onChange={(v) => set('preferences.travel', numberOrNull(v))}
+        />
+        <SelectField
+          label="Notice your current job needs"
+          value={draft.preferences.noticeWeeks == null ? '' : String(draft.preferences.noticeWeeks)}
+          options={NOTICE}
+          onChange={(v) => set('preferences.noticeWeeks', numberOrNull(v))}
+        />
         <YesNo
           label="Agree to receive text messages about your applications?"
           value={draft.preferences.textMessages ?? null}
@@ -221,6 +257,14 @@ function ProfilePage() {
             onBlur={(e) => set('skills', e.target.value.split(',').map((s) => s.trim()).filter(Boolean))}
           />
         </label>
+      </Section>
+
+      <Section
+        title="Languages and licenses"
+        note="List every one: a form asking about a language or license that isn't here gets No. Left empty, those questions are left for you."
+      >
+        <Languages list={draft.languages ?? []} onChange={(v) => set('languages', v)} />
+        <Certifications value={draft.certifications ?? null} onChange={(v) => set('certifications', v)} />
       </Section>
 
       <StoryEditor />
@@ -249,6 +293,7 @@ function ProfilePage() {
 
       <Section title="Other">
         <YesNo label="Are you 18 or older?" value={draft.misc.over18} onChange={(v) => set('misc.over18', v)} />
+        <YesNo label="Do you have a valid driver's license?" value={draft.misc.driversLicense ?? null} onChange={(v) => set('misc.driversLicense', v)} />
         {text('misc.howDidYouHear', 'How did you hear about us? (default answer)')}
       </Section>
 
@@ -296,6 +341,65 @@ function TextField({ label, value, onChange, hint, wide, ...props }) {
       </span>
       <input value={value ?? ''} onChange={(e) => onChange(e.target.value)} {...props} />
     </label>
+  );
+}
+
+// The languages you speak, each with how well.
+function Languages({ list, onChange }) {
+  const update = (i, k, v) => onChange(list.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  return (
+    <div className="field field-wide languages">
+      <span>Languages you speak</span>
+      {list.length === 0 && <em className="muted small">None listed yet</em>}
+      {list.map((l, i) => (
+        <div key={i} className="language-row">
+          <input aria-label="Language" placeholder="English" value={l.name ?? ''} onChange={(e) => update(i, 'name', e.target.value)} />
+          <select aria-label="How well" value={l.level ?? ''} onChange={(e) => update(i, 'level', e.target.value)}>
+            {LANGUAGE_LEVELS.map(([v, label]) => (
+              <option key={v} value={v}>{label}</option>
+            ))}
+          </select>
+          <button type="button" className="btn btn-small btn-ghost" onClick={() => onChange(list.filter((_, j) => j !== i))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      {list.length < 20 && (
+        <button type="button" className="btn btn-small btn-ghost language-add" onClick={() => onChange([...list, { name: '', level: '' }])}>
+          + Add a language
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Every license and certification you hold, comma-separated; "none" is an
+// empty list, and nothing typed is not set.
+function Certifications({ value, onChange }) {
+  const none = Array.isArray(value) && value.length === 0;
+  const split = (s, done) => {
+    const list = s.split(',').map((x) => (done ? x.trim() : x.trimStart()));
+    const kept = done ? list.filter(Boolean) : list;
+    return kept.some((x) => x.trim()) ? kept : null;
+  };
+  return (
+    <div className="field field-wide">
+      <label className="field field-wide">
+        <span>Professional licenses and certifications (comma-separated)</span>
+        <textarea
+          rows={2}
+          disabled={none}
+          placeholder="FINRA Series 7, AWS Certified Solutions Architect"
+          value={(value || []).join(', ')}
+          onChange={(e) => onChange(split(e.target.value, false))}
+          onBlur={(e) => onChange(split(e.target.value, true))}
+        />
+      </label>
+      <label className="field check">
+        <input type="checkbox" checked={none} onChange={(e) => onChange(e.target.checked ? [] : null)} />
+        <span>I hold none</span>
+      </label>
+    </div>
   );
 }
 

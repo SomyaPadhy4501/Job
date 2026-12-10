@@ -11,7 +11,8 @@ The extension can also fill the current application step on any job site
 career sites, …) from your private profile, tagged resumes and saved answers,
 sign you in or create the account with your one job-site login, and fill the
 codes those sites email (see [Fill an application](#fill-an-application)). It
-never submits an application.
+submits an application only with [Auto-apply](#auto-apply-126), and only one
+you read and approved on the job board's Queue page.
 
 **It only captures pages you open.** There is no background crawling by
 design: the sites this exists for block automated traffic, and quietly
@@ -258,12 +259,76 @@ found again by its question before the draft is typed.
   panel are where they were. **Redraft** asks again for one question and swaps
   the text only while it's still the AI's; once you edit it, it's yours.
 - With a tailored application picked, Draft with Claude (above) is used
-  instead. Nothing is ever submitted. After you submit, drafted answers are
+  instead. A Fill never submits. After you submit, drafted answers are
   offered for saving "only for" that company.
 - Off with **Draft open questions with AI** in Settings. The portal caps
   drafts per person per day (`DRAFTS_PER_USER_PER_DAY`, default 40) and for
   everyone (`DRAFTS_PER_DAY`, default 200, kept under the key's own Gemini
   limit).
+
+### Auto-apply (1.26, any site since 1.27)
+
+Any job link but LinkedIn, Indeed, Glassdoor, ZipRecruiter and Monster.
+Precisely on Workday, Oracle, Greenhouse, Lever, Ashby, Workable, Rippling,
+Recruitee, Pinpoint, Gem and SmartRecruiters (`apply-flows.js`); carefully
+anywhere else: it presses only a button that plainly says Next or Continue,
+stops at the page whose only way on is a submit-type button, and leaves the
+job to you (Needs you) whenever it isn't sure.
+
+When a site asks you to sign in, it signs in with your job-site email and
+password (Autofill page); with no account there yet it creates one with the
+same login (accepting that site's account terms, which the summary lists),
+and an emailed code or verification link is read from Gmail. Off with **Let
+auto-apply sign in and create accounts** in Settings. It never signs in with
+Google or LinkedIn and never solves a CAPTCHA. Multi-step forms are walked
+step by step, up to the last step, which waits for your approval; a step that
+won't go on without an agreement gets it ticked (nothing is sent) and listed.
+
+1. Press **Auto-apply** on a job (the board's job pane, a queued job on the
+   Queue page, or a Greenhouse, Lever or Ashby link pasted there, even one
+   that isn't on the board) and pick the resume to attach (or "Best match for
+   this job").
+   The job shows as **Pending**.
+2. The extension opens the application in a background window of this
+   browser and fills it like **Fill this page** (AI drafts included, the
+   portal's best-matching resume attached). Agreements ("I certify…", "I
+   acknowledge the privacy notice") are left unticked. The window closes and
+   the job shows as **Approval needed**, with everything that was filled:
+   AI-written answers first, then the rest, then the agreements.
+3. Read it on the Queue page, tick "I read all of it", and press **Submit
+   application**.
+4. The extension opens the application again, fills it, types your approved
+   answers, and checks every field holds what you approved. Then it ticks the
+   required agreements the summary listed, presses the form's Submit button,
+   and waits for the site's confirmation: **Submitted**.
+
+It stops and leaves the job to you (**Needs you**, with the reason) when a
+required question has no answer in your profile or saved answers (answer it
+right there on the Queue page and press **Save and fill again**: the answer
+is kept with that job and typed in by the next fill), the form
+changed since you approved it, the page shows an "I'm not a robot" check or
+an error, or no confirmation appears; after Submit, the window stays open
+(with a notification) so you can finish there. It never solves a CAPTCHA,
+signs in or creates an account, and the job board refuses a submission you
+didn't approve. One job at a time; at most 20 auto-apply starts a day.
+
+**Edit answers** on the approval page turns every answer into a box (or the
+form's own menu): change what you like and press **Save … and fill again**;
+the application is filled again with your answers in place of what it
+chose, and comes back for your approval.
+
+Filling a job again (Retry, Save and fill again, Fill again) keeps the AI
+answers from its last fill and asks the AI only about questions without
+one; **New AI answers** asks it again for all of them. "Resume: … · Change"
+on the Queue page picks another resume and fills the job again with it.
+
+**Open and fill** on the Queue page opens a job's application in a new tab
+beside it, filled the same way (with your Queue-page answers); you check it,
+tick the agreements, submit it yourself and mark it "I applied".
+
+The extension asks the job board for work right after its Queue or board
+page says there is some, and otherwise every 30 minutes (for a job approved
+on your phone). Off with **Run auto-apply in this browser** in Settings.
 
 ### Other sites (iCIMS, Taleo, SuccessFactors, Tesla, Amazon, company-built forms)
 

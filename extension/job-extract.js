@@ -259,6 +259,12 @@
     const seg = u.pathname.split('/').filter(Boolean);
     if (system === 'greenhouse') return cap(P.greenhouseBoard(href));
     if (system === 'workday') return cap(P.workdayTenant(href));
+    // SmartRecruiters' application page names the company after "company"
+    // (/oneclick-ui/company/BoschGroup/publication/…).
+    if (system === 'smartrecruiters' && seg[0] === 'oneclick-ui') {
+      const at = seg.indexOf('company');
+      return at >= 0 && seg[at + 1] ? cap(seg[at + 1]) : '';
+    }
     if (['lever', 'ashby', 'smartrecruiters', 'workable', 'gem', 'jobvite'].includes(system)) {
       const s = system === 'workable' || system === 'jobvite' ? seg.find((x) => !/^(?:j|job|jobs|careers)$/i.test(x)) : seg[0];
       return cap(s);

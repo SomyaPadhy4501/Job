@@ -33,6 +33,7 @@
 //! may ever be, because it serves one signed-in user's data.
 
 pub mod account;
+pub mod ai_scores;
 pub mod alerts;
 pub mod answers;
 pub mod auth;
@@ -46,6 +47,7 @@ pub mod error;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
+pub mod links;
 pub mod matching;
 pub mod muse;
 pub mod notify;
@@ -138,6 +140,14 @@ pub struct Config {
     pub drafts: drafts::Settings,
     /// The AI resume match's embeddings (Cloudflare, else Gemini).
     pub embed: semantic::Settings,
+    /// Jobs a user may start auto-applying to per day (owners aren't counted).
+    pub auto_apply_per_day: i64,
+    /// Jobs a user may get AI resume scores for per day (owners aren't
+    /// counted; a job already scored and unchanged isn't asked again).
+    pub ai_scores_per_day: i64,
+    /// Name a pasted job link from its posting's public API (Greenhouse,
+    /// Lever, Ashby). Off: from the link alone (tests).
+    pub look_up_links: bool,
 }
 
 impl Default for Config {
@@ -167,6 +177,9 @@ impl Default for Config {
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
             embed: semantic::Settings::default(),
+            auto_apply_per_day: 20,
+            look_up_links: true,
+            ai_scores_per_day: 60,
         }
     }
 }
@@ -236,6 +249,9 @@ impl Config {
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
             embed: semantic::Settings::from_env(),
+            auto_apply_per_day: env_int("AUTOAPPLY_PER_DAY", d.auto_apply_per_day),
+            look_up_links: d.look_up_links,
+            ai_scores_per_day: env_int("AI_SCORES_PER_DAY", d.ai_scores_per_day),
         }
     }
 
@@ -438,6 +454,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/jobs/fit", get(semantic::fit_for_list))
         .route("/api/me/resumes/{id}/jobs", get(semantic::jobs_for_resume))
         .route(
+            "/api/me/jobs/{id}/ai-scores",
+            get(ai_scores::show).post(ai_scores::rescore),
+        )
+        .route(
             "/api/me/jobs/{id}/match/choice",
             post(matching::choose_on_board),
         )
@@ -447,6 +467,9 @@ pub fn router(state: AppState) -> Router {
             patch(queue::update).delete(queue::remove),
         )
         .route("/api/me/queue/{id}/events", get(queue::events))
+        .route("/api/me/queue/{id}/auto", post(queue::auto_web))
+        .route("/api/me/queue/{id}/summary", get(queue::summary))
+        .route("/api/me/queue/{id}/approve", post(queue::approve))
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
@@ -502,6 +525,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/autofill/form-schema", get(form_schema::form_schema))
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
+        .route("/api/autofill/autoapply/next", post(queue::auto_next))
+        .route("/api/autofill/autoapply/{id}", get(queue::auto_item))
+        .route(
+            "/api/autofill/autoapply/{id}/summary",
+            put(queue::auto_summary),
+        )
+        .route(
+            "/api/autofill/autoapply/{id}/result",
+            post(queue::auto_result),
+        )
         .route(
             "/api/autofill/workday-login",
             get(workday_login::for_extension),

@@ -29,7 +29,11 @@ export default function Privacy() {
           any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts, AI resume match, resume
           tailoring and Siri &amp; voice (below), which you can turn off or never start.
         </li>
-        <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application; only the optional apply agent below may, under its rules.</li>
+        <li>
+          The extension sends your data only to this site, never to employers' sites except into the form you asked it to
+          fill. It submits an application only with Auto-apply (below), and only one you approved on the Queue page; the
+          optional apply agent below may submit one under its rules.
+        </li>
         <li>No ads and no third-party trackers.</li>
       </ul>
       <h3>Optional features in the extension and editor</h3>
@@ -82,6 +86,25 @@ export default function Privacy() {
           your saved answers as they do from Telegram. Check Groq's own terms for how it handles requests.
         </li>
         <li>
+          <strong>Auto-apply.</strong> When you press Auto-apply, the extension in your
+          browser opens the application in a background window and fills it like Fill this page (AI drafts included).
+          What it filled is stored here encrypted, as a summary for you to read on the Queue page, and deleted 30 days after
+          the job is finished (or with your account). Only when you press Submit there does your browser send the
+          application, exactly as you read it, ticking only the required agreements the summary listed. If the form changed,
+          asks for a CAPTCHA or shows an error, it stops and leaves it to you. When a site asks you to sign in, it uses your
+          job-site email and password (below) and, with no account there yet, creates one with them, accepting that site's
+          account terms (listed in the summary); codes the site emails are read from Gmail. Never with Google or LinkedIn. Turn
+          that off with "Let auto-apply sign in and create accounts", or all of it with "Run auto-apply in this browser", in the
+          extension's settings.
+        </li>
+        <li>
+          <strong>AI resume scores (Groq, then Google Gemini).</strong> When you open a job on the board, the job (title,
+          company and description) and the text of each of your resumes, with your email, phone, links, address and name
+          removed, are sent in one request to score each resume against the job. The scores and what the AI said about them
+          are stored encrypted, shown only to you, and deleted after 30 days; a job is scored again only when your resumes
+          change or you press Score again.
+        </li>
+        <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored
           encrypted on this site and sent only to your connected extension, which uses them on Workday sign-in and
           create-account pages. This site's pages never show the password again; Remove (or deleting your account)
@@ -99,8 +122,9 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Apply agent (Auto-apply).</strong> If you set it up, it runs on your own computer with an agent
-          token: as a background program that needs no AI, and optionally in Claude Code. Through that token this site
-          gives it your apply queue, each job's match scores and description, and the text of the resume that best
+          token: as a background program that needs no AI, and optionally in Claude Code. It (and Muse, below) works
+          only the jobs Auto-apply in your browser can't: those on Greenhouse, Lever, Ashby and the other systems
+          Auto-apply is ready for are never given to it. Through that token this site gives it your apply queue, each job's match scores and description, and the text of the resume that best
           matches the job. In Claude Code these go to Claude as part of your conversation, under Anthropic's terms. The
           token can't read your profile, answers or resume files. The agent fills forms with the extension in its own
           browser window. If you turn on job-site accounts, the extension signs in or creates the account with your

@@ -1164,7 +1164,7 @@ async fn in_queue(state: &AppState, user_id: Uuid) -> ApiResult<Vec<i32>> {
         db::queue::list_queue(state.pool()?, user_id, None, queue::MAX_ITEMS)
             .await?
             .iter()
-            .map(|r| r.job_id)
+            .filter_map(|r| r.job_id)
             .collect(),
     )
 }
@@ -1381,6 +1381,15 @@ async fn status(state: &AppState, user_id: Uuid) -> ApiResult<Said> {
     if waiting > 0 {
         open.push(format!("{waiting} waiting for the apply agent"));
     }
+    // Auto-apply in the browser (023_auto_apply.sql).
+    let working = count("filling") + count("submitting");
+    if working > 0 {
+        open.push(format!("{working} being worked on in your browser"));
+    }
+    let approved = count("approved");
+    if approved > 0 {
+        open.push(format!("{approved} approved and about to be sent"));
+    }
     let ready = count("prepared");
     if ready > 0 {
         open.push(format!("{ready} filled and waiting for your submit"));
@@ -1395,7 +1404,7 @@ async fn status(state: &AppState, user_id: Uuid) -> ApiResult<Said> {
         format!("In your queue: {}.", and_list(&open))
     };
     let by_agent = count("submitted_by_agent");
-    let applied = by_agent + count("submitted_by_you");
+    let applied = by_agent + count("submitted_by_you") + count("submitted");
     if applied > 0 {
         speech.push_str(&format!(
             " You've applied to {} so far{}.",

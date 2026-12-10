@@ -661,7 +661,11 @@ pub async fn search_reply(state: &AppState, raw: &str, offset: i64) -> ApiResult
 pub(crate) fn status_words(status: &str) -> &'static str {
     match status {
         "queued" => "waiting for the apply agent",
+        "filling" => "being filled in your browser",
         "prepared" => "filled, waiting for your Submit",
+        "approved" => "approved, about to be sent",
+        "submitting" => "being sent from your browser",
+        "submitted" => "submitted",
         "needs_you" => "needs you",
         "submitted_by_agent" => "submitted by the agent",
         "submitted_by_you" => "submitted",

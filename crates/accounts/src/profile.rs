@@ -23,6 +23,8 @@ pub const MAX_PROFILE_BYTES: usize = 64 * 1024;
 pub const MAX_EDUCATION: usize = 10;
 pub const MAX_EXPERIENCE: usize = 20;
 pub const MAX_SKILLS: usize = 100;
+pub const MAX_LANGUAGES: usize = 20;
+pub const MAX_CERTIFICATIONS: usize = 30;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -37,6 +39,13 @@ pub struct Profile {
     pub education: Vec<Education>,
     pub experience: Vec<Experience>,
     pub skills: Vec<String>,
+    /// The languages you speak and how well: every one, so "Do you speak
+    /// German?" is No when German isn't listed.
+    pub languages: Vec<Language>,
+    /// Professional licenses and certifications you hold ("FINRA Series 7",
+    /// "AWS Certified Solutions Architect"): every one. `None`: not filled
+    /// in, so those questions are left for you; empty: you hold none.
+    pub certifications: Option<Vec<String>>,
     pub eeo: Eeo,
     pub misc: Misc,
     pub board: Board,
@@ -57,6 +66,30 @@ impl Ai {
         self.resume_match != Some(false)
     }
 }
+
+/// A language and how well you speak it: one of [`LANGUAGE_LEVELS`], or ""
+/// when not said.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Language {
+    pub name: String,
+    pub level: String,
+}
+
+pub const LANGUAGE_LEVELS: &[&str] = &[
+    "",
+    "native",
+    "fluent",
+    "professional",
+    "conversational",
+    "basic",
+];
+/// A security clearance you hold now: "none", or its level.
+pub const CLEARANCES: &[&str] = &["", "none", "confidential", "secret", "top_secret", "ts_sci"];
+/// How much of the time you'd travel for work, at most, in percent.
+pub const TRAVEL: &[u8] = &[0, 10, 25, 50, 75, 100];
+/// The notice you must give a current employer, in weeks (0: none).
+pub const NOTICE_WEEKS: &[u8] = &[0, 1, 2, 3, 4, 6, 8, 12];
 
 /// How this person wants the job board to open: their default filters.
 /// Empty means the board's own default.
@@ -138,6 +171,8 @@ pub struct WorkAuth {
     /// Country of citizenship ("India"), for the export-control questions
     /// that ask it when you are not a U.S. citizen or permanent resident.
     pub citizenship: String,
+    /// A security clearance held now: one of [`CLEARANCES`].
+    pub clearance: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +202,12 @@ pub struct Preferences {
     /// you willing to work in-office?" questions. Hybrid openness is
     /// `work_mode`; `None` leaves full-time questions to the user.
     pub in_office: Option<bool>,
+    /// At most how much of the time you'd travel, in percent (one of
+    /// [`TRAVEL`]); `None` leaves travel questions to you.
+    pub travel: Option<u8>,
+    /// The notice a current employer needs, in weeks (one of
+    /// [`NOTICE_WEEKS`]); `None` leaves notice-period questions to you.
+    pub notice_weeks: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +261,8 @@ pub struct Eeo {
 pub struct Misc {
     pub over18: Option<bool>,
     pub how_did_you_hear: String,
+    /// Holds a valid driver's license.
+    pub drivers_license: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -364,6 +407,13 @@ fn email(field: &str, value: &mut String) -> Check {
     }
 }
 
+fn number_of(field: &'static str, value: &Option<u8>, allowed: &[u8]) -> Check {
+    match value {
+        Some(v) if !allowed.contains(v) => Err(ProfileError::BadChoice(field)),
+        _ => Ok(()),
+    }
+}
+
 fn choice(field: &str, value: &mut Option<String>) -> Check {
     if let Some(v) = value {
         line(field, v, 60)?;
@@ -411,10 +461,17 @@ impl Profile {
             &mut self.work_auth.citizenship,
             100,
         )?;
+        one_of(
+            "Security clearance",
+            &mut self.work_auth.clearance,
+            CLEARANCES,
+        )?;
 
         let p = &mut self.preferences;
         day("Earliest start date", &mut p.earliest_start)?;
         line("Salary expectation", &mut p.salary_expectation, 100)?;
+        number_of("Travel", &p.travel, TRAVEL)?;
+        number_of("Notice period", &p.notice_weeks, NOTICE_WEEKS)?;
 
         if self.education.len() > MAX_EDUCATION {
             return Err(ProfileError::TooMany("education", MAX_EDUCATION));
@@ -457,6 +514,38 @@ impl Profile {
             return Err(ProfileError::TooMany("skills", MAX_SKILLS));
         }
         self.skills = skills;
+
+        if self.languages.len() > MAX_LANGUAGES {
+            return Err(ProfileError::TooMany("languages", MAX_LANGUAGES));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut languages = Vec::new();
+        for mut l in std::mem::take(&mut self.languages) {
+            line("Language", &mut l.name, 60)?;
+            one_of("Language level", &mut l.level, LANGUAGE_LEVELS)?;
+            if !l.name.is_empty() && seen.insert(l.name.to_lowercase()) {
+                languages.push(l);
+            }
+        }
+        self.languages = languages;
+
+        if let Some(list) = &mut self.certifications {
+            let mut seen = std::collections::HashSet::new();
+            let mut kept = Vec::new();
+            for mut c in std::mem::take(list) {
+                line("License or certification", &mut c, 120)?;
+                if !c.is_empty() && seen.insert(c.to_lowercase()) {
+                    kept.push(c);
+                }
+            }
+            if kept.len() > MAX_CERTIFICATIONS {
+                return Err(ProfileError::TooMany(
+                    "licenses and certifications",
+                    MAX_CERTIFICATIONS,
+                ));
+            }
+            *list = kept;
+        }
 
         let e = &mut self.eeo;
         choice("Gender", &mut e.gender)?;
@@ -629,6 +718,81 @@ mod tests {
         assert_eq!(v["misc"]["over18"], true);
         assert_eq!(v["eeo"]["hispanicLatino"], Value::Null);
         assert!(v["education"].as_array().unwrap().is_empty());
+        // The facts forms ask beyond the resume: unset until filled in.
+        assert!(v["languages"].as_array().unwrap().is_empty());
+        assert_eq!(v["certifications"], Value::Null);
+        assert_eq!(v["workAuth"]["clearance"], "");
+        assert_eq!(v["preferences"]["travel"], Value::Null);
+        assert_eq!(v["preferences"]["noticeWeeks"], Value::Null);
+        assert_eq!(v["misc"]["driversLicense"], Value::Null);
+    }
+
+    #[test]
+    fn languages_certifications_and_the_rest_are_checked() {
+        let mut p: Profile = serde_json::from_value(json!({
+            "languages": [
+                {"name": " English ", "level": "native"},
+                {"name": "english", "level": "fluent"},
+                {"name": "", "level": "basic"},
+                {"name": "Hindi"}
+            ],
+            "certifications": [" FINRA Series 7 ", "finra series 7", ""],
+            "workAuth": {"clearance": "secret"},
+            "preferences": {"travel": 25, "noticeWeeks": 2},
+            "misc": {"driversLicense": true}
+        }))
+        .unwrap();
+        p.validate().unwrap();
+        assert_eq!(
+            p.languages,
+            vec![
+                Language {
+                    name: "English".into(),
+                    level: "native".into()
+                },
+                Language {
+                    name: "Hindi".into(),
+                    level: "".into()
+                },
+            ]
+        );
+        assert_eq!(p.certifications, Some(vec!["FINRA Series 7".to_owned()]));
+        assert_eq!(p.preferences.travel, Some(25));
+        assert_eq!(p.misc.drivers_license, Some(true));
+        // "None" is a list with nothing in it, not unset.
+        let mut none: Profile = serde_json::from_value(json!({"certifications": []})).unwrap();
+        none.validate().unwrap();
+        assert_eq!(none.certifications, Some(vec![]));
+        assert_eq!(
+            serde_json::to_value(&none).unwrap()["certifications"],
+            json!([])
+        );
+
+        let bad = |patch: Value| {
+            let mut p: Profile = serde_json::from_value(patch).unwrap();
+            p.validate()
+        };
+        assert_eq!(
+            bad(json!({"languages": [{"name": "French", "level": "expert"}]})),
+            Err(ProfileError::BadChoice("Language level"))
+        );
+        assert_eq!(
+            bad(json!({"workAuth": {"clearance": "q"}})),
+            Err(ProfileError::BadChoice("Security clearance"))
+        );
+        assert_eq!(
+            bad(json!({"preferences": {"travel": 30}})),
+            Err(ProfileError::BadChoice("Travel"))
+        );
+        assert_eq!(
+            bad(json!({"preferences": {"noticeWeeks": 5}})),
+            Err(ProfileError::BadChoice("Notice period"))
+        );
+        let many: Vec<Value> = (0..21).map(|i| json!({"name": format!("L{i}")})).collect();
+        assert_eq!(
+            bad(json!({ "languages": many })),
+            Err(ProfileError::TooMany("languages", MAX_LANGUAGES))
+        );
     }
 
     #[test]

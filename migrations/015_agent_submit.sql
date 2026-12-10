@@ -15,7 +15,12 @@
 BEGIN;
 
 ALTER TABLE apply_queue DROP CONSTRAINT IF EXISTS apply_queue_status_check;
-ALTER TABLE apply_queue ADD CONSTRAINT apply_queue_status_check
-  CHECK (status IN ('queued', 'prepared', 'needs_you', 'submitted_by_you', 'submitted_by_agent', 'skipped'));
+-- The full list, auto-apply's statuses (023_auto_apply.sql) included:
+-- migrate.yml re-runs every file, and a narrower list here would fail on
+-- the rows auto-apply wrote.
+ALTER TABLE apply_queue ADD CONSTRAINT apply_queue_status_check CHECK (status IN (
+  'queued', 'filling', 'prepared', 'approved', 'submitting', 'submitted',
+  'needs_you', 'submitted_by_you', 'submitted_by_agent', 'skipped'
+));
 
 COMMIT;

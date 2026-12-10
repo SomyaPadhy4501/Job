@@ -102,7 +102,8 @@ function AutofillPage() {
       <div className="page-head">
         <h2>Autofill extension</h2>
         <p className="muted">
-          Fills job applications from your profile and resumes. You review and submit; it never submits for you.
+          Fills job applications from your profile and resumes. You review and submit; with Auto-apply it submits only what
+          you approved on the Queue page.
         </p>
       </div>
 

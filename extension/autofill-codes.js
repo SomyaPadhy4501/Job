@@ -172,10 +172,16 @@
 
   // Polls quickly at first (the email usually lands within seconds), then
   // more slowly, for up to 3 minutes.
-  async function poll(work, until, waiting) {
+  // How a Gmail step went, for an auto-apply run (autofill.js and the
+  // sign-in helpers read it): `__jobVerify` for a verification link,
+  // `__jobCodeState` for a code; 'looking', then 'opened'/'filled',
+  // 'unavailable' (Gmail isn't connected) or 'none' (nothing arrived).
+  const mark = (key, state, message = '') => key && (globalThis[key] = { state, message, at: Date.now() });
+  async function poll(work, until, waiting, key) {
     polling = true;
     stopped = false;
     const started = Date.now();
+    mark(key, 'looking');
     try {
       say(waiting, true);
       while (!stopped && Date.now() - started < 180_000) {
@@ -185,14 +191,21 @@
         } catch (err) {
           // Gmail not connected (or not set up): say so once, then stay quiet.
           say(err.message, false);
+          mark(key, 'unavailable', err.message);
           stopped = true;
           return;
         }
         if (stopped) return;
-        if (result) return until(result);
+        if (result) {
+          mark(key, key === '__jobVerify' ? 'opened' : 'filled');
+          return until(result);
+        }
         await new Promise((r) => setTimeout(r, Date.now() - started < 45_000 ? 1500 : 4000));
       }
-      if (!stopped) say('No email from this site arrived in Gmail yet. Check your inbox yourself.', false);
+      if (!stopped) {
+        say('No email from this site arrived in Gmail yet. Check your inbox yourself.', false);
+        mark(key, 'none');
+      }
     } finally {
       polling = false;
     }
@@ -236,7 +249,8 @@
           fill(boxes, code);
           say('Code filled in from your Gmail. Check it, then continue yourself.', false);
         },
-        'Looking for the code in your Gmail…'
+        'Looking for the code in your Gmail…',
+        '__jobCodeState'
       );
       return;
     }
@@ -257,9 +271,17 @@
             : 'Opened the verification link from your Gmail in a background tab. Once it says verified, continue here.',
           false
         ),
-      'Looking for the verification email in your Gmail…'
+      'Looking for the verification email in your Gmail…',
+      '__jobVerify'
     );
   }
+  // Auto-apply asks again (after "Resend verification", say).
+  globalThis.__jobVerifyAgain = () => {
+    if (polling) return;
+    linkTried = false;
+    stopped = false;
+    look();
+  };
 
   let pending = 0;
   new MutationObserver(() => {

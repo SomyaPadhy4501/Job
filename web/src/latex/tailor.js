@@ -772,7 +772,7 @@ export function tailoredName(company, role, when = new Date()) {
 }
 
 // Queue statuses that count as a role you're going for at the company.
-const ACTIVE = new Set(['queued', 'prepared', 'needs_you', 'submitted_by_you', 'submitted_by_agent']);
+const ACTIVE = new Set(['queued', 'filling', 'prepared', 'approved', 'submitting', 'submitted', 'needs_you', 'submitted_by_you', 'submitted_by_agent']);
 
 /**
  * What to do for a job: reuse the company's tailored resume, or make one.

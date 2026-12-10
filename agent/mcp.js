@@ -48,7 +48,7 @@ const safe = (fn) => async (args) => {
   }
 };
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.2.0' });
+const server = new McpServer({ name: 'jobboard-agent', version: '1.2.1' });
 
 server.registerTool(
   'agent_status',
@@ -137,7 +137,11 @@ server.registerTool(
   safe(async ({ job_id, url }) => {
     if (!job_id && !url) throw new Error('Give job_id or url.');
     const r = await portal.addToQueue({ jobId: job_id, url });
-    return text(`${r.added ? 'Added' : 'Already queued'}: ${r.item.id} (${r.item.company}: ${r.item.title})`);
+    const line = `${r.added ? 'Added' : 'Already queued'}: ${r.item.id} (${r.item.company}: ${r.item.title})`;
+    // Auto-apply in the browser owns jobs on the systems it's ready for; the
+    // agent works every other site (owner's call, 2026-12-10).
+    if (r.item.forAutoApply) return text(line + ' — auto-apply in your browser applies to this one (start it on the Queue page); the agent leaves it alone.');
+    return text(line);
   })
 );
 

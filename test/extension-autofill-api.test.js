@@ -119,7 +119,7 @@ function load({ portalUrl = 'https://portal.example', routes = {}, granted = [],
     new Promise((resolve) => {
       assert.equal(listener(msg, sender, (r) => resolve(JSON.parse(JSON.stringify(r)))), true);
     });
-  return { send, calls, local, session, share: (...a) => sandbox.AutofillShare(...a) };
+  return { send, calls, local, session, share: (...a) => sandbox.AutofillShare(...a), auto: () => sandbox.AutofillAutoApply };
 }
 const json = (body, status = 200) => () =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -312,7 +312,7 @@ test('Workday sign-in: read from the account, with the bearer token, never kept 
   });
   await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
   const ok = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
-  assert.deepEqual(ok, { ok: true, data: { email: 'wd@example.invalid', password: 'Str0ng!Password', autoSignIn: true } });
+  assert.deepEqual(ok, { ok: true, data: { email: 'wd@example.invalid', password: 'Str0ng!Password', autoSignIn: true, known: false } });
   assert.equal(auth, 'Bearer tok');
   assert.ok(!JSON.stringify(api.local.data).includes('Str0ng'));
   assert.ok(!JSON.stringify(api.session.data).includes('Str0ng'));
@@ -582,4 +582,177 @@ test('AI drafts: choice questions carry their options, and only an exact option 
     questions: [{ id: 'q0', label: 'Pick one', kind: 'choice', options: ['Only'] }],
   });
   assert.match(one.error, /Nothing to draft/);
+});
+
+test('auto-apply: next, summary and result go to /api/autofill/autoapply with the bearer token only', async () => {
+  const ID = '00000000-0000-4000-8000-000000000001';
+  const seen = [];
+  const route = (body) => (init) => {
+    seen.push({ body: JSON.parse(init.body), auth: init.headers.Authorization, credentials: init.credentials, redirect: init.redirect });
+    return json(body)();
+  };
+  const api = load({
+    routes: {
+      'POST /api/autofill/autoapply/next': route({ item: { id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' } }),
+      ['GET /api/autofill/autoapply/' + ID]: (init) => {
+        assert.equal(init.body, undefined, 'a GET has no body');
+        return json({ item: { id: ID, url: 'https://jobs.lever.co/acme/1', answers: [] } })();
+      },
+      ['PUT /api/autofill/autoapply/' + ID + '/summary']: route({ status: 'prepared' }),
+      ['POST /api/autofill/autoapply/' + ID + '/result']: (init) =>
+        JSON.parse(init.body).outcome === 'submitted' ? json({ error: 'Only an application you approved can be submitted.' }, 403)() : route({ status: 'needs_you' })(init),
+    },
+  });
+  // Without a connected token: nothing is asked.
+  assert.deepEqual(JSON.parse(JSON.stringify(await api.auto().next())), { signedOut: true });
+  assert.equal(api.calls.length, 0);
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  assert.equal((await api.auto().next()).item.id, ID);
+  assert.equal((await api.auto().summary(ID, { fields: [] })).status, 'prepared');
+  assert.deepEqual(seen[1].body, { summary: { fields: [] } });
+  await api.auto().result(ID, 'needs_you', 'x'.repeat(500));
+  assert.equal(seen[2].body.reason.length, 400);
+  await assert.rejects(api.auto().result(ID, 'submitted'), /approved/);
+  for (const s of seen) assert.deepEqual([s.auth, s.credentials, s.redirect], ['Bearer tok', 'omit', 'error']);
+  assert.equal((await api.auto().item(ID)).item.url, 'https://jobs.lever.co/acme/1');
+  await assert.rejects(api.auto().item('../me'), /Invalid queue item/);
+  await assert.rejects(api.auto().summary('../../admin', {}), /Invalid queue item/);
+});
+
+test('auto-apply: the job-site login goes to the auto-apply window\'s own tab on any site, and to no other tab', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const site = (tabId, extra = {}) => ({ id: 'ext', url: 'https://careers.example-corp.com/apply/42', tab: { id: tabId }, frameId: 0, ...extra });
+  // No run: an unknown site's page can't have it by asking.
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, site(5))).ok, false);
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 5 } });
+  const ok = await api.send({ type: 'autofill:sitePassword', autoRun: true }, site(5));
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ok.data.password, 'Str0ng!Password');
+  for (const sender of [site(6), site(5, { frameId: 3 }), { ...site(5), url: 'http://careers.example-corp.com/apply' }]) {
+    const r = await api.send({ type: 'autofill:sitePassword', autoRun: true }, sender);
+    assert.equal(r.ok, false, JSON.stringify(sender));
+  }
+  // Without saying it's the run, the run's own tab is treated like any page.
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, site(5))).ok, false);
+});
+
+test('sign-in: "verify your account" isn\'t a wrong password, and the limit says what the site said', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const said = 'Verify your account before you sign in or request a verification email.';
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data.autoSignIn, true);
+  await api.send({ type: 'autofill:loginResult', result: 'verify', error: said }, WORKDAY());
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data.autoSignIn, true, 'the password is fine');
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).ok, true);
+  const limit = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
+  assert.match(limit.error, /Too many sign-in attempts here/);
+  assert.ok(limit.error.includes(said), limit.error);
+});
+
+test('sign-in: an auto-apply window gets five tries per company in 10 minutes, and its message says what to do', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9 } });
+  const tab = WORKDAY({ tab: { id: 9 } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true, 'try ' + (i + 1));
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, tab);
+  const limit = await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab);
+  assert.match(limit.error, /Auto-apply stopped signing in here/);
+  assert.match(limit.error, /Wrong email address or password/);
+  assert.match(limit.error, /press Retry: Retry starts the count over/);
+});
+
+test('sign-in: a job you pressed Retry on starts the count over, once per site in that run', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const tab = WORKDAY({ tab: { id: 9 } });
+  const said = 'Verify your account before you sign in or request a verification email.';
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 1 } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true);
+  await api.send({ type: 'autofill:loginResult', result: 'verify', error: said }, tab);
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, false, 'the limit');
+  // A run that didn't come from your Retry: still the limit.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 2 } });
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, false);
+  // You verified the account yourself and pressed Retry.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 3, fresh: true } });
+  for (let i = 0; i < 5; i++) assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true, 'try ' + (i + 1));
+  const again = await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab);
+  assert.equal(again.ok, false, 'once per site in that run');
+  assert.doesNotMatch(again.error, /Verify your account/, 'the old message went with the old count');
+  // Its next Retry: over again.
+  await api.session.set({ autoApplyRun: { id: 'run-1', tabId: 9, started: 4, fresh: true } });
+  assert.equal((await api.send({ type: 'autofill:sitePassword', autoRun: true }, tab)).ok, true);
+});
+
+test('sign-in results: nothing said doesn’t mark the password; signing in yourself remembers the site', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const pw = async () => (await api.send({ type: 'autofill:sitePassword' }, WORKDAY())).data;
+  assert.equal((await pw()).known, false);
+  await api.send({ type: 'autofill:loginResult', result: 'unclear', error: '' }, WORKDAY());
+  assert.equal((await pw()).autoSignIn, true, 'not marked failed');
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, WORKDAY());
+  // You signed in yourself (with whatever password): an account there, and
+  // the saved password stays marked.
+  await api.send({ type: 'autofill:loginResult', result: 'you' }, WORKDAY());
+  const after = await api.send({ type: 'autofill:sitePassword' }, WORKDAY());
+  assert.equal(after.ok, true, after.error);
+  assert.equal(after.data.known, true);
+  assert.equal(after.data.autoSignIn, false);
+});
+
+test('what a site\'s sign-in message says about your account there', () => {
+  const hint = pages.signInHint;
+  assert.equal(hint('Verify your account before you sign in or request a verification email.'), 'unverified');
+  assert.equal(hint('An account with this email address already exists.'), 'exists');
+  assert.equal(hint('This email is already registered. Please sign in.'), 'exists');
+  assert.equal(hint('We could not find an account with that email.'), 'none');
+  assert.equal(hint('Email address not recognized'), 'none');
+  assert.equal(hint('Your account is locked. Try again later.'), 'locked');
+  assert.equal(hint('Wrong email address or password.'), 'wrong');
+  assert.equal(hint('Invalid username or password'), 'wrong');
+  assert.equal(hint('The password you entered is incorrect.'), 'wrong');
+  assert.equal(hint('Something went wrong'), '', 'not about the account');
+  assert.equal(hint(''), '');
+});
+
+test('sign-in: sites where you have an account are remembered (signed in, or made there), per company', async () => {
+  const api = load({ routes: workdayLogin({ email: 'me@example.invalid', password: 'Str0ng!Password', updatedAt: 't1' }) });
+  await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
+  const acme = WORKDAY();
+  const other = WORKDAY({ url: 'https://other.wd1.myworkdayjobs.com/x/job/1' });
+  const third = WORKDAY({ url: 'https://third.wd1.myworkdayjobs.com/x/job/1' });
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, acme)).data.known, false);
+  await api.send({ type: 'autofill:loginResult', result: 'ok' }, acme);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, acme)).data.known, true, 'signed in there');
+  await api.send({ type: 'autofill:loginResult', result: 'created' }, other);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, other)).data.known, true, 'an account made there');
+  await api.send({ type: 'autofill:loginResult', result: 'failed', error: 'Wrong email address or password' }, third);
+  assert.equal((await api.send({ type: 'autofill:sitePassword' }, third)).data.known, false, 'a failed sign-in proves nothing');
+  // Kept in local storage: the site's name and when, nothing else.
+  const kept = (await api.local.get('jobSiteAccounts')).jobSiteAccounts;
+  assert.equal(Object.keys(kept).length, 2);
+  for (const v of Object.values(kept)) for (const k of Object.keys(v)) assert.ok(['signedIn', 'created'].includes(k), k);
+});
+
+test('a Workday button is pressed through its click_filter overlay, never the dead button under it', () => {
+  const { parseHTML } = require('linkedom');
+  // Stevens's sign-in panel as it is (2026-12-07): the <button> is aria-hidden
+  // and ignores presses; the overlay beside it is what Workday listens to.
+  const { document } = parseHTML(`<div data-automation-id="signInContent"><form>
+    <div data-automation-id="noCaptchaWrapper"><div>
+      <div aria-label="Sign In" role="button" tabindex="0" data-automation-id="click_filter"></div>
+      <button type="submit" data-automation-id="signInSubmitButton" tabindex="-2" aria-hidden="true">Sign In</button>
+    </div></div>
+    <div><button data-automation-id="createAccountLink">Create Account</button></div>
+  </form></div>`);
+  const panel = document.querySelector('[data-automation-id="signInContent"]');
+  const signIn = document.querySelector('[data-automation-id="signInSubmitButton"]');
+  assert.equal(pages.pressTarget(signIn, panel).getAttribute('data-automation-id'), 'click_filter');
+  // No overlay: the button itself.
+  const link = document.querySelector('[data-automation-id="createAccountLink"]');
+  assert.equal(pages.pressTarget(link, panel), link);
+  assert.equal(pages.pressTarget(null, panel), null);
 });

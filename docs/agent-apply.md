@@ -1,12 +1,43 @@
 # The apply agent
 
-Status: built (2026-12-09). The agent is `agent/`: a background runner
-(`npm run watch`, no Claude, no tokens) and an optional MCP server for
-Claude Code, both driving one Chromium window with the Job Board extension
-(see agent/README.md). This note says what an agent may do, through which
-interface, and where the human steps sit.
+Status: built. Two things apply for the user, each on its own jobs
+(owner's call, 2026-12-10):
+
+- **Auto-apply in the extension** (`extension/autoapply.js`,
+  migrations/023_auto_apply.sql) is first. It takes the jobs on the
+  application systems it's ready for (`AUTO_APPLY_READY` in
+  `crates/api/src/queue.rs`: Greenhouse, Lever, Ashby, Gem, Workable,
+  Rippling, Pinpoint, Recruitee, BambooHR), and submits only what the user
+  approved on the Queue page.
+- **The apply agent** (`agent/`: a background runner, `npm run watch`, no
+  Claude, no tokens, and an optional MCP server for Claude Code, both
+  driving one Chromium window with the Job Board extension; see
+  agent/README.md) and **Muse** (muse.rs, while the computer is off) take
+  every other job.
+
+The server keeps them apart (`queue::for_auto_apply`, `db::claims`): an item
+with `auto_apply` set, or whose https link is on a ready system, is never
+listed to the agent, claimed by the agent or Muse, or moved by either (409 /
+403). Starting auto-apply on an item clears any agent claim. This note says
+what each actor may do, through which interface, and where the human steps
+sit.
 
 ## The rule
+
+### Auto-apply (the extension)
+
+**Nothing submits an application the user didn't approve, exactly as they
+approved it.** The extension's auto-apply submits only a job whose filled
+summary the user read on the Queue page and approved with its hash
+(`approved_sha == summary_sha`); the server refuses `submitted` for anything
+else and logs the attempt as `refused`. Neither an agent token nor Muse
+can claim or move an auto-apply job. Only the user, signed in on
+the web page, approves (`POST /api/me/queue/{id}/approve`), and only the user
+can set `submitted_by_you` (or `skipped`).
+
+Before this (until 1.25.0) the rule was "nothing ever submits".
+
+### The apply agent (every other site)
 
 **Changed by the owner on 2026-12-09.** The agent may submit an application
 itself only when it's a full match with nothing for a person to look at.
@@ -42,13 +73,18 @@ stay the user's.
 ## The queue
 
 `apply_queue` (migrations/007_alerts.sql) holds one row per job the user
-wants to apply to. Statuses:
+wants to apply to: a board job, or (migration 015) a link pasted from
+anywhere, with no job id. Statuses:
 
 | Status | Meaning | Who sets it |
 |---|---|---|
-| `queued` | The user wants to apply. | the user (web, Telegram `/apply`) |
-| `prepared` | The agent did the prep (answers drafted, form filled in a tab, cover letter written). Waiting for the user to review and submit. | agent, user |
-| `needs_you` | The agent got stuck (a question it can't answer, a CAPTCHA, an account to create), or its submit wasn't confirmed. | agent, user |
+| `queued` | The user wants to apply (with `auto_apply`: waiting for the extension, shown "Pending"). | the user (web, Telegram `/apply`) |
+| `filling` | Auto-apply: the extension is filling it in a background window ("Pending"). | **extension only** (from `queued`) |
+| `prepared` | Prep done. Auto-apply: the summary of what was filled waits for the user ("Approval needed"). The agent: the form is filled in its tab, waiting for the user to review and submit. | extension (from `filling`), agent, user |
+| `approved` | The user approved that summary; waiting for the extension to submit it. | **user only**, through `/approve` |
+| `submitting` | The extension is submitting the approved summary. The user can't change it meanwhile. | **extension only** (from `approved`) |
+| `submitted` | The extension submitted it, and the page confirmed. | **extension only**, with an approval of the summary it holds |
+| `needs_you` | Stuck (a question nothing could answer, a CAPTCHA, a changed form, an account to create), or the agent's submit wasn't confirmed. | extension, agent, user |
 | `submitted_by_agent` | The agent submitted it: every auto-submit rule passed (migration 015). | agent (from `prepared` only, daily cap), user |
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
@@ -93,6 +129,60 @@ user queues a job ──▶ runner (or Claude Code) matches, opens the applicati
 
 For `prepared` and `needs_you` the approval is still the user's own click on
 the employer's page, then "I applied" on the Queue page or in Telegram.
+
+The approval step is the user's own click on the employer's page, then
+"I applied" on the Queue page. An agent that fills a form in a browser tab
+must stop before the submit button and set `prepared`. (Auto-apply, above,
+is the one path where the extension presses Submit, after the user's
+approval on the Queue page.)
+
+## Auto-apply (phase 1, extended in phase 2)
+
+Any https job link except LinkedIn, Indeed, Glassdoor, ZipRecruiter and
+Monster. Precise rules for Workday, Oracle, Greenhouse, Lever, Ashby,
+Workable, Rippling, Recruitee, Pinpoint, Gem and SmartRecruiters
+(`extension/apply-flows.js`); careful general rules elsewhere. Phase 2 signs
+in or creates the account with the user's job-site login (when they allow
+it), reads emailed codes from Gmail, and walks multi-step forms up to the
+last step, which is never pressed before the approval. Started
+from "Auto-apply" on the board or the Queue page (`POST /api/me/queue`
+`{jobId, auto: true}`, or `POST /api/me/queue/{id}/auto`), at most
+`AUTOAPPLY_PER_DAY` (default 20) starts a day per user.
+
+```
+user: Auto-apply ──▶ queued ──▶ extension: next ──▶ filling ──▶ PUT summary ──▶ prepared
+                                (worker, background window,          (or needs_you, with the
+                                 Fill + AI drafts, agreements          questions nothing answered)
+                                 left unticked)                              │
+                     USER reads the summary on the Queue page, presses Submit (POST /approve {summarySha})
+                                                                             │
+     submitted ◀── page confirms ◀── Submit pressed ◀── fields checked ◀── submitting ◀── approved
+     (or needs_you: form changed, CAPTCHA, site error, no confirmation; the window stays open)
+```
+
+Extension routes (bearer token, scope `autofill`):
+
+| Call | What it does |
+|---|---|
+| `POST /api/autofill/autoapply/next` | Claims the user's next job: an `approved` one to submit first (with its summary and hash), else a `queued` auto-apply one to fill. A job stuck in `filling`/`submitting` for 15 minutes turns to `needs_you` first. |
+| `PUT /api/autofill/autoapply/{id}/summary` | What was filled (encrypted, at most 200 KB): `prepared`, or `needs_you` when `missing` lists required questions. Only from `filling`. |
+| `POST /api/autofill/autoapply/{id}/result` `{outcome, reason}` | `submitted` (only from `submitting`, only with the approval of the summary it holds) or `needs_you`. |
+| `GET /api/autofill/autoapply/{id}` | One job's application address and the answers the user typed for it, for "Open and fill" (nothing changes). |
+
+Answers the user types on the Queue page for questions a fill couldn't answer
+(`POST /api/me/queue/{id}/auto {answers}`) are kept with that job, encrypted,
+and sent with its next fill.
+
+In the extension (`extension/autoapply.js`, the auto-apply half of
+`extension/autofill.js`): one job at a time; the worker asks the board right
+after the board's own page nudges it (`job-board:auto-apply` through
+`board-version.js`) and otherwise every 30 minutes. A submit run fills the
+form again without AI, types the approved answers into boxes the fill left
+empty, then stops unless every field holds what was approved and no new
+required question appeared; it ticks only the required agreements listed in
+the summary and presses the form's one Submit button. It never solves a
+CAPTCHA, signs in or creates an account. Summaries are deleted 30 days after
+the job is finished (daily cleanup).
 
 ## Telegram
 

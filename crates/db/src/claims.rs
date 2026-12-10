@@ -1,6 +1,23 @@
 //! Which apply agent is working a queued item (migration 021): the runner on
 //! the user's computer (`pc`) or Muse in the cloud (`muse`). A claim lasts
 //! until `claimed_until`; one that runs out frees the item again.
+//!
+//! Neither takes an item auto-apply in the extension owns (owner's call,
+//! 2026-12-10): one with `auto_apply` set, or one whose https link is on a
+//! system auto-apply is ready for (`auto_hosts`, `api::queue::AUTO_APPLY_READY`;
+//! the same rule as `api::queue::for_auto_apply`).
+
+/// The condition for an item an agent may take; `$host` is the bind
+/// parameter holding the auto-apply hosts.
+fn agents_may_take(hosts: &str) -> String {
+    format!(
+        "NOT auto_apply AND NOT EXISTS (
+            SELECT 1 FROM unnest({hosts}::TEXT[]) AS d(domain),
+                 LATERAL (SELECT substring(lower(apply_url) from '^https://([^/?#]+)') AS host) h
+             WHERE position('@' in h.host) = 0 AND position(':' in h.host) = 0
+               AND (h.host = d.domain OR h.host LIKE '%.' || d.domain))"
+    )
+}
 
 use sqlx::FromRow;
 use sqlx::postgres::PgExecutor;
@@ -25,18 +42,22 @@ pub async fn claim(
     id: Uuid,
     worker: &str,
     minutes: i64,
+    auto_hosts: &[&str],
 ) -> Result<Option<OffsetDateTime>> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(&format!(
         "UPDATE apply_queue
             SET claimed_by = $3, claimed_until = now() + make_interval(mins => $4::INT)
           WHERE id = $1 AND user_id = $2 AND status = 'queued'
             AND (claimed_until IS NULL OR claimed_until < now() OR claimed_by = $3)
+            AND {}
          RETURNING claimed_until",
-    )
+        agents_may_take("$5")
+    ))
     .bind(id)
     .bind(user_id)
     .bind(worker)
     .bind(minutes as i32)
+    .bind(auto_hosts)
     .fetch_optional(db)
     .await?)
 }
@@ -50,8 +71,9 @@ pub async fn claim_next(
     worker: &str,
     minutes: i64,
     waited_minutes: i64,
+    auto_hosts: &[&str],
 ) -> Result<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(&format!(
         "UPDATE apply_queue
             SET claimed_by = $2, claimed_until = now() + make_interval(mins => $3::INT)
           WHERE id = (
@@ -59,16 +81,19 @@ pub async fn claim_next(
              WHERE user_id = $1 AND status = 'queued'
                AND (claimed_until IS NULL OR claimed_until < now())
                AND updated_at <= now() - make_interval(mins => $4::INT)
+               AND {}
              ORDER BY updated_at, id
              LIMIT 1
              FOR UPDATE SKIP LOCKED
           )
          RETURNING id",
-    )
+        agents_may_take("$5")
+    ))
     .bind(user_id)
     .bind(worker)
     .bind(minutes as i32)
     .bind(waited_minutes as i32)
+    .bind(auto_hosts)
     .fetch_optional(db)
     .await?)
 }

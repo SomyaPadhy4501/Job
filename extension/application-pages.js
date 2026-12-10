@@ -296,6 +296,71 @@
       embedParam,
     };
   }
+  // What a site's sign-in or sign-up message says about your account there
+  // (autofill-login.js, autofill-account.js): 'unverified' (verify your
+  // email first), 'exists' (an account with this email is already there),
+  // 'none' (no account with this email), 'locked' (too many tries / locked),
+  // 'wrong' (wrong email or password), or '' when it says none of these.
+  function signInHint(message) {
+    const t = String(message || '').replace(/\s+/g, ' ');
+    if (/verify (?:your )?(?:account|email|e-mail)|not (?:yet )?verified|verification (?:email|link)|activate your account|confirm your (?:email|account)/i.test(t))
+      return 'unverified';
+    if (
+      /already (?:exists|registered|in use|taken|been registered|have an account|has an account|associated)|account (?:with|for) (?:this|that|the) e-?mail(?: address)? (?:already )?exists|e-?mail(?: address)? (?:is )?already (?:taken|used|registered|in use|exists)|user(?:name)? already exists|already a (?:user|member|candidate)/i.test(t)
+    )
+      return 'exists';
+    if (
+      /no account|(?:couldn['’]?t|could not|cannot|can['’]?t|unable to) find (?:an |any |your )?account|account (?:does not|doesn['’]?t) exist|(?:e-?mail|user)(?: address| name)? (?:is |was )?not (?:found|registered|recognized|recognised)|don['’]?t have an account|unknown (?:user|e-?mail)|not (?:a )?registered/i.test(t)
+    )
+      return 'none';
+    if (/locked|too many (?:failed |sign[- ]?in |login )?attempts|temporarily (?:disabled|blocked|suspended)|try again later/i.test(t)) return 'locked';
+    if (
+      /(?:wrong|incorrect|invalid|bad) (?:e-?mail|password|user ?name|credentials|login|sign[- ]?in)|(?:e-?mail|password|user ?name|credentials)(?: (?:you entered|entered))? (?:is |are |was )?(?:wrong|incorrect|invalid|not valid)|(?:password|credentials)s? (?:does not|doesn['’]?t|do not|don['’]?t) match|(?:sign[- ]?in|log[- ]?in) (?:failed|unsuccessful)|unable to (?:sign|log) ?in/i.test(t)
+    )
+      return 'wrong';
+    return '';
+  }
+  // Leaves a box the way a person does, by moving focus on: a site checks,
+  // formats and keeps what was typed when you leave the box (Workday's
+  // "Enter a valid format for Phone Number."), and React hears that as
+  // focusout, never as the plain "blur" event sent before. The box loses
+  // focus for real when it has it; else (a background window) the same
+  // events are sent. Never Enter or Tab keys: Enter sends a form.
+  function leaveField(el) {
+    if (!el?.isConnected) return;
+    const doc = el.ownerDocument,
+      win = doc.defaultView;
+    let left = false;
+    const heard = () => (left = true);
+    el.addEventListener('focusout', heard);
+    try {
+      const focused = (el.getRootNode?.() || doc).activeElement === el || doc.activeElement === el;
+      if (focused && typeof el.blur === 'function') el.blur();
+    } catch {}
+    el.removeEventListener('focusout', heard);
+    if (left) return;
+    const Focus = typeof win.FocusEvent === 'function' ? win.FocusEvent : win.Event;
+    el.dispatchEvent(new Focus('blur', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Focus('focusout', { bubbles: true, composed: true }));
+  }
+  // What to press for a Workday button: its transparent "click_filter"
+  // overlay (beside it, the same size). The <button> under it is
+  // aria-hidden and does nothing when pressed (Stevens, 2026-12-07: no
+  // sign-in, no error). Found by its place, not by what's at the button's
+  // centre, which is nothing when the button is off-screen (a small or
+  // background window). Else the element at the centre, inside `panel`,
+  // else the button itself.
+  function pressTarget(button, panel) {
+    if (!button) return null;
+    const overlay = [...(button.parentElement?.children || [])].find(
+      (el) => el !== button && el.getAttribute('data-automation-id') === 'click_filter'
+    );
+    if (overlay) return overlay;
+    const doc = button.ownerDocument;
+    const r = button.getBoundingClientRect?.();
+    const at = r && typeof doc?.elementFromPoint === 'function' ? doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+    return at && (!panel || panel.contains(at)) ? at : button;
+  }
   const api = Object.freeze({
     aggregator,
     ats,
@@ -307,6 +372,9 @@
     mailDomains,
     privatePage,
     publicResponse,
+    signInHint,
+    pressTarget,
+    leaveField,
     siteDomain,
     workdayTenant,
   });

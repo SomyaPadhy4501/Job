@@ -24,6 +24,25 @@
 
   // Per-company sign-in attempts (session storage: content scripts can't read it).
   const LEDGER = 'workdayLogins';
+  // The sites whose count a run you retried has started over (above).
+  const FRESH_SITES = 'autoApplyFreshSites';
+  // Sites where you have an account, as far as this browser knows: signed
+  // in there, or an account made there (local storage, the site's name and
+  // when only). There auto-apply signs in and never makes another.
+  const ACCOUNTS = 'jobSiteAccounts';
+  async function knownAccount(tenant, mark) {
+    const all = (await chrome.storage.local.get(ACCOUNTS))[ACCOUNTS] || {};
+    if (mark) {
+      all[tenant] = { ...(all[tenant] || {}), [mark]: Date.now() };
+      const keys = Object.keys(all);
+      // The 500 most recent sites.
+      if (keys.length > 500)
+        for (const k of keys.sort((a, b) => Math.max(all[a].signedIn || 0, all[a].created || 0) - Math.max(all[b].signedIn || 0, all[b].created || 0)).slice(0, keys.length - 500))
+          delete all[k];
+      await chrome.storage.local.set({ [ACCOUNTS]: all });
+    }
+    return !!(all[tenant]?.signedIn || all[tenant]?.created);
+  }
   // Extension-origin IndexedDB is separate from the content script's origin:
   // no page or content script can read what's kept here.
   function credentials(update, key = 'account') {
@@ -104,6 +123,10 @@
         ? JobApplicationPages.workdayTenant(sender.url)
         : JobApplicationPages.siteDomain(url.hostname) && 'site:' + JobApplicationPages.siteDomain(url.hostname);
       const known = isWorkday || !!JobApplicationPages.applySystem(url.hostname);
+      // An auto-apply run's own window (autoapply.js), on any site: the run
+      // stands in for your click on the sign-in notice.
+      const run = (await chrome.storage.session.get('autoApplyRun')).autoApplyRun;
+      const autoRun = msg.autoRun === true && !!sender.tab && run?.tabId === sender.tab.id;
       if (
         isPopup ||
         url.protocol !== 'https:' ||
@@ -111,20 +134,30 @@
         !tenant ||
         sender.frameId !== 0 ||
         (sender.documentLifecycle && sender.documentLifecycle !== 'active') ||
-        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true && !(await agentApproved(sender, url)))
+        (msg.type === 'autofill:sitePassword' && !known && msg.confirmed !== true && !autoRun && !(await agentApproved(sender, url)))
       )
         throw new Error('Your job-site password is only for sign-in and sign-up pages of job sites.');
       const ledger = (await chrome.storage.session.get(LEDGER))[LEDGER] || {};
       const entry = ledger[tenant] || { grants: [], failed: false };
       const now = Date.now();
       if (msg.type === 'autofill:loginResult') {
-        entry.failed = msg.result === 'failed';
+        // 'verify': the site wants the email verified first; the password
+        // is fine, so automatic sign-in isn't stopped for it.
+        // 'created': an account was just made here with this password.
+        // 'unclear': the site said nothing, so the password isn't marked.
+        // 'you': you signed in yourself, with whatever password: the site is
+        // remembered as yours, and the password's mark stays as it was.
+        if (msg.result !== 'you') entry.failed = msg.result === 'failed';
+        if (typeof msg.error === 'string' && msg.error.trim()) entry.lastError = msg.error.replace(/\s+/g, ' ').trim().slice(0, 300);
+        else if (msg.result === 'ok' || msg.result === 'created') delete entry.lastError;
         ledger[tenant] = entry;
         await chrome.storage.session.set({ [LEDGER]: ledger });
+        if (msg.result === 'ok' || msg.result === 'you') await knownAccount(tenant, 'signedIn');
+        if (msg.result === 'created') await knownAccount(tenant, 'created');
         return {};
       }
       // Read from the account once `request` exists, below.
-      workdayAsk = { tenant, ledger, entry, now };
+      workdayAsk = { tenant, ledger, entry, now, autoRun, run };
     }
     // ─── Gmail: codes and verify links (gmail.js) ───────────────────────
     // Gmail is connected on the portal (Alerts & Connectors); here only the
@@ -241,21 +274,44 @@
       return res;
     }
     if (workdayAsk) {
-      const { tenant, ledger, entry, now } = workdayAsk;
+      const { tenant, ledger, entry, now, autoRun, run } = workdayAsk;
       const res = await request('workday-login', undefined, true);
       const saved = res ? await res.json() : null;
       if (typeof saved?.password !== 'string' || !saved.password) return { password: null };
       // A password changed on the site may work where the old one failed.
       if (entry.changedAt !== saved.updatedAt) Object.assign(entry, { failed: false, changedAt: saved.updatedAt });
-      // At most 3 fills per company per 10 minutes; after a failed sign-in,
-      // no automatic attempt until the password changes.
+      // A job you just pressed Retry on (autoapply.js `fresh`): you may have
+      // fixed what stopped it (verified the account, say), so this site's
+      // count starts over, once per site in that run.
+      if (autoRun && run?.fresh) {
+        const key = `${run.id}:${run.started}`;
+        const done = (await chrome.storage.session.get(FRESH_SITES))[FRESH_SITES];
+        const sites = done?.run === key && Array.isArray(done.sites) ? done.sites : [];
+        if (!sites.includes(tenant)) {
+          Object.assign(entry, { grants: [], failed: false });
+          delete entry.lastError;
+          await chrome.storage.session.set({ [FRESH_SITES]: { run: key, sites: [...sites, tenant].slice(-20) } });
+        }
+      }
+      // At most 3 fills per company per 10 minutes (5 in an auto-apply
+      // window: sign in, make the account, sign in once it's verified);
+      // after a failed sign-in, no automatic attempt until the password
+      // changes. The limit's message says what the site said last.
       entry.grants = entry.grants.filter((t) => now - t < 10 * 60_000);
-      if (entry.grants.length >= 3) throw new Error('Too many sign-in attempts here. Sign in yourself.');
+      if (entry.grants.length >= (autoRun ? 5 : 3)) {
+        const said = entry.lastError ? ` The site said: “${entry.lastError}”` : '';
+        throw new Error(
+          autoRun
+            ? `Auto-apply stopped signing in here after several tries in 10 minutes.${said} Once that’s sorted on the site (if it needs you), press Retry: Retry starts the count over. Or use Open.`
+            : `Too many sign-in attempts here. Sign in yourself.${said}`
+        );
+      }
       entry.grants.push(now);
       ledger[tenant] = entry;
       await chrome.storage.session.set({ [LEDGER]: ledger });
       const email = typeof saved.email === 'string' && saved.email.includes('@') ? saved.email.slice(0, 254) : null;
-      return { email, password: saved.password, autoSignIn: !entry.failed };
+      // `known`: you have an account here (signed in, or one made here).
+      return { email, password: saved.password, autoSignIn: !entry.failed, known: await knownAccount(tenant) };
     }
     if (gmailAsk?.kind === 'link')
       return { opened: await AutofillGmail.openVerifyLink(request, gmailAsk.tenant, gmailAsk.other || null) };
@@ -318,7 +374,9 @@
     if (msg.type === 'autofill:getResume') {
       if (typeof msg.id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(msg.id))
         throw new Error('Invalid resume.');
-      const res = await request('resumes/' + encodeURIComponent(msg.id) + '/file');
+      const res = await request('resumes/' + encodeURIComponent(msg.id) + '/file', undefined, true);
+      // The resume is listed but its file is gone from the board's storage.
+      if (!res) throw new Error('Your resume’s file is missing on the job board. Upload it again on the Resumes page, then press Retry.');
       const bytes = new Uint8Array(await res.arrayBuffer());
       let raw = '';
       for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
@@ -493,6 +551,46 @@
       for (const k of Object.keys(total)) total[k] += Number(body[k]) || 0;
     }
     return total;
+  };
+
+  // Auto-apply (autoapply.js, migrations/023_auto_apply.sql): the worker
+  // asks the board for its next job, sends back what it filled, and reports
+  // how a submission went. Only the worker calls these; the board itself
+  // refuses a submission nobody approved.
+  async function autoApplyRequest(method, path, body) {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    const auth = await credentials();
+    if (!auth?.token || auth.origin !== origin(portalUrl)) return { signedOut: true };
+    const res = await fetch(auth.origin + path, {
+      method,
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Authorization: 'Bearer ' + auth.token, 'Content-Type': 'application/json' },
+      body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'The job board answered ' + res.status + '.');
+    return data;
+  }
+  const itemPath = (id) => {
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid queue item.');
+    return '/api/autofill/autoapply/' + id;
+  };
+  globalThis.AutofillAutoApply = {
+    // { item: { id, task: 'fill'|'submit', url, company, title, summary?, summarySha? } | null },
+    // or { signedOut: true } without a connected token.
+    next: () => autoApplyRequest('POST', '/api/autofill/autoapply/next'),
+    // One queued job, for "Open and fill": { item: { id, url, company, title, answers } }.
+    item: async (id) => autoApplyRequest('GET', itemPath(id)),
+    summary: async (id, summary) => autoApplyRequest('PUT', itemPath(id) + '/summary', { summary }),
+    // `problems`: [{ label, type, n, error, value }], the fields the job
+    // board should ask you about.
+    result: async (id, outcome, reason = '', problems = []) =>
+      autoApplyRequest('POST', itemPath(id) + '/result', {
+        outcome,
+        reason: String(reason).slice(0, 400),
+        ...(Array.isArray(problems) && problems.length ? { problems: problems.slice(0, 30) } : {}),
+      }),
   };
 
   // Before 1.21 the Workday password was kept here; it now lives on the job

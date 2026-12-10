@@ -68,6 +68,11 @@ pub enum Field {
     ResumeEmbedding,
     /// A cached AI review of how the user's resumes fit one job.
     MatchReview,
+    /// An auto-applied application's summary: every question and answer the
+    /// extension filled in, for the user to approve.
+    ApplySummary,
+    ApplyAnswers,
+    AiScores,
 }
 
 impl Field {
@@ -89,6 +94,9 @@ impl Field {
             Field::QueueQuestions => "apply_queue.questions",
             Field::ResumeEmbedding => "resumes.embedding",
             Field::MatchReview => "match_reviews.review",
+            Field::ApplySummary => "apply_queue.summary",
+            Field::ApplyAnswers => "apply_queue.answers",
+            Field::AiScores => "resume_ai_scores.scores",
         }
     }
 }
