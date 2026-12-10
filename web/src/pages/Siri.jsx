@@ -345,6 +345,105 @@ Rules:
 - Don't add any other action that speaks, searches the web or opens an app.`;
 }
 
+// What to paste to fix up a "Job Board" shortcut someone already has, made
+// by the first prompt or by hand: the same workflow as aiPrompt's, changing
+// only what's missing. It keeps how the shortcut gets its token.
+function updatePrompt(endpoint) {
+  return `Update my existing shortcut named "Job Board". Keep its name, its URL and how it gets my token: if the Authorization header already has a token in it, leave it exactly as it is. Change only what's listed below, and don't add anything else.
+
+1. Remove any action that makes Siri answer on its own or leaves the shortcut: "Dictate Text", "Show Result", "Show Alert" inside the Repeat, "Search Web", "Open App", "Open URLs", or any Siri, ChatGPT or Apple Intelligence model action. The job board does the answering.
+
+2. Make sure there is one "Repeat" (100 times) and that every action from "Get Contents of URL" down to the last "End If" is inside it, before End Repeat.
+
+3. Make sure "Get Contents of URL" goes to ${endpoint}, Method POST, with Request Body JSON and two Text fields: key "text" = the Said variable, and key "now" = the Current Date variable with Date Format ISO 8601. Add the "now" field if it's missing.
+
+4. Make sure both "Get Dictionary Value" actions read from Contents of URL: the first gets key "speech" and is saved with "Set Variable" Speech, the second gets key "next" and is saved with "Set Variable" Next.
+
+5. Right after "Set Variable" Next, add: "If" Speech "does not have any value". Inside it: "Speak Text" with the text "The job board didn't answer. Try again in a minute.", then "Stop This Shortcut". Leave its Otherwise empty. End If.
+
+6. Make sure there is an "If" Next "is" done. Inside it: "Speak Text" with the Speech variable, then "Stop This Shortcut". In its Otherwise, in this order:
+   a. "Ask for Input", Input Type Text, Prompt = the Speech variable.
+   b. Add: "If" Provided Input "does not have any value". Inside it: "Speak Text" with the text "Okay, talk soon.", then "Stop This Shortcut". Leave its Otherwise empty. End If.
+   c. "Set Variable" named Said to Provided Input.
+   End If.
+
+7. Make sure the first action before the Repeat is an empty "Text" saved with "Set Variable" Said, so the first message to the board is empty.
+
+Rules:
+- Use exactly these variable names: Said, Speech, Next (and Token, if the shortcut already has it).
+- Don't change, remove or retype any token.
+- The shortcut must keep working from Siri: the Ask for Input prompts are spoken and my spoken reply is the Provided Input.`;
+}
+
+// The two prompts, new and update, with what to do with each.
+function AiPrompts({ endpoint, page, host }) {
+  const [mode, setMode] = useState('new');
+  const prompt = mode === 'new' ? aiPrompt(endpoint, page) : updatePrompt(endpoint);
+  return (
+    <>
+      <div className="segmented" role="group" aria-label="New shortcut or update">
+        <button type="button" className={mode === 'new' ? 'is-on' : ''} onClick={() => setMode('new')}>
+          Set up new
+        </button>
+        <button type="button" className={mode === 'update' ? 'is-on' : ''} onClick={() => setMode('update')}>
+          Update my shortcut
+        </button>
+      </div>
+      <p className="muted small">
+        {mode === 'new'
+          ? "First time, or starting over: builds the whole shortcut. Your token isn't in it, so it's safe to share."
+          : 'Already have a Job Board shortcut (from the first prompt or built by hand)? This fixes it up to the newest workflow and keeps your token.'}
+      </p>
+      <div className="ai-prompt">
+        <div className="ai-prompt-head">
+          <span className="muted small">{mode === 'new' ? 'Prompt: set up new' : 'Prompt: update my shortcut'}</span>
+          <Copy value={prompt} label="Copy prompt" />
+        </div>
+        <pre>{prompt}</pre>
+      </div>
+      {mode === 'new' ? (
+        <ol className="substeps">
+          <li>
+            Tap <strong>Copy prompt</strong>, send it to your iPhone if you're on a computer (AirDrop, Notes, Messages).
+          </li>
+          <li>
+            Open <strong>Shortcuts</strong>, start a new shortcut and choose to <strong>describe it</strong> to Apple
+            Intelligence. Paste the prompt and let it build.
+          </li>
+          <li>
+            Copy your voice token (step 1), then run <strong>Job Board</strong> once. It asks for the token with it
+            already pasted: tap <strong>Done</strong>. Tap <strong>Always Allow</strong> when it asks to connect to{' '}
+            <code>{host}</code> and to use the Shortcuts folder.
+          </li>
+          <li>
+            That's it, for good. The token is saved in iCloud Drive (Shortcuts → JobBoard). It lasts a year; if it stops
+            working or you revoke it, the shortcut forgets it and asks for a new one next time.
+          </li>
+        </ol>
+      ) : (
+        <ol className="substeps">
+          <li>
+            Tap <strong>Copy prompt</strong> and get it onto your iPhone.
+          </li>
+          <li>
+            In <strong>Shortcuts</strong>, open <strong>Job Board</strong> and ask Apple Intelligence to change it. Paste
+            the prompt.
+          </li>
+          <li>
+            Run it once from the app to check it still talks to the board, then say <strong>"Hey Siri, Job Board"</strong>.
+            No new token needed.
+          </li>
+          <li className="muted">
+            You don't have to update to get the smarter answers: the board's side got better for every shortcut. The
+            update adds a clean stop when the board doesn't answer or you say nothing, and removes anything that makes
+            Siri take over.
+          </li>
+        </ol>
+      )}
+    </>
+  );
+}
+
 // One part of the build steps, with its letter.
 function Part({ n, title, children }) {
   return (
@@ -361,7 +460,6 @@ function SiriPage() {
   const [token, setToken] = useState('');
   const endpoint = `${window.location.origin}/api/voice`;
   const siriPage = `${window.location.origin}/siri`;
-  const prompt = aiPrompt(endpoint, siriPage);
   const header = `Bearer ${token || 'PASTE-YOUR-VOICE-TOKEN'}`;
 
   return (
@@ -433,39 +531,13 @@ function SiriPage() {
         </li>
 
         <li className="card">
-          <h3>Let iOS 27 build the shortcut for you</h3>
+          <h3>Let iOS 27 build or update the shortcut</h3>
           <p>
-            On iOS 27 the Shortcuts app can make a shortcut from a description. Paste this prompt and it builds the whole
-            thing. Your token isn't in it, so it's safe to share.
+            On iOS 27 the Shortcuts app can make or change a shortcut from a description. Pick one and paste its prompt.
           </p>
-          <div className="ai-prompt">
-            <div className="ai-prompt-head">
-              <span className="muted small">Prompt for the Shortcuts app</span>
-              <Copy value={prompt} label="Copy prompt" />
-            </div>
-            <pre>{prompt}</pre>
-          </div>
-          <ol className="substeps">
-            <li>
-              Tap <strong>Copy prompt</strong>, send it to your iPhone if you're on a computer (AirDrop, Notes,
-              Messages).
-            </li>
-            <li>
-              Open <strong>Shortcuts</strong>, start a new shortcut and choose to <strong>describe it</strong> to Apple
-              Intelligence. Paste the prompt and let it build.
-            </li>
-            <li>
-              Copy your voice token (step 1), then run <strong>Job Board</strong> once. It asks for the token with it
-              already pasted: tap <strong>Done</strong>. Tap <strong>Always Allow</strong> when it asks to connect to{' '}
-              <code>{window.location.host}</code> and to use the Shortcuts folder.
-            </li>
-            <li>
-              That's it, for good. The token is saved in iCloud Drive (Shortcuts → JobBoard). It lasts a year; if it
-              stops working or you revoke it, the shortcut forgets it and asks for a new one next time.
-            </li>
-          </ol>
+          <AiPrompts endpoint={endpoint} page={siriPage} host={window.location.host} />
           <p className="muted small">
-            Check what it built against the 12 numbered steps in the prompt. AI builders sometimes drop a toggle: the
+            Check what it built against the numbered steps in the prompt. AI builders sometimes drop a toggle: the
             usual misses are an action left outside <em>Repeat</em>, or the second <em>Get Dictionary Value</em>{' '}
             reading <em>Dictionary Value</em> instead of <em>Contents of URL</em>. No AI builder on your device? Build
             it by hand, next.
