@@ -507,6 +507,15 @@ pub enum Intent {
     ResumeAlerts,
     Help,
     Bye,
+    /// A question about jobs in the last list ("does number 2 sponsor
+    /// visas?"), answered from their postings. Only the voice AI
+    /// (`voice_ai.rs`) asks it: these keyword rules never do.
+    Ask {
+        target: Target,
+        question: String,
+    },
+    /// Nothing about the user's jobs, as the voice AI read it.
+    Unclear,
 }
 
 /// Lower case words, punctuation gone, "1hr" split into "1 hr", "what's"
@@ -773,7 +782,7 @@ fn numbers(tokens: &[String]) -> Vec<i64> {
 }
 
 /// What's left of a search once filler is gone: at most six words.
-fn search_words(tokens: &[String]) -> Vec<String> {
+pub fn search_words(tokens: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in tokens {
         if FILLER.contains(&w.as_str()) || plain_number(w).is_some() || w.chars().count() > 40 {

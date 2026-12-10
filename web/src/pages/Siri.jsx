@@ -23,6 +23,8 @@ const EXAMPLES = [
   'Queue the past 1 hour jobs',
   'Show new grad machine learning jobs in Seattle',
   'Tell me about number 2',
+  'Does number 2 sponsor visas?',
+  'What skills does number 1 need?',
   'Queue number 2 and 3',
   "What's in my queue?",
   'Answer the questions',
@@ -310,7 +312,7 @@ PART 1. Load my saved token (asked only the first time, then kept)
 
 PART 2. Talk to the board
 4. Add "Text" and leave it completely empty. Add "Set Variable" named Said to that Text.
-5. Add "Repeat" 100 times. Every action in steps 6 to 10 goes inside this Repeat, before End Repeat.
+5. Add "Repeat" 100 times. Every action in steps 6 to 11 goes inside this Repeat, before End Repeat.
 6. Add "Get Contents of URL":
    - URL: ${endpoint}
    - Method: POST
@@ -320,21 +322,27 @@ PART 2. Talk to the board
      key "now" = the Current Date variable, with Date Format set to ISO 8601
 7. Add "Get Dictionary Value": Value for key "speech" in Contents of URL. Add "Set Variable" named Speech.
 8. Add "Get Dictionary Value": Value for key "next" in Contents of URL (it must read from Contents of URL, not from the previous Dictionary Value). Add "Set Variable" named Next.
-9. Add "If": Speech "contains" the text: voice token. Inside it:
+9. Add "If": Speech "does not have any value". Inside it: "Speak Text" with the text "The job board didn't answer. Try again in a minute.", then "Stop This Shortcut". Leave its Otherwise empty. End If.
+10. Add "If": Speech "contains" the text: voice token. Inside it:
    a. Add "Get File": Show Document Picker OFF, folder Shortcuts, path JobBoard/token.txt, Error If Not Found OFF.
    b. Add "Delete Files" with that File. Turn OFF "Confirm Before Deleting".
    c. Add "Speak Text" with the Speech variable.
    d. Add "Stop This Shortcut".
    Leave its Otherwise empty. End If.
-10. Add "If": Next "is" done. Inside it: "Speak Text" with the Speech variable, then "Stop This Shortcut". In its Otherwise: "Ask for Input", Input Type Text, Prompt = the Speech variable; then "Set Variable" named Said to Provided Input. End If.
-11. End Repeat.
+11. Add "If": Next "is" done. Inside it: "Speak Text" with the Speech variable, then "Stop This Shortcut". In its Otherwise, in this order:
+   a. "Ask for Input", Input Type Text, Prompt = the Speech variable.
+   b. "If": Provided Input "does not have any value". Inside it: "Speak Text" with the text "Okay, talk soon.", then "Stop This Shortcut". Leave its Otherwise empty. End If.
+   c. "Set Variable" named Said to Provided Input.
+   End If.
+12. End Repeat.
 
 Rules:
 - Use exactly these variable names: Token, Said, Speech, Next.
 - The board's URL is exactly ${endpoint} and must not change.
 - The very first message sent to the board is empty text. Never put any other words in the step 4 Text action.
 - Never write a token into any action. The token only comes from the saved file or from what I paste in step 3.
-- The shortcut must work from Siri: the Ask for Input prompts are spoken out loud and my spoken reply is the Provided Input.`;
+- The shortcut must work from Siri: the Ask for Input prompts are spoken out loud and my spoken reply is the Provided Input. Never use "Dictate Text", "Show Result" or "Show Alert" inside the Repeat, and never ask Siri, ChatGPT or Apple Intelligence to answer: the job board answers.
+- Don't add any other action that speaks, searches the web or opens an app.`;
 }
 
 // One part of the build steps, with its letter.
@@ -385,6 +393,34 @@ function SiriPage() {
         </p>
       </section>
 
+      <section className="card section siri-say">
+        <h3>How to start it: say only its name</h3>
+        <p>
+          Say <strong>"Hey Siri, Job Board"</strong> and nothing else. Wait until it speaks, <em>then</em> say what you
+          want: "show me the jobs from the past hour", "queue number 2", "does number 1 sponsor visas?".
+        </p>
+        <p className="muted small">
+          Siri runs a shortcut only when you say its exact name. "Search job board" or "tell me jobs from job board"
+          isn't the name, so Siri answers on its own (usually with a web search) and the board never hears you.
+        </p>
+        <details className="siri-actions">
+          <summary>Want other phrases to start it too?</summary>
+          <ol className="substeps">
+            <li>
+              In <strong>Shortcuts</strong>, press and hold <strong>Job Board</strong> → <strong>Duplicate</strong>.
+            </li>
+            <li>
+              Press and hold the copy → <strong>Rename</strong> → type the phrase you naturally say, like{' '}
+              <code>Search Job Board</code> or <code>Find Jobs</code>.
+            </li>
+            <li>
+              Repeat for each phrase. Every copy uses the same saved token, so none asks for it again. Pick short phrases
+              that don't sound like a web search.
+            </li>
+          </ol>
+        </details>
+      </section>
+
       <h3 className="steps-title">Set it up once (iPhone, iPad or Mac)</h3>
       <ol className="steps">
         <li className="card">
@@ -429,7 +465,7 @@ function SiriPage() {
             </li>
           </ol>
           <p className="muted small">
-            Check what it built against the 11 numbered steps in the prompt. AI builders sometimes drop a toggle: the
+            Check what it built against the 12 numbered steps in the prompt. AI builders sometimes drop a toggle: the
             usual misses are an action left outside <em>Repeat</em>, or the second <em>Get Dictionary Value</em>{' '}
             reading <em>Dictionary Value</em> instead of <em>Contents of URL</em>. No AI builder on your device? Build
             it by hand, next.
@@ -582,6 +618,16 @@ function SiriPage() {
                 ended up below <em>End Repeat</em>. Drag them inside.
               </li>
               <li>
+                <strong>Siri searches the web or answers on its own:</strong> the shortcut didn't start. Say only{' '}
+                <strong>"Hey Siri, Job Board"</strong>, wait for it to speak, then ask. Add other phrases with the
+                Duplicate steps above.
+              </li>
+              <li>
+                <strong>It answers once and then Siri takes over:</strong> the shortcut stopped after one turn. The{' '}
+                <em>Ask for Input</em> must be inside <em>Otherwise</em> and inside <em>Repeat</em>, and the{' '}
+                <em>If</em> must compare <code>Next</code> with <code>done</code>.
+              </li>
+              <li>
                 <strong>Siri runs something else:</strong> rename the shortcut to something unusual, like "Job Board
                 Agent", and say that.
               </li>
@@ -611,6 +657,10 @@ function SiriPage() {
           </li>
           <li>
             <strong>Check:</strong> "tell me about number 3", "more", "what's in my queue".
+          </li>
+          <li>
+            <strong>Ask about a job:</strong> "does number 2 sponsor visas?", "what skills does it need?", "which of these
+            are remote?". Answers come from the job's posting.
           </li>
           <li>
             <strong>Answer the agent:</strong> "questions", then say your answer or "skip".

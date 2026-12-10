@@ -26,8 +26,8 @@ export default function Privacy() {
       <ul>
         <li>
           It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
-          any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts, AI resume match and resume
-          tailoring (below), which you can turn off or never start.
+          any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts, AI resume match, resume
+          tailoring and Siri &amp; voice (below), which you can turn off or never start.
         </li>
         <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application; only the optional apply agent below may, under its rules.</li>
         <li>No ads and no third-party trackers.</li>
@@ -71,6 +71,15 @@ export default function Privacy() {
           list themselves as its members, to see which technologies it uses; only how often each technology appears is
           kept, never a person's name or account. The tailored resume is compiled in your browser and saved only if you
           save it.
+        </li>
+        <li>
+          <strong>Siri &amp; voice (Groq).</strong> Only when you talk to the board through the Siri shortcut or the
+          "Try it here" box, this site sends Groq's API (an open model this site uses for voice only), from its own
+          server, what you said and the titles, companies and places of the jobs just read out to you, so it can tell
+          what you meant. A question about a job ("does number 2 sponsor visas?") also sends that job's posting. Never
+          your profile, resumes, saved answers or contact details. If Groq can't answer, this site's own rules read what
+          you said instead. What you say isn't kept, except your answers to the apply agent's questions, which go into
+          your saved answers as they do from Telegram. Check Groq's own terms for how it handles requests.
         </li>
         <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored
