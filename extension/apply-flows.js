@@ -110,7 +110,7 @@
         return b && usable(b) && /^submit$/i.test(words(b)) ? b : null;
       },
       title: (doc) => workdayStep(doc)?.title || '',
-      confirmed: /application submitted|you(?:'ve| have) applied|congratulations|thank you for applying/i,
+      confirmed: /application submitted|you(?:'ve| have) applied|congratulations|thank you for applying|thanks for applying/i,
     },
     oracle: {
       label: 'Oracle',

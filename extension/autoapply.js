@@ -41,7 +41,7 @@
   const ALARM = 'autoApply';
   const PORTAL = 'https://job-two-xi.vercel.app';
   const WORK_MINUTES = 20; // a fill or a submit (sign-in, codes, every step), at most
-  const CONFIRM_MS = 45_000; // after Submit, for the site to confirm
+  const CONFIRM_MS = 120_000; // after Submit, for the site to confirm (Greenhouse took over 45 s)
   const IDLE_POLL_MINUTES = 5; // with nothing to do: a look now and then
   const AWAKE_HOURS = 6; // after the job board says there's work
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -269,7 +269,12 @@
       if (r.error)
         return finish(run, 'needs_you', 'The site didn’t take the application: ' + r.error, true, cleanProblems(r.problems));
     }
-    return finish(run, 'needs_you', 'Submit was pressed, but no confirmation showed up. Check the open window, then mark it.', true);
+    return finish(
+      run,
+      'needs_you',
+      'Submit was pressed and the application may well have gone through, but the site showed no confirmation in time. Check the open window or your email before anything else, then mark it Submitted. Don’t press Retry unless you know it wasn’t sent.',
+      true
+    );
   }
 
   // What the page reports: filled (a summary for you to approve), about to

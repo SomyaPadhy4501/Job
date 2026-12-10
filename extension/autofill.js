@@ -1355,7 +1355,7 @@
   const finalWords = /^(?:submit|send|apply|finish|complete)\b|\bsubmit\b|\b(?:send|complete|finish) (?:my |your )?application\b/i;
   const stepWords = /^(?:next|continue|save and continue|save & continue|review)\b/i;
   const confirmation =
-    /thank you for (?:applying|your application|your interest)|application (?:has been |was )?(?:submitted|received)|(?:we(?:'ve| have)|we) received your application|successfully (?:submitted|applied)/i;
+    /thank you for (?:applying|your application|your interest|submitting)|thanks for (?:applying|your application|your interest)|application (?:has been |was |is )?(?:submitted|received|sent|complete)|(?:we(?:'ve| have)|we) received your application|your application (?:has been )?(?:sent|submitted|received)|successfully (?:submitted|applied|received)/i;
   let watching = 0;
   // Single-page forms (Ashby, Workday) stay on this document: offer once the
   // page confirms the submission, never while the form is still being edited.
