@@ -16,11 +16,11 @@ export const MODES = {
   },
   aggressive: {
     label: 'Aggressive',
-    note: 'Leads with what overlaps, mirrors the job’s terms for work you did, and brings forward skills you really have.',
-    tip: 'As targeted as it gets while staying true. Each bullet leads with what overlaps, uses the job’s terms for work you did, and bullets are reordered by relevance. Skills you really have (profile, other resumes, saved answers) move up. It never adds a tool, number or claim.',
+    note: 'Rewrites your work in the company’s own tech stack, found from the job, the company’s GitHub and its engineers’ public repos.',
+    tip: 'Highest score. Sub-agents read the job, the company’s GitHub organization and its engineers’ public repos to find the stack they really use, then your bullets are rewritten in it: Java work can become Go or TypeScript work. Whole ecosystems move together (Java + Spring + Hibernate + JUnit becomes TypeScript + NestJS + Prisma + Jest), so a tool never sits next to a language it can’t be used with. Numbers, employers, dates and “led/managed” claims are never made up. You may be asked about these technologies in interviews.',
   },
 };
-export const WORK_NEVER_CHANGES = 'In either mode your work never changes: projects, roles, employers, dates, metrics and outcomes stay exactly as they are.';
+export const WORK_NEVER_CHANGES = 'In either mode your employers, titles, dates, numbers and outcomes stay exactly as they are, and every bullet is written in Google’s XYZ or CAR shape (what you did, how, and the result). Honest keeps your tech stack; Aggressive moves it to the company’s.';
 
 // ---------------------------------------------------------------------------
 // Units: the editable spans of a source
@@ -234,6 +234,41 @@ export function skeleton(src) {
 }
 
 // ---------------------------------------------------------------------------
+// The one-page fit's layout block (made by fit.js `tighten`)
+//
+// Fitting a resume to one page may tighten its layout: a marked block of
+// length settings put in just before \begin{document}, and at the last step
+// a smaller class font size, recorded in the block. That is the only change
+// outside bullets allowed: check() compares the sources without it.
+
+export const FIT_START = '% tailor-fit:start (added to fit one page)';
+export const FIT_END = '% tailor-fit:end';
+
+/** The fit block in a source (from its first line to the line after its
+ * last), or null. */
+export function fitBlock(src) {
+  src = String(src ?? '');
+  const a = src.indexOf(FIT_START);
+  if (a < 0) return null;
+  const b = src.indexOf(FIT_END, a);
+  if (b < 0) return null;
+  let end = b + FIT_END.length;
+  if (src[end] === '\n') end++;
+  return src.slice(a, end);
+}
+
+/** The source without the fit block, its class font size put back. */
+export function stripFit(src) {
+  src = String(src ?? '');
+  const block = fitBlock(src);
+  if (!block) return src;
+  let out = src.replace(block, '');
+  const size = /% tailor-fit:class (\d+pt)->(\d+pt)/.exec(block);
+  if (size) out = out.replace(/(\\documentclass\[[^\]]*?)\b\d+pt\b/, (m, head) => `${head}${size[1]}`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Plain text of a unit
 
 const SYMBOLS = [
@@ -353,6 +388,7 @@ OAuth|oauth2;JWT;SAML;SSO;LDAP;TLS|ssl;
 Figma;Sketch;Storybook;Three.js|threejs;D3|d3.js;WebGL;WebAssembly|wasm;Electron;Qt;
 Celery;Sidekiq;Memcached;Varnish;Consul;Vault;Istio;Envoy;Linkerd;Nomad;
 Solidity;Ethereum;Web3;Hyperledger;
+Prisma;TypeORM;Sequelize;Drizzle;Mongoose;Knex;SQLAlchemy;GORM;Entity Framework|ef core;Gunicorn;Uvicorn;
 SAP;Salesforce;ServiceNow;Workday;Shopify;Stripe;Twilio;
 Verilog;VHDL;FPGA;RTOS;Embedded C;ROS;Arduino;Raspberry Pi;
 LLM|llms|large language models;RAG;GPT|gpt-4|gpt-3.5;BERT;LoRA;
@@ -502,6 +538,7 @@ const DESCRIBE = {
   tech: (t) => `“${t}” isn’t in your resume for this part`,
   tech_skills: (t) => `“${t}” isn’t in your resume, profile skills, other resumes or saved answers`,
   tech_honest: (t) => `“${t}” isn’t in your resume (Honest keeps the same tech stack)`,
+  tech_stack: (t) => `“${t}” isn’t in your resume for this part, nor in the job or the company’s stack`,
   number: (t) => `the number “${t}” isn’t in the original text`,
   claim: (t) => `“${t}” is a claim the original text doesn’t make`,
   name: (t) => `“${t}” isn’t in the original text`,
@@ -511,21 +548,90 @@ const DESCRIBE = {
   braces: () => 'a bullet’s braces don’t match',
 };
 
+// ---------------------------------------------------------------------------
+// Stack coherence: tools that only work with some languages.
+//
+// Aggressive moves a resume to the company's stack. A bullet must still make
+// sense: Prisma is a TypeScript/JavaScript ORM, so "a Java service with
+// Prisma" is refused. Only libraries, frameworks, ORMs, test and build tools
+// tied to a language are listed; UI frameworks (React, Vue) sit next to any
+// backend language and aren't.
+
+const JS = ['JavaScript', 'TypeScript'];
+const JVM = ['Java', 'Kotlin', 'Scala', 'Groovy'];
+const PY = ['Python'];
+const DOTNET = ['C#'];
+export const ECOSYSTEM = new Map(
+  Object.entries({
+    Prisma: JS, TypeORM: JS, Sequelize: JS, Drizzle: JS, Mongoose: JS, Knex: JS,
+    Jest: JS, Mocha: JS, Chai: JS, Vitest: JS,
+    Express: JS, NestJS: JS, 'Next.js': JS, Nuxt: JS, Deno: JS, Bun: JS,
+    npm: JS, Yarn: JS, pnpm: JS, Webpack: JS, Vite: JS, Babel: JS,
+    Hibernate: JVM, JUnit: JVM, Mockito: JVM, TestNG: JVM, Spring: JVM, 'Spring Boot': JVM, Maven: JVM, Gradle: JVM,
+    pytest: PY, unittest: PY, Django: PY, Flask: PY, FastAPI: PY, SQLAlchemy: PY, Celery: PY, pip: PY, Poetry: PY, Gunicorn: PY, Uvicorn: PY,
+    GORM: ['Go'], Gin: ['Go'], Echo: ['Go'], Fiber: ['Go'],
+    RSpec: ['Ruby'], Rails: ['Ruby'], Sidekiq: ['Ruby'],
+    Laravel: ['PHP'],
+    'ASP.NET': DOTNET, '.NET': DOTNET, 'Entity Framework': DOTNET,
+    Phoenix: ['Elixir'],
+    Flutter: ['Dart'],
+    SwiftUI: ['Swift'], UIKit: ['Swift', 'Objective-C'],
+    'Jetpack Compose': ['Kotlin'],
+  })
+);
+const LANGUAGES = new Set(['Python', 'Java', 'JavaScript', 'TypeScript', 'Go', 'Rust', 'Ruby', 'PHP', 'Kotlin', 'Swift', 'Scala', 'C#', 'C++', 'Elixir', 'Dart', 'Objective-C', 'Groovy', 'Clojure', 'Haskell', 'Erlang']);
+
+/** The tools in a text that can't be used with the one language it names:
+ * [{ tool, languages, language }]. A text naming several languages (or none)
+ * is never flagged: which tool goes with which can't be told. */
+export function mismatches(text) {
+  const tech = claims(text).tech;
+  const langs = [...tech].filter((t) => LANGUAGES.has(t));
+  if (langs.length !== 1) return [];
+  const [language] = langs;
+  const out = [];
+  for (const t of tech) {
+    const family = ECOSYSTEM.get(t);
+    if (family && !family.includes(language)) out.push({ tool: t, languages: family, language });
+  }
+  return out;
+}
+
+/** The company's stack (names: the job's keywords, the scouted
+ * technologies, the stack map's targets) as technologies and lowercase
+ * words, for what Aggressive may put in bullets. */
+export function stackClaims(stack = []) {
+  const names = (stack || []).map((s) => String(s ?? '').trim()).filter(Boolean);
+  return {
+    tech: union(...names.map((n) => claims(n).tech)),
+    words: new Set(names.flatMap((n) => [n.toLowerCase(), ...words(n).map((w) => w.toLowerCase().replace(/\.$/, ''))])),
+  };
+}
+
 /**
  * The truth check. `base`: the source resume's LaTeX; `tailored`: the
  * tailored LaTeX; `evidence`: { skills, texts } (profile skills, other
- * resumes' text, saved answers); `mode`: 'honest' | 'aggressive'.
+ * resumes' text, saved answers); `mode`: 'honest' | 'aggressive'; `stack`:
+ * Aggressive's target technologies (the job's keywords, the company's
+ * scouted stack, the stack map's targets).
  *
  * Returns { ok, problems: [{ kind, term, where, message }] }. Refuses:
- * - any change outside bullet and skills text (headings, employers, dates);
- * - an added bullet;
- * - a technology, number, ownership claim ("led", "managed") or other proper
- *   name in a job's bullets that those bullets didn't have;
+ * - any change outside bullet and skills text (headings, employers, dates),
+ *   except the one-page fit's layout block;
+ * - an added bullet (one dropped to fit a page is fine);
+ * - a number, ownership claim ("led", "managed") or other proper name in a
+ *   job's bullets that those bullets didn't have;
+ * - a technology in a job's bullets those bullets didn't have: Honest never;
+ *   Aggressive only from `stack`;
+ * - in Aggressive, a tool next to a language it can't be used with
+ *   ("Java with Prisma");
  * - a technology in the skills that the resume doesn't have (Honest), or that
- *   none of your materials has (Aggressive);
+ *   neither your materials nor `stack` has (Aggressive);
  * - LaTeX commands the source's bullets don't use, or unmatched braces.
  */
-export function check({ base, tailored, evidence = {}, mode = 'honest' }) {
+export function check({ base, tailored, evidence = {}, mode = 'honest', stack = [] }) {
+  base = stripFit(base);
+  tailored = stripFit(tailored);
   const problems = [];
   // The list (one job's bullets, or a skills block) a problem is in.
   let list = null;
@@ -548,13 +654,25 @@ export function check({ base, tailored, evidence = {}, mode = 'honest' }) {
   const bLists = byList(b);
   const tLists = byList(t);
   const doc = claims(b.map((u) => u.text).join(' . ') + ' . ' + plain(base.slice(...bodyRange(base))));
-  const ev = mode === 'aggressive' ? evidenceClaims(evidence) : { tech: new Set(), numbers: new Set(), names: new Set(), words: new Set() };
+  const aggressive = mode === 'aggressive';
+  const empty = { tech: new Set(), numbers: new Set(), names: new Set(), words: new Set() };
+  const ev = aggressive ? evidenceClaims(evidence) : empty;
+  const st = aggressive ? stackClaims(stack) : { tech: new Set(), words: new Set() };
   const docWords = wordsOf(plain(base));
+  const baseText = new Set(b.map((u) => u.text.replace(/\s+/g, ' ').trim()));
 
   for (const u of t) {
     list = u.list;
     if (!balanced(u.latex)) add('braces', '', u.section);
     for (const c of commandsIn(u.latex)) if (!baseCommands.has(c)) add('latex', c, u.section);
+    // A bullet Aggressive rewrote must make sense in its new stack.
+    if (aggressive && u.kind === 'bullet' && !baseText.has(u.text.replace(/\s+/g, ' ').trim())) {
+      for (const m of mismatches(u.text)) {
+        if (problems.some((p) => p.kind === 'mismatch' && p.term === m.tool && p.list === list)) continue;
+        const message = `${u.section ? `${u.section}: ` : ''}“${m.tool}” is a ${m.languages.join('/')} tool, but this bullet’s language is ${m.language}`;
+        problems.push({ kind: 'mismatch', term: m.tool, where: u.section, list, message });
+      }
+    }
   }
   for (let i = 0; i < tLists.length; i++) {
     const tl = tLists[i];
@@ -568,17 +686,17 @@ export function check({ base, tailored, evidence = {}, mode = 'honest' }) {
     // A capitalized word the original text already has (in any case) isn't new.
     const beforeWords = union(lowerSet(before.names), lowerSet(before.tech), wordsOf(bl.map((u) => u.text).join(' ')));
     if (tl[0].kind === 'skills') {
-      const allowedTech = union(doc.tech, ev.tech);
-      for (const x of after.tech) if (!allowedTech.has(x)) add('tech', x, where, mode === 'aggressive' ? 'tech_skills' : 'tech_honest');
+      const allowedTech = union(doc.tech, ev.tech, st.tech);
+      for (const x of after.tech) if (!allowedTech.has(x)) add('tech', x, where, aggressive ? 'tech_skills' : 'tech_honest');
       for (const x of after.numbers) if (!before.numbers.has(x) && !ev.numbers.has(x) && !doc.numbers.has(x)) add('number', x, where);
-      const allowedNames = union(lowerSet(doc.names), lowerSet(ev.names), docWords, ev.words, lowerSet(allowedTech));
+      const allowedNames = union(lowerSet(doc.names), lowerSet(ev.names), docWords, ev.words, lowerSet(allowedTech), st.words);
       for (const x of after.names) if (!allowedNames.has(x)) add('name', x, where);
       continue;
     }
-    for (const x of after.tech) if (!before.tech.has(x)) add('tech', x, where);
+    for (const x of after.tech) if (!before.tech.has(x) && !st.tech.has(x)) add('tech', x, where, st.tech.size ? 'tech_stack' : 'tech');
     for (const x of after.numbers) if (!before.numbers.has(x)) add('number', x, where);
     for (const x of after.owns) if (!before.owns.has(x)) add('claim', x, where);
-    for (const x of after.names) if (!beforeWords.has(x)) add('name', x, where);
+    for (const x of after.names) if (!beforeWords.has(x) && !st.words.has(x) && !lowerSet(st.tech).has(x)) add('name', x, where);
   }
   return { ok: problems.length === 0, problems };
 }
@@ -586,15 +704,32 @@ export function check({ base, tailored, evidence = {}, mode = 'honest' }) {
 /**
  * The tailored source with the original text back in `lists` (list numbers
  * from check()'s problems): what's left once every flagged change is undone.
- * `null` when the two don't line up (a bullet was added or removed).
+ * The one-page fit's layout block stays. `null` when the two don't line up
+ * (a bullet was added or removed).
  */
 export function restore(base, tailored, lists) {
+  const block = fitBlock(tailored);
+  base = stripFit(base);
+  const plainTailored = stripFit(tailored);
   const b = units(base);
-  const t = units(tailored);
-  if (b.length !== t.length || skeleton(base) !== skeleton(tailored)) return null;
+  const t = units(plainTailored);
+  if (b.length !== t.length || skeleton(base) !== skeleton(plainTailored)) return null;
   const undo = new Set(lists);
-  const keep = t.filter((u) => !undo.has(u.list)).map((u, i) => ({ id: u.id, text: u.latex }));
-  return apply(base, keep);
+  const keep = t.filter((u) => !undo.has(u.list)).map((u) => ({ id: u.id, text: u.latex }));
+  const out = apply(base, keep);
+  return block ? withFitBlock(out, block) : out;
+}
+
+/** `src` with a fit block (from fitBlock()) put back before \begin{document},
+ * and its class font size applied again. */
+export function withFitBlock(src, block) {
+  src = stripFit(src);
+  const at = src.indexOf('\\begin{document}');
+  if (at < 0 || !block) return src;
+  let out = src.slice(0, at) + block + src.slice(at);
+  const size = /% tailor-fit:class (\d+pt)->(\d+pt)/.exec(block);
+  if (size) out = out.replace(/(\\documentclass\[[^\]]*?)\b\d+pt\b/, (m, head) => `${head}${size[2]}`);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -714,20 +849,32 @@ export function keywordScore(keywords = [], latex = '') {
 /**
  * The lists (one job's bullets, or the skills) whose text the tailoring
  * changed, for a before-and-after view: [{ list, section, kind, before,
- * after }], before and after as plain-text bullets. `null` when the two don't
- * line up (a bullet was added or removed: check() refuses that anyway).
+ * after, dropped }], before and after as plain-text bullets; `dropped`: how
+ * many bullets the one-page fit took out of that list. `null` when the two
+ * don't line up (a bullet was added or a whole list removed: check() refuses
+ * that anyway).
  */
 export function changes(base, tailored) {
-  const b = units(base);
-  const t = units(tailored);
-  if (b.length !== t.length) return null;
-  const lists = new Map();
-  b.forEach((u, i) => {
-    if (!lists.has(u.list)) lists.set(u.list, { list: u.list, section: u.section, kind: u.kind, before: [], after: [] });
-    const l = lists.get(u.list);
-    l.before.push(u.text);
-    l.after.push(t[i].text);
-  });
+  const group = (us) => {
+    const m = new Map();
+    for (const u of us) {
+      if (!m.has(u.list)) m.set(u.list, []);
+      m.get(u.list).push(u);
+    }
+    return [...m.values()];
+  };
+  const bl = group(units(base));
+  const tl = group(units(tailored));
+  if (bl.length !== tl.length || bl.some((l, i) => tl[i].length > l.length)) return null;
   const norm = (s) => s.replace(/\s+/g, ' ').trim();
-  return [...lists.values()].filter((l) => l.before.some((x, i) => norm(x) !== norm(l.after[i])));
+  return bl
+    .map((l, i) => ({
+      list: l[0].list,
+      section: l[0].section,
+      kind: l[0].kind,
+      before: l.map((u) => u.text),
+      after: tl[i].map((u) => u.text),
+      dropped: l.length - tl[i].length,
+    }))
+    .filter((l) => l.dropped > 0 || l.before.some((x, i) => norm(x) !== norm(l.after[i] ?? '')));
 }

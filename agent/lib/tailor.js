@@ -102,13 +102,22 @@ async function keepLocal(portal, config, t) {
   return file;
 }
 
+/** The page's template and fit options from config.json: "tailorTemplate":
+ * "jake" (default, Jake's Resume) or "own" (the resume's own LaTeX), and
+ * "tailorFit": true (default, fit to one page) or false. */
+export function pageOptions(config = {}) {
+  const template = config.tailorTemplate === 'own' ? 'own' : 'jake';
+  const fit = config.tailorFit === false ? '0' : '1';
+  return `&template=${template}&fit=${fit}`;
+}
+
 // Opens the board's tailoring page in the agent's browser and waits for its
 // verdict on <html data-tailor-state>.
 async function makeOnPage({ config, browser, item, mode }) {
   const ctx = await browser.start();
   const page = await ctx.newPage();
   try {
-    const url = `${config.portalUrl}/resumes/latex?tailor=${encodeURIComponent(item.jobId)}&auto=${mode}`;
+    const url = `${config.portalUrl}/resumes/latex?tailor=${encodeURIComponent(item.jobId)}&auto=${mode}${pageOptions(config)}`;
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     const handle = await page
       .waitForFunction(

@@ -43,9 +43,10 @@ const WAIT: u64 = 40;
 const DEFAULT_PER_DAY: i64 = 300;
 /// The board's window (src/config.js `visibleDays`).
 const DEFAULT_VISIBLE_DAYS: i64 = 30;
-/// Models besides the first, when `GROQ_CHECK_MODELS` isn't set: both take
-/// strict JSON schemas on Groq, and each has its own free quota.
-const MORE_MODELS: [&str; 2] = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+/// Models besides the first, when `GROQ_CHECK_MODELS` isn't set: they take
+/// strict JSON schemas on Groq, and each has its own free quota. GPT-OSS 120B
+/// is reserved for resume tailoring (`groq::TAILOR_MODEL`), so it's never here.
+const MORE_MODELS: [&str; 1] = ["openai/gpt-oss-20b"];
 /// The most models one call sends to.
 const MAX_MODELS: usize = 4;
 
@@ -76,7 +77,12 @@ fn models(state: &AppState) -> Vec<String> {
         list.extend(MORE_MODELS.iter().map(|m| (*m).to_owned()));
     }
     let mut seen = HashSet::new();
-    list.retain(|m| seen.insert(m.clone()));
+    // The tailoring model is reserved, even when named here.
+    let reserved = &state.config.drafts.tailor_model;
+    list.retain(|m| m != reserved && seen.insert(m.clone()));
+    if list.is_empty() {
+        list.push(groq::DEFAULT_MODEL.to_owned());
+    }
     list.truncate(MAX_MODELS);
     list
 }

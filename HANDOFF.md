@@ -5,6 +5,15 @@ this codebase. It exists so you don't have to re-derive context.
 
 ---
 
+### Done 2026-12-09 (tailor engine: Jake's template, one-page fit, GitHub stack scouts, reserved model) — no migration
+- **What:** Tailor opens an engine window (`web/src/components/TailorEngine.jsx`): asks Jake's Resume (default) or own LaTeX, and fit to one page or not (remembered on request), then shows an animated resume preview, the steps with sub-agents, the stack map, a page counter and the keyword score before → after. Full notes: `docs/resume-tailoring.md` "The tailor engine".
+- **Reserved model:** `groq::TAILOR_MODEL` (`openai/gpt-oss-120b`, `TAILOR_MODEL` overrides) for tailoring only; drafts (`GROQ_MODEL`) and the board check can't use it (`MORE_MODELS` is now GPT-OSS 20B only; `tests/api.rs` board-check test updated). Gemini is tailoring's fallback.
+- **Aggressive changed (user's decision):** bullets may move to the company's stack (job keywords + `crates/api/src/stack_scout.rs` GitHub org/public-member repos + the writer's `stackMap`), coherently (`mismatches()` refuses "Java with Prisma"). Numbers, claims, employers, dates still never change. Every bullet XYZ/CAR.
+- **Server:** `POST /api/me/tailor` takes `keywords`, and `task: "shorten"` + `cut` (40/day/user, `tailor_fit`); answers `stackMap` and `stack`. New settings `tailor_model`, `stack_scout` (`TAILOR_STACK_SCOUT`); `GITHUB_TOKEN` optional.
+- **Agent:** config.json `tailorTemplate` (`"jake"`/`"own"`) and `tailorFit` (default true) go on the page URL (`pageOptions`).
+- **Tests:** `test/tailor-engine.test.mjs` (8), `test/agent-tailor.test.mjs` (+1), all 60 JS tests pass; Rust unit tests in `tailor.rs`/`stack_scout.rs` and `tests/tailor.rs` additions are CI only (Rust can't build on this PC). Web build passes.
+- **Verified:** in the preview against a fake API (scratchpad, not committed) with the real in-browser compiler: Aggressive run, 30% → 100%, a long resume fitted from 2 pages to 1 (three layout steps, shorten, drops), Honest with fit off. **Not verified:** a real GPT-OSS 120B answer, a real GitHub scout, Rust compile.
+
 ### Done 2026-12-09 (board check over several Groq models at once)
 - **Why:** Groq's free tier limits each model on its own (8K tokens a minute, 200K a day on the developer table), and 200K a day is only ~50 batches: one model reads the backlog slowly.
 - **What:** `crates/api/src/board_check.rs` sends one batch to each model in the same call, at once: `GROQ_CHECK_MODELS` (comma-separated), else `GROQ_CHECK_MODEL`/the drafts' model + `openai/gpt-oss-120b` + `openai/gpt-oss-20b` (all three take strict JSON schemas). A batch whose model fails goes to a model the call hasn't used; `error` is set only when no model answered (`errors` lists each failure), so one model out of quota doesn't stop `board-check.sh`. Calls take turns at which model goes first (`usage_counters` `board_check_turn`). Cap per model a day: `BOARD_CHECKS_PER_DAY` (300), counter `board_check:<model>`. GPT-OSS gets `include_reasoning: false`, `reasoning_effort: low` (Groq refuses `reasoning_format` for it). Each verdict's `ai_model` says which model wrote it.

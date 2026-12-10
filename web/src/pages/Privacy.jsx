@@ -26,8 +26,8 @@ export default function Privacy() {
       <ul>
         <li>
           It isn't sold or shared. Resumes are read by rules running on this server. The only AI services that ever see
-          any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts and AI resume match (below),
-          which you can turn off.
+          any of it are Groq, Google Gemini and Cloudflare Workers AI, and only for AI drafts, AI resume match and resume
+          tailoring (below), which you can turn off or never start.
         </li>
         <li>The extension sends your data only to this site, never to employers' sites except into the form you asked it to fill. It never submits an application; only the optional apply agent below may, under its rules.</li>
         <li>No ads and no third-party trackers.</li>
@@ -61,6 +61,16 @@ export default function Privacy() {
           Workers AI (an open model, Llama). The review is stored encrypted for that job until a resume changes, the job is
           gone or you delete your account. The review's Gemini use has the same free-tier terms as AI drafts. Turn it off with "Match my resumes to jobs with AI" on your
           Profile; the match then uses only this site's rules.
+        </li>
+        <li>
+          <strong>Resume tailoring (Groq, then Google Gemini).</strong> Only when you press Tailor (or set the apply agent to
+          tailor), this site sends Groq's API (GPT-OSS 120B, a model this site uses for tailoring only) and, if Groq can't
+          answer, Google's Gemini API: the job, its keywords, your role titles at that company, your resume's bullet and
+          skills text and, in Aggressive mode, the names of skills in your other materials. Never your name or contact
+          details. Aggressive also reads the company's public GitHub organization and the public repositories of people who
+          list themselves as its members, to see which technologies it uses; only how often each technology appears is
+          kept, never a person's name or account. The tailored resume is compiled in your browser and saved only if you
+          save it.
         </li>
         <li>
           <strong>Workday login.</strong> If you set a Workday email and password on the Autofill page, they're stored

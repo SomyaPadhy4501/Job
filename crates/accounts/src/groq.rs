@@ -19,6 +19,17 @@ use crate::gemini::GeminiError;
 pub const DEFAULT_BASE: &str = "https://api.groq.com/openai/v1";
 /// Qwen 3.8 27B on Groq: supports strict JSON schema output.
 pub const DEFAULT_MODEL: &str = "qwen/qwen3.8-27b";
+/// The strongest model we have on Groq, reserved for resume tailoring
+/// (`crates/api/src/tailor.rs`): no other job (drafts, the match review, the
+/// board check) may use it, so its free quota is all tailoring's.
+/// `TAILOR_MODEL` replaces it.
+pub const TAILOR_MODEL: &str = "openai/gpt-oss-120b";
+
+/// GPT-OSS on Groq refuses `reasoning_format`; it takes `include_reasoning`
+/// and `reasoning_effort` instead.
+pub fn is_gpt_oss(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("gpt-oss")
+}
 
 #[derive(Clone)]
 pub struct GroqClient {

@@ -6,7 +6,8 @@ import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { api, useAccount } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
 import TailorPanel from '../components/TailorPanel.jsx';
-import { acquireCompiler, firstError, lowMemoryDevice, missingFont, releaseCompiler, withLatinModern } from '../latex/engine.js';
+import { acquireCompiler, compileSource, firstError, lowMemoryDevice, releaseCompiler } from '../latex/engine.js';
+import { pageCount } from '../latex/fit.js';
 import { fromProfile, TEMPLATE } from '../latex/fromProfile.js';
 import { resumeId } from '../safe-url.js';
 
@@ -25,14 +26,17 @@ export default function LatexEditor() {
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
 // ?tailor=<board job id>[&from=<resume>][&mode=honest|aggressive][&go=1]
-// [&auto=honest|aggressive]: tailor a resume for that job
-// (components/TailorPanel.jsx). &go starts at once; &auto is the apply agent.
+// [&auto=honest|aggressive][&template=jake|own][&fit=1|0]: tailor a resume
+// for that job (components/TailorPanel.jsx). &go starts at once; &auto is the
+// apply agent; &template and &fit override the remembered choice.
 function tailorFromUrl() {
   const q = new URLSearchParams(window.location.search);
   const job = q.get('tailor');
   if (!/^\d{1,10}$/.test(job || '')) return null;
   const mode = (v) => (v === 'honest' || v === 'aggressive' ? v : null);
-  return { job, from: resumeId(q.get('from')), auto: mode(q.get('auto')), mode: mode(q.get('mode')), go: q.get('go') === '1' };
+  const template = (v) => (v === 'jake' || v === 'own' ? v : null);
+  const fit = q.get('fit') === '1' ? true : q.get('fit') === '0' ? false : null;
+  return { job, from: resumeId(q.get('from')), auto: mode(q.get('auto')), mode: mode(q.get('mode')), go: q.get('go') === '1', template: template(q.get('template')), fit };
 }
 const draftKey = (userId, id) => `latex-draft:${userId}:${id || 'new'}`;
 function readDraft(key) {
@@ -176,6 +180,22 @@ function Editor() {
     };
   }, [engineWanted]);
 
+  // The one-page fit compiles candidates without showing them: { ok, pages }.
+  // It loads the engine if it isn't yet (never on a phone unless asked).
+  const compileText = useCallback(
+    async (text) => {
+      if (!engineWanted) return { ok: false, pages: null };
+      try {
+        const { result } = await compileSource(text);
+        const ok = !!(result.success && result.pdf);
+        return { ok, pages: ok ? pageCount(result.log, new Uint8Array(result.pdf)) : null };
+      } catch {
+        return { ok: false, pages: null };
+      }
+    },
+    [engineWanted]
+  );
+
   const compile = useCallback(async () => {
     if (compiling.current || source === null || engine.status !== 'ready') return;
     compiling.current = true;
@@ -183,21 +203,11 @@ function Editor() {
     setProblem(null);
     setSave((s) => (s.status === 'error' ? { status: 'idle', message: '' } : s));
     try {
-      const compiler = await acquireCompiler();
-      releaseCompiler();
-      let result = await compiler.compile(text, { engine: 'pdflatex' });
       // The default fonts' symbols (\textbullet, ...) need cm-super, which
       // the in-browser TeX doesn't carry. Latin Modern looks the same and is
-      // there: retry with it, without changing the user's source.
-      let usedLatinModern = false;
-      const fallback = !result.success && missingFont(result) ? withLatinModern(text) : null;
-      if (fallback) {
-        const retry = await compiler.compile(fallback, { engine: 'pdflatex' });
-        if (retry.success) {
-          result = retry;
-          usedLatinModern = true;
-        }
-      }
+      // there: compileSource retries with it, without changing the source.
+      // It also waits for the one-page fit's compiles (one at a time).
+      const { result, usedLatinModern } = await compileSource(text);
       setFontNote(usedLatinModern);
       setLog(result.log || '');
       if (result.success && result.pdf) {
@@ -344,9 +354,12 @@ function Editor() {
           auto={tailoring.auto}
           initialMode={tailoring.mode}
           go={tailoring.go}
+          initialTemplate={tailoring.template}
+          initialFit={tailoring.fit}
           source={source}
           pdf={pdf}
           compiledFor={compiledFor}
+          compileText={compileText}
           onBase={(base, text) => {
             setTitle(base.title);
             setSavedSource(text);

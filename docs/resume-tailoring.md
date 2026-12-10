@@ -2,13 +2,35 @@
 
 A resume tailored to one job, saved in the account's **Tailored resumes** collection and used by the apply agent. It works on Windows, macOS and Linux, unlike the macOS-only `bridge/` (which runs a local Claude Code skill). Routine tailoring costs nothing: it uses the server's free Gemini and Groq keys, the same ones as AI answer drafts. The PDF is compiled in the browser by the LaTeX editor's engine.
 
+## The tailor engine (2026-12-09)
+
+Pressing **Tailor** (on the board or the page) opens the engine window. Unless remembered, it first asks:
+
+- **Template:** **Jake's Resume** (default; Jake Gutierrez's MIT template, `web/src/latex/jake.js`) or **my resume's own LaTeX**. `toJake()` moves the content over (this site's profile resumes, `\entry`, `\textbf{A} \hfill B` headings, itemize bullets, skills lines) and checks every bullet and skills word came across unchanged; anything it can't read for sure (moderncv's `\cventry`, nested lists) uses the resume's own LaTeX instead, and the step says so.
+- **Length:** **fit to one page** (default) or **let it run over**.
+- **Always use these choices:** kept in `localStorage` (`tailor-template`, `tailor-fit`, `tailor-remember`); **Change** under the Tailor button asks again. The agent passes `&template=` and `&fit=` (config.json `tailorTemplate`: `"jake"`/`"own"`, `tailorFit`: `true`/`false`).
+
+Then it shows the work: a paper preview whose bullets are scanned, struck and retyped with the job's keywords marked, the steps (sub-agents marked), the stack map, a page counter and a score ring (before → after). **Hide** keeps it working.
+
+Steps (`TailorPanel.jsx` `startEngine`):
+1. Template (above).
+2. Job + keywords, then for Aggressive two **sub-agents** on the server (`crates/api/src/stack_scout.rs`), at once, 6 s: the **org scout** (the company's GitHub organization, `/orgs/{key}` else GitHub's org search, its 40 most recently pushed public repos' languages and topics) and the **engineers scout** (its public members, up to 8, and their own 10 latest public repos). Only counts per technology are kept and sent; cached a day per company (an hour when nothing was found). `GITHUB_TOKEN` raises GitHub's limit; `TAILOR_STACK_SCOUT=false` turns it off.
+3. **Writer:** the reserved model (below). Every bullet in Google's **XYZ** or **CAR** shape; the job's keywords (`keywords`, must-haves first) worked in to raise the score. Aggressive first fills a `stackMap` (from → to, why), like for like, whole ecosystems together.
+4. Truth check; flagged lists go back to the original text automatically (all modes now, not only the agent).
+5. **Fit to one page** (`web/src/latex/fit.js`), each step compiled in the browser (`engine.js` `compileSource`, one compile at a time) and stopped at one page: three layout levels (a marked block before `\begin{document}`: margins, line spread, then a 1pt smaller class font), then the AI shortens bullets (`POST /api/me/tailor` with `task: "shorten"`, `cut`; 40 a day per user), then the least relevant bullets are dropped (the last of the longest list; a job keeps two, other lists one; skills never).
+6. Keyword score before → after.
+
+### The reserved model
+
+`groq::TAILOR_MODEL` = `openai/gpt-oss-120b` on Groq (the strongest model this server has on a free tier), `TAILOR_MODEL` replaces it. No other job may use it: `GROQ_MODEL` set to it falls back to the default for drafts and the match review, and the board check drops it (`board_check.rs` `MORE_MODELS` is now only GPT-OSS 20B). It gets `include_reasoning: false`, `reasoning_effort: low`, 4,096 output tokens and a 7,000-character job description, because Groq's free tier counts prompt + output limit against 8K tokens a minute. Gemini (`GEMINI_MODELS`) answers when it can't.
+
 ## Modes
 
 Both modes change only the **text of bullets and the skills section**. Headings, employers, titles, dates, education and contact details are never sent as editable text, and the check below refuses any change to them.
 
 - **Honest:** the same tech stack, reworded to match the job description's language and priorities. Skills are only reordered.
-- **Aggressive:** as targeted as possible while staying true. Each bullet leads with the overlap and mirrors the job's terms for work it already describes, and bullets are reordered by relevance. The skills section may bring forward technologies you really have: from your profile skills, your other resumes and your saved answers.
-- Neither mode ever swaps a technology (Java never becomes Python) or adds a tool, number, metric, customer or "led/managed" claim a bullet doesn't already make. A technology from your other materials only goes into the skills section, never into a bullet.
+- **Aggressive** (changed 2026-12-09, the user's decision): rewrites the work in the **company's tech stack**: the job's keywords, the scouted GitHub stack and the writer's `stackMap`. Java work may become Go or TypeScript work. Due diligence: like for like, and a whole ecosystem moves together (Java + Spring Boot + Hibernate + JUnit + Maven → TypeScript + NestJS + Prisma + Jest + npm), so a tool never sits next to a language it can't be used with. Skills may also bring forward what your other materials show. The page says to be ready to talk about the moved technologies in interviews.
+- Neither mode adds a number, metric, customer or "led/managed" claim, or changes employers, titles or dates. Honest never changes a technology.
 
 \* The page says this under the modes: your work never changes in either mode (projects, roles, employers, dates, metrics and outcomes).
 
@@ -19,7 +41,9 @@ Both modes change only the **text of bullets and the skills section**. Headings,
 | Check | Refused when |
 |---|---|
 | Skeleton | Anything outside bullet and skills text changed (a heading, employer, title, date, layout). |
-| Bullets | A job's bullets mention a technology, number or metric (`40%`, `2M`, "millions"), ownership or seniority claim (`led`, `managed`, `architected`, `senior`), or other proper or code-like name (`Walmart`, `FooStream`) those bullets didn't have. Aliases count as the same technology: `Golang` for `Go`, `Postgres` for `PostgreSQL`. |
+| Aggressive stack | A technology in a bullet that's neither in that job's bullets nor in `stack` (the job's keywords, the scouted technologies, the stack map's targets), or a tool next to the one language a bullet names that it can't be used with (`mismatches()`, `ECOSYSTEM` in `tailor.js`: "a Java service with Prisma"). UI frameworks (React, Vue) aren't checked; a bullet naming two languages isn't either. |
+| One-page fit | Allowed: the fit block (`FIT_START` … `FIT_END`) and dropped bullets. `check()` compares without the block. |
+| Bullets | A job's bullets mention a technology (Honest), number or metric (`40%`, `2M`, "millions"), ownership or seniority claim (`led`, `managed`, `architected`, `senior`), or other proper or code-like name (`Walmart`, `FooStream`) those bullets didn't have. Aliases count as the same technology: `Golang` for `Go`, `Postgres` for `PostgreSQL`. |
 | Skills | A technology that isn't anywhere in the resume (Honest), or isn't in the resume, profile skills, other resumes or saved answers (Aggressive). |
 | Bullets added | A list has more bullets than the source. |
 | LaTeX | A command the source's bullets don't use (`\input`, `\write18`, …), or unmatched braces. |
@@ -74,7 +98,7 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 ## What is sent where
 
 - **To the AI** (`POST /api/me/tailor`, Groq then Gemini, like drafts): the job's company, title and description; your other role titles at that company; your resume's bullet and skills text; and in Aggressive mode the names of technologies found in your other materials. Your contact details, other resumes' text and saved answers are not sent.
-- **Company research** (`drafts::research_company`) is company-level only: the company's own careers board, else a Google-grounded search with the company's name, careers site and job title. Nobody at the company is looked up.
+- **Company research** (`drafts::research_company`) is company-level: the company's own careers board, else a Google-grounded search with the company's name, careers site and job title. Aggressive also runs the GitHub scouts above (public org repos and public members' own repos; counts per technology only).
 - `GET /api/me/tailor/evidence` returns your own profile skills, other resumes' text and saved answers to your own browser, for the check. It sends nothing anywhere.
 - Limits: 20 tailoring runs and 20 tailored saves per user per day (owners unlimited for runs). Runs count against the drafts' server-wide daily AI cap (`DRAFTS_PER_DAY`).
 
@@ -82,7 +106,10 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 
 | File | What it does |
 |---|---|
-| `web/src/latex/tailor.js` | Units (what may change), `apply`, `check`, `restore`, `keywordScore`, `changes`, `companyKey`, `tailoredName`, `tailorPlan`, `bringable`. Plain module, tested with `node --test`. |
+| `web/src/latex/tailor.js` | Units (what may change), `apply`, `check`, `restore`, `keywordScore`, `changes`, `companyKey`, `tailoredName`, `tailorPlan`, `bringable`, `mismatches`, the fit block (`stripFit`, `withFitBlock`). Plain module, tested with `node --test`. |
+| `web/src/latex/jake.js`, `web/src/latex/fit.js` | Jake's Resume and `toJake()`; the one-page fit. Tested in `test/tailor-engine.test.mjs`. |
+| `web/src/components/TailorEngine.jsx` | The engine window (choices, preview, steps, score). |
+| `crates/api/src/stack_scout.rs` | The GitHub sub-agents. |
 | `web/src/components/TailorPanel.jsx` | The panel on `/resumes/latex?tailor=`, including `&auto=` for the agent. |
 | `web/src/pages/LatexEditor.jsx`, `Resumes.jsx`, `components/JobDetail.jsx` | Tailor mode in the editor, the collection, the board's link. |
 | `crates/api/src/tailor.rs` | `GET /api/me/tailor/evidence`, `POST /api/me/tailor`, `GET`/`POST /api/me/tailored`, `GET /api/agent/tailored[?company=]`, `GET /api/agent/tailored/{id}/file`. |

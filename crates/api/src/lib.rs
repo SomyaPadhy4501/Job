@@ -55,6 +55,7 @@ pub mod resumes;
 pub mod roles;
 pub mod semantic;
 pub mod speech;
+pub mod stack_scout;
 pub mod story;
 pub mod tailor;
 pub mod telegram;

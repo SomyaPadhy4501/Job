@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // The agent's HOME (and so its "Tailored resumes" folder) is read at import.
 const home = mkdtempSync(join(tmpdir(), 'agent-tailor-'));
 process.env.JOBBOARD_AGENT_HOME = home;
-const { FOLDER, companyKey, findFor, safeFileName, tailoredFor, withTailored } = await import('../agent/lib/tailor.js');
+const { FOLDER, companyKey, findFor, pageOptions, safeFileName, tailoredFor, withTailored } = await import('../agent/lib/tailor.js');
 const web = await import('../web/src/latex/tailor.js');
 
 test.after(() => rmSync(home, { recursive: true, force: true }));
@@ -125,7 +125,7 @@ test('tailoring on: the board page makes it once, then it is used', async () => 
   const browser = fakeBrowser({ state: 'saved', resumeId: 'r2', message: made.title });
   const config = { portalUrl: 'https://board.example', agentToken: 't', tailor: 'Aggressive' };
   const t = await tailoredFor({ config, portal, browser, item: { id: 'i3', jobId: 42, company: 'Globex', title: 'SWE' } });
-  assert.deepEqual(browser.opened, ['https://board.example/resumes/latex?tailor=42&auto=aggressive']);
+  assert.deepEqual(browser.opened, ['https://board.example/resumes/latex?tailor=42&auto=aggressive&template=jake&fit=1']);
   assert.equal(t.resumeId, 'r2');
   assert.equal(t.made, true);
   assert.match(t.note, /^Tailored a resume for Globex/);
@@ -154,4 +154,10 @@ test('the rules see the tailored resume as the pick', () => {
   assert.equal(withTailored(match, { resumeId: '' }), match);
   assert.equal(findFor([ACME], 'acme inc.').resumeId, 'r1');
   assert.equal(findFor([ACME], ''), null);
+});
+
+test("the tailoring page gets the template and fit: Jake's and one page unless config says otherwise", () => {
+  assert.equal(pageOptions({}), '&template=jake&fit=1');
+  assert.equal(pageOptions({ tailorTemplate: 'own', tailorFit: false }), '&template=own&fit=0');
+  assert.equal(pageOptions({ tailorTemplate: '../x' }), '&template=jake&fit=1');
 });

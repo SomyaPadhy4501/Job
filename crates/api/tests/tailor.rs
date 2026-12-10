@@ -83,6 +83,7 @@ fn app(gemini: &str) -> Option<TestApp> {
     config.drafts.budget = std::time::Duration::from_secs(4);
     config.drafts.research = false;
     config.drafts.board_pages = false;
+    config.drafts.stack_scout = false;
     config.drafts.per_day = i64::MAX / 2;
     let state = AppState::new(
         Some(pool.clone()),
@@ -367,7 +368,8 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
         .json(
             Method::POST,
             "/api/me/tailor",
-            json!({ "jobId": job, "resumeId": base, "mode": "aggressive", "units": units, "bring": ["Kubernetes"] }),
+            json!({ "jobId": job, "resumeId": base, "mode": "aggressive", "units": units, "bring": ["Kubernetes"],
+                "keywords": [{ "name": "Go", "mustHave": true }, { "name": " go ", "mustHave": false }] }),
         )
         .await;
     assert_eq!(res.json()["mode"], "aggressive", "{}", res.text());
@@ -375,6 +377,45 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
     let prompt: Value =
         serde_json::from_str(sent["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(prompt["bring"], json!(["Kubernetes"]));
+    assert_eq!(
+        prompt["keywords"],
+        json!([{ "name": "Go", "mustHave": true }]),
+        "the job's keywords go along, each once"
+    );
+    let rules = sent["systemInstruction"]["parts"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        rules.contains("XYZ") && rules.contains("ecosystem"),
+        "{rules}"
+    );
+
+    // Fit to one page: only the units and the cut are sent.
+    let res = b
+        .json(
+            Method::POST,
+            "/api/me/tailor",
+            json!({ "jobId": job, "resumeId": base, "mode": "honest", "task": "shorten", "cut": 0.3, "units": units }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["cut"], json!(0.3));
+    let sent = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        sent["systemInstruction"]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("You shorten")
+    );
+    let prompt: Value =
+        serde_json::from_str(sent["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prompt["cut"], json!(0.3));
+    assert!(prompt.get("job").is_none(), "{prompt}");
+    let body = json!({ "jobId": job, "resumeId": base, "mode": "honest", "task": "rewrite-all", "units": units });
+    assert_eq!(
+        b.json(Method::POST, "/api/me/tailor", body).await.status,
+        StatusCode::BAD_REQUEST
+    );
 
     // Someone else's resume, a bad mode, bad units.
     let mut eve = Browser::new(&app);

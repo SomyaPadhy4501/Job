@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../account.js';
 import ModePicker from './ModePicker.jsx';
+import TailorEngine, { forgetChoice, previewLists, saveChoice, savedChoice } from './TailorEngine.jsx';
+import { fitToPage } from '../latex/fit.js';
+import { toJake } from '../latex/jake.js';
 import {
   MODES,
   WORK_NEVER_CHANGES,
@@ -18,16 +21,27 @@ import {
 
 // The LaTeX editor's "tailor for a job" panel (/resumes/latex?tailor=<job>).
 // It picks the base resume (the job's best match made in the LaTeX editor),
-// reuses the company's tailored resume when there is one, asks the server's
-// AI for Honest or Aggressive rewrites of the bullets and skills only, runs
-// the truth check on whatever is in the editor, and saves to "Tailored
-// resumes" only when the check passes and the PDF is compiled.
+// reuses the company's tailored resume when there is one, and runs the
+// tailor engine:
+// 1. Template: Jake's Resume by default (the content moved over word for
+//    word, jake.js), or the resume's own LaTeX; remembered when asked.
+// 2. The server's reserved tailoring model rewrites the bullets and skills
+//    (Honest or Aggressive; Aggressive's sub-agents read the company's public
+//    GitHub first), working the job's keywords in, XYZ/CAR bullets.
+// 3. The truth check; anything it flags goes back to the original text.
+// 4. Fit to one page when asked (fit.js): tighter layout, shorter bullets,
+//    then the least relevant bullets dropped.
+// 5. The keyword score before and after.
+// It saves to "Tailored resumes" only when the check passes and the PDF is
+// compiled.
 //
 // ?mode=honest|aggressive&go=1 (the board's "Tailor resume" button): starts
-// tailoring in that mode as soon as the page is ready; you review and save.
+// as soon as the page is ready (asking for the template and fit first unless
+// they're remembered); you review and save.
 //
-// ?auto=honest|aggressive (the apply agent): runs by itself, undoes anything
-// the check flags, saves, and reports on <html data-tailor-state>.
+// ?auto=honest|aggressive (the apply agent): runs by itself, saves, and
+// reports on <html data-tailor-state>. &template=jake|own and &fit=1|0
+// override the remembered choice.
 
 const report = (state, extra = {}) => {
   const el = document.documentElement;
@@ -36,54 +50,63 @@ const report = (state, extra = {}) => {
   el.dataset.tailorMessage = (extra.message || '').slice(0, 500);
 };
 
-// What the agent is doing while the server tailors. The server does these in
-// one request, so the steps move on a timer; the last one waits for the reply.
-function AgentWorking({ company, mode }) {
+const modeOk = (m) => (m === 'honest' || m === 'aggressive' ? m : null);
+const TEMPLATE_LABEL = { jake: 'Jake’s Resume', own: 'your own LaTeX' };
+
+function engineSteps(mode, fit) {
   const steps = [
-    'Reading the job description',
-    `Researching ${company || 'the company'}`,
-    `Rewriting your bullets and skills (${MODES[mode]?.label || 'Honest'})`,
-    'Checking every change against your resume',
+    { key: 'template', label: 'Preparing the template' },
+    { key: 'job', label: 'Reading the job description and its keywords' },
   ];
-  const [at, setAt] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setAt((a) => Math.min(a + 1, steps.length - 1)), 2600);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  return (
-    <div className="agent-working" role="status" aria-live="polite">
-      <div className="agent-orb" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </div>
-      <div className="agent-working-body">
-        <p className="agent-working-title">
-          Tailoring<span className="agent-dots" aria-hidden="true" />
-        </p>
-        <ol className="agent-steps">
-          {steps.map((s, i) => (
-            <li key={s} className={i < at ? 'is-done' : i === at ? 'is-now' : ''}>
-              <span className="agent-step-mark" aria-hidden="true">{i < at ? '✓' : ''}</span>
-              {s}
-            </li>
-          ))}
-        </ol>
-      </div>
-    </div>
+  if (mode === 'aggressive') {
+    steps.push(
+      { key: 'org', label: 'Org scout: the company’s GitHub repositories', agent: true },
+      { key: 'people', label: 'Engineers scout: its engineers’ public repos', agent: true }
+    );
+  }
+  steps.push(
+    { key: 'writer', label: mode === 'aggressive' ? 'Writer: mapping the stack, rewriting in XYZ/CAR' : 'Writer: rewording in XYZ/CAR, your stack kept', agent: true },
+    { key: 'check', label: 'Truth check on every change' },
+    { key: 'fit', label: fit ? 'Fitting it on one page' : 'Page fit: off, it may run over' },
+    { key: 'score', label: 'Scoring against the job' }
   );
+  return steps.map((s) => ({ ...s, status: 'wait', detail: '' }));
 }
 
-const modeOk = (m) => (m === 'honest' || m === 'aggressive' ? m : null);
+const modelName = (m) => {
+  if (!m) return '';
+  if (/gpt-oss-120b/.test(m)) return 'GPT-OSS 120B (reserved for tailoring)';
+  return m.replace(/^groq:/, '');
+};
 
-export default function TailorPanel({ jobId, fromId, auto, initialMode, go, source, pdf, compiledFor, onBase, onTailored, onPhase }) {
+export default function TailorPanel({
+  jobId,
+  fromId,
+  auto,
+  initialMode,
+  go,
+  initialTemplate,
+  initialFit,
+  source,
+  pdf,
+  compiledFor,
+  compileText,
+  onBase,
+  onTailored,
+  onPhase,
+}) {
   const qc = useQueryClient();
   const [setup, setSetup] = useState({ status: 'loading' });
   const [mode, setMode] = useState(modeOk(auto) || modeOk(initialMode) || 'honest');
   const [run, setRun] = useState({ status: 'idle' });
   const [save, setSave] = useState({ status: 'idle' });
+  const [choice, setChoice] = useState(() => {
+    const s = savedChoice();
+    return { template: initialTemplate || s.template, fit: initialFit ?? s.fit, remember: s.remembered };
+  });
+  const [engine, setEngine] = useState({ open: false, phase: 'choose', steps: [], lists: [] });
   const started = useRef(false);
+  const timers = useRef([]);
 
   // The job, the base resume, the company's tailored resume and its roles.
   useEffect(() => {
@@ -137,54 +160,227 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId]);
 
-  const evidence = run.evidence;
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+
+  // The base this run tailored from (Jake's version, when it was moved over).
+  const runBase = run.base || (setup.status === 'ready' ? setup.baseSource : null);
   const checked = useMemo(() => {
     if (setup.status !== 'ready' || run.status !== 'done' || source === null) return null;
-    return check({ base: setup.baseSource, tailored: source, evidence, mode: run.mode });
-  }, [setup, run, source, evidence]);
+    return check({ base: runBase, tailored: source, evidence: run.evidence, mode: run.mode, stack: run.stack });
+  }, [setup, run, source, runBase]);
 
-  async function tailor() {
+  const keywordNames = setup.status === 'ready' ? setup.job.keywords.map((k) => k.name) : [];
+
+  function step(key, status, detail) {
+    setEngine((e) => ({ ...e, steps: e.steps.map((s) => (s.key === key ? { ...s, status, detail: detail ?? s.detail } : s)) }));
+  }
+  const later = (ms, fn) => timers.current.push(setTimeout(fn, ms));
+
+  // The Tailor button: ask for the template and fit first, unless remembered.
+  function begin() {
     if (setup.status !== 'ready' || run.status === 'working') return;
+    if (auto || savedChoice().remembered || initialTemplate) {
+      startEngine(choice);
+      return;
+    }
+    setEngine({ open: true, phase: 'choose', steps: [], lists: [] });
+  }
+
+  function startFromChoice() {
+    saveChoice(choice);
+    startEngine(choice);
+  }
+
+  async function startEngine(opts) {
+    if (setup.status !== 'ready' || run.status === 'working') return;
+    const { job, plan, base } = setup;
+    const runMode = mode;
     setRun({ status: 'working' });
     setSave({ status: 'idle' });
     onPhase?.('working');
+    setEngine({
+      open: !auto,
+      phase: 'running',
+      steps: engineSteps(runMode, opts.fit),
+      lists: previewLists(setup.baseSource),
+      keywords: keywordNames,
+      before: keywordScore(job.keywords, setup.baseSource).score,
+      after: null,
+      stackMap: [],
+      pages: null,
+      model: '',
+    });
     try {
+      // 1. The template.
+      step('template', 'now');
+      let start = setup.baseSource;
+      let templateNote = 'Your own LaTeX, as it is';
+      if (opts.template === 'jake') {
+        const j = toJake(start);
+        if (j) {
+          start = j.latex;
+          templateNote = j.converted ? 'Jake’s Resume: your content moved over word for word' : 'Already Jake’s Resume';
+        } else {
+          templateNote = 'Couldn’t read this resume for sure, so its own LaTeX is used';
+        }
+      }
+      if (start !== setup.baseSource) onTailored(start);
+      step('template', 'done', templateNote);
+      setEngine((e) => ({ ...e, lists: previewLists(start), before: keywordScore(job.keywords, start).score }));
+
+      // 2. The job, the scouts and the writer: one request; the steps move on
+      // a timer until the answer is in.
+      step('job', 'now');
+      later(1400, () => {
+        step('job', 'done', job.keywords.length ? `${job.keywords.length} keywords, ${job.keywords.filter((k) => k.mustHave).length} must-haves` : 'No keyword list for this job');
+        if (runMode === 'aggressive') {
+          step('org', 'now', `Looking for ${job.company} on GitHub`);
+          step('people', 'now', 'Reading public members’ repositories');
+        } else step('writer', 'now', 'Rewording bullets');
+      });
+      if (runMode === 'aggressive') later(4200, () => step('writer', 'now', 'Choosing the company’s stack, then rewriting'));
       const ev = await api('/api/me/tailor/evidence');
       const ownEvidence = {
         skills: ev.skills || [],
-        texts: [...(ev.resumes || []).filter((r) => r.id !== setup.base.id).map((r) => r.text), ...(ev.answers || [])],
+        texts: [...(ev.resumes || []).filter((r) => r.id !== base.id).map((r) => r.text), ...(ev.answers || [])],
       };
-      const base = setup.baseSource;
-      const us = units(base);
+      const us = units(start);
       const r = await api('/api/me/tailor', {
         method: 'POST',
         body: {
-          jobId: setup.job.id,
-          resumeId: setup.base.id,
-          mode,
-          roles: setup.plan.roles,
+          jobId: job.id,
+          resumeId: base.id,
+          mode: runMode,
+          roles: plan.roles,
           units: us.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex })),
-          bring: mode === 'aggressive' ? bringable(base, ownEvidence) : [],
+          bring: runMode === 'aggressive' ? bringable(start, ownEvidence) : [],
+          keywords: job.keywords,
         },
       });
-      let tailored = apply(base, r.units, r.order);
-      let undone = 0;
-      if (auto) {
-        // The agent saves only what passes: flagged lists go back to the original.
-        const first = check({ base, tailored, evidence: ownEvidence, mode: r.mode });
-        if (!first.ok) {
-          const fixed = restore(base, tailored, first.problems.map((p) => p.list));
-          if (fixed !== null) {
-            undone = new Set(first.problems.map((p) => p.list)).size;
-            tailored = fixed;
-          }
+      timers.current.forEach(clearTimeout);
+      timers.current = [];
+      step('job', 'done');
+      if (r.mode === 'aggressive') {
+        const s = r.stack;
+        if (s?.technologies?.length) {
+          const top = s.technologies.slice(0, 6).map((t) => t.name).join(', ');
+          step('org', 'done', `github.com/${s.org}: ${s.repos} repositories · ${top}`);
+          step('people', 'done', s.engineers ? `${s.engineers} engineers’ public repos read (only counts kept)` : 'No public members listed');
+        } else {
+          step('org', 'skip', 'No public GitHub found; the job description sets the stack');
+          step('people', 'skip', 'Nothing to read');
         }
       }
-      setRun({ status: 'done', mode: r.mode, evidence: ownEvidence, model: r.model, research: r.research, undone });
+      step('writer', 'done', `${r.units.length} ${r.units.length === 1 ? 'part' : 'parts'} rewritten${r.stackMap?.length ? `, ${r.stackMap.length} technologies moved` : ''}`);
+
+      // 3. The truth check: flagged lists go back to the original text.
+      step('check', 'now');
+      const stack = r.mode === 'aggressive'
+        ? [...job.keywords.map((k) => k.name), ...(r.stack?.technologies || []).map((t) => t.name), ...(r.stackMap || []).map((m) => m.to)]
+        : [];
+      let tailored = apply(start, r.units, r.order);
+      let undone = 0;
+      const first = check({ base: start, tailored, evidence: ownEvidence, mode: r.mode, stack });
+      if (!first.ok) {
+        const lists = first.problems.map((p) => p.list);
+        const fixed = restore(start, tailored, lists);
+        if (fixed !== null) {
+          undone = new Set(lists).size;
+          tailored = fixed;
+        }
+      }
+      step('check', 'done', undone ? `Passed; the original text kept in ${undone} place${undone === 1 ? '' : 's'} it flagged` : 'Passed: nothing unsupported');
+      setEngine((e) => ({
+        ...e,
+        lists: previewLists(start, tailored),
+        stackMap: r.stackMap || [],
+        model: modelName(r.model),
+        after: keywordScore(job.keywords, tailored).score,
+      }));
+
+      // 4. One page.
+      let fit = null;
+      if (opts.fit) {
+        step('fit', 'now', 'Compiling to count the pages');
+        const shorten = async (src, pages) => {
+          const now = units(src);
+          const s = await api('/api/me/tailor', {
+            method: 'POST',
+            body: {
+              jobId: job.id,
+              resumeId: base.id,
+              mode: r.mode,
+              task: 'shorten',
+              cut: pages > 2 ? 0.35 : 0.2,
+              units: now.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex })),
+            },
+          });
+          let next = apply(src, s.units, []);
+          const c = check({ base: start, tailored: next, evidence: ownEvidence, mode: r.mode, stack });
+          if (!c.ok) next = restore(src, next, c.problems.map((p) => p.list)) ?? src;
+          return next;
+        };
+        fit = await fitToPage(tailored, {
+          compile: compileText,
+          shorten,
+          onStep: (st) => {
+            const note = {
+              measure: 'as tailored',
+              tighten: `tighter layout (step ${st.level} of 3)`,
+              shorten: 'shorter bullets',
+              drop: `dropped ${st.dropped?.length || 0} least relevant`,
+            }[st.kind];
+            setEngine((e) => ({
+              ...e,
+              pages: { now: st.pages, note, squeezing: st.kind !== 'measure' },
+              lists: st.src ? previewLists(start, st.src) : e.lists,
+            }));
+            step('fit', 'now', `${st.pages ?? '?'} page${st.pages === 1 ? '' : 's'}: ${note}`);
+          },
+        });
+        tailored = fit.src;
+        if (fit.pages == null) step('fit', 'fail', 'Couldn’t compile here to count the pages; check the PDF yourself');
+        else if (fit.fits) {
+          const how = [fit.level ? 'a tighter layout' : '', fit.shortened ? 'shorter bullets' : '', fit.dropped.length ? `${fit.dropped.length} bullet${fit.dropped.length === 1 ? '' : 's'} dropped` : '']
+            .filter(Boolean)
+            .join(', ');
+          step('fit', 'done', how ? `One page, with ${how}` : 'Already one page');
+        } else step('fit', 'fail', `Still ${fit.pages} pages: every job is down to its last bullets`);
+        setEngine((e) => ({ ...e, pages: { now: fit.pages, note: '', squeezing: false } }));
+      } else step('fit', 'skip', 'Left as it is');
+
+      // 5. The score.
+      step('score', 'now');
+      const beforeScore = keywordScore(job.keywords, start).score;
+      const afterScore = keywordScore(job.keywords, tailored).score;
+      step('score', 'done', afterScore == null ? 'No keyword list for this job' : `${beforeScore}% → ${afterScore}% of the job’s keywords`);
+      setEngine((e) => ({
+        ...e,
+        phase: 'done',
+        lists: previewLists(start, tailored),
+        after: afterScore,
+        summary: `${TEMPLATE_LABEL[opts.template]} · ${MODES[r.mode].label}${fit ? ` · ${fit.pages === 1 ? 'one page' : `${fit.pages ?? '?'} pages`}` : ''}. Read it, then save it to Tailored resumes.`,
+      }));
+      setRun({
+        status: 'done',
+        mode: r.mode,
+        evidence: ownEvidence,
+        model: r.model,
+        research: r.research,
+        undone,
+        base: start,
+        stack,
+        stackMap: r.stackMap || [],
+        fit,
+        template: opts.template,
+      });
       onTailored(tailored);
       onPhase?.('done');
     } catch (err) {
+      timers.current.forEach(clearTimeout);
+      timers.current = [];
       setRun({ status: 'error', message: err.message });
+      setEngine((e) => ({ ...e, phase: 'error', message: err.message, steps: e.steps.map((s) => (s.status === 'now' ? { ...s, status: 'fail' } : s)) }));
       onPhase?.('idle');
       if (auto) report('error', { message: err.message });
     }
@@ -192,24 +388,25 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
 
   // The job's keywords on the source resume and on what's in the editor now,
   // and the lists the tailoring changed.
-  const before = useMemo(() => (setup.status === 'ready' ? keywordScore(setup.job.keywords, setup.baseSource) : null), [setup]);
+  const before = useMemo(() => (setup.status === 'ready' ? keywordScore(setup.job.keywords, runBase) : null), [setup, runBase]);
   const after = useMemo(
     () => (setup.status === 'ready' && run.status === 'done' && source !== null ? keywordScore(setup.job.keywords, source) : null),
     [setup, run.status, source]
   );
   const changed = useMemo(
-    () => (setup.status === 'ready' && run.status === 'done' && source !== null ? changes(setup.baseSource, source) : null),
-    [setup, run.status, source]
+    () => (setup.status === 'ready' && run.status === 'done' && source !== null ? changes(runBase, source) : null),
+    [setup, run.status, source, runBase]
   );
   const flagged = new Set((checked?.problems || []).map((p) => p.list));
+  const dropped = run.fit?.dropped?.length > 0;
   function keepOriginal(list) {
-    const fixed = restore(setup.baseSource, source, [list]);
+    const fixed = restore(runBase, source, [list]);
     if (fixed !== null) onTailored(fixed);
   }
 
   function undoFlagged() {
     if (!checked || checked.ok) return;
-    const fixed = restore(setup.baseSource, source, checked.problems.map((p) => p.list));
+    const fixed = restore(runBase, source, checked.problems.map((p) => p.list));
     if (fixed !== null) onTailored(fixed);
   }
 
@@ -253,7 +450,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
     const q = new URLSearchParams(window.location.search);
     q.delete('go');
     window.history.replaceState(null, '', `${window.location.pathname}?${q}`);
-    tailor();
+    begin();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auto, go, setup.status]);
 
@@ -262,7 +459,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
     if (!auto || setup.status !== 'ready' || started.current) return;
     started.current = true;
     report('working');
-    tailor();
+    startEngine(choice);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auto, setup.status]);
   useEffect(() => {
@@ -304,8 +501,21 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
   }
 
   const { job, plan, base } = setup;
+  const working = run.status === 'working';
   return (
     <div className="card tailor-panel">
+      {engine.open && (
+        <TailorEngine
+          engine={engine}
+          job={job}
+          modeLabel={MODES[mode]?.label || 'Honest'}
+          choice={choice}
+          onChoice={setChoice}
+          onStart={startFromChoice}
+          onClose={() => setEngine((e) => ({ ...e, open: false }))}
+          onHide={() => setEngine((e) => ({ ...e, open: false }))}
+        />
+      )}
       <h3>
         Tailor for {job.company}: {job.title}
       </h3>
@@ -317,7 +527,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
           label="Mode"
           value={mode}
           onChange={setMode}
-          disabled={run.status === 'working'}
+          disabled={working}
           options={Object.entries(MODES).map(([key, m]) => ({
             key,
             label: m.label,
@@ -326,22 +536,46 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
             why: 'Honest only for several roles',
           }))}
         />
-        <button className="btn btn-small" onClick={tailor} disabled={run.status === 'working'}>
-          {run.status === 'working' ? 'Tailoring…' : run.status === 'done' ? 'Tailor again' : 'Tailor'}
+        <button className="btn btn-small" onClick={begin} disabled={working}>
+          {working ? 'Tailoring…' : run.status === 'done' ? 'Tailor again' : 'Tailor'}
         </button>
+        {working && !engine.open && (
+          <button className="btn btn-small btn-ghost" onClick={() => setEngine((e) => ({ ...e, open: true }))}>Show the engine</button>
+        )}
         {run.status === 'done' && (
           <button className="btn btn-small" onClick={saveTailored} disabled={!checked?.ok || !upToDate || save.status === 'saving' || save.status === 'saved'}>
             Save to Tailored resumes
           </button>
         )}
       </div>
-      {run.status === 'working' && <AgentWorking company={job.company} mode={mode} />}
+      <p className="muted small tailor-choice">
+        {TEMPLATE_LABEL[choice.template]} · {choice.fit ? 'fit to one page' : 'may run over a page'}
+        {savedChoice().remembered ? ' (remembered)' : ''}{' '}
+        <button
+          className="link-button"
+          disabled={working}
+          onClick={() => {
+            forgetChoice();
+            setChoice((c) => ({ ...c, remember: false }));
+            setEngine({ open: true, phase: 'choose', steps: [], lists: [] });
+          }}
+        >
+          Change
+        </button>
+      </p>
+      {working && !engine.open && (
+        <p className="muted small" role="status">
+          <span className="agent-pulse" aria-hidden="true" /> {engine.steps.find((s) => s.status === 'now')?.label || 'Working'}…
+        </p>
+      )}
       {plan.roles.length > 1 && <p className="muted small">Honest only: one resume has to fit every role at {job.company}.</p>}
       <p className="small tailor-note">{WORK_NEVER_CHANGES}</p>
       <p className="muted small">
-        Sent to the AI (the same one as answer drafts): the job, your role titles at {job.company}, your bullets and skills
-        {mode === 'aggressive' ? ', and the names of skills from your profile, other resumes and saved answers' : ''}. Company
-        research looks up only the company, never its people.
+        Sent to the AI (a model kept for tailoring only): the job, its keywords, your role titles at {job.company}, your bullets and
+        skills{mode === 'aggressive' ? ', and the names of skills from your profile, other resumes and saved answers' : ''}.
+        {mode === 'aggressive'
+          ? ` Aggressive also reads ${job.company}’s public GitHub organization and its public members’ own repositories; only how often each technology appears is kept.`
+          : ' Company research looks up only the company, never its people.'}
       </p>
       {before?.score != null && (
         <div className="tailor-keywords small">
@@ -352,9 +586,9 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
           </p>
           {(after || before).missing.length > 0 && (
             <p className="muted">
-              Not on this resume, so never added:{' '}
-              {(after || before).missing.map((k) => `${k.name}${k.mustHave ? '' : ' (nice to have)'}`).join(', ')}. If you
-              have one, add it to your profile skills; Aggressive can then list it in your skills.
+              {run.mode === 'aggressive' ? 'Still missing: ' : 'Not on this resume, so never added: '}
+              {(after || before).missing.map((k) => `${k.name}${k.mustHave ? '' : ' (nice to have)'}`).join(', ')}.
+              {run.mode !== 'aggressive' ? ' If you have one, add it to your profile skills; Aggressive can then list it in your skills.' : ''}
             </p>
           )}
         </div>
@@ -362,10 +596,21 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
       {run.status === 'error' && <p className="error">{run.message}</p>}
       {run.status === 'done' && run.mode !== mode && <p className="muted small">Tailored in {MODES[run.mode].label} mode.</p>}
       {run.status === 'done' && run.undone > 0 && <p className="muted small">The original text was kept in {run.undone} place(s) the check flagged.</p>}
+      {run.status === 'done' && run.stackMap?.length > 0 && (
+        <p className="small">
+          <strong>Stack moved:</strong> {run.stackMap.map((m) => `${m.from} → ${m.to}`).join(', ')}. Be ready to talk about these in interviews.
+        </p>
+      )}
+      {run.status === 'done' && run.fit && (
+        <p className="muted small">
+          {run.fit.pages === 1 ? 'Fits on one page' : `${run.fit.pages ?? '?'} pages`}
+          {run.fit.dropped.length ? `; dropped to fit: ${run.fit.dropped.map((d) => `“${d.text}”`).join(', ')}` : ''}.
+        </p>
+      )}
       {checked && (
         checked.ok ? (
           <p className="success small" role="status">
-            Check passed: nothing new or unsupported. {upToDate ? '' : 'Saving waits for the PDF to compile.'}
+            Check passed: nothing unsupported. {upToDate ? '' : 'Saving waits for the PDF to compile.'}
           </p>
         ) : (
           <div className="tailor-problems" role="status">
@@ -375,7 +620,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
                 <li key={i}>{p.message}</li>
               ))}
             </ul>
-            <button className="btn btn-small btn-ghost" onClick={undoFlagged}>Keep the original text there</button>
+            {!dropped && <button className="btn btn-small btn-ghost" onClick={undoFlagged}>Keep the original text there</button>}
           </div>
         )
       )}
@@ -389,6 +634,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
               <p className="small">
                 <strong>{c.section || (c.kind === 'skills' ? 'Skills' : 'Bullets')}</strong>
                 {flagged.has(c.list) ? <span className="error"> · flagged by the check</span> : ''}
+                {c.dropped ? <span className="muted"> · {c.dropped} dropped to fit one page</span> : ''}
               </p>
               <div className="tailor-change-sides small">
                 <div>
@@ -400,7 +646,7 @@ export default function TailorPanel({ jobId, fromId, auto, initialMode, go, sour
                   <ul>{c.after.map((t, i) => <li key={i}>{t}</li>)}</ul>
                 </div>
               </div>
-              <button className="btn btn-small btn-ghost" onClick={() => keepOriginal(c.list)}>Keep the original here</button>
+              {!dropped && <button className="btn btn-small btn-ghost" onClick={() => keepOriginal(c.list)}>Keep the original here</button>}
             </div>
           ))}
         </details>

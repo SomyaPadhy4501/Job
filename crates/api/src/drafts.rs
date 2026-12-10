@@ -81,6 +81,14 @@ pub struct Settings {
     pub groq_model: String,
     /// Groq's API, without a trailing slash. Tests point it at a fake.
     pub groq_base: String,
+    /// Resume tailoring's own model on Groq ([`groq::TAILOR_MODEL`], or
+    /// `TAILOR_MODEL`): reserved, so drafts, the match review and the board
+    /// check never use it.
+    pub tailor_model: String,
+    /// Aggressive tailoring reads the company's public GitHub
+    /// (`crate::stack_scout`). `TAILOR_STACK_SCOUT=false` turns it off;
+    /// tests turn it off so they never reach the internet.
+    pub stack_scout: bool,
 }
 
 impl fmt::Debug for Settings {
@@ -97,6 +105,8 @@ impl fmt::Debug for Settings {
             .field("groq_key", &self.groq_key.as_ref().map(|_| "<hidden>"))
             .field("groq_model", &self.groq_model)
             .field("groq_base", &self.groq_base)
+            .field("tailor_model", &self.tailor_model)
+            .field("stack_scout", &self.stack_scout)
             .finish()
     }
 }
@@ -118,6 +128,8 @@ impl Default for Settings {
             groq_key: None,
             groq_model: groq::DEFAULT_MODEL.into(),
             groq_base: groq::DEFAULT_BASE.into(),
+            tailor_model: groq::TAILOR_MODEL.into(),
+            stack_scout: true,
         }
     }
 }
@@ -154,6 +166,10 @@ impl Settings {
     /// model with no fallback; with neither, the default chain.
     pub fn from_env() -> Self {
         let d = Settings::default();
+        let tailor_model = match env_opt("TAILOR_MODEL") {
+            Some(m) if groq::valid_model(&m) => m,
+            _ => d.tailor_model.clone(),
+        };
         let models = env_opt("GEMINI_MODELS")
             .or_else(|| env_opt("GEMINI_MODEL"))
             .map(|v| model_list(&v))
@@ -171,7 +187,14 @@ impl Settings {
             board_pages: true,
             groq_key: env_opt("GROQ_API_KEY"),
             groq_model: match env_opt("GROQ_MODEL") {
-                Some(m) if groq::valid_model(&m) => m,
+                Some(m) if groq::valid_model(&m) && m != tailor_model => m,
+                Some(m) if m == tailor_model => {
+                    eprintln!(
+                        "drafts: GROQ_MODEL {m:?} is reserved for resume tailoring; using {}",
+                        d.groq_model
+                    );
+                    d.groq_model
+                }
                 Some(m) => {
                     eprintln!(
                         "drafts: GROQ_MODEL {m:?} isn't a model id; using {}",
@@ -182,6 +205,9 @@ impl Settings {
                 None => d.groq_model,
             },
             groq_base: d.groq_base,
+            tailor_model,
+            stack_scout: env_opt("TAILOR_STACK_SCOUT")
+                .is_none_or(|v| !matches!(v.as_str(), "0" | "false" | "no" | "off")),
         }
     }
 

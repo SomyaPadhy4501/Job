@@ -6793,7 +6793,7 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
         i64::from(made_up),
         json!({ "id": made_up, "us_ok": "no", "country": "CA", "sponsorship": "no", "citizenship": true, "evidence": "must live in Toronto, Canada" }),
     );
-    // One of the three models is out of quota: the other two read its share.
+    // One of the two models is out of quota: the other reads its share.
     let (groq_url, seen) = fake_board_groq(verdicts, "openai/gpt-oss-20b").await;
     let Some(app) = app_with(move |c| {
         c.cron_secret = Some("a-long-enough-cron-secret".into());
@@ -6875,16 +6875,12 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
         json!(true)
     );
     // Spread over the check's models; GPT-OSS without `reasoning_format`.
+    // GPT-OSS 120B is reserved for resume tailoring: never sent here.
     let models: std::collections::HashSet<&str> =
         sent.iter().filter_map(|b| b["model"].as_str()).collect();
     for m in &models {
         assert!(
-            [
-                "qwen/qwen3.8-27b",
-                "openai/gpt-oss-120b",
-                "openai/gpt-oss-20b"
-            ]
-            .contains(m),
+            ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"].contains(m),
             "{m}"
         );
     }

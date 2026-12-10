@@ -150,3 +150,30 @@ export function lowMemoryDevice() {
   const ios = /iP(?:hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   return ios || (navigator.deviceMemory !== undefined && navigator.deviceMemory < 4);
 }
+
+// One compile at a time: the editor's own compiles and the one-page fit's
+// share the one worker.
+let queue = Promise.resolve();
+
+/** Compiles `text` once the compiles before it are done, retrying with Latin
+ * Modern when a cm-super font is missing (the source isn't changed).
+ * Returns { result, usedLatinModern }. */
+export function compileSource(text) {
+  const run = queue.then(async () => {
+    const compiler = await acquireCompiler();
+    releaseCompiler();
+    let result = await compiler.compile(text, { engine: 'pdflatex' });
+    let usedLatinModern = false;
+    const fallback = !result.success && missingFont(result) ? withLatinModern(text) : null;
+    if (fallback) {
+      const retry = await compiler.compile(fallback, { engine: 'pdflatex' });
+      if (retry.success) {
+        result = retry;
+        usedLatinModern = true;
+      }
+    }
+    return { result, usedLatinModern };
+  });
+  queue = run.catch(() => {});
+  return run;
+}
