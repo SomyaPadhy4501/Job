@@ -726,8 +726,10 @@
           if (own && said.length > own.length + 3 && said.toLowerCase().endsWith(own.toLowerCase()))
             choiceQuestion = F.clean(said.slice(0, said.length - own.length));
         }
+        const ownWords = type === 'checkbox' && boxCount <= 1 ? text(linked || el.closest('label')) : '';
         let label =
-          (['radio', 'checkbox', 'yesno'].includes(type) && (choiceQuestion || F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
+          (['radio', 'checkbox', 'yesno'].includes(type) &&
+            (choiceQuestion || (ownWords.length >= 15 ? ownWords : '') || F.clean(groupLabel) || text(boxLabel) || text(legend))) ||
           ariaLabel ||
           text(linked) ||
           labelledBy ||
@@ -1660,7 +1662,9 @@
           // Suggestions come from the ATS's server: allow ~3 s (2 s a query
           // when there are several), and let a list left over from an
           // earlier query be replaced before giving up.
-          for (let n = 0; n < (queries.length > 1 ? 40 : 60); n++) {
+          // By the clock, not a count: a slow search (SmartRecruiters' City)
+          // or a background window's slowed timers still get their time.
+          for (const until = Date.now() + (queries.length > 1 ? 5000 : 9000); Date.now() < until; ) {
             await pause(50);
             if (!active() || !el.isConnected) return false;
             // Workday takes a search's one result by itself on Enter (seen

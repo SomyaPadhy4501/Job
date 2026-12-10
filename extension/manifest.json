@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Board Capture",
-  "version": "1.27.22",
+  "version": "1.27.23",
   "description": "Sends the job listings a careers page loads to your own job board, and fills job applications, sign-ups and emailed codes from your profile. Personal use; load unpacked.",
   "permissions": [
     "storage",

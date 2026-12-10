@@ -111,7 +111,8 @@ test('sponsorship distinguishes present, future, either, and unknown', () => {
   ])
     assert.equal(answer(label), 'Yes', label);
   assert.equal(answer('Do you currently require visa sponsorship?'), 'No');
-  assert.equal(answer('Do you require visa sponsorship?'), undefined);
+  // No time given: Yes when you need it now or later (the owner's call, 2026-12-09).
+  assert.equal(answer('Do you require visa sponsorship?'), 'Yes');
   const label = 'Will you require sponsorship now or in the future?';
   for (const [now, future, expected] of [
     [false, null, undefined],
@@ -361,8 +362,8 @@ test('"require <employer> to sponsor you" wording: US or unstated only, timefram
     assert.equal(F.classify(radio(q)).kind, 'sponsorship', q);
     assert.deepEqual(F.resolve(radio(q), profile), ['Yes'], q);
   }
-  // No timeframe, and now/future differ: left for the applicant.
-  assert.deepEqual(F.resolve(radio('Will you require us to sponsor you for a work visa?'), profile), []);
+  // No time given: Yes when you need it now or later (the owner's call, 2026-12-09).
+  assert.deepEqual(F.resolve(radio('Will you require us to sponsor you for a work visa?'), profile), ['Yes']);
   for (const q of [
     'Will you require Stripe to sponsor you for a work permit in Canada now or in the future?',
     'Will you require Stripe to sponsor you for a UK work permit?',
@@ -1199,7 +1200,9 @@ test('years of experience from the dates of your jobs, and more education and sp
   assert.deepEqual([...F.resolve(text('Years of experience'), {})], []);
   // A list of ranges: the one that holds it.
   const ranges = { label: 'Years of experience', type: 'select', options: ['Select', '0-1 years', '1-3 years', '3-5 years', '5+ years'] };
-  assert.deepEqual([...F.resolve(ranges, p)], ['1-3 years']);
+  assert.equal(ranges.options[F.pick(ranges.options, F.resolve(ranges, p))], '1-3 years');
+  const bins = { label: 'Years of experience *', type: 'select', options: ['Select...', '0-2 years', '3-5 years', '6-10 years', '10+ years'] };
+  assert.equal(bins.options[F.pick(bins.options, F.resolve(bins, p))], '0-2 years');
   // A threshold question isn't a count: the AI or you.
   assert.notEqual(F.classify({ label: 'Do you have a minimum of 2 years of mobile engineering experience?', type: 'radio' }).kind, 'experienceYears');
   // Education asked in other words.
@@ -1209,4 +1212,30 @@ test('years of experience from the dates of your jobs, and more education and sp
   assert.equal(F.classify({ label: 'Do you require work sponsorships? *', type: 'combo' }).kind, 'sponsorship');
   assert.deepEqual([...F.resolve({ label: 'Are you a US citizen or Green Card holder?', type: 'radio', options: ['Yes', 'No'] }, p)], ['No']);
   assert.deepEqual([...F.resolve(text('How did you hear about, or where did you find, this job posting?'), p)], ['LinkedIn']);
+});
+
+test('years for a skill on your skills list, years as choice buttons, and sponsorship with no time (retried queue, 2026-12-09)', () => {
+  const p = {
+    skills: ['Python', 'SQL'],
+    experience: [
+      { company: 'Example AI', title: 'ML Engineer Intern', startDate: '2025-06', endDate: '2025-12', description: 'Built agents' },
+      { company: 'Acme', title: 'Research Assistant', startDate: '2023-09', endDate: '2025-05', description: 'Deep learning research' },
+    ],
+    workAuth: { requiresSponsorshipNow: false, requiresSponsorshipFuture: true },
+  };
+  // Python is a skill no job names: all the work history, said so.
+  const python = F.resolve({ label: 'How many years of hands on experience do you have with Python?', type: 'number' }, p);
+  assert.deepEqual([...python], ['2']);
+  assert.match(python.note, /in your skills/);
+  // Neither in a job nor in the skills: left for you.
+  assert.deepEqual([...F.resolve({ label: 'How many years of experience do you have with Rust?', type: 'number' }, p)], []);
+  // Choice buttons (Obin AI on Gem): the range that holds the completed years.
+  const radio = { label: 'Years of experience *', type: 'radio', options: ['0-2 years', '3-5 years', '6-10 years', '10+ years'] };
+  assert.equal(radio.options[F.pick(radio.options, F.resolve(radio, p))], '0-2 years');
+  // No time given, needed later: Yes.
+  assert.deepEqual(F.resolve({ label: 'Do you require work sponsorships? *', type: 'radio', options: ['Yes', 'No'] }, p), ['Yes']);
+  // A one-sentence project description is written by the AI, not looked up.
+  const project = { label: 'Single sentence description of your last project in building AI agents *', type: 'text', kind: 'question' };
+  assert.equal(F.draftCandidates([project]).length, 1);
+  assert.equal(F.lookupCandidates([project]).length, 0);
 });

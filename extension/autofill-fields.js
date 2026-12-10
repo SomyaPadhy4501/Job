@@ -301,28 +301,31 @@
     return null;
   }
   function experienceValues(c, d, profile) {
-    const months = experienceMonths(profile.experience, c.skill);
+    let months = experienceMonths(profile.experience, c.skill);
+    let note = 'From the dates in your work history (' + months + ' months' + (c.skill ? ' in jobs naming ' + c.skill : '') + '), check it';
+    const listed = c.skill && (profile.skills || []).some((s) => clean(s).toLowerCase() === c.skill.toLowerCase());
+    if (months === null && listed) {
+      months = experienceMonths(profile.experience, '');
+      note = c.skill + ' is in your skills and no job names it: all your work history counted (' + months + ' months), check it';
+    }
     if (months === null) return [];
     const years = months / 12;
-    const note = 'From the dates in your work history (' + months + ' months' + (c.skill ? ' naming ' + c.skill : '') + '), check it';
-    const options = (d.options || []).filter((o) => yearsRange(o));
-    if (options.length >= 2) {
-      // The option whose range holds it; a single number, the nearest one.
-      const held = options.filter((o) => {
-        const [lo, hi] = yearsRange(o);
-        return lo === hi ? false : years >= lo && (hi === Infinity || years <= hi);
-      });
-      const pick = held.length === 1 ? held[0] : options.map((o) => [o, Math.abs(yearsRange(o)[0] - Math.round(years))]).filter(([o]) => yearsRange(o)[0] === yearsRange(o)[1]).sort((a, b) => a[1] - b[1])[0]?.[0];
-      if (!pick) return [];
-      const values = [pick];
-      values.note = note;
-      return values;
-    }
-    if (d.members || d.type === 'combo') return [];
-    // Whole years, as forms take them (7 months is 1).
-    const values = [String(Math.round(years))];
+    // Whole years when typed (7 months is 1); a list's option by its ranges (pick).
+    const values = Object.defineProperty([String(Math.round(years))], 'years', { value: years });
     values.note = note;
     return values;
+  }
+  // The option whose range holds `years` ("1-3 years"), else the nearest
+  // plain number; -1 when the list says neither.
+  function pickYears(options, years) {
+    const ranged = options.map((o, i) => [i, yearsRange(o)]).filter(([, r]) => r);
+    if (ranged.length < 2) return -1;
+    // Completed years, as ranges count them (2 years 4 months is in "0-2 years").
+    const whole = Math.floor(years);
+    const held = ranged.filter(([, [lo, hi]]) => lo !== hi && whole >= lo && (hi === Infinity || whole <= hi));
+    if (held.length === 1) return held[0][0];
+    const plain = ranged.filter(([, [lo, hi]]) => lo === hi).sort((a, b) => Math.abs(a[1][0] - Math.round(years)) - Math.abs(b[1][0] - Math.round(years)));
+    return plain.length && (!held.length || held.length > 1) ? plain[0][0] : -1;
   }
   // ─── Qualifications in your profile ───────────────────────────────────
   // Languages, licenses and certifications, a security clearance, a
@@ -1896,7 +1899,6 @@
       future = auth.requiresSponsorshipFuture;
     if (when === 'now') return now;
     if (when === 'future') return future;
-    if (when === 'unspecified' && now !== future) return null;
     if (now === true || future === true) return true;
     return now === false && future === false ? false : null;
   }
@@ -2091,6 +2093,8 @@
   function pick(options, values) {
     // A country (or its calling code) in any of the ways forms list it.
     if (values.country) return pickCountry(options, values.country);
+    // Years of experience: the range that holds it.
+    if (typeof values.years === 'number') return pickYears(options, values.years);
     const norm = norms[values.match] || key;
     const tiers = values.tiers || [values];
     for (const tier of tiers) {
@@ -2655,7 +2659,7 @@ ZW|Zimbabwe|ZWE|263`;
   // "Have you worked here before?": a fact about you, not something to draft.
   const YES_NO = /^\s*(?:are|do|did|have|has|were|will|would|is|was)\s+(?:you|your)\b/i;
   const OPEN_QUESTION =
-    /\b(?:why|describe|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates))\b/i;
+    /\b(?:why|describe|description of|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates)|in (?:one|a single|1|two|2) sentences?|single sentence)\b/i;
   const MAX_DRAFTS = 8;
   function draftable(label) {
     const text = clean(label);
