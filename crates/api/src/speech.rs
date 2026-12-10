@@ -828,10 +828,13 @@ const QUEUE_VERBS: &[&str] = &[
     "enqueue", "submit",
 ];
 /// Words a request may start with before its verb ("can you please queue").
+/// A turned-down offer counts too: "no, queue number 1 and 2" (after
+/// "should I queue all 14?") queues those two.
 const LEAD_IN: &[&str] = &[
     "please", "can", "could", "would", "will", "you", "go", "ahead", "and", "hey", "siri", "ok",
     "okay", "now", "i", "want", "wanna", "to", "like", "lets", "let", "us", "just", "also", "then",
     "yes", "yeah", "so", "id", "need", "do", "how", "about", "what", "maybe", "if", "um", "uh",
+    "no", "nope", "nah", "actually", "instead", "only", "wait", "rather", "but", "well", "oh",
 ];
 
 fn verb_at_start(tokens: &[String], verbs: &[&str]) -> Option<usize> {
@@ -1316,6 +1319,27 @@ mod tests {
             "from the last 2 days"
         );
         assert_eq!(Window::Minutes(45).phrase(), "from the last 45 minutes");
+    }
+
+    #[test]
+    fn queueing_after_turning_down_an_offer() {
+        // What Siri heard after "Should I queue all 14? Say yes or no."
+        assert_eq!(
+            queue("No queue number one number two"),
+            Target::Numbers(vec![1, 2])
+        );
+        assert_eq!(
+            queue("no, just queue number 3"),
+            Target::Numbers(vec![3])
+        );
+        assert_eq!(
+            queue("actually only queue the first two"),
+            Target::Numbers(vec![1, 2])
+        );
+        assert_eq!(queue("nope, queue 2 and 4"), Target::Numbers(vec![2, 4]));
+        // A plain no is still a no.
+        assert_eq!(parse("no"), Intent::No);
+        assert!(!matches!(parse("no don't queue them"), Intent::Queue(_)));
     }
 
     #[test]
