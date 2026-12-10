@@ -9,7 +9,10 @@
 //! 2. It listens, sends what the user said, speaks `speech`, and listens
 //!    again while `expectsReply` is true.
 //!
-//! What people say is read by `speech.rs`. Lists are read out five at a
+//! What people say is read by a Groq model when one is set up
+//! (`voice_ai.rs`), which also answers questions about a job from its
+//! posting, and otherwise by the keyword rules in `speech.rs`, which also
+//! answer the short replies they can't get wrong. Lists are read out five at a
 //! time; `voice_sessions` (migration 017) keeps the last list for 30
 //! minutes, so "queue number 2", "queue them" and "more" work. "Queue" with
 //! a time window or filters ("queue the jobs from the past hour") queues
@@ -52,6 +55,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::http::JsonBody;
 use crate::queue::{self, Actor};
 use crate::speech::{self, Ask, Intent, Target, Window};
+use crate::voice_ai;
 
 pub const VOICE_SCOPE: &str = "voice";
 /// How long "number 2" keeps pointing at the last list.
@@ -76,8 +80,11 @@ const NO_LIST: &str =
 const HELP: &str = "You can say things like: show me the jobs from the past hour. \
 Show new grad machine learning jobs in Seattle. Tell me about number 2. \
 Queue number 2, or queue them all. Queue every job from the last 3 hours. \
-What's in my queue? Answer the agent's questions. Pause my alerts. \
-Say stop when you're done.";
+Ask about a job, like: does number 2 sponsor visas? What's in my queue? \
+Answer the agent's questions. Pause my alerts. Say stop when you're done.";
+const UNCLEAR: &str = "Sorry, I can only help with your job search. You can say: show me the \
+jobs from the past hour, tell me about number 2, or queue them. Say stop when you're done.";
+const WHICH_JOB: &str = "Which one? Say its number, like: does number 2 sponsor visas?";
 
 // ---------------------------------------------------------------------------
 // The request and the answer
@@ -453,6 +460,13 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
         return Ok(said);
     }
 
+    // The AI reads what the keyword rules could get wrong.
+    let intent = if voice_ai::worth_asking(text, &intent) {
+        understand(state, &s, text).await?.unwrap_or(intent)
+    } else {
+        intent
+    };
+
     let said = match intent {
         Intent::Hello => hello(state, user_id, &clock).await?,
         Intent::Show(ask) => show(state, user_id, &mut s, &ask, &clock).await?,
@@ -491,6 +505,10 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
             ))
         }
         Intent::Help => say(HELP),
+        Intent::Ask { target, question } => {
+            ask_about(state, &mut s, &target, &question, &clock).await?
+        }
+        Intent::Unclear => say(UNCLEAR),
         Intent::No | Intent::Bye => {
             db::voice::end_session(pool, user_id).await?;
             db::chat::take_pending(pool, user_id, CHANNEL.as_str()).await?;
@@ -499,6 +517,34 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
     };
     keep(state, user_id, &s).await?;
     Ok(said)
+}
+
+/// The AI's reading of a sentence, given the list just read out; `None`
+/// when it's off or gave no usable command.
+async fn understand(state: &AppState, s: &VoiceSession, text: &str) -> ApiResult<Option<Intent>> {
+    if state.groq.is_none() {
+        return Ok(None);
+    }
+    let shown = (s.shown.max(0) as usize).min(s.jobs.len());
+    let rows = if shown == 0 {
+        Vec::new()
+    } else {
+        db::voice::jobs_by_ids(state.pool()?, &s.jobs[..shown]).await?
+    };
+    let listed = s.jobs[..shown]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| rows.iter().find(|r| r.id == *id).map(|r| (i + 1, r)))
+        .collect();
+    let number = |id: i32| s.jobs.iter().position(|j| *j == id).map(|i| i + 1);
+    let context = voice_ai::Context {
+        label: &s.label,
+        listed,
+        total: s.jobs.len(),
+        focus: s.focus.and_then(number),
+        offer: s.offer.as_ref().map(Vec::len),
+    };
+    Ok(voice_ai::understand(state, &context, text).await)
 }
 
 async fn keep(state: &AppState, user_id: Uuid, s: &VoiceSession) -> ApiResult<()> {
@@ -820,6 +866,100 @@ async fn details(
         )],
         expects_reply: true,
         open_url: Some(url),
+    })
+}
+
+/// A question about jobs in the list ("does number 2 sponsor visas?",
+/// "which of these are remote?"), answered by the AI from their postings.
+async fn ask_about(
+    state: &AppState,
+    s: &mut VoiceSession,
+    target: &Target,
+    question: &str,
+    clock: &Clock,
+) -> ApiResult<Said> {
+    let ids: Vec<i32> = match target {
+        Target::Numbers(numbers) => {
+            if s.jobs.is_empty() {
+                return Ok(say(NO_LIST));
+            }
+            let ids = picked(s, numbers);
+            if ids.is_empty() {
+                return Ok(out_of_range(s));
+            }
+            ids
+        }
+        Target::Listed => {
+            if s.jobs.is_empty() {
+                return Ok(say(NO_LIST));
+            }
+            // The jobs just read out.
+            let shown = (s.shown.max(1) as usize).min(s.jobs.len());
+            s.jobs[shown.saturating_sub(SPOKEN)..shown].to_vec()
+        }
+        Target::That | Target::Matching(_) => match one_job(s, &Target::That) {
+            Some(id) => vec![id],
+            None if s.jobs.is_empty() => return Ok(say(NO_LIST)),
+            None => return Ok(say(WHICH_JOB)),
+        },
+    };
+    let ids: Vec<i32> = ids.into_iter().take(voice_ai::ASK_MAX_JOBS).collect();
+    let pool = state.pool()?;
+    let rows = db::voice::jobs_by_ids(pool, &ids).await?;
+    if rows.is_empty() {
+        return Ok(say("That job isn't on the board any more. Anything else?"));
+    }
+    let postings = db::voice::job_postings(pool, &ids).await?;
+    let number = |id: i32| s.jobs.iter().position(|j| *j == id).map_or(1, |i| i + 1);
+    let facts: Vec<voice_ai::JobFacts> = rows
+        .iter()
+        .map(|job| voice_ai::JobFacts {
+            n: number(job.id),
+            title: job.job_title.clone(),
+            company: job.company_name.clone(),
+            place: job.location.clone().unwrap_or_default(),
+            sponsorship: match job.sponsorship.as_str() {
+                "YES" => "sponsors visas",
+                "NO" => "doesn't sponsor visas",
+                _ => "unknown",
+            }
+            .to_owned(),
+            came_in: OffsetDateTime::parse(&job.first_seen_at, &Rfc3339)
+                .map(|t| format!("{} ago", span(clock.now - t)))
+                .unwrap_or_else(|_| "unknown".to_owned()),
+            posting: postings
+                .iter()
+                .find(|(id, _)| *id == job.id)
+                .map(|(_, text)| crate::matching::plain_text(text))
+                .unwrap_or_default(),
+        })
+        .collect();
+    let Some(answer) = voice_ai::answer(state, question, &facts).await else {
+        return Ok(say(
+            "Sorry, I can't answer questions about jobs right now. Say tell me about number 2 \
+             for the basics, or queue it.",
+        ));
+    };
+    let site = &state.config.notify.site_url;
+    let jobs: Vec<Value> = rows
+        .iter()
+        .map(|job| job_json(number(job.id), job, site))
+        .collect();
+    let one = rows.len() == 1;
+    if one {
+        s.focus = Some(rows[0].id);
+    }
+    let hint = if one {
+        "Say queue it to add it, or ask me something else."
+    } else {
+        "Anything else?"
+    };
+    Ok(Said {
+        speech: format!("{answer} {hint}"),
+        text: String::new(),
+        jobs,
+        expects_reply: true,
+        open_url: None,
     })
 }
 

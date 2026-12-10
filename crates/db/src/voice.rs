@@ -101,6 +101,18 @@ pub async fn jobs_by_ids(
         .collect())
 }
 
+/// The postings' text, by job id: the English translation when there is
+/// one. A job without any text is left out.
+pub async fn job_postings(db: impl PgExecutor<'_>, ids: &[i32]) -> Result<Vec<(i32, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, COALESCE(NULLIF(description_en, ''), description) FROM jobs
+         WHERE id = ANY ($1) AND COALESCE(NULLIF(description_en, ''), description, '') <> ''",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?)
+}
+
 /// When the user's apply agent last called the server (its newest token
 /// use), if it ever did.
 pub async fn agent_last_seen(

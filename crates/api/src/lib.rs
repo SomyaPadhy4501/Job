@@ -60,6 +60,7 @@ pub mod story;
 pub mod tailor;
 pub mod telegram;
 pub mod voice;
+pub mod voice_ai;
 pub mod workday_login;
 
 use std::sync::Arc;

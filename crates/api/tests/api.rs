@@ -6911,3 +6911,163 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
         .collect::<String>();
     assert!(!again.contains(&format!("### id {abroad}\n")), "{again}");
 }
+
+/// A fake Groq that answers each request with the next of `replies` (a
+/// status and the chat completion's text), and records every request body.
+async fn fake_groq_script(
+    replies: Vec<(u16, String)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
+        replies,
+    )));
+    let got = seen.clone();
+    let app = Router::new().fallback(move |body: axum::body::Bytes| {
+        let (got, queue) = (got.clone(), queue.clone());
+        async move {
+            got.lock()
+                .unwrap()
+                .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+            let (status, content) = queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or((500, String::new()));
+            let reply = json!({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": content },
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+            });
+            (StatusCode::from_u16(status).unwrap(), axum::Json(reply))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn siri_with_the_ai_reads_loose_sentences_and_answers_questions_about_a_job() {
+    let tag = spoken_tag();
+    let (groq_url, seen) = fake_groq_script(vec![
+        (
+            200,
+            json!({ "action": "show", "search": { "minutes": 60, "words": [tag] } }).to_string(),
+        ),
+        (
+            200,
+            json!({
+                "action": "ask", "target": "numbers", "numbers": [1],
+                "question": "Does number 1 need Rust?",
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            "**Yes.** Number 1 asks for three years of Rust.".into(),
+        ),
+        (200, json!({ "action": "other" }).to_string()),
+        // Both voice models fail: the keyword rules answer.
+        (500, String::new()),
+        (500, String::new()),
+    ])
+    .await;
+    let Some(app) = app_with(|c| {
+        c.notify.site_url = "https://board.example".into();
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+    }) else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let made = a
+        .json(Method::POST, "/api/me/voice-tokens", json!({}))
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let token = made.json()["token"].as_str().unwrap().to_owned();
+    let mut siri = bearer_browser(&app, &token);
+    let rust = insert_job(
+        &app.pool,
+        &unique("Voiceai"),
+        &format!("{tag} Platform Engineer"),
+    )
+    .await;
+    sqlx::query("UPDATE jobs SET description = $1 WHERE id = $2")
+        .bind("<p>You have 3+ years of <b>Rust</b>.</p>")
+        .bind(rust)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    // A loose sentence: the AI reads it as a search.
+    let shown = talk(
+        &mut siri,
+        "/api/voice",
+        &format!("could you pull up the {tag} roles from the past hour for me"),
+    )
+    .await;
+    let speech = shown["speech"].as_str().unwrap();
+    assert!(
+        speech.contains(&format!("I found 1 {tag} job from the last hour")),
+        "{speech}"
+    );
+
+    // A question about a job: answered from its posting.
+    let answer = talk(&mut siri, "/api/voice", "does the first one need rust").await;
+    assert_eq!(
+        answer["speech"],
+        "Yes. Number 1 asks for three years of Rust. Say queue it to add it, or ask me \
+         something else.",
+        "{answer}"
+    );
+    assert_eq!(answer["jobs"][0]["id"], rust);
+    {
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(
+            sent[0]["model"],
+            api::voice_ai::DEFAULT_MODELS[0],
+            "the first voice model"
+        );
+        let context = sent[1]["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            context.contains(&format!("1. {tag} Platform Engineer at Voiceai"))
+                && context.ends_with("\"does the first one need rust\""),
+            "{context}"
+        );
+        let posting = sent[2]["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            posting.contains("3+ years of") && posting.contains("Rust") && !posting.contains("<b>"),
+            "{posting}"
+        );
+    }
+
+    // "Queue it": the job just asked about, and the AI isn't asked.
+    let queued = talk(&mut siri, "/api/voice", "queue it").await;
+    let speech = queued["speech"].as_str().unwrap();
+    assert!(speech.contains("I queued"), "{speech}");
+    assert_eq!(seen.lock().unwrap().len(), 3, "a short sure reply");
+
+    // Off topic: no search for "weather".
+    let other = talk(&mut siri, "/api/voice", "what's the weather like tomorrow").await;
+    assert!(
+        other["speech"]
+            .as_str()
+            .unwrap()
+            .starts_with("Sorry, I can only help"),
+        "{other}"
+    );
+    assert_eq!(other["expectsReply"], true);
+
+    // Every voice model failing: the keyword rules answer.
+    let help = talk(&mut siri, "/api/voice", "what can you do for me today").await;
+    assert!(
+        help["speech"].as_str().unwrap().starts_with("You can say"),
+        "{help}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 6);
+}
