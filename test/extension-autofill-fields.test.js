@@ -1251,3 +1251,17 @@ test('"(Required) Allow us to process your personal information." is an agreemen
   const fact = F.autoSummary([{ label: 'Have you read our data protection policy before?', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true }], { url: 'https://x.example/y', title: 'X', company: 'C', filledAt: 'now' });
   assert.equal(fact.agreements.length ? fact.agreements[0].answer : '', '');
 });
+
+test('a list\'s "0 - Other", one-choice agreement dropdowns, and "confirm receipt" (Coinbase on Greenhouse, 2026-12-09)', () => {
+  // A school not in the list takes its catch-all, however it's spelled.
+  for (const other of ['0 - Other', 'Other (School Not Listed)', 'Other - not listed']) {
+    const labels = ['Aalborg University', other, 'Abilene Christian University'];
+    assert.equal(F.listPick(labels, Object.defineProperty(['Example Institute of Technology'], 'near', { value: { kind: 'name', other: true } })).index, 1, other);
+  }
+  const summary = (label, options) =>
+    F.autoSummary([{ label, type: 'combo', group: 'Needs you', required: true, value: '', kind: 'protected', options }], { url: 'https://job-boards.greenhouse.io/x', title: 'X', company: 'C', filledAt: 'now' });
+  assert.deepEqual(summary('Please confirm receipt of the above linked Global Data Privacy Notice and US Arbitration Agreement.*', ['Yes, I confirm']).agreements.map((a) => a.answer), ['Yes, I confirm']);
+  assert.deepEqual(summary('I understand that the company may use AI tools to assist in the application process. *', ['I understand']).agreements.map((a) => a.answer), ['I understand']);
+  // Confirming a fact is no agreement.
+  assert.deepEqual(summary('Please confirm your phone number', ['Yes', 'No']).agreements.map((a) => a.answer), []);
+});

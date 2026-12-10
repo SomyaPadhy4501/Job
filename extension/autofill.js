@@ -1974,7 +1974,7 @@
       if (r.group !== 'Needs you' || !d.el?.isConnected || !adapter.blank(d)) continue;
       try {
         const options = F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected), 250);
-        if (options.length >= 2) r.options = options;
+        if (options.length >= 2 || (options.length === 1 && F.classify(d).kind === 'protected')) r.options = options;
       } catch {}
       await pause(150);
     }
@@ -2028,6 +2028,7 @@
     const summary = task.summary;
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
+    if (!final && page === pages - 1 && !Flows.nextButton(document) && Flows.pendingSubmit(document)) final = true;
     if (final !== (page === pages - 1))
       throw new Error('The form isn’t what you approved any more (its steps changed). Press Retry to fill it again.');
     const resumeId = await ready(summary.resume?.id || '', APPROVED_GONE);

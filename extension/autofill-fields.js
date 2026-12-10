@@ -1167,7 +1167,7 @@
     return words ? norm.findIndex((l) => words.test(l)) : -1;
   }
   const OTHER_OPTION =
-    /^(?:others?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
+    /^(?:(?:\d+\s*[-–:.)]\s*)?others?|others?\s*[-–(:,]\s*(?:(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? )?(?:is )?not (?:listed|(?:in|on) (?:the|this) list)\)?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
   // The option to choose for `values` among `labels`: { index, how, tier }.
   // how: 'exact' (your own answer), 'closest' or 'other'; index -1 if none.
   function listPick(labels, values) {
@@ -2779,7 +2779,7 @@ ZW|Zimbabwe|ZWE|263`;
   // Words that ask you to agree to something, and questions about facts
   // ("Have you signed a non-compete agreement?") that only you can answer.
   const AGREE_LABEL =
-    /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking)|allow us to (?:process|store|use|keep|retain)|(?:process|processing|storage|use|retention) of (?:my|your) (?:personal )?(?:information|data)|data (?:protection|privacy|processing)|gdpr)\b/i;
+    /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking)|allow us to (?:process|store|use|keep|retain)|(?:please )?confirm (?:receipt|(?:that )?you (?:have )?(?:read|received|understand|agree|acknowledge))|acknowledge receipt|(?:process|processing|storage|use|retention) of (?:my|your) (?:personal )?(?:information|data)|data (?:protection|privacy|processing)|gdpr)\b/i;
   const NOT_AN_AGREEMENT = /^(?:have|has|had|did|do you have|were|was|are|is)\b|non-?compete|convict|criminal|felony|disciplin|terminat|sanction|relocat|sponsor/i;
   // The answer that agrees: a single checkbox ticked, or the one option of a
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
