@@ -394,6 +394,37 @@ pub fn names_us_place(location: &str) -> bool {
     })
 }
 
+mod places;
+
+static LOCATION_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:job |work )?location\s*:\s*(.+)").expect("location line")
+});
+static ABROAD_PLACE: LazyLock<Regex> = LazyLock::new(|| {
+    let names: Vec<String> = places::ABROAD.iter().map(|p| regex::escape(p)).collect();
+    regex::RegexBuilder::new(&format!(
+        r"(?i)(?:^|[^\p{{L}}\p{{N}}])(?:{})(?:$|[^\p{{L}}\p{{N}}])",
+        names.join("|")
+    ))
+    .size_limit(64 << 20)
+    .build()
+    .expect("places abroad")
+});
+/// "US" or "America" as a word, in capitals.
+static US_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:US|America)\b").expect("US word"));
+
+/// A line of the posting that states the job's location, abroad, and names
+/// no US place: "Location: India Chennai (5 days/week)". Such a line places
+/// the job abroad even when the location field names a US state (Appian's
+/// "McLean, Virginia", its headquarters, on a job in Chennai).
+fn location_line_abroad(line: &str) -> bool {
+    let Some(place) = LOCATION_LINE.captures(line).and_then(|c| c.get(1)) else {
+        return false;
+    };
+    let place = place.as_str();
+    ABROAD_PLACE.is_match(place) && !names_us_place(place) && !US_WORD.is_match(place)
+}
+
 pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Verdict>> {
     let text = raw.trim();
     let start = text.find('{')?;
@@ -411,11 +442,16 @@ pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Ver
         let country = item.country.trim().to_ascii_uppercase();
         let country = (country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase()))
             .then_some(country);
-        // "Abroad" counts only where the location leaves it open: never on a
+        // "Abroad" counts only where the location leaves it open: not on a
         // location that names a US place ("Pittsburgh, PA" whose posting
-        // mentions UK work rights for another office), nor when the model
+        // mentions UK work rights for another office) unless the quote is the
+        // posting's own "Location:" line abroad, and never when the model
         // itself says the country is the US.
-        let abroad_ok = country.as_deref() != Some("US") && !names_us_place(&p.location);
+        let location_line = lines
+            .iter()
+            .any(|l| location_line_abroad(l) && quoted(l, &evidence));
+        let abroad_ok =
+            country.as_deref() != Some("US") && (!names_us_place(&p.location) || location_line);
         let us = match item.us_ok.as_str() {
             "yes" => Some(true),
             "no" if proven && abroad_ok => Some(false),
@@ -671,6 +707,53 @@ mod tests {
             "Bangalore, India",
         ] {
             assert!(!names_us_place(loc), "{loc}");
+        }
+    }
+
+    #[test]
+    fn a_location_line_abroad_still_hides_a_us_named_location() {
+        // Live 2026-12-10: Appian, "McLean, Virginia" (its headquarters), on a
+        // job whose posting says it is in Chennai.
+        let p = posting(
+            12,
+            "McLean, Virginia",
+            "Senior Software Engineer\nLocation: India Chennai (5 days/week)\nYou will build our platform.",
+        );
+        let lines = excerpts(&p.description);
+        let batch = vec![(p, lines)];
+        let raw = r#"{"jobs":[{"id":12,"us_ok":"no","country":"IN","sponsorship":"unstated","citizenship":false,"evidence":"Location: India Chennai (5 days/week)"}]}"#;
+        let v = &read_reply(raw, &batch).unwrap()[0];
+        assert_eq!(v.us, Some(false));
+        assert_eq!(
+            v.note.as_deref(),
+            Some("Location: India Chennai (5 days/week)")
+        );
+        // Confluence-style: a quote that isn't a location line keeps the US job.
+        let p = posting(
+            13,
+            "Pittsburgh, PA",
+            "Location: Pittsburgh, PA\nYou must have the right to work in the UK for our London office.",
+        );
+        let lines = excerpts(&p.description);
+        let batch = vec![(p, lines)];
+        let raw = r#"{"jobs":[{"id":13,"us_ok":"no","country":"GB","sponsorship":"unstated","citizenship":false,"evidence":"right to work in the UK"}]}"#;
+        assert_eq!(read_reply(raw, &batch).unwrap()[0].us, None);
+        // A location line that also names a US place doesn't count.
+        for line in [
+            "Location: Chennai, India or Austin, Texas",
+            "Location: anywhere in the US or India",
+            "Location: Pittsburgh, PA",
+            "Work Location: Remote",
+            "You will work with teams in India",
+        ] {
+            assert!(!location_line_abroad(line), "{line}");
+        }
+        for line in [
+            "Location: India Chennai (5 days/week)",
+            "Job Location: Bengaluru, Karnataka",
+            "Work location: Toronto, Ontario (hybrid)",
+        ] {
+            assert!(location_line_abroad(line), "{line}");
         }
     }
 }

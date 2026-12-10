@@ -12,13 +12,17 @@
 //   DATABASE_URL=... node src/scripts/clear-ai-abroad.js
 //   DATABASE_URL=... node src/scripts/clear-ai-abroad.js --apply
 
-const { namesUSPlace } = require('../services/geo');
+const { namesUSPlace, locationLineAbroad } = require('../services/geo');
 
 const APPLY = process.argv.includes('--apply');
 
-// Rows whose abroad verdict doesn't stand.
+// Rows whose abroad verdict doesn't stand: the AI said the US, or the
+// location names a US place and the AI's quote isn't the posting's own
+// "Location:" line abroad (Appian's "Location: India Chennai" stays hidden).
 function wronglyAbroad(row) {
-  return row.ai_us === 0 && (String(row.ai_country || '').toUpperCase() === 'US' || namesUSPlace(row.location));
+  if (row.ai_us !== 0) return false;
+  if (String(row.ai_country || '').toUpperCase() === 'US') return true;
+  return namesUSPlace(row.location) && !locationLineAbroad(row.ai_note);
 }
 
 async function main() {

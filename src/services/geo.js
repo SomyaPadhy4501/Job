@@ -205,6 +205,20 @@ function namesUSPlace(location) {
   });
 }
 
+// A line of the posting that states the job's location abroad and names no
+// US place ("Location: India Chennai (5 days/week)"): it places the job
+// abroad even when the location field names a US state (Appian's "McLean,
+// Virginia", its headquarters). Same rule as board_check.rs
+// `location_line_abroad`.
+function locationLineAbroad(line) {
+  const m = /\b(?:job |work )?location\s*:\s*(.+)/i.exec(String(line || ''));
+  if (!m) return false;
+  const place = m[1];
+  if (namesUSPlace(place) || /\b(?:US|America)\b/.test(place)) return false;
+  const p = place.toLowerCase();
+  return COUNTRY_RE.test(p.replace(STATE_NAME_RE_G, ' ')) || FOREIGN_PLACE_RE.test(p);
+}
+
 // One office's verdict from its own words: 'US' when it names the United
 // States, 'FOREIGN' when it names another country (and no US state) or a
 // city abroad (and no US state), else null for normalize.js's older rules.
@@ -302,6 +316,7 @@ module.exports = {
   officeVerdict,
   prefixVerdict,
   namesUSPlace,
+  locationLineAbroad,
   offices,
   remoteAbroad,
   bareRemote,

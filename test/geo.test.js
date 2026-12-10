@@ -248,3 +248,18 @@ test('a location naming a US place is never placed abroad by the AI check', () =
   assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'GB', location: 'Newcastle upon Tyne , Tyne and Wear, Remote' }), false);
   assert.strictEqual(wronglyAbroad({ ai_us: null, ai_country: null, location: 'Pittsburgh, PA' }), false);
 });
+
+test('a "Location:" line abroad still hides a job whose location field names a US state', () => {
+  const { locationLineAbroad } = require('../src/services/geo');
+  const { wronglyAbroad } = require('../src/scripts/clear-ai-abroad');
+  for (const line of ['Location: India Chennai (5 days/week)', 'Job Location: Bengaluru, Karnataka', 'Work location: Toronto, Ontario (hybrid)']) {
+    assert.strictEqual(locationLineAbroad(line), true, line);
+  }
+  for (const line of ['Location: Chennai, India or Austin, Texas', 'Location: anywhere in the US or India', 'Location: Pittsburgh, PA', 'Work Location: Remote', 'right to work in the UK', 'You will work with teams in India']) {
+    assert.strictEqual(locationLineAbroad(line), false, line);
+  }
+  // Live 2026-12-10: Appian stays hidden; Confluence comes back.
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'IN', location: 'McLean, Virginia', ai_note: 'Location: India Chennai (5 days/week)' }), false);
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'US', location: 'Pittsburgh, PA', ai_note: 'right to work in the UK' }), true);
+  assert.strictEqual(wronglyAbroad({ ai_us: 0, ai_country: 'GB', location: 'Pittsburgh, PA', ai_note: 'right to work in the UK' }), true);
+});
