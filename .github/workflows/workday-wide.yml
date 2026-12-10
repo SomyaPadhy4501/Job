@@ -11,7 +11,15 @@ name: workday-wide
 on:
   schedule:
     - cron: '23,53 * * * *'
+  # Manual runs always do the work. An outside scheduler sends gated=true
+  # every 30 minutes, so the due check below decides, as for schedule:
+  # GitHub's own cron fires this only about twice a day (see HANDOFF).
   workflow_dispatch:
+    inputs:
+      gated:
+        description: Only run if due (for an outside scheduler)
+        type: boolean
+        default: false
 
 concurrency:
   group: workday-wide
@@ -32,7 +40,7 @@ jobs:
 
       - name: Is a run due?
         id: due
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.gated
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/due.sh workday-wide.yml "Collect discovered Workday employers" 180 55

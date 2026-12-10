@@ -1089,20 +1089,23 @@ Neon's free plan is 1 GB (not 0.5 GB as written above) and 100 compute-hours a
 month shared with the collector. Anonymous visitors never touch the accounts
 tables: the web app calls `/api/auth/me` only when the `jb_li` cookie is set.
 
-### Outside scheduler (collect and scrape every 3 hours)
+### Outside scheduler (collect, scrape, workday, workday-wide every 3 hours)
 
 GitHub's cron is unreliable for this repo: runs came 3.5–9 hours apart, and on
-2026-11-24 nothing fired for 14 hours, with GitHub reporting no incident. A
-free outside cron triggers the workflows instead; GitHub's schedule stays as a
-backup, and the due check makes extra triggers harmless.
+2026-11-24 nothing fired for 14 hours, with GitHub reporting no incident. On
+2026-12-08/09 it fired each of these four only about twice a day (4–5 runs in
+48 hours, out of 96 triggers each). A free outside cron triggers the workflows
+instead; GitHub's schedule stays as a backup, and the due check makes extra
+triggers harmless.
 
 1. GitHub → Settings → Developer settings → Fine-grained tokens → new token:
    repository access *Only this repository*, permission *Actions: Read and
    write*, nothing else, longest expiry.
-2. cron-job.org (free) → two cron jobs, every 30 minutes (collect at :11 and
-   :41, scrape at :26 and :56):
+2. cron-job.org (free) → four cron jobs, every 30 minutes, at the minutes of
+   each workflow's own schedule (collect :11/:41, workday :17/:47,
+   workday-wide :23/:53, scrape :26/:56):
    - URL `https://api.github.com/repos/SomyaPadhy4501/Job/actions/workflows/collect.yml/dispatches`
-     (and `scrape.yml/dispatches`), method POST
+     (and `workday.yml`, `workday-wide.yml`, `scrape.yml`), method POST
    - headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`
    - body `{"ref":"main","inputs":{"gated":"true"}}`
    - success is HTTP 204.
@@ -1141,6 +1144,9 @@ failed 55+ minutes ago). A run without it (the Actions button) always works.
 - Still open: GitHub's own cron fires collect only 1-3 times a day, and the
   cron-job.org triggers (above) last reached GitHub on 2026-11-24. Check the
   cron-job.org job history: a 401 there means the GitHub token expired.
+  Still true on 2026-12-09: no `workflow_dispatch` run of collect or scrape in
+  the 48 hours before. workday and workday-wide take `gated` since then too,
+  so they need their own two cron-job.org jobs (above).
 
 ### Boards discovered through freehire.me (2026-12-05)
 
