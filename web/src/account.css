@@ -369,6 +369,12 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .siri-actions { margin-top: 6px; }
 .siri-actions summary { cursor: pointer; font-weight: 500; color: var(--accent); }
 .siri-actions[open] summary { margin-bottom: 4px; }
+.shortcut-outline { list-style: none; margin: 8px 0 12px; padding: 8px 0; background: var(--pill-bg); border-radius: var(--radius-sm); font-size: 0.9em; counter-reset: action; }
+.shortcut-outline li { padding: 3px 10px 3px 0; line-height: 1.35; }
+.shortcut-outline li + li { border-top: 1px solid var(--border-soft); }
+.shortcut-outline span { color: var(--text-muted); }
+.shortcut-part { margin-top: 14px; }
+.shortcut-part h4 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; font-size: 1em; }
 
 /* The apply agent's form on a "Needs you" job (components/NeedsForm.jsx) */
 .needs-form {

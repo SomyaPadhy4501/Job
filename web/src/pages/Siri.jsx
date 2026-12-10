@@ -253,6 +253,50 @@ function VoiceToken({ onToken }) {
   );
 }
 
+// The finished shortcut, drawn the way the Shortcuts editor lists it.
+const OUTLINE = [
+  [0, 'Text', '(empty)'],
+  [0, 'Set variable', 'Said to Text'],
+  [0, 'Repeat', '15 times'],
+  [1, 'Get contents of', 'the board URL (POST, Authorization header, JSON text = Said)'],
+  [1, 'Get Value for', 'speech in Contents of URL'],
+  [1, 'Set variable', 'Speech to Dictionary Value'],
+  [1, 'Get Value for', 'next in Contents of URL'],
+  [1, 'Set variable', 'Next to Dictionary Value'],
+  [1, 'If', 'Next is done'],
+  [2, 'Speak', 'Speech'],
+  [2, 'Stop this shortcut', ''],
+  [1, 'Otherwise', ''],
+  [2, 'Ask for', 'Text with Speech'],
+  [2, 'Set variable', 'Said to Provided Input'],
+  [1, 'End If', ''],
+  [0, 'End Repeat', ''],
+];
+
+function ShortcutOutline() {
+  return (
+    <ol className="shortcut-outline" aria-label="The finished shortcut, action by action">
+      {OUTLINE.map(([depth, action, rest], i) => (
+        <li key={i} style={{ paddingLeft: `${depth * 1.4 + 0.6}em` }}>
+          <strong>{action}</strong> {rest && <span>{rest}</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// One part of the build steps, with its letter.
+function Part({ n, title, children }) {
+  return (
+    <div className="shortcut-part">
+      <h4>
+        <span className="pill">{n}</span> {title}
+      </h4>
+      <ol className="substeps">{children}</ol>
+    </div>
+  );
+}
+
 function SiriPage() {
   const [token, setToken] = useState('');
   const endpoint = `${window.location.origin}/api/voice`;
@@ -299,49 +343,156 @@ function SiriPage() {
         </li>
 
         <li className="card">
-          <h3>Make the shortcut</h3>
+          <h3>Build the shortcut in the Shortcuts app</h3>
           <p>
-            In the <strong>Shortcuts</strong> app tap <strong>+</strong> and add the actions below. Your address and key
-            are filled in.
+            It takes about 10 minutes, once. When you're done it should look exactly like this (indented lines sit
+            inside the block above them):
           </p>
-          <details className="siri-actions">
-            <summary>Show the actions</summary>
-            <ol className="substeps">
-              <li>
-                <strong>Text</strong> (leave empty), then <strong>Set Variable</strong> <code>Said</code> to it.
-              </li>
-              <li>
-                <strong>Repeat</strong> 15 times, with everything below inside.
-              </li>
-              <li>
-                <strong>Get Contents of URL</strong>, method <strong>POST</strong>:
-                <Field name="URL" value={endpoint} />
-                Header <code>Authorization</code>:
-                <Field name="Value" value={header} />
-                Body <strong>JSON</strong>: <code>text</code> = <code>Said</code>, <code>now</code> ={' '}
-                <strong>Current Date</strong> (ISO 8601).
-              </li>
-              <li>
-                <strong>Get Dictionary Value</strong> <code>speech</code>, and again for <code>next</code>.
-              </li>
-              <li>
-                <strong>If</strong> <code>next</code> is <code>done</code>: <strong>Speak Text</strong>{' '}
-                <code>speech</code>, then <strong>Stop This Shortcut</strong>.
-              </li>
-              <li>
-                <strong>Otherwise</strong>: <strong>Ask for Input</strong> with prompt <code>speech</code>, then{' '}
-                <strong>Set Variable</strong> <code>Said</code> to Provided Input.
-              </li>
-            </ol>
-          </details>
+          <ShortcutOutline />
+          <p className="muted small">
+            How to add any action: tap the <strong>search box at the bottom</strong> of the editor (it says{' '}
+            <em>Search Actions</em>), type the action's name, and tap it. It's added at the end. Hold and drag an action
+            to move it. Blue words in an action are buttons: tap them to fill them in.
+          </p>
+
+          <Part n="A" title="Start a new shortcut">
+            <li>
+              Open the <strong>Shortcuts</strong> app, go to the <strong>Shortcuts</strong> tab and tap{' '}
+              <strong>+</strong> (top right).
+            </li>
+            <li>
+              Tap the name at the top (<em>New Shortcut</em>) → <strong>Rename</strong> → type{' '}
+              <code>Job Board</code>. This is what you'll say to Siri.
+            </li>
+          </Part>
+
+          <Part n="B" title="The empty first message (2 actions)">
+            <li>
+              Add <strong>Text</strong>. Leave its box <strong>empty</strong>.
+            </li>
+            <li>
+              Add <strong>Set Variable</strong>. Tap <em>Variable Name</em> and type <code>Said</code>. It should read{' '}
+              <em>Set variable Said to Text</em>.
+            </li>
+          </Part>
+
+          <Part n="C" title="The loop">
+            <li>
+              Add <strong>Repeat</strong>. Tap <em>1 time</em> and change it to <code>15</code>. You now have{' '}
+              <em>Repeat</em> and <em>End Repeat</em>. <strong>Every action from here on goes between them</strong>:
+              if one lands below <em>End Repeat</em>, drag it up.
+            </li>
+          </Part>
+
+          <Part n="D" title="Send what you said to the board">
+            <li>
+              Add <strong>Get Contents of URL</strong>. Tap <em>URL</em> and paste:
+              <Field name="URL" value={endpoint} />
+            </li>
+            <li>
+              Tap the small <strong>arrow (›)</strong> on the action to show its options. Set <strong>Method</strong>{' '}
+              to <strong>POST</strong>.
+            </li>
+            <li>
+              Under <strong>Headers</strong> tap <em>Add new header</em>. Key: <code>Authorization</code>. Value:
+              <Field name="Value" value={header} />
+              {!token && (
+                <span className="muted small">Create your key in step 1 first: it's filled in here.</span>
+              )}
+            </li>
+            <li>
+              Set <strong>Request Body</strong> to <strong>JSON</strong>. Tap <em>Add new field</em> →{' '}
+              <strong>Text</strong>. Key: <code>text</code>. For its value, tap the box, then{' '}
+              <strong>Select Variable</strong> (or the variable bar above the keyboard) and pick <code>Said</code>.
+            </li>
+            <li className="muted">
+              Optional, so "today" means your today: add another <strong>Text</strong> field, key <code>now</code>, value
+              the <strong>Current Date</strong> variable. Tap the blue <em>Current Date</em> and set{' '}
+              <strong>Date Format</strong> to <strong>ISO 8601</strong>.
+            </li>
+          </Part>
+
+          <Part n="E" title="Read the board's answer (4 actions)">
+            <li>
+              Add <strong>Get Dictionary Value</strong>. Tap <em>Key</em>, type <code>speech</code>. It should read{' '}
+              <em>Get Value for speech in Contents of URL</em>.
+            </li>
+            <li>
+              Add <strong>Set Variable</strong>, name <code>Speech</code>.
+            </li>
+            <li>
+              Add <strong>Get Dictionary Value</strong> again, key <code>next</code>.{' '}
+              <strong>Check the last blue word:</strong> it must say <em>Contents of URL</em>. If it says{' '}
+              <em>Dictionary Value</em> or <em>Speech</em>, tap it and pick <strong>Contents of URL</strong>.
+            </li>
+            <li>
+              Add <strong>Set Variable</strong>, name <code>Next</code>.
+            </li>
+          </Part>
+
+          <Part n="F" title="Speak, then listen or finish">
+            <li>
+              Add <strong>If</strong>. Tap <em>Input</em> and pick the <code>Next</code> variable. Tap{' '}
+              <em>Condition</em> → <strong>is</strong>. Tap <em>Text</em> and type <code>done</code>. You get{' '}
+              <em>If</em>, <em>Otherwise</em> and <em>End If</em>.
+            </li>
+            <li>
+              Between <em>If</em> and <em>Otherwise</em>: add <strong>Speak Text</strong> and set its text to the{' '}
+              <code>Speech</code> variable; then add <strong>Stop This Shortcut</strong>.
+            </li>
+            <li>
+              Between <em>Otherwise</em> and <em>End If</em>: add <strong>Ask for Input</strong> (type{' '}
+              <strong>Text</strong>) and set its prompt to the <code>Speech</code> variable; then add{' '}
+              <strong>Set Variable</strong>, name <code>Said</code>, set to <strong>Provided Input</strong>.
+            </li>
+            <li>
+              Check that <em>End If</em> is above <em>End Repeat</em>, and compare with the picture above. Tap{' '}
+              <strong>Done</strong>.
+            </li>
+          </Part>
         </li>
 
         <li className="card">
-          <h3>Name it “Job Board” and talk</h3>
-          <p>
-            Say <strong>"Hey Siri, Job Board"</strong>. Siri reads what's new, then listens: "queue the past hour's
-            jobs", "what's in my queue". Say "stop" to finish.
-          </p>
+          <h3>Try it, then say "Hey Siri, Job Board"</h3>
+          <ol className="substeps">
+            <li>
+              Tap the shortcut once in the app. The first time it asks to connect to{' '}
+              <code>{window.location.host}</code>: tap <strong>Always Allow</strong>.
+            </li>
+            <li>
+              In the app, its answers appear as boxes to type in. Through Siri they're spoken, and Siri listens for your
+              reply.
+            </li>
+            <li>
+              Say <strong>"Hey Siri, Job Board"</strong>. Siri reads what's new, then listens: "queue the past hour's
+              jobs", "what's in my queue". Say <strong>"stop"</strong> to finish.
+            </li>
+          </ol>
+          <details className="siri-actions">
+            <summary>If it doesn't work</summary>
+            <ul className="substeps">
+              <li>
+                <strong>Siri says your key isn't valid, or "unauthorized":</strong> the header value must be{' '}
+                <code>Bearer</code>, one space, then the key, with nothing else. Make a new key in step 1 if unsure.
+              </li>
+              <li>
+                <strong>It reads the greeting every time:</strong> the last <em>Set Variable Said</em> is missing, or
+                the body's <code>text</code> value isn't the <code>Said</code> variable.
+              </li>
+              <li>
+                <strong>It speaks once and stops, or never stops:</strong> the second <em>Get Dictionary Value</em>{' '}
+                isn't reading <em>Contents of URL</em> (part E), or the <em>If</em> compares the wrong variable.
+              </li>
+              <li>
+                <strong>Nothing happens after the first answer:</strong> the actions after <em>Get Contents of URL</em>{' '}
+                ended up below <em>End Repeat</em>. Drag them inside.
+              </li>
+              <li>
+                <strong>Siri runs something else:</strong> rename the shortcut to something unusual, like "Job Board
+                Agent", and say that.
+              </li>
+            </ul>
+          </details>
           <p className="muted small">
             To share it: <strong>Share → Copy iCloud Link</strong>, after clearing your key from it. Each person makes
             their own key here.
