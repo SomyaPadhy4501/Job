@@ -237,7 +237,9 @@ function VoiceToken({ onToken }) {
       {fresh ? (
         <div className="token-once">
           <p>
-            <strong>Your voice token.</strong> It's shown only once, and it's already filled into the steps below.
+            <strong>Your voice token.</strong> It's shown only once. Tap <strong>Copy</strong> now: the shortcut asks
+            for it the first time it runs, already pasted from your clipboard. It's also filled into the by-hand steps
+            below.
           </p>
           <code>{fresh}</code>
           <Copy value={fresh} />
@@ -285,6 +287,56 @@ function ShortcutOutline() {
   );
 }
 
+// What to paste into the Shortcuts app's AI (iOS 27 builds a shortcut from a
+// description). It holds no token: the shortcut asks for it on its first run,
+// filled in from the clipboard, saves it in iCloud Drive and asks again only
+// when the board says the token stopped working (a new one is made here).
+function aiPrompt(endpoint, page) {
+  return `Build me a shortcut named "Job Board". Follow these steps exactly, in this order, with these exact actions. Do not skip, merge, reorder or add steps. Do not type any token into the shortcut: it asks me for it once and saves it.
+
+What it does: it lets me talk to my job board by voice. It remembers my voice token in a file, sends what I say to the board, speaks the board's answer, and keeps listening until the board says the conversation is done.
+
+PART 1. Load my saved token (asked only the first time, then kept)
+1. Add "Get File". Turn OFF "Show Document Picker". Folder: Shortcuts (iCloud Drive). File path: JobBoard/token.txt. Turn OFF "Error If Not Found".
+2. Add "Get Text from Input" with the File from step 1. Add "Set Variable" named Token to that Text.
+3. Add "If": Token "does not have any value". Inside this If (before Otherwise):
+   a. Add "Get Clipboard".
+   b. Add "Ask for Input". Input Type: Text. Prompt: "Paste your Job Board voice token. Make one on ${page}, tap Copy, then come back here. It starts with jbt_." Default Answer: the Clipboard variable.
+   c. Add "Match Text" on Provided Input with the pattern jbt_[A-Za-z0-9_-]{43} (case sensitive ON).
+   d. Add "Get Item from List": First Item of Matches. Add "Set Variable" named Token to that Item.
+   e. Add "If": Token "does not have any value". Inside it: "Show Alert" with the message "That isn't a voice token. Copy it again from ${page} and run Job Board again.", then "Stop This Shortcut". Leave its Otherwise empty. End If.
+   f. Add "Save File" with the input Token. Turn OFF "Ask Where to Save". Folder: Shortcuts. Subpath: JobBoard/token.txt. Turn ON "Overwrite If File Exists".
+   Leave the outer Otherwise empty. End If.
+
+PART 2. Talk to the board
+4. Add "Text" and leave it completely empty. Add "Set Variable" named Said to that Text.
+5. Add "Repeat" 100 times. Every action in steps 6 to 10 goes inside this Repeat, before End Repeat.
+6. Add "Get Contents of URL":
+   - URL: ${endpoint}
+   - Method: POST
+   - Headers: one header. Key: Authorization. Value: the word Bearer, one space, then the Token variable (so it reads "Bearer " followed by Token).
+   - Request Body: JSON, with two Text fields:
+     key "text" = the Said variable
+     key "now" = the Current Date variable, with Date Format set to ISO 8601
+7. Add "Get Dictionary Value": Value for key "speech" in Contents of URL. Add "Set Variable" named Speech.
+8. Add "Get Dictionary Value": Value for key "next" in Contents of URL (it must read from Contents of URL, not from the previous Dictionary Value). Add "Set Variable" named Next.
+9. Add "If": Speech "contains" the text: voice token. Inside it:
+   a. Add "Get File": Show Document Picker OFF, folder Shortcuts, path JobBoard/token.txt, Error If Not Found OFF.
+   b. Add "Delete Files" with that File. Turn OFF "Confirm Before Deleting".
+   c. Add "Speak Text" with the Speech variable.
+   d. Add "Stop This Shortcut".
+   Leave its Otherwise empty. End If.
+10. Add "If": Next "is" done. Inside it: "Speak Text" with the Speech variable, then "Stop This Shortcut". In its Otherwise: "Ask for Input", Input Type Text, Prompt = the Speech variable; then "Set Variable" named Said to Provided Input. End If.
+11. End Repeat.
+
+Rules:
+- Use exactly these variable names: Token, Said, Speech, Next.
+- The board's URL is exactly ${endpoint} and must not change.
+- The very first message sent to the board is empty text. Never put any other words in the step 4 Text action.
+- Never write a token into any action. The token only comes from the saved file or from what I paste in step 3.
+- The shortcut must work from Siri: the Ask for Input prompts are spoken out loud and my spoken reply is the Provided Input.`;
+}
+
 // One part of the build steps, with its letter.
 function Part({ n, title, children }) {
   return (
@@ -300,6 +352,8 @@ function Part({ n, title, children }) {
 function SiriPage() {
   const [token, setToken] = useState('');
   const endpoint = `${window.location.origin}/api/voice`;
+  const siriPage = `${window.location.origin}/siri`;
+  const prompt = aiPrompt(endpoint, siriPage);
   const header = `Bearer ${token || 'PASTE-YOUR-VOICE-TOKEN'}`;
 
   return (
@@ -343,7 +397,47 @@ function SiriPage() {
         </li>
 
         <li className="card">
-          <h3>Build the shortcut in the Shortcuts app</h3>
+          <h3>Let iOS 27 build the shortcut for you</h3>
+          <p>
+            On iOS 27 the Shortcuts app can make a shortcut from a description. Paste this prompt and it builds the whole
+            thing. Your token isn't in it, so it's safe to share.
+          </p>
+          <div className="ai-prompt">
+            <div className="ai-prompt-head">
+              <span className="muted small">Prompt for the Shortcuts app</span>
+              <Copy value={prompt} label="Copy prompt" />
+            </div>
+            <pre>{prompt}</pre>
+          </div>
+          <ol className="substeps">
+            <li>
+              Tap <strong>Copy prompt</strong>, send it to your iPhone if you're on a computer (AirDrop, Notes,
+              Messages).
+            </li>
+            <li>
+              Open <strong>Shortcuts</strong>, start a new shortcut and choose to <strong>describe it</strong> to Apple
+              Intelligence. Paste the prompt and let it build.
+            </li>
+            <li>
+              Copy your voice token (step 1), then run <strong>Job Board</strong> once. It asks for the token with it
+              already pasted: tap <strong>Done</strong>. Tap <strong>Always Allow</strong> when it asks to connect to{' '}
+              <code>{window.location.host}</code> and to use the Shortcuts folder.
+            </li>
+            <li>
+              That's it, for good. The token is saved in iCloud Drive (Shortcuts → JobBoard). It lasts a year; if it
+              stops working or you revoke it, the shortcut forgets it and asks for a new one next time.
+            </li>
+          </ol>
+          <p className="muted small">
+            Check what it built against the 11 numbered steps in the prompt. AI builders sometimes drop a toggle: the
+            usual misses are an action left outside <em>Repeat</em>, or the second <em>Get Dictionary Value</em>{' '}
+            reading <em>Dictionary Value</em> instead of <em>Contents of URL</em>. No AI builder on your device? Build
+            it by hand, next.
+          </p>
+        </li>
+
+        <li className="card">
+          <h3>Or build the shortcut by hand</h3>
           <p>
             It takes about 10 minutes, once. When you're done it should look exactly like this (indented lines sit
             inside the block above them):

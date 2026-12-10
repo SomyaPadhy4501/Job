@@ -388,3 +388,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .needs-form .field.check > span { font-size: 13px; font-weight: 400; color: var(--text); }
 .needs-form .field.check input { margin-top: 3px; }
 .needs-form .row-actions { margin-top: 0; }
+/* Siri & voice: the prompt for the Shortcuts app's AI builder. */
+.ai-prompt { border: 1px solid var(--border); border-radius: var(--radius-md); margin: 10px 0 12px; background: var(--panel-hover); }
+.ai-prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border-soft); }
+.ai-prompt pre { margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.45; }
