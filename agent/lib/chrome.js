@@ -884,24 +884,63 @@ export class Browser {
 
   // Presses Next (`next`, from nextButton) and waits for the next step.
   // { stop } when it didn't move, or a sign-in showed up mid-way.
+  // Workday lays a transparent overlay (`click_filter`) over some of its
+  // buttons and only that takes a press, and a click Playwright can't
+  // deliver fails quietly: so it's pressed three ways, each given time to
+  // move the page: a normal click, a mouse press where the button is (on
+  // whatever lies over it), and the button's own click() in the page.
   async advance(next) {
+    const page = this.current();
     const before = await this.signature();
+    const movedWithin = async (ms) => {
+      const until = Date.now() + ms;
+      while (Date.now() < until) {
+        await page.waitForTimeout(800);
+        if ((await this.signature()) !== before) return true;
+      }
+      return false;
+    };
     await next.locator.scrollIntoViewIfNeeded().catch(() => {});
-    await next.locator.click({ timeout: 10_000 }).catch(() => {});
+    const ways = [
+      ['click', () => next.locator.click({ timeout: 6000 })],
+      [
+        'mouse',
+        async () => {
+          const box = await next.locator.boundingBox();
+          if (!box) throw new Error('not on screen');
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        },
+      ],
+      ['script', () => next.locator.evaluate((b) => b.click())],
+    ];
+    const tried = [];
     let moved = false;
-    const until = Date.now() + 20_000;
-    while (Date.now() < until) {
-      await this.current().waitForTimeout(800);
-      if ((await this.signature()) !== before) {
+    for (const [how, press] of ways) {
+      const ok = await press().then(
+        () => true,
+        (err) => (tried.push(`${how}: ${String(err?.message || err).split('\n')[0].slice(0, 80)}`), false)
+      );
+      if (ok) tried.push(how);
+      if (ok && (await movedWithin(how === 'script' ? 15_000 : 10_000))) {
         moved = true;
+        log('next pressed', how);
         break;
       }
     }
     if (!moved) {
+      log('next did not move', next.text, tried.join('; '));
       // Why it stayed: the fields the page marked, with their messages.
       const fields = await this.fieldErrors();
       const errors = [...new Set([...fields.map((f) => `${f.label}: ${f.error}`), ...(await this.errors())])].slice(0, 8);
-      return { stop: 'stuck', errors, fields };
+      // A picture of it, on this computer only, to see what the page showed.
+      let shot = '';
+      try {
+        shot = join(HOME, `stuck-${this.key || 'page'}.png`);
+        await page.screenshot({ path: shot, fullPage: true, timeout: 10_000 });
+      } catch {
+        shot = '';
+      }
+      return { stop: 'stuck', errors, fields, pressed: next.text, shot };
     }
     await this.settle(1200);
     if (Browser.isGate(await this.gate())) return { stop: 'account_mid_way' };

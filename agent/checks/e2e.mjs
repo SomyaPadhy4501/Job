@@ -22,6 +22,8 @@
 //   7. iCIMS-style login (email, then password), accounts allowed: the
 //      extension does both steps, then the form is filled for approval.
 //   8. A new Workday company: sign-in fails, the account is created, filled.
+//  11. Workday's overlay over its Save and Continue button: the press goes
+//      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
 //      required: that field comes back as a question, with Workday's words.
 //   9. A locked Workday account: the extension's sign-in (auto-apply's, also
@@ -121,10 +123,16 @@ const PAGES = {
 const UNMARKED = location.pathname.includes('/unmarked/');
 if (UNMARKED)
   PAGES[1] += '<div data-automation-id="formField-source"><label for="src">How Did You Hear About Us?</label><input id="src"></div>';
+// /overlay/: Workday's transparent "click_filter" lies over the footer
+// button, and only it takes a press (the button itself ignores clicks).
+const OVERLAY = location.pathname.includes('/overlay/');
 function render(n) {
   app.innerHTML = '<div data-automation-id="applyFlowPage">' + PAGES[n] + '<div data-automation-id="errors"></div>' +
-    '<button data-automation-id="pageFooterNextButton">' + (n === 3 ? 'Submit' : 'Save and Continue') + '</button></div>';
-  app.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => {
+    '<div style="position:relative;display:inline-block"><button data-automation-id="pageFooterNextButton">' + (n === 3 ? 'Submit' : 'Save and Continue') + '</button>' +
+    (OVERLAY ? '<div data-automation-id="click_filter" style="position:absolute;inset:0;background:transparent"></div>' : '') + '</div></div>';
+  const pressed = OVERLAY ? app.querySelector('[data-automation-id=click_filter]') : app.querySelector('[data-automation-id=pageFooterNextButton]');
+  if (OVERLAY) app.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => fetch('/__event/button-ignored', { method: 'POST' }));
+  pressed.addEventListener('click', () => {
     if (n === 3) {
       fetch('/__event/submitted', { method: 'POST' });
       app.innerHTML = '<h1>Your application has been submitted</h1>';
@@ -372,6 +380,12 @@ try {
   assert.equal(r7.outcome, 'awaiting_approval', JSON.stringify(r7));
   console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled for approval');
 
+  // 11. The footer button under Workday's overlay: pressed through it.
+  const r11 = await run(item('i11', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/overlay/Software-Engineer_R11'), { accounts: true });
+  assert.equal(r11.outcome, 'awaiting_approval', JSON.stringify(r11));
+  assert.equal(r11.pages, 3, 'every page reached: ' + JSON.stringify(r11));
+  console.log('ok 11 - Workday overlay over Save and Continue: pressed through it, 3 pages filled for approval');
+
   // 10. A field Workday wants but didn't mark: asked, with its message.
   const r10 = await run(item('i10', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/unmarked/Software-Engineer_R10'), { accounts: true });
   assert.equal(r10.outcome, 'needs_you', JSON.stringify(r10));
@@ -382,7 +396,7 @@ try {
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();
-  const r9 = await run(item('i9', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/locked/Software-Engineer_R9'), { accounts: true });
+  const r9 = await run(item('i9', 'https://fixture2.wd5.myworkdayjobs.com/en-US/site/job/locked/Software-Engineer_R9'), { accounts: true });
   const took = Math.round((Date.now() - t9) / 1000);
   assert.ok(events.includes('locked-sign-in'), 'the extension pressed Sign in: ' + JSON.stringify({ r9, events }));
   assert.equal(r9.outcome, 'needs_you', JSON.stringify(r9));

@@ -90,7 +90,8 @@ const STOPS = {
   no_form: () => 'No application form opened from this link. Open it and apply yourself.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
-  stuck: (x) => `A page didn't move on: ${(x.errors || []).join(' | ') || 'no error shown'}.`,
+  stuck: (x) =>
+    `A page didn't move on${x.pressed ? ` after "${x.pressed}" was pressed` : ''}: ${(x.errors || []).join(' | ') || 'the page showed no message'}.${x.shot ? ` A picture of it is on your computer: ${x.shot}` : ''}`,
   fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
   account_mid_way: () => 'Sign-in needed: the site asked to sign in part-way through the application.',
   too_many_pages: () => 'More than 10 pages: finish it yourself.',
