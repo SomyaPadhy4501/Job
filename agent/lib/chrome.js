@@ -292,8 +292,11 @@ export class Browser {
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
       report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step });
-      if (report?.ok || !['no_form', 'no_script'].includes(report?.error)) break;
-      await page.waitForTimeout(2000);
+      if (report?.ok || !['no_form', 'no_script', 'page_changed'].includes(report?.error)) break;
+      // The page was still drawing itself (or moved on) under the fill: wait
+      // for it to stop, then fill it again.
+      if (report?.error === 'page_changed') await this.steady();
+      else await page.waitForTimeout(2000);
     }
     // The report must come from this page (or a frame inside it).
     if (report?.ok) {
@@ -516,6 +519,23 @@ export class Browser {
     await page.waitForLoadState('domcontentloaded', { timeout: 20_000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
     await page.waitForTimeout(ms);
+  }
+
+  // Until the page stops changing (its step, heading and fields the same
+  // twice, 1.5 s apart), at most `ms`. Workday draws a step's fields a few
+  // at a time after Save and Continue; a fill started meanwhile is stopped
+  // by the extension ("Page changed").
+  async steady(ms = 15_000) {
+    const page = this.current();
+    const until = Date.now() + ms;
+    let last = await this.signature();
+    while (Date.now() < until) {
+      await page.waitForTimeout(1500);
+      const now = await this.signature();
+      if (now === last) return true;
+      last = now;
+    }
+    return false;
   }
 
   // A cookie banner in the way: its most private choice, if it has one.
@@ -943,6 +963,7 @@ export class Browser {
       return { stop: 'stuck', errors, fields, pressed: next.text, shot };
     }
     await this.settle(1200);
+    await this.steady();
     if (Browser.isGate(await this.gate())) return { stop: 'account_mid_way' };
     return {};
   }

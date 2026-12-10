@@ -22,6 +22,7 @@
 //   7. iCIMS-style login (email, then password), accounts allowed: the
 //      extension does both steps, then the form is filled for approval.
 //   8. A new Workday company: sign-in fails, the account is created, filled.
+//  12. A step that draws its fields late: the agent waits for it, fills it.
 //  11. Workday's overlay over its Save and Continue button: the press goes
 //      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
@@ -126,12 +127,17 @@ if (UNMARKED)
 // /overlay/: Workday's transparent "click_filter" lies over the footer
 // button, and only it takes a press (the button itself ignores clicks).
 const OVERLAY = location.pathname.includes('/overlay/');
+// /slow/: a step that draws its fields a few seconds after it appears, as
+// Workday does after Save and Continue.
+const SLOW = location.pathname.includes('/slow/');
 function render(n) {
-  app.innerHTML = '<div data-automation-id="applyFlowPage">' + PAGES[n] + '<div data-automation-id="errors"></div>' +
+  const late = SLOW && n === 2;
+  app.innerHTML = '<div data-automation-id="applyFlowPage">' + (late ? PAGES[n].slice(0, PAGES[n].indexOf('<div data-automation-id="formField-')) : PAGES[n]) + '<div id="later"></div><div data-automation-id="errors"></div>' +
     '<div style="position:relative;display:inline-block"><button data-automation-id="pageFooterNextButton">' + (n === 3 ? 'Submit' : 'Save and Continue') + '</button>' +
     (OVERLAY ? '<div data-automation-id="click_filter" style="position:absolute;inset:0;background:transparent"></div>' : '') + '</div></div>';
   const pressed = OVERLAY ? app.querySelector('[data-automation-id=click_filter]') : app.querySelector('[data-automation-id=pageFooterNextButton]');
   if (OVERLAY) app.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => fetch('/__event/button-ignored', { method: 'POST' }));
+  if (late) setTimeout(() => { const at = app.querySelector('#later'); if (at) at.outerHTML = PAGES[n].slice(PAGES[n].indexOf('<div data-automation-id="formField-')); }, 2500);
   pressed.addEventListener('click', () => {
     if (n === 3) {
       fetch('/__event/submitted', { method: 'POST' });
@@ -255,11 +261,11 @@ try {
         contentType: 'text/html',
         body: greenhouse(ghPage === 'question' ? '<div class="field-wrapper"><label for="q1">Describe your favourite compiler optimisation *</label><textarea id="q1" name="q1" required></textarea></div>' : ''),
       });
-    if (/^https:\/\/fixture2?\.wd5\.myworkdayjobs\.com\/__event\//.test(url)) {
+    if (/^https:\/\/fixture\d*\.wd5\.myworkdayjobs\.com\/__event\//.test(url)) {
       events.push(url.split('/__event/')[1]);
       return route.fulfill({ status: 204, body: '' });
     }
-    if (/^https:\/\/fixture2?\.wd5\.myworkdayjobs\.com\//.test(url)) return route.fulfill({ contentType: 'text/html', body: WORKDAY });
+    if (/^https:\/\/fixture\d*\.wd5\.myworkdayjobs\.com\//.test(url)) return route.fulfill({ contentType: 'text/html', body: WORKDAY });
     // A company's own careers site: the posting opens its form in a new tab.
     if (url === 'https://careers.fixture.example/jobs/123')
       return route.fulfill({
@@ -380,14 +386,21 @@ try {
   assert.equal(r7.outcome, 'awaiting_approval', JSON.stringify(r7));
   console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled for approval');
 
+  // 12. A step that draws its fields late: waited for, then filled.
+  const r12 = await run(item('i12', 'https://fixture12.wd5.myworkdayjobs.com/en-US/site/job/slow/Software-Engineer_R12'), { accounts: true });
+  assert.equal(r12.outcome, 'awaiting_approval', JSON.stringify(r12));
+  assert.equal(r12.pages, 3, 'every page reached: ' + JSON.stringify(r12));
+  assert.ok(summaries.get('i12').fields.some((f) => /resume/i.test(f.label)), 'the late field was filled: ' + JSON.stringify(summaries.get('i12').fields));
+  console.log('ok 12 - a step that draws its fields late: waited for and filled, 3 pages for approval');
+
   // 11. The footer button under Workday's overlay: pressed through it.
-  const r11 = await run(item('i11', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/overlay/Software-Engineer_R11'), { accounts: true });
+  const r11 = await run(item('i11', 'https://fixture11.wd5.myworkdayjobs.com/en-US/site/job/overlay/Software-Engineer_R11'), { accounts: true });
   assert.equal(r11.outcome, 'awaiting_approval', JSON.stringify(r11));
   assert.equal(r11.pages, 3, 'every page reached: ' + JSON.stringify(r11));
   console.log('ok 11 - Workday overlay over Save and Continue: pressed through it, 3 pages filled for approval');
 
   // 10. A field Workday wants but didn't mark: asked, with its message.
-  const r10 = await run(item('i10', 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/unmarked/Software-Engineer_R10'), { accounts: true });
+  const r10 = await run(item('i10', 'https://fixture10.wd5.myworkdayjobs.com/en-US/site/job/unmarked/Software-Engineer_R10'), { accounts: true });
   assert.equal(r10.outcome, 'needs_you', JSON.stringify(r10));
   assert.ok(r10.questions?.some((q) => /How Did You Hear About Us/.test(q.label)), 'the marked field is asked: ' + JSON.stringify(r10));
   assert.match(r10.note, /required and must have a value/, 'with Workday\'s words: ' + r10.note);
@@ -411,6 +424,7 @@ try {
   await browser.close();
   server.close();
   rmSync(profileDir, { recursive: true, force: true });
-  rmSync(home, { recursive: true, force: true });
+  if (process.env.E2E_KEEP) console.log("kept home:", home);
+  else rmSync(home, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);
