@@ -2216,6 +2216,13 @@
     // The worker asks again until a page answers: one run per page.
     if (autoTask) return void reply({ accepted: autoTask === msg.id });
     autoTask = msg.id;
+    // A search box that lists nothing while this window is hidden (adapters'
+    // search): the worker brings the window forward a few seconds.
+    globalThis.__jobReveal = async () => {
+      const r = await report({ id: msg.id, stage: 'reveal', ms: 8000 }).catch(() => null);
+      if (r?.shown) await pause(1500);
+      return !!r?.shown;
+    };
     reply({ accepted: true });
     if (msg.type === 'autoapply:prefill') {
       autoPrefill(msg.answers, msg.resumeId).catch((err) => (status.textContent = explain(err)));

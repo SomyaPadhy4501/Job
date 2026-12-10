@@ -2168,3 +2168,42 @@ test("a filled react-select stays a field (its search box goes see-through), and
   assert.ok(A.pendingSubmit(rp));
   assert.equal(A.nextButton(rp), null);
 });
+
+test("a city search that lists nothing while its window is hidden: brought forward once, searched again (SmartRecruiters' City)", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<form><label for="f">First name</label><input id="f"><label for="l">Last name</label><input id="l">' +
+      '<label for="city">City</label><input id="city" role="combobox" aria-autocomplete="list" aria-controls="list"><ul id="list" role="listbox"></ul></form>'
+  );
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  window.MouseEvent ||= window.Event;
+  window.KeyboardEvent ||= window.Event;
+  const city = adapter.collect().find((d) => d.el.id === 'city');
+  // The list only fills once the window is shown.
+  let shown = 0;
+  const list = document.getElementById('list');
+  city.el.addEventListener('input', () => {
+    if (shown && city.el.value) list.innerHTML = '<li role="option">Boston, MA, US</li><li role="option">Boston, NY, US</li>';
+  });
+  // Picking a suggestion puts it in the box, as the page does.
+  list.addEventListener('click', (e) => (city.el.value = e.target.textContent));
+  globalThis.__jobReveal = async () => {
+    shown++;
+    return true;
+  };
+  try {
+    const values = F.resolve(city, { address: { city: 'Boston', state: 'MA', country: 'United States' } });
+    const ok = await adapter.write(city, values);
+    assert.equal(shown, 1);
+    assert.ok(ok);
+    // Once per box: a second failure doesn't bring it forward again.
+    list.innerHTML = '';
+    city.el.value = '';
+    shown = 0;
+    city.el.addEventListener('input', () => (list.innerHTML = ''));
+    await adapter.write(city, values);
+    assert.equal(shown, 0);
+  } finally {
+    delete globalThis.__jobReveal;
+  }
+});

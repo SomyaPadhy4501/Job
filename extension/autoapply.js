@@ -338,6 +338,17 @@
       notify(run.id, 'Sign in to go on', jobName(run) + ': sign in yourself in the auto-apply window (click here to open it). It goes on by itself once you’re in.');
       return { ok: true };
     }
+    // A search box on the page lists nothing while its window is hidden:
+    // the window comes forward a few seconds, then yours goes back on top.
+    if (msg.stage === 'reveal') {
+      const yours = await chrome.windows.getLastFocused().catch(() => null);
+      if (!(await chrome.windows.update(run.windowId, { focused: true }).catch(() => null))) return {};
+      const ms = Math.min(Math.max(Number(msg.ms) || 6000, 2000), 10_000);
+      setTimeout(() => {
+        if (yours?.id != null && yours.id !== run.windowId) chrome.windows.update(yours.id, { focused: true }).catch(() => {});
+      }, ms);
+      return { shown: true };
+    }
     if (msg.stage === 'clicking' && run.task === 'submit' && run.stage !== 'clicked') {
       const clicked = { ...run, stage: 'clicked', clicked: Date.now() };
       await save(clicked);

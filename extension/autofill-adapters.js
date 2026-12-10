@@ -1582,6 +1582,19 @@
       target.click();
     }
     async function search(d, values, active, how = {}) {
+      const found = await searchOnce(d, values, active, how);
+      if (found || !d.el.isConnected || !active()) return found;
+      // Nothing listed while this window is hidden behind yours: a list
+      // drawn only on screen never shows. Once per box, the window is
+      // brought forward a few seconds (by auto-apply, which puts yours back)
+      // and the search tried again.
+      const reveal = typeof globalThis.__jobReveal === 'function' ? globalThis.__jobReveal : null;
+      if (!reveal || d.revealed || doc.visibilityState !== 'hidden') return found;
+      d.revealed = true;
+      if (!(await reveal().catch(() => false))) return found;
+      return searchOnce(d, values, active, how);
+    }
+    async function searchOnce(d, values, active, how = {}) {
       const el = d.el,
         win = doc.defaultView,
         value = values[0],
