@@ -1239,3 +1239,15 @@ test('years for a skill on your skills list, years as choice buttons, and sponso
   assert.equal(F.draftCandidates([project]).length, 1);
   assert.equal(F.lookupCandidates([project]).length, 0);
 });
+
+test('"(Required) Allow us to process your personal information." is an agreement, ticked when you approve (Pinpoint)', () => {
+  const s = F.autoSummary(
+    [{ label: '(Required) Allow us to process your personal information. *', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true }],
+    { url: 'https://confluence.pinpointhq.com/x', title: 'X', company: 'C', filledAt: 'now' }
+  );
+  assert.equal(s.agreements[0]?.answer, 'Checked');
+  assert.deepEqual(s.missing, []);
+  // A fact question about data still isn't one.
+  const fact = F.autoSummary([{ label: 'Have you read our data protection policy before?', type: 'checkbox', group: 'Needs you', required: true, value: '', kind: 'protected', single: true }], { url: 'https://x.example/y', title: 'X', company: 'C', filledAt: 'now' });
+  assert.equal(fact.agreements.length ? fact.agreements[0].answer : '', '');
+});

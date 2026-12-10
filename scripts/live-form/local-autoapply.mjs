@@ -14,7 +14,9 @@
 //
 // jobs.txt: one "<name> <job link>" per line. "noresume": the test account
 // has no resume (Workable hides its form while it reads an uploaded one, and
-// uploads are blocked here). Each run's summary lands in out.json.
+// uploads are blocked here). "approve": what reaches Approval needed is
+// approved, to run the submit step (its Submit request is blocked). Each
+// run's summary lands in out.json.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +25,10 @@ import { fileURLToPath } from 'node:url';
 
 const [jobsFile, outFile, mode = ''] = process.argv.slice(2);
 const NO_RESUME = mode === 'noresume';
+// "approve": what reaches Approval needed is approved, so the extension runs
+// its submit step too. Submit's own request carries the made-up applicant,
+// so it is blocked like everything else: nothing reaches the company.
+const APPROVE = mode === 'approve';
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const EXT = path.resolve(HERE, '..', '..', 'extension');
@@ -184,6 +190,8 @@ try {
     workAuth: { authorizedUS: true, requiresSponsorshipNow: false, requiresSponsorshipFuture: true, visaStatus: 'f1_opt', optEndDate: '2027-06', citizenship: 'India', clearance: 'none' },
     preferences: { relocate: true, earliestStart: '2027-01-15', workMode: 'hybrid', salaryExpectation: '', textMessages: false, inOffice: true, travel: 25, noticeWeeks: 2 },
     skills: ['Python', 'SQL', 'JavaScript', 'React', 'AWS'],
+    education: [{ school: 'Boston University', degree: 'Master of Science', field: 'Computer Science', gpa: '', startDate: '2024-09', endDate: '2026-05' }],
+    experience: [{ company: 'Example Co', title: 'Software Engineer Intern', location: 'Boston, MA', startDate: '2025-06', endDate: '2025-08', current: false, description: 'Built data pipelines in Python and SQL' }],
     languages: [{ name: 'English', level: 'fluent' }, { name: 'Hindi', level: 'native' }],
     certifications: [],
     eeo: { gender: 'decline', hispanicLatino: 'decline', race: 'decline', veteran: 'decline', disability: 'decline' },
@@ -246,6 +254,31 @@ try {
     lastLine = line;
     writeFileSync(outFile, JSON.stringify(result, null, 1));
     if (result.jobs.every((j) => !j.id || ['prepared', 'needs_you', 'submitted', 'skipped'].includes(j.status))) break;
+  }
+  // Approved, then until each submit is done (at most 8 minutes).
+  if (APPROVE) {
+    for (const j of result.jobs.filter((x) => x.status === 'prepared')) {
+      try {
+        const s = await call(`/api/me/queue/${j.id}/summary`);
+        await call(`/api/me/queue/${j.id}/approve`, { method: 'POST', body: JSON.stringify({ summarySha: s.summarySha }) });
+        j.approved = true;
+        log('approved', j.name);
+      } catch (e) {
+        j.approveError = e.message.slice(0, 200);
+      }
+    }
+    await evaluate(board.sessionId, `window.postMessage({ type: 'job-board:auto-apply' }, location.origin)`).catch(() => {});
+    for (const stop = Date.now() + 8 * 60_000; Date.now() < stop; ) {
+      await sleep(15000);
+      await evaluate(board.sessionId, `window.postMessage({ type: 'job-board:auto-apply' }, location.origin)`).catch(() => {});
+      const items = (await call('/api/me/queue')).items || [];
+      for (const j of result.jobs) {
+        const it = items.find((x) => x.id === j.id);
+        if (it) Object.assign(j, { status: it.status, note: it.note, hasSummary: it.hasSummary });
+      }
+      log(result.jobs.map((j) => `${j.name}:${j.status}`).join(' '));
+      if (!result.jobs.some((j) => ['approved', 'submitting'].includes(j.status))) break;
+    }
   }
   // What each run filled.
   for (const j of result.jobs.filter((x) => x.hasSummary)) {

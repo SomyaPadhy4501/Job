@@ -203,6 +203,7 @@
     // Workday's month and year boxes are see-through inputs under the
     // "MM" / "YYYY" they show: a spin button is a real field.
     if (attr(el, 'role') === 'spinbutton' && el.hasAttribute('aria-valuemax')) return false;
+    if (attr(el, 'role') === 'combobox' || attr(el, 'aria-autocomplete') === 'list' || attr(el, 'aria-haspopup') === 'listbox') return false;
     const style = el.ownerDocument.defaultView?.getComputedStyle?.(el);
     if (style && (style.opacity === '0' || style.clipPath === 'inset(100%)' || style.clip === 'rect(0px, 0px, 0px, 0px)'))
       return true;
@@ -1606,6 +1607,17 @@
         else if (lever) el.dispatchEvent(new win.KeyboardEvent('keydown', { key: q.slice(-1) || 'a', bubbles: true, cancelable: true }));
       };
       const before = new Set(all(doc, '[role="listbox"]').filter(visible));
+      // Entered as a person enters it: a background window gives no real
+      // focus, and a search web component (SmartRecruiters' City) may wait
+      // for focus before it suggests anything.
+      // Only inside a web component: react-select (Greenhouse) opens on
+      // focus, and its own press below would close it again.
+      if (el.getRootNode?.() !== doc) {
+        el.focus?.();
+        const Focus = typeof win.FocusEvent === 'function' ? win.FocusEvent : win.Event;
+        el.dispatchEvent(new Focus('focusin', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Focus('focus', { composed: true }));
+      }
       // react-select (Greenhouse) only opens its menu from a mouse press.
       if (el.matches('.select__input')) {
         for (const kind of ['mousedown', 'mouseup', 'click'])
@@ -1759,7 +1771,8 @@
         return picks.every((i) => ticked(d.members[i]));
       }
       if (d.type === 'checkbox') {
-        if (values[0] !== 'Checked' || !safeButton(d.el)) return false;
+        const tick = /^(?:checked|yes|y|true|tick(?:ed)?|i (?:agree|accept|consent|confirm|acknowledge)|agree(?:d)?|accept(?:ed)?|ok(?:ay)?)$/i.test(F.clean(values[0]));
+        if (!tick || !safeButton(d.el)) return false;
         if (!d.el.checked) d.el.click();
         await pause(0);
         return d.el.checked;

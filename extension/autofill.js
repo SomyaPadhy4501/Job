@@ -1993,14 +1993,18 @@
     await pause(800);
     const mine = itemsOf(out.records, page, title);
     const check = F.autoSummary(mine);
-    if (final || check.missing.length) {
+    // The last step, as the page is now that it's filled: Rippling's Apply
+    // is held back until its form is complete, so it looked like a middle
+    // step before (and "couldn't find how to go on" after).
+    const last = final || Flows.isFinal(document) || (!Flows.nextButton(document) && !!Flows.pendingSubmit(document));
+    if (last || check.missing.length) {
       // The last step (never sent), or a required question nothing
       // answered: the summary goes to the job board.
       const summary = summaryOf([...items, ...mine], out.resume, steps);
       summary.pages = page + 1;
       if (!summary.account && task.account?.created) summary.account = { ...task.account, created: true };
       await report({ id: task.id, stage: 'filled', summary });
-      status.textContent = final
+      status.textContent = last
         ? 'Filled. Read it and press Submit on the job board’s Queue page to send it.'
         : 'Stopped: a required question needs your answer on the Queue page.';
       return true;

@@ -2145,3 +2145,26 @@ test('a Yes/No question hidden behind its choices, and a drawn dropdown that sho
   const canada = rp.adapter.collect().find((d) => d.el.id === 'field-55');
   assert.equal(canada.label, 'Are you authorized to work in Canada?');
 });
+
+test("a filled react-select stays a field (its search box goes see-through), and Rippling's held-back Apply ends the form (2026-12-09)", () => {
+  // Greenhouse: once Phone country code holds "+1" and focus leaves, its
+  // search box is opacity 0. Taken for a bot trap, filled dropdowns dropped
+  // out and the submit check called them "gone from the form".
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label id="country-label" for="country">Phone country code</label>' +
+      '<div class="select__control"><div class="select__value-container"><div class="select__single-value">+1</div>' +
+      '<div class="select__input-container"><input class="select__input" id="country" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-labelledby="country-label" style="opacity: 0" value=""></div></div></div>' +
+      '<label for="first">First Name</label><input id="first"><label for="last">Last Name</label><input id="last">' +
+      '<label for="trap">Website</label><input id="trap" name="beecatcher" style="opacity: 0"></form>'
+  );
+  const fields = adapter.collect();
+  assert.ok(fields.some((d) => d.el.id === 'country'), fields.map((d) => d.label).join(','));
+  assert.ok(!fields.some((d) => d.el.id === 'trap'));
+  // Rippling: "Apply" is aria-disabled until the form is complete.
+  const A = require('../extension/apply-flows');
+  const { document: rp } = parseHTML('<html><body><form><input name="a"><button type="submit" data-disabled="true" aria-disabled="true"><span>Apply</span></button></form></body></html>');
+  Object.defineProperty(rp, 'location', { value: new URL('https://ats.rippling.com/acme/jobs/1/apply?step=application') });
+  assert.ok(A.pendingSubmit(rp));
+  assert.equal(A.nextButton(rp), null);
+});

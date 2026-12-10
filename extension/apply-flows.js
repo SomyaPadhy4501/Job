@@ -256,6 +256,17 @@
   }
   // The button that sends the application: the system's own, else the one
   // button worded as a final submit. None when unsure.
+  // A final button the site still holds back (Rippling's "Apply" is
+  // aria-disabled until its form is complete): the page is the last step
+  // all the same.
+  function pendingSubmit(doc) {
+    const held = (b) => b.disabled || b.getAttribute('aria-disabled') === 'true' || b.getAttribute('data-disabled') === 'true';
+    return one(
+      deep(doc, 'button,input[type="submit"],[role="button"]').filter(
+        (b) => visible(b) && !inPageChrome(b) && held(b) && SUBMIT.test(words(b)) && !NEVER.test(words(b))
+      )
+    );
+  }
   function submitButton(doc) {
     const sys = sysFor(doc);
     if (sys?.submit) return sys.submit(doc);
@@ -337,6 +348,7 @@
     confirmed,
     startButton,
     applicationFrame,
+    pendingSubmit,
     codeBox,
     codeButton,
     waitingForEmail,
