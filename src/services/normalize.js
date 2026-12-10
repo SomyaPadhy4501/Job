@@ -255,6 +255,10 @@ function looksUS(location) {
   // which passed "Vancouver, British Columbia, CA" as Columbia, SC.
   const cityText = l.replace(/british columbia/g, ' ');
   if (US_CITY_RE.test(cityText)) return true;
+  // Workday glues words: "Fort MillCharlotte", "100 Mathilda PlaceSte 100
+  // SunnyvaleCA 94086". Split at a lower-to-upper change and look again.
+  const unglued = location.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  if (unglued !== l && US_CITY_RE.test(unglued)) return true;
   // Workday glues country, state and city into one word: "USAVAReston".
   const glued = /(?:^|[\s,])usa([a-z]{2})[a-z]{3,}/.exec(l);
   if (glued && US_STATES.has(glued[1])) return true;

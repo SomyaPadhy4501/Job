@@ -81,7 +81,10 @@ function derive(row) {
   // run proposed downgrading 279 Getro rows from YES to UNKNOWN.
   const fallbacks = row.source === 'getro' ? [employerFromApplyUrl(row.apply_url)].filter(Boolean) : [];
   let sponsorship;
-  if (curated) sponsorship = row.sponsorship;
+  // A refusal the rules can read still wins over a stored verdict, as at
+  // collect time (ai-tags.js refuses a model answer that contradicts one), so
+  // new refusal patterns reach rows tagged before them.
+  if (curated) sponsorship = row.description && classifySponsorship(text, row.company_name, fallbacks) === 'NO' ? 'NO' : row.sponsorship;
   else if (german(row)) sponsorship = classifyGermanSponsorship(`${row.description || ''}\n${row.description_en || ''}`);
   else sponsorship = classifySponsorship(text, row.company_name, fallbacks);
   return {
