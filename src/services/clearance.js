@@ -137,7 +137,23 @@ const CITIZENSHIP_PATTERNS = [
   /citizens? or (?:a )?green card[^.]{0,60}\bonly\b/,
   /green card holders? only\b/,
   /us citizens? (?:or|and) (?:lawful )?permanent residents? only\b/,
+  // "Only US citizens and permanent residents will be considered", "open
+  // only to US citizens", "USC/GC only", "USC or GC holders".
+  /\bonly (?:open to |considering |hiring |accepting )?us citizens\b/,
+  /\bopen only to us citizens\b/,
+  /\bus citizens?(?:,| and| or)? (?:lawful )?(?:permanent residents?|green card holders?)(?: only)? (?:will|may|can) (?:be )?considered\b/,
+  /\b(?:usc|gc)(?: ?(?:\/|or|&|and|,) ?(?:gc|usc|gc-ead|ead))+\b/,
 ];
+
+// "Must be able to pass a background check and be a US citizen", "requires
+// U.S. citizenship due to a government contract": a requirement, unless the
+// sentence negates it ("you don't need to be a US citizen") or is the equal
+// opportunity statement ("without regard to … citizenship").
+const CITIZEN_SENTENCE = /\bbe (?:a |an )?us citizen\b|\brequires? (?:active |current )?us citizenship\b|\bus citizenship (?:is )?(?:a )?(?:requirement|must|prerequisite)\b/;
+const CITIZEN_EXCUSED = /\b(?:not|no need|regardless|without regard|discriminat|equal opportunity|preferred|a plus)\b|n't\b/;
+function requiresCitizenship(t) {
+  return t.split(/[.;!?\n]/).some((s) => CITIZEN_SENTENCE.test(s) && !CITIZEN_EXCUSED.test(s));
+}
 
 function classifyRestriction(text) {
   if (!text || typeof text !== 'string') return '';
@@ -155,7 +171,7 @@ function classifyRestriction(text) {
 
   // 2. ITAR / export control that restricts who may hold the role.
   const usPersonReq = US_PERSON_REQUIRED.some((p) => p.test(t));
-  const citizenReq = CITIZENSHIP_PATTERNS.some((p) => p.test(t));
+  const citizenReq = CITIZENSHIP_PATTERNS.some((p) => p.test(t)) || requiresCitizenship(t);
   const exportFraming = EXPORT_ADVISORY_PATTERN.test(t);
 
   // A citizenship bar stated *because of* export law is reported as

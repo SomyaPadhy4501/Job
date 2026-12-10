@@ -5,6 +5,7 @@ const { classifyGermanSponsorship } = require('./sponsorship-de');
 const { classifyCategory } = require('./category');
 const { deriveRestriction } = require('./clearance');
 const { experienceProfile, levelFromYears, exceedsMaxYoe, MAX_YOE, SENIOR_YEARS } = require('./experience');
+const { officeVerdict, offices: geoOffices, remoteAbroad, bareRemote } = require('./geo');
 
 // Some APIs send the markup itself escaped: Greenhouse's content=true returns
 // "&lt;p&gt;8+&amp;nbsp;years…". Stripping tags before unescaping left the tags
@@ -203,6 +204,12 @@ const FOREIGN_TRAILING =
 const FOREIGN_MARKERS =
   /\b(worldwide|global|anywhere|emea|apac|latam|eu|europe|european|asia|asian|india|uk|united kingdom|ireland|scotland|wales|germany|deutschland|france|spain|portugal|netherlands|belgium|poland|czech|romania|hungary|denmark|norway|sweden|finland|switzerland|austria|canada|canadian|ontario|toronto|montreal|quebec|vancouver|calgary|british columbia|alberta|manitoba|brazil|mexico|argentina|chile|colombia|peru|australia|japan|singapore|israel|nigeria|egypt|china|turkey|dubai|uae|united arab emirates|saudi|qatar|bahrain|new zealand|south africa|thailand|vietnam|philippines|indonesia|malaysia|pakistan|bangladesh|berlin|london|paris|amsterdam|sydney|melbourne|bangalore|bengaluru|hyderabad|delhi|mumbai|chennai|pune|tokyo|seoul|tel aviv|bogota|santiago|buenos aires|taipei|hong kong|madrid|rome|athens|oslo|stockholm|copenhagen|helsinki|zurich|geneva|brussels|prague|budapest|warsaw|bucharest|lisbon|istanbul|barcelona|munich|frankfurt|milan|shanghai|beijing|grünheide|gruenheide|tilburg|eindhoven|krakow|noida|gurgaon|gurugram|kolkata|ahmedabad|kochi|coimbatore|jaipur|chandigarh|trivandrum|thiruvananthapuram|mysore|mysuru|karnataka|telangana|tamil nadu|maharashtra|uttar pradesh|haryana|kerala|gujarat|west bengal|andhra pradesh|haifa|herzliya|medell[ií]n|costa rica|burnaby|bavaria|shenzhen|taiwan|hsinchu|korea|tbilisi)\b/i;
 
+// US city names as whole words: "ASF Insignia Campus, …, Gurugram" passed on
+// the substring "sf " and "Hafeezpet Phoenix, Hyderabad" on "phoenix".
+const US_CITY_RE = new RegExp(
+  `(?<![a-z])(?:${US_CITY_MARKERS.map((c) => c.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![a-z])`,
+);
+
 function looksUS(location) {
   if (!location) return true; // unknown → don't drop
   const l = location.toLowerCase();
@@ -230,6 +237,13 @@ function looksUS(location) {
   const offices = l.split(/;|\s+or\s+|\|/).map((x) => x.trim()).filter(Boolean);
   if (offices.length && offices.every((o) => FOREIGN_TRAILING.test(o.split(',').pop().trim()))) return false;
 
+  // Every office names another country, or a city abroad, and no US state
+  // (geo.js): "1401-G-India: …, Hafeezpet Phoenix, Hyderabad", "Remote -
+  // Ukraine", "Bangalore". Runs before the US city names, which also exist
+  // abroad or inside foreign addresses.
+  const verdicts = geoOffices(location).map(officeVerdict);
+  if (verdicts.length && verdicts.every((v) => v === 'FOREIGN')) return false;
+
   // A named US city outranks a foreign marker. This must run BEFORE
   // FOREIGN_MARKERS: postings like "San Francisco or Remote (North America,
   // Europe)" name a real US office but were rejected outright on the word
@@ -240,7 +254,10 @@ function looksUS(location) {
   // Province names are blanked first: "British Columbia" contains "columbia",
   // which passed "Vancouver, British Columbia, CA" as Columbia, SC.
   const cityText = l.replace(/british columbia/g, ' ');
-  for (const c of US_CITY_MARKERS) if (cityText.includes(c)) return true;
+  if (US_CITY_RE.test(cityText)) return true;
+  // Workday glues country, state and city into one word: "USAVAReston".
+  const glued = /(?:^|[\s,])usa([a-z]{2})[a-z]{3,}/.exec(l);
+  if (glued && US_STATES.has(glued[1])) return true;
 
   // Explicit non-US country/region/city → reject. This runs BEFORE the remote
   // check so "Remote, United Arab Emirates" doesn't slip through via the
@@ -298,6 +315,14 @@ function endsAbroad(location) {
   if (/\b(u\.?s\.?a?\.?|united states)\b/.test(l)) return false;
   const offices = l.split(/;|\s+or\s+|\|/).map((x) => x.trim()).filter(Boolean);
   return offices.length > 0 && offices.every((o) => FOREIGN_TRAILING.test(o.split(',').pop().trim()) || endsWithForeignIso3(o));
+}
+
+// countryOf, and for a posting that says only "Remote", its description:
+// "This role is remote within India" is not a US job (geo.js remoteAbroad).
+function postingCountry(location, countries, description) {
+  const country = countryOf(location, countries);
+  if (country === 'US' && bareRemote(location) && remoteAbroad(description) === 'ABROAD') return null;
+  return country;
 }
 
 function countryOf(location, countries) {
@@ -739,7 +764,7 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
   if (filterSoftwareOnly && role_type === 'OTHER') return null;
   // The board takes the US and Germany only: everything else, and postings
   // that name no place at all, are left out.
-  const country = countryOf(location, raw.countries);
+  const country = postingCountry(location, raw.countries, description);
   if (filterUSOnly && !country) return null;
   const mode = entryLevelMode || 'permissive';
   if (!passesLevel(ruleTitle, mode)) return null;
@@ -850,6 +875,7 @@ module.exports = {
   inUS,
   looksGermany,
   countryOf,
+  postingCountry,
   stripGenderTag,
   titleForRules,
   detectLang,

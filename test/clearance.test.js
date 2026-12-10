@@ -232,12 +232,13 @@ test('an affirmed sponsorship is not turned into NO by a nearby unrelated negati
 
 test('a refusal no pattern can parse is withheld from YES instead of trusted', () => {
   for (const text of [
-    'PayPal cannot extend visa sponsorship for this role.',
     'Sponsorship of work visas is something we have never done for this position.',
   ]) {
     // Even for a company with thousands of USCIS approvals.
     assert.strictEqual(classifySponsorship(text.toLowerCase(), 'PayPal'), 'UNKNOWN', text);
   }
+  // "cannot extend … sponsorship" has its own pattern since 2026-12-09.
+  assert.strictEqual(classifySponsorship('paypal cannot extend visa sponsorship for this role.', 'PayPal'), 'NO');
 });
 
 // Capital One words sponsorship by level. Level 4 roles refuse; level 5 roles say

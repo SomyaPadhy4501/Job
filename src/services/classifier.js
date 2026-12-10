@@ -88,6 +88,19 @@ const NO_PATTERNS = [
   /\bauthori[sz]ed to work for any employer\b/,
   /not (?:now or in the future )?require[^.]{0,40}sponsorship/,
   /unable to (?:consider|accept)[^.]{0,80}sponsorship/,
+  // Phrasings seen on the board that the patterns above missed (2026-12-09):
+  // "We will not be sponsoring visas", "Not open to visa sponsorship",
+  // "We cannot support visa sponsorship", "unable to support immigration
+  // sponsorship", "not open to candidates who require sponsorship",
+  // "Applicants requiring sponsorship ... are not eligible", "OPT/CPT
+  // candidates will not be considered", "no H1B".
+  /\bnot (?:be )?(?:currently )?sponsoring\b[^.]{0,40}\b(?:visas?|h-?1b|immigration|employment|work)/,
+  /\bnot open to (?:[a-z-]+ ){0,2}sponsorship/,
+  /\b(?:cannot|can't|unable to|not able to|will not|won't|do not|does not) (?:support|accommodate|extend|facilitate) (?:[a-z0-9-]+ ){0,3}sponsorship/,
+  /\bnot open to (?:candidates|applicants|individuals|those|anyone)\b[^.]{0,30}\b(?:require|requiring|need|needing)\b[^.]{0,30}sponsorship/,
+  /\b(?:requir|need)(?:e|es|ing)\b[^.]{0,50}sponsorship[^.]{0,40}\b(?:(?:are|is|will) not (?:be )?(?:eligible|considered)|ineligible)\b/,
+  /\b(?:opt|cpt|f-?1|h-?1-?b)(?: ?(?:\/|or|and|,) ?(?:opt|cpt|f-?1|h-?1-?b|stem opt))*(?: (?:candidates|applicants|holders|students|visas?))? (?:will not|won't|cannot|can't|are not|aren't|is not|isn't) (?:be )?(?:considered|accepted|eligible|supported)/,
+  /\bno (?:h-?1-?b|opt|cpt|f-?1)s?\b(?! (?:required|needed|experience))/,
 ];
 
 // A refusal that only covers some candidates or roles is not a NO: "we're not

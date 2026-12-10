@@ -11,7 +11,7 @@
 //   node src/scripts/prune-rejected.js
 //   DATABASE_URL=... node src/scripts/prune-rejected.js --apply
 
-const { classifyRole, passesLevel, looksUS, looksGermany, countryOf, titleForRules, US_STATES } = require('../services/normalize');
+const { classifyRole, passesLevel, looksUS, looksGermany, postingCountry, titleForRules, US_STATES } = require('../services/normalize');
 const { CONFIG } = require('../config');
 
 const APPLY = process.argv.includes('--apply');
@@ -79,7 +79,8 @@ function reason(row) {
   if (!passesLevel(title, mode)) return 'intern / management';
   // Senior roles and those asking 3+ years stay since 2026-12-05: the board
   // marks them (is_senior) and its Level filter hides them by default.
-  if (CONFIG.filterUSOnly && !countryOf(row.location, storedCountries(row))) return 'not US or Germany';
+  // A bare "Remote" whose description puts the job abroad counts as abroad.
+  if (CONFIG.filterUSOnly && !postingCountry(row.location, storedCountries(row), row.description)) return 'not US or Germany';
   return null;
 }
 
@@ -87,7 +88,7 @@ async function main() {
   let rows;
   let del;
   let close = () => {};
-  const SELECT = 'SELECT id, source, company_name, job_title, location FROM jobs';
+  const SELECT = 'SELECT id, source, company_name, job_title, location, description FROM jobs';
   if (USE_PG) {
     // eslint-disable-next-line global-require
     const { Pool } = require('pg');

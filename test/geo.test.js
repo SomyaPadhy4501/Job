@@ -1,0 +1,183 @@
+'use strict';
+
+// Where a posting is (src/services/geo.js, used by normalize.js), and the
+// no-sponsorship / citizenship phrasings added on 2026-12-09. Both decide
+// whether a job shows on the US board by default.
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { looksUS, countryOf, postingCountry, normalizeJob } = require('../src/services/normalize');
+const { officeVerdict, remoteAbroad, bareRemote } = require('../src/services/geo');
+const { classifySponsorship } = require('../src/services/classifier');
+const { deriveRestriction } = require('../src/services/clearance');
+
+test('offices abroad that contain a US city name are not US (live Genpact rows)', () => {
+  for (const loc of [
+    '1401-G-India: ASF Insignia Campus, Tower C, Kings Canyon Bld, G to 10 Flr, Gurugram',
+    '1401-G-India: Floor 1 to 12, Hafeezpet Phoenix, Hyderabad',
+  ]) {
+    assert.strictEqual(looksUS(loc), false, loc);
+    assert.strictEqual(countryOf(loc), null, loc);
+  }
+});
+
+test('a remote posting in any named country is not US', () => {
+  for (const loc of [
+    'Remote - Ukraine',
+    'Remote - India',
+    'India (Remote)',
+    'Honduras, Remote',
+    'Remote, Kenya',
+    'Remote - Philippines',
+    'Remote | Vietnam',
+    'Bangalore',
+    'Pune, MH',
+    'Hyderabad, Telangana',
+    'Whitefield, Bengaluru',
+    'Navi Mumbai',
+    'Gurgaon / Noida',
+    'Lagos, Nigeria',
+    'Kraków, Poland',
+    'São Paulo',
+    'Remote - LATAM',
+  ]) {
+    assert.strictEqual(countryOf(loc), null, loc);
+  }
+});
+
+test('German offices still go to the Germany board', () => {
+  assert.strictEqual(countryOf('Düsseldorf, Remote'), 'DE');
+  assert.strictEqual(countryOf('Berlin, Germany'), 'DE');
+});
+
+test('US places stay US, including towns named after countries', () => {
+  for (const loc of [
+    'Remote (US)',
+    'Remote - US',
+    'US - Remote (Any location)',
+    'Remote, United States',
+    'USA - GA (Remote)',
+    'USAVAReston',
+    'Albuquerque, New Mexico',
+    'Lebanon, PA',
+    'Holland, MI',
+    'Toronto, New York, San Francisco',
+    'Bangalore, India; Austin, TX',
+    'San Antonio Home Office I',
+    'Phoenix, AZ',
+    'Phoenix Campus (Main)',
+    'Indianapolis, Indiana',
+    'Koreatown, Los Angeles, CA',
+    'Remote',
+    'Remote - California',
+  ]) {
+    assert.strictEqual(countryOf(loc), 'US', loc);
+  }
+});
+
+test('one office verdict: a US state or code keeps a country-named town in the US', () => {
+  assert.strictEqual(officeVerdict('Remote - Ukraine'), 'FOREIGN');
+  assert.strictEqual(officeVerdict('Lebanon, PA'), null);
+  assert.strictEqual(officeVerdict('Albuquerque, New Mexico'), null);
+  assert.strictEqual(officeVerdict('Remote (US)'), 'US');
+  assert.strictEqual(officeVerdict('Chennai, TN'), null); // TN reads as Tennessee here; FOREIGN_MARKERS settles it
+  assert.strictEqual(countryOf('Chennai, TN'), null);
+});
+
+test('bare remote locations are the ones the description decides', () => {
+  for (const loc of ['Remote', 'Fully Remote', 'Work from home', 'Virtual', 'Remote - Anywhere', '100% Remote']) {
+    assert.strictEqual(bareRemote(loc), true, loc);
+  }
+  for (const loc of ['Remote - US', 'Remote, TX', 'Austin, TX', 'Remote - India', '']) {
+    assert.strictEqual(bareRemote(loc), false, loc);
+  }
+});
+
+test('a remote description that puts the job abroad', () => {
+  for (const d of [
+    'This role is based in Bangalore, India.',
+    'You must reside in Canada to be considered.',
+    'This is a remote role open to candidates in the Philippines.',
+    'Fully remote within Poland.',
+    'Location: Remote - India',
+    'Compensation: 18-24 LPA',
+    'CTC up to ₹30,00,000.',
+    'Hybrid: 3 days a week at our office in Pune.',
+  ]) {
+    assert.strictEqual(remoteAbroad(d), 'ABROAD', d);
+  }
+});
+
+test('a remote description that is open to the US, or says nothing, is not abroad', () => {
+  assert.strictEqual(remoteAbroad('We are remote-first and hire across the US.'), null);
+  assert.strictEqual(remoteAbroad('Join us! Our team is distributed.'), null);
+  assert.strictEqual(remoteAbroad('We have offices in London and New York.'), null);
+  assert.strictEqual(remoteAbroad(''), null);
+  // Abroad and the US together: the AI check decides, the rules don't hide it.
+  assert.strictEqual(remoteAbroad('Remote in the United States or Canada.'), null);
+  assert.strictEqual(remoteAbroad('Our India-based team builds payments; you can be remote anywhere in the US.'), 'UNCLEAR');
+});
+
+test('a bare remote posting whose description says India is left off the US board', () => {
+  assert.strictEqual(postingCountry('Remote', undefined, 'This role is remote within India.'), null);
+  assert.strictEqual(postingCountry('Remote', undefined, 'Work from anywhere in the US.'), 'US');
+  // A named US location is never overruled by the description.
+  assert.strictEqual(postingCountry('Austin, TX', undefined, 'Our office in Pune is hybrid, 3 days a week.'), 'US');
+  const job = normalizeJob(
+    {
+      source: 'greenhouse',
+      company_name: 'Acme',
+      job_title: 'Software Engineer',
+      location: 'Remote',
+      apply_url: 'https://boards.greenhouse.io/acme/jobs/1',
+      description: 'We are hiring engineers based in Bengaluru, India. Remote within India.',
+    },
+    { filterUSOnly: true, filterSoftwareOnly: true, entryLevelMode: 'permissive' },
+  );
+  assert.strictEqual(job, null);
+});
+
+const verdict = (text) => {
+  const sponsorship = classifySponsorship(text.toLowerCase(), 'Acme Unknown Co', []);
+  return deriveRestriction({ job_title: 'Software Engineer', description: text, company_name: 'Acme Unknown Co', sponsorship });
+};
+
+test('no-sponsorship phrasings the classifier used to miss', () => {
+  for (const text of [
+    'We will not be sponsoring visas for this role.',
+    'Not open to visa sponsorship.',
+    'We cannot support visa sponsorship at this time.',
+    'This role is not open to candidates who require sponsorship.',
+    'OPT/CPT candidates will not be considered.',
+    'The company is unable to support immigration sponsorship for this role.',
+    'Applicants requiring immigration sponsorship now or in the future are not eligible.',
+    'Must be a US citizen or green card holder; no H1B.',
+  ]) {
+    assert.ok(['NO_SPONSORSHIP', 'CITIZENSHIP'].includes(verdict(text)), text);
+  }
+});
+
+test('citizenship phrasings the rules used to miss', () => {
+  for (const text of [
+    'Only US citizens and permanent residents will be considered.',
+    'USC/GC only',
+    'Must be able to pass a federal background check and be a US citizen.',
+    'Requires U.S. citizenship due to government contract.',
+  ]) {
+    assert.strictEqual(verdict(text), 'CITIZENSHIP', text);
+  }
+});
+
+test('open or neutral wording is left alone', () => {
+  for (const text of [
+    'We welcome applicants regardless of citizenship status.',
+    'You do not need to be a US citizen to apply.',
+    'We sponsor H-1B and support OPT candidates.',
+    'No OPT experience required.',
+    'We are an equal opportunity employer and do not discriminate on the basis of citizenship.',
+    'Visa sponsorship is available for this role.',
+    'Experience with GC tuning (garbage collection) in Java.',
+  ]) {
+    assert.strictEqual(verdict(text), '', text);
+  }
+});
