@@ -116,7 +116,7 @@ function matchTenants(tenants, { sponsors = SPONSORS, companies = CONFIGURED, mi
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function getText(url, tries = 4) {
+async function getText(url, tries = 4, waitMs = 5_000) {
   for (let i = 1; ; i++) {
     try {
       const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(120_000) });
@@ -125,15 +125,31 @@ async function getText(url, tries = 4) {
     } catch (err) {
       if (i >= tries) throw new Error(`${err.message} for ${url}`);
     }
-    await sleep(5_000 * i);
+    await sleep(waitMs * i);
   }
 }
 
+// Common Crawl's index server answers 504 for minutes at a time: on
+// 2026-12-10 the page count of the newest crawl failed four times in 30
+// seconds and took the whole run down. The few calls a run can't do without
+// (the crawl list, each crawl's page count) get 8 tries, 7 minutes of pauses.
+const PATIENT = [8, 15_000];
+
 async function crawlUrls(crawlId, { fresh, cached }) {
   const api = `${CC}/${crawlId}-index?url=*.myworkdayjobs.com&output=json&fl=url`;
-  const pages = cached
-    ? fs.readdirSync(CACHE).filter((f) => f.startsWith(`${crawlId}-`)).reduce((n, f) => Math.max(n, Number(f.split('-').pop().split('.')[0]) + 1), 0)
-    : JSON.parse(await getText(`${api}&showNumPages=true`)).pages;
+  let pages;
+  if (cached) {
+    pages = fs.readdirSync(CACHE).filter((f) => f.startsWith(`${crawlId}-`)).reduce((n, f) => Math.max(n, Number(f.split('-').pop().split('.')[0]) + 1), 0);
+  } else {
+    try {
+      pages = JSON.parse(await getText(`${api}&showNumPages=true`, ...PATIENT)).pages;
+    } catch (err) {
+      // One crawl that won't answer costs its share of employers, like a
+      // failed index page; the other crawls still count, and the write's
+      // shrink check catches a list that comes out too short.
+      return { urls: [], pages: 0, failed: 0, error: err.message };
+    }
+  }
   const urls = [];
   let failed = 0;
   for (let p = 0; p < pages; p++) {
@@ -306,13 +322,20 @@ async function main() {
   const writeTo = argStr('--write');
   fs.mkdirSync(CACHE, { recursive: true });
 
-  const ids = JSON.parse(await getText(`${CC}/collinfo.json`)).slice(0, crawls).map((c) => c.id);
+  const ids = JSON.parse(await getText(`${CC}/collinfo.json`, ...PATIENT)).slice(0, crawls).map((c) => c.id);
   const urls = [];
+  let answered = 0;
   for (const id of ids) {
     const r = await crawlUrls(id, { fresh, cached });
+    if (r.error) {
+      process.stderr.write(`${id}: skipped, no page count (${r.error})\n`);
+      continue;
+    }
+    answered++;
     process.stderr.write(`${id}: ${r.urls.length} Workday URLs from ${r.pages - r.failed}/${r.pages} index pages\n`);
     urls.push(...r.urls);
   }
+  if (!answered) throw new Error(`no crawl of ${ids.join(', ')} gave its page count`);
 
   const tenants = collectTenants(urls);
   const { matched, unmatched, rest } = matchTenants(tenants, { minApprovals });
