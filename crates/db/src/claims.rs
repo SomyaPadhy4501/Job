@@ -7,16 +7,23 @@
 //! system auto-apply is ready for (`auto_hosts`, `api::queue::AUTO_APPLY_READY`;
 //! the same rule as `api::queue::for_auto_apply`).
 
-/// The condition for an item an agent may take; `$host` is the bind
-/// parameter holding the auto-apply hosts.
-fn agents_may_take(hosts: &str) -> String {
+/// The condition for an item whose https link is on one of the auto-apply
+/// hosts; `hosts` is the bind parameter holding them. Auto-apply in the
+/// extension takes these as soon as they're queued (`queue::claim_next`).
+pub fn on_auto_host(hosts: &str) -> String {
     format!(
-        "NOT auto_apply AND NOT EXISTS (
+        "EXISTS (
             SELECT 1 FROM unnest({hosts}::TEXT[]) AS d(domain),
                  LATERAL (SELECT substring(lower(apply_url) from '^https://([^/?#]+)') AS host) h
              WHERE position('@' in h.host) = 0 AND position(':' in h.host) = 0
                AND (h.host = d.domain OR h.host LIKE '%.' || d.domain))"
     )
+}
+
+/// The condition for an item an agent may take; `hosts` is the bind
+/// parameter holding the auto-apply hosts.
+fn agents_may_take(hosts: &str) -> String {
+    format!("NOT auto_apply AND NOT {}", on_auto_host(hosts))
 }
 
 use sqlx::FromRow;

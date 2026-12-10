@@ -7244,6 +7244,75 @@ fn a_summary(missing: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn add_to_queue_is_enough_for_auto_apply_on_a_ready_system() {
+    let Some(app) = app_with(|c| c.auto_apply_per_day = 1) else {
+        return;
+    };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let ready = insert_greenhouse_job(&app.pool, &unique("Acme")).await;
+    let other = insert_job(&app.pool, &unique("Initech"), "Software Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(other)
+        .bind(format!(
+            "https://careers.{}.example/jobs/{other}",
+            unique("initech")
+        ))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    // Plain "Add to queue", no auto: true.
+    let mut items = vec![];
+    for job in [other, ready] {
+        let res = web
+            .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        assert_eq!(res.json()["item"]["autoApply"], false);
+        items.push(res.json()["item"]["id"].as_str().unwrap().to_owned());
+    }
+    let (other_item, ready_item) = (items[0].clone(), items[1].clone());
+
+    // The extension takes the Greenhouse one, which becomes auto-apply's;
+    // the other site stays for the apply agent.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.status, StatusCode::OK);
+    assert_eq!(next.json()["item"]["id"], ready_item.as_str());
+    assert_eq!(next.json()["item"]["task"], "fill");
+    assert_eq!(status_of(&app.pool, &ready_item).await, "filling");
+    let auto: bool = sqlx::query_scalar("SELECT auto_apply FROM apply_queue WHERE id = $1::uuid")
+        .bind(&ready_item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(auto);
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    assert_eq!(status_of(&app.pool, &other_item).await, "queued");
+
+    // It counts against the day's auto-apply limit (1 here): a second ready
+    // job waits in the queue until tomorrow.
+    let second = insert_greenhouse_job(&app.pool, &unique("Globex")).await;
+    let res = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": second }))
+        .await;
+    let second_item = res.json()["item"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+            .await
+            .json()["item"]
+            .is_null()
+    );
+    assert_eq!(status_of(&app.pool, &second_item).await, "queued");
+}
+
+#[tokio::test]
 async fn auto_apply_fills_waits_for_approval_and_submits_only_what_was_approved() {
     let Some(app) = app() else { return };
     let (mut web, mut ext) = auto_user(&app).await;

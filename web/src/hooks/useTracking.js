@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, useAccount, usePrivateQuery } from '../account.js';
+import { autoApplySupported, wakeExtension } from '../components/AutoApply.jsx';
 
 // Saved / applied / skipped, per job, for the signed-in user. Stored in the
 // apply queue (/api/me/queue), so it follows the account to every device and
@@ -72,6 +73,8 @@ export function useTracking() {
       }
       if (target === 'new') await api(`/api/me/queue/${id}`, { method: 'DELETE' });
       else if (status !== TO_QUEUE[target]) await api(`/api/me/queue/${id}`, { method: 'PATCH', body: { status: TO_QUEUE[target] } });
+      // Queued on a system auto-apply is ready for: the extension takes it now.
+      if (target === 'saved' && autoApplySupported(job.apply_url)) wakeExtension();
     } finally {
       qc.invalidateQueries({ queryKey: ['queue'] });
     }

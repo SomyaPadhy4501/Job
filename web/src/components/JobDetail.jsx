@@ -26,7 +26,7 @@ import {
 } from './jobFormat.jsx';
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
-import { AutoApplyButton } from './AutoApply.jsx';
+import { autoApplySupported } from './AutoApply.jsx';
 import AiScores from './AiScores.jsx';
 
 // The board's right pane: one job in full, what the user has done with it,
@@ -513,13 +513,12 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
               Apply <Icon name="external" size={13} />
             </a>
           )}
-          {tracking.signedIn && <AutoApplyButton job={job} item={item} />}
           {tracking.signedIn && (
             <>
               <button
                 type="button"
                 className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`}
-                title={status === 'saved' ? 'In your apply queue: the apply agent works on it. Press to take it out (s).' : 'Add to your apply queue: the apply agent applies to queued jobs (s).'}
+                title={status === 'saved' ? autoApplySupported(job.apply_url) ? 'In your apply queue: auto-apply in this browser works on it. Press to take it out (s).' : 'In your apply queue: the apply agent works on it. Press to take it out (s).' : autoApplySupported(job.apply_url) ? 'Add to your apply queue: auto-apply in this browser fills it, and you approve it on the Queue page before it is sent (s).' : 'Add to your apply queue: the apply agent applies to queued jobs (s).'}
                 aria-pressed={status === 'saved'}
                 onClick={() => set(status === 'saved' ? 'new' : 'saved')}
               >

@@ -7,8 +7,10 @@ Status: built. Two things apply for the user, each on its own jobs
   migrations/023_auto_apply.sql) is first. It takes the jobs on the
   application systems it's ready for (`AUTO_APPLY_READY` in
   `crates/api/src/queue.rs`: Greenhouse, Lever, Ashby, Gem, Workable,
-  Rippling, Pinpoint, Recruitee, BambooHR), and submits only what the user
-  approved on the Queue page.
+  Rippling, Pinpoint, Recruitee, BambooHR) as soon as they're queued: plain
+  "Add to queue" is enough (owner's call, 2026-12-10; there is no separate
+  Auto-apply button any more). It submits only what the user approved on the
+  Queue page.
 - **The apply agent** (`agent/`: a background runner, `npm run watch`, no
   Claude, no tokens, and an optional MCP server for Claude Code, both
   driving one Chromium window with the Job Board extension; see
@@ -144,13 +146,18 @@ Workable, Rippling, Recruitee, Pinpoint, Gem and SmartRecruiters
 (`extension/apply-flows.js`); careful general rules elsewhere. Phase 2 signs
 in or creates the account with the user's job-site login (when they allow
 it), reads emailed codes from Gmail, and walks multi-step forms up to the
-last step, which is never pressed before the approval. Started
-from "Auto-apply" on the board or the Queue page (`POST /api/me/queue`
-`{jobId, auto: true}`, or `POST /api/me/queue/{id}/auto`), at most
-`AUTOAPPLY_PER_DAY` (default 20) starts a day per user.
+last step, which is never pressed before the approval. A job on a ready
+system starts the moment it's queued, from anywhere (board, Queue page link,
+Telegram, voice): `POST /api/autofill/autoapply/next` takes a queued item
+whose link is on `AUTO_APPLY_READY` and sets its `auto_apply` (logged as an
+`auto` event by the extension). The board nudges the extension right after
+"Add to queue". `POST /api/me/queue {auto: true}` and
+`POST /api/me/queue/{id}/auto` still work (Retry uses the latter). At most
+`AUTOAPPLY_PER_DAY` (default 20) starts a day per user, counted either way;
+over it, a ready job waits in the queue for the next day.
 
 ```
-user: Auto-apply ──▶ queued ──▶ extension: next ──▶ filling ──▶ PUT summary ──▶ prepared
+user: Add to queue ▶ queued ──▶ extension: next ──▶ filling ──▶ PUT summary ──▶ prepared
                                 (worker, background window,          (or needs_you, with the
                                  Fill + AI drafts, agreements          questions nothing answered)
                                  left unticked)                              │
@@ -164,7 +171,7 @@ Extension routes (bearer token, scope `autofill`):
 
 | Call | What it does |
 |---|---|
-| `POST /api/autofill/autoapply/next` | Claims the user's next job: an `approved` one to submit first (with its summary and hash), else a `queued` auto-apply one to fill. A job stuck in `filling`/`submitting` for 15 minutes turns to `needs_you` first. |
+| `POST /api/autofill/autoapply/next` | Claims the user's next job: an `approved` one to submit first (with its summary and hash), else a `queued` auto-apply one to fill, else (within the daily limit) any `queued` job on a ready system, which becomes auto-apply's. A job stuck in `filling`/`submitting` for 15 minutes turns to `needs_you` first. |
 | `PUT /api/autofill/autoapply/{id}/summary` | What was filled (encrypted, at most 200 KB): `prepared`, or `needs_you` when `missing` lists required questions. Only from `filling`. |
 | `POST /api/autofill/autoapply/{id}/result` `{outcome, reason}` | `submitted` (only from `submitting`, only with the approval of the summary it holds) or `needs_you`. |
 | `GET /api/autofill/autoapply/{id}` | One job's application address and the answers the user typed for it, for "Open and fill" (nothing changes). |

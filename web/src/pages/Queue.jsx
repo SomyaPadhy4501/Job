@@ -8,7 +8,6 @@ import { Link } from '../router.jsx';
 import {
   AUTO_ACTIVE,
   AUTO_APPLY_VERSION,
-  AutoApplyStart,
   AutoSummary,
   MissingAnswers,
   ResumeChoice,
@@ -243,21 +242,19 @@ function AddFromLink() {
   );
 }
 
-// Any job's link: from the board or from anywhere else. Greenhouse, Lever
-// and Ashby links can go straight to auto-apply.
+// Any job's link: from the board or from anywhere else. Links on a system
+// auto-apply is ready for go to auto-apply as soon as they're added.
 function AddForm() {
   const qc = useQueryClient();
   const [url, setUrl] = useState('');
-  const [picking, setPicking] = useState(false);
   const add = useMutation({
     mutationFn: () => api('/api/me/queue', { method: 'POST', body: { url: url.trim() } }),
     onSuccess: () => {
+      if (autoApplySupported(url.trim())) wakeExtension();
       setUrl('');
       qc.invalidateQueries({ queryKey: ['queue'] });
     },
   });
-  const auto = useStartAutoApply();
-  const canAuto = autoApplySupported(url.trim());
   return (
     <section className="card section">
       <h3>Add a job</h3>
@@ -271,42 +268,17 @@ function AddForm() {
         <input
           value={url}
           required
-          onChange={(e) => {
-            setUrl(e.target.value);
-            setPicking(false);
-          }}
+          onChange={(e) => setUrl(e.target.value)}
           placeholder="Paste any job’s link"
           aria-label="Job link"
         />
         <button className="btn btn-small" disabled={add.isPending}>Add</button>
-        {canAuto && !picking && (
-          <button type="button" className="btn btn-small btn-primary" onClick={() => setPicking(true)}>
-            Auto-apply
-          </button>
-        )}
       </form>
-      {picking && canAuto && (
-        <AutoApplyStart
-          pending={auto.isPending}
-          onCancel={() => setPicking(false)}
-          onStart={(resumeId) =>
-            auto.mutate(
-              { resumeId, link: { url: url.trim() } },
-              {
-                onSuccess: () => {
-                  setUrl('');
-                  setPicking(false);
-                },
-              }
-            )
-          }
-        />
-      )}
       <p className="small muted">
         Links on Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee and BambooHR can be auto-applied in this
-        browser; every other link goes to the apply agent. Never through LinkedIn, Indeed or Glassdoor.
+        browser as soon as you add them (you approve each one here before it's sent); every other link goes to the apply agent. Never through LinkedIn, Indeed or Glassdoor.
       </p>
-      {(add.error || auto.error) && <p className="error">{(add.error || auto.error).message}</p>}
+      {add.error && <p className="error">{add.error.message}</p>}
     </section>
   );
 }
@@ -345,7 +317,6 @@ function AutoApplyHint() {
 function Item({ item, state }) {
   const qc = useQueryClient();
   const [showSummary, setShowSummary] = useState(false);
-  const [picking, setPicking] = useState(false);
   const auto = useStartAutoApply();
   const { ready } = useAutoApplyReady();
   const autoItem = isAuto(item);
@@ -361,7 +332,8 @@ function Item({ item, state }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['queue'] }),
   });
   const href = webHref(item.applyUrl);
-  const canAuto = autoApplySupported(item.applyUrl) && ['queued', 'needs_you', 'skipped'].includes(item.status) && !working;
+  // Retry: an auto-apply job that stopped. Others go back to auto-apply by being queued again.
+  const canAuto = autoItem && autoApplySupported(item.applyUrl) && ['needs_you', 'skipped'].includes(item.status);
   const fillable = href && ready && autoApplySupported(item.applyUrl) && !working && !done;
   const failed = set.error || remove.error || auto.error;
   const via = item.addedVia !== 'you' && item.addedVia !== 'web' ? ` from ${item.addedVia}` : '';
@@ -458,14 +430,6 @@ function Item({ item, state }) {
       )}
       {item.note && <p className={`qcard-note${state === 'needs' ? ' qcard-note-warn' : ''}`}>{autoItem ? item.note : noteText(item.note)}</p>}
       {state === 'needs' && !autoItem && <NeedsForm item={item} />}
-      {picking && (
-        <AutoApplyStart
-          jobId={item.jobId}
-          pending={auto.isPending}
-          onCancel={() => setPicking(false)}
-          onStart={(resumeId) => auto.mutate({ id: item.id, resumeId }, { onSuccess: () => setPicking(false) })}
-        />
-      )}
       {error && <p className="error">{error.message}</p>}
       {state === 'needs' && autoItem && item.hasSummary && <MissingAnswers item={item} />}
       {(approval ? showSummary : showSummary && item.hasSummary) && (
@@ -486,10 +450,10 @@ function Item({ item, state }) {
             <button
               className="btn btn-small btn-ghost"
               disabled={auto.isPending}
-              onClick={() => (autoItem ? auto.mutate({ id: item.id }) : setPicking(true))}
-              title={autoItem ? 'Fills it again, keeping the AI answers from the last fill' : undefined}
+              onClick={() => auto.mutate({ id: item.id })}
+              title="Fills it again, keeping the AI answers from the last fill"
             >
-              {autoItem ? 'Retry' : 'Auto-apply'}
+              Retry
             </button>
           )}
           {state !== 'todo' && openButton}

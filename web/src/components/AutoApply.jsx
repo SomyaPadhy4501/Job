@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
-import { navigate } from '../router.jsx';
 import { newerVersion, useInstalledExtension } from '../extension.js';
-import { toast } from './Toasts.jsx';
 import { scoresById, useAiScores } from './AiScores.jsx';
 
 // Auto-apply, phase 1 (migrations/023_auto_apply.sql, extension 1.26.0):
@@ -101,7 +99,9 @@ export function useAutoApplyReady() {
 
 // Auto-apply states of a queue item.
 export const AUTO_ACTIVE = ['queued', 'filling', 'approved', 'submitting'];
-export const isAuto = (item) => !!item?.autoApply;
+// A queued job on a system auto-apply is ready for is auto-apply's too:
+// "Add to queue" is enough, and the extension takes it on its next look.
+export const isAuto = (item) => !!item?.autoApply || (item?.status === 'queued' && autoApplySupported(item?.applyUrl));
 
 export function useStartAutoApply() {
   const qc = useQueryClient();
@@ -182,52 +182,6 @@ export function AutoApplyStart({ onStart, onCancel, pending, label = 'Start auto
         Cancel
       </button>
     </span>
-  );
-}
-
-// "Auto-apply" beside Apply on the board's job pane.
-export function AutoApplyButton({ job, item }) {
-  const start = useStartAutoApply();
-  const { installed, ready } = useAutoApplyReady();
-  const [picking, setPicking] = useState(false);
-  if (!autoApplySupported(job.apply_url)) return null;
-  const busy = isAuto(item) && [...AUTO_ACTIVE, 'prepared', 'submitted'].includes(item.status);
-  if (busy || ['submitted', 'submitted_by_you'].includes(item?.status)) return null;
-  const title = ready
-    ? 'Your browser fills this application in the background (signing in or making an account there when it asks). It waits on your Queue page until you read it and press Submit.'
-    : installed
-      ? `Auto-apply needs extension ${AUTO_APPLY_VERSION} or later in this browser. Update it from the Autofill page.`
-      : 'Auto-apply runs in the autofill extension. Install it from the Autofill page first.';
-  if (picking)
-    return (
-      <AutoApplyStart
-        jobId={job.id}
-        pending={start.isPending}
-        onCancel={() => setPicking(false)}
-        onStart={(resumeId) =>
-          start.mutate(
-            { jobId: job.id, resumeId, link: { url: job.apply_url, title: job.job_title, company: job.company_name } },
-            {
-              onSuccess: () => {
-                setPicking(false);
-                toast({
-                  msg: ready
-                    ? 'Auto-apply started. It shows as Pending on your Queue page while it fills.'
-                    : 'Queued for auto-apply. It starts once this browser has the extension ' + AUTO_APPLY_VERSION + ' or later.',
-                  action: 'Open the queue',
-                  onAction: () => navigate('/queue'),
-                });
-              },
-              onError: (e) => toast({ msg: e.message, kind: 'error' }),
-            }
-          )
-        }
-      />
-    );
-  return (
-    <button type="button" className="btn btn-ghost" title={title} onClick={() => setPicking(true)}>
-      Auto-apply
-    </button>
   );
 }
 

@@ -21,7 +21,8 @@
 //!
 //! Who works which job (owner's call, 2026-12-10): auto-apply in the
 //! extension is first, on the application systems it's ready for
-//! ([`AUTO_APPLY_READY`]); the agent and Muse take every other site. An item
+//! ([`AUTO_APPLY_READY`]), as soon as they're queued (`auto_next` adopts
+//! them, within the daily limit); the agent and Muse take every other site. An item
 //! auto-apply owns ([`for_auto_apply`]) is never listed, claimed or moved by
 //! an agent or Muse.
 //!
@@ -1313,9 +1314,34 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
         )
         .await?;
     }
-    let Some(row) = db::queue::claim_next(pool, user_id).await? else {
+    // A job on a system auto-apply is ready for is taken as soon as it's
+    // queued ("Add to queue" is enough), while today's auto-apply limit
+    // lasts (owners aren't counted).
+    let owner = Role::of(&state.config, &who.user) == Role::Owner;
+    let subject = format!("user:{user_id}");
+    let max = state.config.auto_apply_per_day;
+    let adopt =
+        owner || db::get_counter(pool, &subject, "autoapply", &crate::http::today()).await? < max;
+    let Some((row, adopted)) =
+        db::queue::claim_next(pool, user_id, AUTO_APPLY_READY, adopt).await?
+    else {
         return Ok(Json(json!({ "item": null })));
     };
+    if adopted {
+        if !owner {
+            db::bump_counter(pool, &subject, "autoapply", &crate::http::today(), 1).await?;
+        }
+        log(
+            &state,
+            user_id,
+            row.id,
+            Actor::Extension,
+            "auto",
+            Some("queued"),
+            Some("queued"),
+        )
+        .await?;
+    }
     let (task, from) = if row.status == "submitting" {
         ("submit", "approved")
     } else {

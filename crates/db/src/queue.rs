@@ -333,14 +333,40 @@ pub async fn reap_stale(
 }
 
 /// Takes the user's next auto-apply work: an approved item to submit first,
-/// else a queued one to fill. Moves it to `submitting` / `filling`.
-pub async fn claim_next(db: impl PgExecutor<'_> + Copy, user_id: Uuid) -> Result<Option<QueueRow>> {
-    for (from, to) in [("approved", "submitting"), ("queued", "filling")] {
+/// else a queued auto-apply one to fill, else (with `adopt`) a queued item
+/// whose link is on an auto-apply host (`auto_hosts`): "Add to queue" is
+/// enough there, and the item becomes an auto-apply one now. Moves it to
+/// `submitting` / `filling`. The bool says whether it was adopted (which
+/// counts against the day's auto-apply limit).
+pub async fn claim_next(
+    db: impl PgExecutor<'_> + Copy,
+    user_id: Uuid,
+    auto_hosts: &[&str],
+    adopt: bool,
+) -> Result<Option<(QueueRow, bool)>> {
+    let on_host = crate::claims::on_auto_host("$4");
+    let stages = [
+        ("approved", "submitting", "auto_apply".to_owned(), false),
+        ("queued", "filling", "auto_apply".to_owned(), false),
+        (
+            "queued",
+            "filling",
+            format!("NOT auto_apply AND {on_host}"),
+            true,
+        ),
+    ];
+    for (from, to, which, adopted) in stages {
+        if adopted && !adopt {
+            break;
+        }
         let row: Option<QueueRow> = sqlx::query_as(&format!(
-            "UPDATE apply_queue SET status = $3, claimed_at = now(), updated_at = now()
+            "UPDATE apply_queue SET status = $3, auto_apply = true, claimed_at = now(),
+                 claimed_by = NULL, claimed_until = NULL, updated_at = now()
              WHERE id = (
                  SELECT id FROM apply_queue
-                 WHERE user_id = $1 AND auto_apply AND status = $2
+                 WHERE user_id = $1 AND status = $2 AND {which}
+                   AND ($4::TEXT[] IS NOT NULL)
+                   AND (NOT $5 OR claimed_until IS NULL OR claimed_until < now())
                  ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              RETURNING {QUEUE_COLUMNS}"
@@ -348,10 +374,12 @@ pub async fn claim_next(db: impl PgExecutor<'_> + Copy, user_id: Uuid) -> Result
         .bind(user_id)
         .bind(from)
         .bind(to)
+        .bind(auto_hosts)
+        .bind(adopted)
         .fetch_optional(db)
         .await?;
-        if row.is_some() {
-            return Ok(row);
+        if let Some(row) = row {
+            return Ok(Some((row, adopted)));
         }
     }
     Ok(None)
