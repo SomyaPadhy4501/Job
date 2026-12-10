@@ -5,7 +5,7 @@ const { classifyGermanSponsorship } = require('./sponsorship-de');
 const { classifyCategory } = require('./category');
 const { deriveRestriction } = require('./clearance');
 const { experienceProfile, levelFromYears, exceedsMaxYoe, MAX_YOE, SENIOR_YEARS } = require('./experience');
-const { officeVerdict, offices: geoOffices, remoteAbroad, bareRemote } = require('./geo');
+const { officeVerdict, prefixVerdict, offices: geoOffices, remoteAbroad, bareRemote } = require('./geo');
 
 // Some APIs send the markup itself escaped: Greenhouse's content=true returns
 // "&lt;p&gt;8+&amp;nbsp;years…". Stripping tags before unescaping left the tags
@@ -317,8 +317,12 @@ function looksGermany(location) {
 function endsAbroad(location) {
   const l = String(location).toLowerCase();
   if (/\b(u\.?s\.?a?\.?|united states)\b/.test(l)) return false;
-  const offices = l.split(/;|\s+or\s+|\|/).map((x) => x.trim()).filter(Boolean);
-  return offices.length > 0 && offices.every((o) => FOREIGN_TRAILING.test(o.split(',').pop().trim()) || endsWithForeignIso3(o));
+  // Split the original text: a leading country code ("IN-HYD-SAR1") is read in capitals.
+  const offices = String(location).split(/;|\s+or\s+|\|/i).map((x) => x.trim()).filter(Boolean);
+  return offices.length > 0 && offices.every((office) => {
+    const o = office.toLowerCase();
+    return FOREIGN_TRAILING.test(o.split(',').pop().trim()) || endsWithForeignIso3(o) || prefixVerdict(office) === 'FOREIGN';
+  });
 }
 
 // countryOf, and for a posting that says only "Remote", its description:

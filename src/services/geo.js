@@ -136,6 +136,54 @@ function hasStateCode(office) {
     .some((s) => US_STATE_CODES.has(s));
 }
 
+// ─── Workday-style country prefixes ──────────────────────────────────────────
+// "IN-HYD-SAR1", "GB-London", "PL-Warsaw-Office": a leading ISO 3166 code in
+// capitals and a dash names the country; "US-CA-Dublin" stays US. A code that
+// is also a US state's (IN Indiana, CA California, DE Delaware, GA, PA, IL…)
+// counts only when a city code of that country ("IN-HYD", "IN-BLR") or a place
+// abroad ("IN-Maharashtra-Pune") follows, and no US state is named, so
+// "IN-Indianapolis" and "CA-San Jose" fall through to the other rules.
+const ISO2_ABROAD = new Set(
+  ('AD AE AF AG AI AL AM AO AQ AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ ' +
+    'CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO ' +
+    'FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM ' +
+    'JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MQ ' +
+    'MR MS MT MU MV MW MX MY MZ NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PS PT PW PY QA RE RO ' +
+    'RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT ' +
+    'TV TW TZ UA UG UK UY UZ VA VC VE VG VN VU WF WS YE YT ZA ZM ZW').split(' '),
+);
+// "NA" is left out on purpose: "NA-Remote" is as likely "not applicable" or
+// North America as Namibia. The US's territories (PR, GU, VI, AS, MP, UM) are
+// not abroad.
+const CITY_CODES = {
+  IN: ['HYD', 'BLR', 'BLR1', 'BNG', 'BAN', 'PNQ', 'PUN', 'MAA', 'CHN', 'BOM', 'MUM', 'DEL', 'NDL', 'CCU', 'KOL',
+    'GGN', 'GUR', 'NOI', 'NOIDA', 'AMD', 'COK', 'TRV', 'CJB', 'JAI', 'IXC'],
+  CA: ['YYZ', 'YVR', 'YUL', 'YOW', 'YYC', 'YEG', 'YWG', 'YHZ', 'YKF', 'TOR', 'MTL'],
+  DE: ['BER', 'MUC', 'FRA', 'HAM', 'CGN', 'DUS', 'STR'],
+  IL: ['TLV', 'HFA'],
+  CO: ['BOG', 'MDE'],
+  AR: ['BUE', 'EZE'],
+  ID: ['JKT', 'CGK'],
+  MA: ['CAS', 'CMN'],
+};
+const PREFIX_RE = /^\s*([A-Z]{2})\s?[-–]\s?(.*)$/s;
+
+// 'US' or 'FOREIGN' from a leading country code, else null.
+function prefixVerdict(office) {
+  const m = PREFIX_RE.exec(String(office || ''));
+  if (!m) return null;
+  const [, code, rest] = m;
+  if (code === 'US') return 'US';
+  if (!ISO2_ABROAD.has(code)) return null;
+  if (!US_STATE_CODES.has(code.toLowerCase())) return 'FOREIGN';
+  const first = rest.split(/[-–\s,/]/)[0];
+  if ((CITY_CODES[code] || []).includes(first)) return 'FOREIGN';
+  const r = rest.toLowerCase();
+  if (STATE_NAME_RE.test(r)) return null;
+  if (FOREIGN_PLACE_RE.test(r) || COUNTRY_RE.test(r)) return 'FOREIGN';
+  return null;
+}
+
 // One office's verdict from its own words: 'US' when it names the United
 // States, 'FOREIGN' when it names another country (and no US state) or a
 // city abroad (and no US state), else null for normalize.js's older rules.
@@ -143,6 +191,9 @@ function officeVerdict(office) {
   const o = String(office || '').toLowerCase();
   if (!o.trim()) return null;
   if (US_WORDS.test(o)) return 'US';
+  // Before the state codes: "IN-HYD-SAR1" is India, not Indiana.
+  const prefixed = prefixVerdict(office);
+  if (prefixed) return prefixed;
   const stateNamed = STATE_NAME_RE.test(o);
   const unstated = o.replace(STATE_NAME_RE_G, ' ');
   if (COUNTRY_RE.test(unstated) && !stateNamed && !hasStateCode(o)) return 'FOREIGN';
@@ -228,6 +279,7 @@ module.exports = {
   COUNTRIES,
   FOREIGN_PLACES,
   officeVerdict,
+  prefixVerdict,
   offices,
   remoteAbroad,
   bareRemote,

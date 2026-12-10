@@ -185,3 +185,50 @@ test('open or neutral wording is left alone', () => {
     assert.strictEqual(verdict(text), '', text);
   }
 });
+
+test('a leading country code names the country (Workday "IN-HYD-SAR1"), not a US state', () => {
+  // Live on the US board 2026-12-10 (Goc, Baker Hughes).
+  for (const loc of [
+    'IN-HYD-SAR1',
+    'IN-BLR-BCPV',
+    'IN-Maharashtra-Pune-7th Floor, Tower 1 & 2, Phoenix Millenium Towers S No. 132, 23. Pune-Bangalore Highway',
+    'CA-Toronto',
+    'CA-TOR-King St',
+    'GB-London',
+    'UK-Manchester',
+    'PL-Warsaw',
+    'MX-Guadalajara',
+    'SG-Singapore',
+    'IL-TLV',
+  ]) {
+    assert.strictEqual(postingCountry(loc, undefined, ''), null, loc);
+    assert.strictEqual(looksUS(loc), false, loc);
+  }
+  // Even when the feed says US.
+  assert.strictEqual(countryOf('IN-HYD-SAR1', ['US']), null);
+  assert.strictEqual(countryOf('DE-Berlin', undefined), 'DE');
+});
+
+test('a US code or a state code with a US place stays US', () => {
+  for (const loc of [
+    'US-CA-Dublin',
+    'IN-Indianapolis',
+    'IN-IND-Indianapolis',
+    'IN - Indianapolis, Indiana',
+    'CA-San Jose',
+    'DE-Wilmington',
+    'DE-Newark, Delaware',
+    'GA-Atlanta',
+    'PA-Pittsburgh',
+    'IL-Chicago',
+    'CO-Denver',
+    'MA-Boston',
+    'NA-Remote',
+    'San Francisco, CA, USA, London, UK',
+    'london, wv, usa',
+    'Vancouver, United States',
+    'Remote - United States & Canada',
+  ]) {
+    assert.strictEqual(postingCountry(loc, undefined, ''), 'US', loc);
+  }
+});
