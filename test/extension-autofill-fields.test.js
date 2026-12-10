@@ -1176,3 +1176,37 @@ test('"Do you live in the United States?" comes from your address (Workable, rea
   // Mixed with anything else, it stays yours.
   assert.notEqual(F.classify(ask('Are you based in the US or willing to relocate?')).kind, 'livesInUS');
 });
+
+test('years of experience from the dates of your jobs, and more education and sponsorship wordings (your queue, 2026-12-09)', () => {
+  const p = {
+    experience: [
+      { company: 'Example AI', title: 'Software Engineer (AI/ML) Intern', startDate: '2025-06', endDate: '2025-12', description: 'Built ML pipelines in Python and SQL' },
+      { company: 'Acme', title: 'Data Analyst', startDate: '2023-01', endDate: '2024-06', description: 'SQL dashboards' },
+      // Overlapping months count once.
+      { company: 'Acme', title: 'Analyst (part time)', startDate: '2024-01', endDate: '2024-03', description: 'Reports' },
+    ],
+    education: [{ school: 'Example University', degree: 'Master of Science', field: 'Computer Science', endDate: '2026-05' }],
+    workAuth: { visaStatus: 'f1_opt', requiresSponsorshipNow: false, requiresSponsorshipFuture: true },
+    misc: { howDidYouHear: 'LinkedIn' },
+  };
+  const text = (label) => ({ label, type: 'text' });
+  assert.deepEqual([...F.resolve(text('Years of experience *'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of related experience do you have?'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of hands on experience do you have with SQL?'), p)], ['2']);
+  assert.deepEqual([...F.resolve(text('How many years of hands on experience do you have with Python?'), p)], ['1']);
+  // A skill no job names is left for you, as is an empty work history.
+  assert.deepEqual([...F.resolve(text('How many years of experience do you have with Kubernetes?'), p)], []);
+  assert.deepEqual([...F.resolve(text('Years of experience'), {})], []);
+  // A list of ranges: the one that holds it.
+  const ranges = { label: 'Years of experience', type: 'select', options: ['Select', '0-1 years', '1-3 years', '3-5 years', '5+ years'] };
+  assert.deepEqual([...F.resolve(ranges, p)], ['1-3 years']);
+  // A threshold question isn't a count: the AI or you.
+  assert.notEqual(F.classify({ label: 'Do you have a minimum of 2 years of mobile engineering experience?', type: 'radio' }).kind, 'experienceYears');
+  // Education asked in other words.
+  assert.deepEqual([...F.resolve(text('What college/university did you attend?'), p)], ['Example University']);
+  assert.deepEqual([...F.resolve(text('The year you last graduated from highest degree'), p)], ['2026']);
+  // "sponsorships", "Green Card holder", "or where did you find".
+  assert.equal(F.classify({ label: 'Do you require work sponsorships? *', type: 'combo' }).kind, 'sponsorship');
+  assert.deepEqual([...F.resolve({ label: 'Are you a US citizen or Green Card holder?', type: 'radio', options: ['Yes', 'No'] }, p)], ['No']);
+  assert.deepEqual([...F.resolve(text('How did you hear about, or where did you find, this job posting?'), p)], ['LinkedIn']);
+});

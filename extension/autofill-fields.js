@@ -245,6 +245,85 @@
     if (d.type === 'text' && /\bhow many\b|\bwhich\b|\bwhat\b|\bwhen\b/.test(label)) return null;
     return { kind: 'office', scope: OFFICE_FULL.test(label) ? 'full' : OFFICE_HYBRID.test(label) ? 'hybrid' : 'any' };
   }
+  // ─── Years of experience, from your work history ───────────────────────
+  // "Years of experience", "How many years of related experience do you
+  // have?", "…of hands on experience do you have with Python?": worked out
+  // from the dates of your jobs (overlaps counted once), never guessed. A
+  // skill counts the jobs whose title or description names it; a skill no
+  // job names is left for you. Shown as "from your work history, check it".
+  const YEARS_ASKED =
+    /^(?:how many |total |number of )?years? of ((?:(?:total|relevant|related|professional|work|industry|hands-on|hands on|full-time|full time|commercial|practical) )*)experience(?: do you have)?(?: (?:with|in|using|working with|working in) ([a-z0-9+#.\/ -]{1,40}?))?(?: do you have)?$/;
+  function experienceQuestion(d, label) {
+    if (!['text', 'number', 'select', 'radio', 'combo'].includes(d.type) || d.row) return null;
+    const m = YEARS_ASKED.exec(label.replace(/\s*\(.*\)$/, '').replace(/[\s?*:.]+$/, ''));
+    if (!m) return null;
+    return { kind: 'experienceYears', skill: (m[2] || '').trim() };
+  }
+  const monthOf = (value, end) => {
+    const v = clean(value);
+    if (/^(?:present|current|now|today)$/i.test(v)) return null;
+    const m = /^(\d{4})(?:-(\d{2}))?/.exec(v);
+    return m ? Number(m[1]) * 12 + (m[2] ? Number(m[2]) - 1 : end ? 11 : 0) : NaN;
+  };
+  // Months worked, in the jobs that name `skill` (all jobs when none).
+  function experienceMonths(experience, skill) {
+    const today = new Date();
+    const now = today.getFullYear() * 12 + today.getMonth();
+    const word = skill ? new RegExp('(?:^|[^a-z0-9+#])' + skill.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![a-z0-9+#])', 'i') : null;
+    const spans = [];
+    for (const j of experience || []) {
+      if (!j || !(clean(j.company) || clean(j.title))) continue;
+      if (word && !word.test([j.title, j.description].join(' '))) continue;
+      const start = monthOf(j.startDate, false);
+      const end = j.current === true || /^(?:present|current|now)$/i.test(clean(j.endDate)) ? now : monthOf(j.endDate, true);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+      spans.push([start, Math.min(end, now) + 1]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let months = 0,
+      at = -Infinity;
+    for (const [s, e] of spans) {
+      const from = Math.max(s, at);
+      if (e > from) months += e - from;
+      at = Math.max(at, e);
+    }
+    return spans.length ? months : null;
+  }
+  // The range an option names, in years: "1-3 years", "3+", "Less than 1".
+  function yearsRange(option) {
+    const t = key(option).replace(/,/g, '');
+    let m;
+    if (/^(?:none|no experience|no|0 years?)$/.test(t)) return [0, 0];
+    if ((m = /^(?:less than|under|fewer than|<)\s*(\d+(?:\.\d+)?)/.exec(t))) return [0, Number(m[1]) - 0.001];
+    if ((m = /(\d+(?:\.\d+)?)\s*(?:\+|or more|and above|and up|plus|or above|or greater)/.exec(t))) return [Number(m[1]), Infinity];
+    if ((m = /(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)/.exec(t))) return [Number(m[1]), Number(m[2])];
+    if ((m = /^(\d+(?:\.\d+)?)\s*(?:years?|yrs?)?$/.exec(t))) return [Number(m[1]), Number(m[1])];
+    return null;
+  }
+  function experienceValues(c, d, profile) {
+    const months = experienceMonths(profile.experience, c.skill);
+    if (months === null) return [];
+    const years = months / 12;
+    const note = 'From the dates in your work history (' + months + ' months' + (c.skill ? ' naming ' + c.skill : '') + '), check it';
+    const options = (d.options || []).filter((o) => yearsRange(o));
+    if (options.length >= 2) {
+      // The option whose range holds it; a single number, the nearest one.
+      const held = options.filter((o) => {
+        const [lo, hi] = yearsRange(o);
+        return lo === hi ? false : years >= lo && (hi === Infinity || years <= hi);
+      });
+      const pick = held.length === 1 ? held[0] : options.map((o) => [o, Math.abs(yearsRange(o)[0] - Math.round(years))]).filter(([o]) => yearsRange(o)[0] === yearsRange(o)[1]).sort((a, b) => a[1] - b[1])[0]?.[0];
+      if (!pick) return [];
+      const values = [pick];
+      values.note = note;
+      return values;
+    }
+    if (d.members || d.type === 'combo') return [];
+    // Whole years, as forms take them (7 months is 1).
+    const values = [String(Math.round(years))];
+    values.note = note;
+    return values;
+  }
   // ─── Qualifications in your profile ───────────────────────────────────
   // Languages, licenses and certifications, a security clearance, a
   // driver's license, travel and notice period: a question about one of
@@ -558,7 +637,7 @@
   // Also "Are you a US citizen or lawful permanent resident?" (Robinhood on
   // Greenhouse): the same two answers.
   const US_PERSON =
-    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b|^are you an? (?:united states|us) citizen or (?:an? )?(?:lawful |legal )?permanent resident(?: of the (?:united states|us))?$/;
+    /\b(?:are you )?an? (?:united states|us) person\b|\b(?:united states|us) citizen\b.*\bpermanent resident\b.*\b(?:refugee|asylee)\b|^are you an? (?:united states|us) citizen or (?:an? )?(?:lawful |legal )?permanent resident(?: of the (?:united states|us))?$|^are you an? (?:united states|us) citizen or (?:an? )?green card holder$/;
   // "If no, please identify your most recent country of citizenship or
   // permanent residency. If yes, select 'N/A'."
   const CITIZENSHIP_COUNTRY = /\bcountry of (?:citizenship|nationality)\b|\bcitizenship country\b|\bnationality\b/;
@@ -731,7 +810,7 @@
   const CONCEPT = {};
   const concept = (name, words) => words.split(' ').forEach((w) => (CONCEPT[w] = name));
   concept('need', 'need needs needed require requires required requiring requirement');
-  concept('sponsor', 'sponsor sponsors sponsored sponsoring sponsorship');
+  concept('sponsor', 'sponsor sponsors sponsored sponsoring sponsorship sponsorships');
   concept('authorized', 'authorized authorised authorization authorisation eligible eligibility permitted allowed entitled');
   concept('legal', 'legal legally lawful lawfully');
   concept('work', 'work working employment employed');
@@ -848,7 +927,7 @@
   const eduQuestions = [
     [
       'school',
-      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college) (?:do|did) you (?:attend|go to)|(?:what|which) (?:school|university|college) (?:are you (?:currently )?attending|do you (?:currently )?attend)(?: or (?:did|have) you (?:last|most recently) attend(?:ed)?)?|where (?:do|did) you (?:go to school|study))$/,
+      /^(?:(?:name of )?(?:your )?(?:school|university|college|institution|educational institution|school or university|university or college|school\/university|college\/university)(?: name)?|(?:what|which) (?:school|university|college|college\/university|university\/college|school\/university) (?:do|did) you (?:attend|go to)|(?:what|which) (?:school|university|college) (?:are you (?:currently )?attending|do you (?:currently )?attend)(?: or (?:did|have) you (?:last|most recently) attend(?:ed)?)?|where (?:do|did) you (?:go to school|study))$/,
     ],
     [
       'highest',
@@ -868,7 +947,7 @@
     ],
     [
       'endDate',
-      /^(?:(?:expected |anticipated )?(?:date of )?graduation(?: date| month| year| month\/year| date \(.*\))?|when (?:do|will|did) you graduate|grad(?:uation)? year|class year|expected completion date|graduation date \(actual or expected\))$/,
+      /^(?:(?:expected |anticipated )?(?:date of )?graduation(?: date| month| year| month\/year| date \(.*\))?|when (?:do|will|did) you graduate|grad(?:uation)? year|class year|expected completion date|graduation date \(actual or expected\)|(?:the |what )?year (?:did )?you (?:last )?graduated?(?: from (?:your )?(?:highest|most recent|latest) degree)?)$/,
     ],
   ];
   const jobQuestions = [
@@ -1503,10 +1582,13 @@
     if (eeoText.test(label) || d.eeo || ids.some((id) => id.startsWith('eeo '))) return { kind: 'manual' };
     const edu = eduQuestion(label) || (plain !== label && eduQuestion(plain));
     if (edu && d.type !== 'file') return edu;
+    const years = experienceQuestion(d, label) || (plain !== label && experienceQuestion(d, plain));
+    if (years) return years;
     // A county (Workday's "County" box is "regionSubdivision1", which reads
     // as a region, so a state): not in your profile, so it's left for you.
     if (/^(?:county|parish|borough|county or parish)$/.test(plain)) return { kind: 'manual' };
-    if (/^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
+    if (/^how did you (?:first )?hear about,? or where did you (?:first )?(?:find|see|come across),? (?:this|the|our) (?:job|role|position|posting|job posting|opportunity|opening)$/.test(plain) ||
+      /^(?:how|where) did you (?:first )?(?:hear|learn|find out) about (?:us|this|the|our|[a-z0-9.&' -]{1,40}$)/.test(label) || /^(?:referral )?source$|^how did you hear$|^(?:source|how you heard)(?: of (?:application|referral))?$/.test(plain))
       return { kind: 'profile', path: 'misc.howDidYouHear' };
     // "Phone Device Type", "Phone Type", "Type of phone": the phone in your
     // profile, as a mobile.
@@ -1940,6 +2022,8 @@
       }
       case 'clearance':
         return clearanceValues(c, profile);
+      case 'experienceYears':
+        return experienceValues(c, d, profile);
       case 'ifDifferent':
         return [];
       case 'sponsorFollowUp': {

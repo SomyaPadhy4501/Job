@@ -1686,6 +1686,10 @@
     }
   }
   const SIGN_IN_STOPS = ['failed', 'captcha', 'no-login', 'needs-account', 'needs-verify'];
+  // A closed posting's own words (NetApp on Eightfold: "The job you are
+  // looking for may have closed.").
+  const CLOSED =
+    /\b(?:this |the )?(?:job|position|posting|role|opening|requisition)(?: you are looking for| you're looking for)? (?:has|may have|is no longer|was|has been) (?:closed|expired|filled|been filled|no longer (?:available|open|accepting applications))\b[^.]{0,60}|\bno longer (?:accepting applications|available)\b|\bthis job has expired\b|\bjob (?:not found|is closed)\b/i;
   function signInStop() {
     const s = globalThis.__jobSignIn;
     if (s && SIGN_IN_STOPS.includes(s.state)) throw new Error(s.message || 'Couldn’t sign in here. Use Open to do it yourself.');
@@ -1808,8 +1812,10 @@
     // Since the page last moved on (a sign-in, a start button): the form
     // gets 25 s from then to show.
     let started = Date.now();
-    // How often each step (its title and fields) has come round.
+    // How often each step (its title and fields) has come round, and how
+    // often this page's Apply button was pressed.
     const repeats = new Map();
+    let startPresses = 0;
     let first = true;
     for (let turn = 0; turn < 80; turn++) {
       await settle(() => true);
@@ -1888,7 +1894,17 @@
           continue;
         }
         const start = Flows.startButton(document);
-        if (start) {
+        // At most twice on a page: a button that opens nothing here (Coinbase's
+        // "Apply now" opened Greenhouse in a new tab, pressed again and again).
+        if (start && startPresses < 2) {
+          startPresses++;
+          // A link to the application on another page, maybe in a new tab:
+          // followed in this tab, where the run goes on.
+          const href = start.matches?.('a[href]') ? start.href : '';
+          if (/^https:/i.test(href) && (start.target === '_blank' || new URL(href).origin !== location.origin)) {
+            status.textContent = 'Opening the application form…';
+            return void location.assign(href);
+          }
           start.click();
           started = Date.now();
           await pause(3000);
@@ -1909,6 +1925,9 @@
           await pause(1500);
           continue;
         }
+        // A posting the board still lists but the company has closed.
+        const closed = CLOSED.exec(document.body?.innerText || '');
+        if (closed) throw new Error(`This job seems to have closed (the page says “${F.clean(closed[0]).slice(0, 120)}”). Skip it, or check with Open.`);
         throw new Error('Couldn’t find the application form on this page. Use Open to apply yourself.');
       }
       if (first && page === 0) {
