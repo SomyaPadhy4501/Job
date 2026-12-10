@@ -46,8 +46,12 @@
   const AWAKE_HOURS = 6; // after the job board says there's work
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-  const current = async () => (await chrome.storage.session.get(RUN))[RUN] || null;
-  const save = (run) => (run ? chrome.storage.session.set({ [RUN]: run }) : chrome.storage.session.remove(RUN));
+  // The run in progress, kept where reloading the extension doesn't wipe it
+  // (session storage does: a reload mid-submit forgot an application it had
+  // sent, and the job sat in "Submitting"). A run whose window is gone ends
+  // by its own time limits (expire).
+  const current = async () => (await chrome.storage.local.get(RUN))[RUN] || null;
+  const save = (run) => (run ? chrome.storage.local.set({ [RUN]: run }) : chrome.storage.local.remove(RUN));
   async function portal() {
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: PORTAL });
     try {

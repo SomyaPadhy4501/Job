@@ -239,7 +239,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       if (async !== true) setImmediate(() => resolve(undefined));
     });
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.session.get('autoApplyRun')).autoApplyRun };
+  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.local.get('autoApplyRun')).autoApplyRun };
 }
 const BOARD_TAB = { id: 'ext', url: 'https://board.example/queue', tab: { id: 1 } };
 const ID = '00000000-0000-4000-8000-000000000001';

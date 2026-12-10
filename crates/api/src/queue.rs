@@ -1001,13 +1001,15 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
     let user_id = who.user.id;
     let pool = state.pool()?;
     for (id, from) in db::queue::reap_stale(pool, user_id, STALE_MINUTES).await? {
-        note_on(
-            &state,
-            user_id,
-            id,
-            "Your browser stopped before it finished. Press Retry to try again.",
-        )
-        .await?;
+        // Stopped while sending: the application may well have gone through
+        // (a reloaded extension forgets it was waiting for the confirmation),
+        // and Retry would send it again.
+        let note = if from == "submitting" {
+            "Your browser stopped while it was sending this application, so it may well have gone through. Check your email or the site first, then mark it Submitted. Don't press Retry unless you know it wasn't sent."
+        } else {
+            "Your browser stopped before it finished. Press Retry to try again."
+        };
+        note_on(&state, user_id, id, note).await?;
         log(
             &state,
             user_id,
