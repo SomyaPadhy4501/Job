@@ -40,9 +40,10 @@ pub struct Claim {
     pub claimed_until: OffsetDateTime,
 }
 
-/// Claims a queued item for `worker` for `minutes`. Refused (None) while
-/// the other worker's claim lasts, or when the item isn't queued; a
-/// worker's own claim is renewed.
+/// Claims an item for `worker` for `minutes`: a queued one to fill, or one
+/// the user approved (or that it's sending) to send. Refused (None) while
+/// the other worker's claim lasts, or when the item is in any other state;
+/// a worker's own claim is renewed.
 pub async fn claim(
     db: impl PgExecutor<'_>,
     user_id: Uuid,
@@ -54,7 +55,7 @@ pub async fn claim(
     Ok(sqlx::query_scalar(&format!(
         "UPDATE apply_queue
             SET claimed_by = $3, claimed_until = now() + make_interval(mins => $4::INT)
-          WHERE id = $1 AND user_id = $2 AND status = 'queued'
+          WHERE id = $1 AND user_id = $2 AND status IN ('queued', 'approved', 'submitting')
             AND (claimed_until IS NULL OR claimed_until < now() OR claimed_by = $3)
             AND {}
          RETURNING claimed_until",

@@ -743,8 +743,9 @@ function SiriPage() {
       <section className="card section">
         <h3>After you queue</h3>
         <p className="muted small">
-          The apply agent picks up each job within two minutes, fills it with your best resume, and submits only full
-          matches when its mode is <code>submit</code>. Keep it running:
+          The apply agent picks up each job within two minutes and fills it with your best resume. The whole
+          application then waits for your approval on the Queue page; nothing is sent before you press Submit there.
+          Keep it running:
         </p>
         <div className="copy-row">
           <code>npm run watch</code>

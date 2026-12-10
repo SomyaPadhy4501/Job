@@ -86,11 +86,9 @@ function configJson(origin, token, accounts, tailor) {
     {
       portalUrl: origin,
       agentToken: token || 'PASTE-YOUR-AGENT-TOKEN-HERE',
-      mode: 'dry_run',
       accounts,
+      drafts: true,
       tailor,
-      minScore: 75,
-      maxSubmitsPerRun: 5,
     },
     null,
     2
@@ -270,12 +268,14 @@ function AutoApplyPage() {
             verify links come from Gmail.
           </li>
           <li>
-            <strong>Fills every page.</strong> The extension fills each page from your profile and saved answers, and the
-            agent moves on with Next or Save and Continue, up to the page with Submit.
+            <strong>Fills every page.</strong> The extension fills each page from your profile and saved answers (the AI
+            drafts answers to open questions), and the agent moves on with Next or Save and Continue, up to the page with
+            Submit. It never presses Submit there.
           </li>
           <li>
-            <strong>Decides.</strong> When every rule below holds, it submits (once you've switched dry run off).
-            Otherwise the job is marked <em>Ready for you to submit</em> or <em>Needs you</em>, with a note saying why.
+            <strong>Waits for you.</strong> The whole application goes to the <Link to="/queue">Queue page</Link> as{' '}
+            <em>Approval needed</em>: every answer, the AI's marked. Change any answer, then press <strong>Submit</strong>.
+            The agent fills it again with exactly that, checks every field page by page, and only then sends it.
           </li>
           <li>
             <strong>Tells you on Telegram.</strong> One message per job. For <em>Needs you</em> it lists the questions,
@@ -396,9 +396,8 @@ function AutoApplyPage() {
             <Copy value={json} label="Copy JSON only" />
           </div>
           <p className="muted small">
-            <code>mode</code> stays <code>dry_run</code> until you change it (step 6). <code>minScore</code> is the resume
-            score a job needs, out of 100. <code>maxSubmitsPerRun</code> caps one pass. This site also allows at most 10
-            agent submissions a day.
+            <code>drafts</code>: the AI answers open questions, marked for you to read and change before anything is sent
+            (<code>false</code> leaves them for you). Nothing is ever sent before you approve it on the Queue page.
           </p>
         </li>
 
@@ -432,17 +431,8 @@ function AutoApplyPage() {
           <Command value={register} />
           <p className="muted small">
             Then say "work my apply queue". Claude gets one line per job back, not pages of text. Stop{' '}
-            <code>npm run watch</code> first: one of them drives the agent's browser at a time.
-          </p>
-        </li>
-
-        <li className="card">
-          <h3>Let it submit</h3>
-          <p>
-            After a few dry runs whose decisions you agree with, change <code>"mode": "dry_run"</code> to{' '}
-            <code>"mode": "submit"</code> in <code>{configPath}</code> and start <code>npm run watch</code> again. From
-            then on, jobs that pass every rule are submitted without asking. (In Claude Code, Claude still asks you
-            first.)
+            <code>npm run watch</code> first: one of them drives the agent's browser at a time. Claude can't approve for
+            you: applications still wait for your Submit on the Queue page.
           </p>
         </li>
       </ol>
@@ -450,19 +440,15 @@ function AutoApplyPage() {
       <MuseSetup />
 
       <section className="card section">
-        <h3>When it submits by itself</h3>
-        <p>Only when all of these hold. Any one missing, and the job is left for you:</p>
+        <h3>When it sends an application</h3>
+        <p>Only after you approve it on the Queue page, and only exactly what you approved:</p>
         <ul className="substeps">
-          <li>Your best resume scores at least the minimum (75) in this site's resume match.</li>
-          <li>Nothing about sponsorship, citizenship, clearance or years of experience is flagged for the job.</li>
+          <li>It opens the application again and types every answer you approved, your changes included.</li>
           <li>
-            It's a Greenhouse, Lever, Ashby, Workday, SmartRecruiters or Workable application, and the agent went through
-            every page itself, up to one Submit button.
+            The extension checks every field on every page against what you approved. A changed form, a new required
+            question or a CAPTCHA stops it: nothing is sent, and the job comes back to you.
           </li>
-          <li>Every required field was filled from your profile or saved answers, and your resume is attached.</li>
-          <li>No answer was written by AI or typed by hand, and nothing needs your own judgement (acknowledgements, custom questions).</li>
-          <li>There's no CAPTCHA. It never solves one.</li>
-          <li>It's under the daily limit, and <code>mode</code> is <code>submit</code>.</li>
+          <li>Only then does it press Next on each page, and Submit on the last.</li>
         </ul>
         <p className="muted small">
           After pressing Submit it waits for the employer's confirmation, and fills an emailed security code if one is
@@ -474,8 +460,7 @@ function AutoApplyPage() {
         <h3>What you'll see on the Queue page and in Telegram</h3>
         <ul className="substeps">
           <li>
-            <strong>Ready for you to submit:</strong> filled in the agent's window and left open there. Check it, then
-            submit it yourself. In dry run, the note says when it would have submitted.
+            <strong>Approval needed:</strong> the whole application, filled. Read it, change any answer, press Submit.
           </li>
           <li>
             <strong>Needs you:</strong> a question only you can answer, a CAPTCHA, a sign-in it couldn't do, or a closed
@@ -483,7 +468,7 @@ function AutoApplyPage() {
             Queue page after adding the answers yourself.
           </li>
           <li>
-            <strong>Agent applied:</strong> it submitted the application and the employer confirmed it.
+            <strong>Submitted:</strong> it sent the application you approved and the employer confirmed it.
           </li>
         </ul>
       </section>
@@ -492,21 +477,21 @@ function AutoApplyPage() {
         <h3>Stopping it, and what it sends</h3>
         <ul className="substeps">
           <li>
-            To stop submitting, set <code>"mode": "dry_run"</code>. To stop it, press Ctrl+C in its window (and{' '}
+            Nothing is sent unless you approve it. To stop it, press Ctrl+C in its window (and{' '}
             <code>npm run startup:off</code>). To cut it off entirely, revoke the "Apply agent" token in{' '}
             <Link to="/settings">Settings</Link>.
           </li>
           <li>
-            It sends this site each job's outcome, a short note and the labels of the questions it couldn't answer.
-            Those also go to your Telegram chat. Your answers and form contents stay in the browser window and your
-            account. Your passwords never leave the extension.
+            It sends this site each job's outcome, a short note, the labels of the questions it couldn't answer, and
+            the filled application for you to approve (stored encrypted with your account). Outcomes also go to your
+            Telegram chat. Your passwords never leave the extension.
           </li>
           <li>
             With Claude Code, Claude sees those one-line results and the answers you give it in the chat.
           </li>
           <li>
             Some employers don't want automated applications. You're responsible for what's sent in your name, so read
-            the dry-run results first. See <Link to="/privacy">Privacy</Link>.
+            each application before you approve it. See <Link to="/privacy">Privacy</Link>.
           </li>
         </ul>
       </section>

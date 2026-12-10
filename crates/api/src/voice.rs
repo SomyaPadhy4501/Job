@@ -18,8 +18,9 @@
 //! a time window or filters ("queue the jobs from the past hour") queues
 //! every match; a batch over [`CONFIRM_ABOVE`] jobs waits for a "yes".
 //! Queued jobs go to the apply agent on the user's computer (agent/run.js),
-//! which fills each one and submits it when every auto-submit rule passes;
-//! the server tells the user's Telegram how each one went.
+//! which fills each one for the user's approval on the Queue page and sends
+//! only what they approved; the server tells the user's Telegram how each
+//! one went.
 //!
 //! The agent's questions ("needs you") can be answered by voice too: the
 //! answer goes to the answer bank, and an item whose questions are all
@@ -1419,13 +1420,13 @@ async fn status(state: &AppState, user_id: Uuid) -> ApiResult<Said> {
     let recent: Vec<String> = db::voice::recent_changes(pool, user_id, 24, 20)
         .await?
         .iter()
-        .filter(|r| r.status == queue::AGENT_SUBMITTED)
+        .filter(|r| r.status == queue::AGENT_SUBMITTED || r.status == "submitted")
         .map(|r| r.company.clone())
         .take(4)
         .collect();
     if !recent.is_empty() {
         speech.push_str(&format!(
-            " In the last day the agent applied to {}.",
+            " In the last day your applications went to {}.",
             and_list(&recent)
         ));
     }

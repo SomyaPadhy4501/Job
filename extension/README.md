@@ -295,10 +295,12 @@ won't go on without an agreement gets it ticked (nothing is sent) and listed.
    acknowledge the privacy notice") are left unticked. The window closes and
    the job shows as **Approval needed**, with everything that was filled:
    AI-written answers first, then the rest, then the agreements.
-3. Read it on the Queue page, tick "I read all of it", and press **Submit
-   application**.
+3. Read it on the Queue page, change any answer with **Edit answers** (the
+   AI's included), tick "I read all of it", and press **Submit**. Your
+   changes go into the approved application itself.
 4. The extension opens the application again, fills it, types your approved
-   answers, and checks every field holds what you approved. Then it ticks the
+   answers (your changes included), and checks every field holds what you
+   approved. Then it ticks the
    required agreements the summary listed, presses the form's Submit button,
    and waits for the site's confirmation: **Submitted**.
 

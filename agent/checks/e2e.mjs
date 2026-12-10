@@ -4,18 +4,24 @@
 // extension, a fake portal object for the agent, and fake employer pages
 // served by Playwright (nothing reaches a real site: every other request is
 // aborted). The agent's home is a temporary folder. It checks lib/pipeline.js:
-//   1. Greenhouse, complete: filled, every rule passes, Submit pressed once, confirmed.
+// nothing is ever sent before your approval.
+//   1. Greenhouse, complete: filled, the whole application goes for your
+//      approval, nothing pressed. Approved with a changed answer: filled again
+//      with exactly that, checked, Submit pressed once, confirmed, your change
+//      in what was sent.
 //   2. Greenhouse with a required question the profile can't answer: needs_you
 //      with that question, never submitted.
 //   3. Workday-like, accounts allowed: the extension signs in with the saved
 //      job-site login by itself, the agent fills three pages, stops at Review
-//      and (mode submit, every rule passing) submits once, confirmed.
+//      and sends the application for approval; approved, it signs in again,
+//      checks each of the three pages, and submits once, confirmed.
 //   4. The same with accounts off: needs_you, asking for the sign-in.
 //   5. A company careers page whose Apply opens the form in a new tab:
-//      reached, filled, left prepared (a company site isn't a submit system).
+//      reached, filled, waiting for approval.
 //   6. A closed posting: needs_you saying so.
 //   7. iCIMS-style login (email, then password), accounts allowed: the
-//      extension does both steps, then the form is filled and left prepared.
+//      extension does both steps, then the form is filled for approval.
+//   8. A new Workday company: sign-in fails, the account is created, filled.
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -43,12 +49,21 @@ const profile = {
   resumes: [{ id: 'sample', title: 'Engineering', tags: ['Engineer'], isDefault: true, fileName: 'resume.pdf', mimeType: 'application/pdf', sizeBytes: PDF.length }],
 };
 const asked = [];
+// What the agent filled (putSummary), and what you approved, per item.
+const summaries = new Map();
+const approvedOnes = new Map();
 const server = http.createServer((req, res) => {
   asked.push(req.method + ' ' + req.url);
   if (req.headers.authorization !== 'Bearer test-only') return res.writeHead(401).end();
   const json = (body) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   if (req.url === '/api/autofill/profile') return json(profile);
   if (req.url === '/api/autofill/workday-login') return json({ email: 'pat@example.invalid', password: 'test-pass-only', updatedAt: '2026-12-09T00:00:00Z' });
+  const approved = /^\/api\/autofill\/queue\/([^/]+)\/approved$/.exec(req.url);
+  if (approved) {
+    const got = approvedOnes.get(approved[1]);
+    if (!got) return res.writeHead(409, { 'Content-Type': 'application/json' }).end('{"error":"not approved"}');
+    return json({ summary: got, summarySha: 'approved' });
+  }
   if (req.url === '/api/autofill/resumes/sample/file')
     return res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="resume.pdf"' }).end(PDF);
   res.writeHead(404, { 'Content-Type': 'application/json' }).end('{"error":"not here"}');
@@ -159,7 +174,7 @@ document.getElementById('next').addEventListener('click', () => {
 </script></body></html>`;
 const events = [];
 const profileDir = mkdtempSync(join(tmpdir(), 'agent-e2e-'));
-const config = { ...DEFAULTS, mode: 'submit', profileDir, headless: true, portalUrl, agentToken: 'unused', minIntervalMs: 0 };
+const config = { ...DEFAULTS, profileDir, headless: true, portalUrl, agentToken: 'unused', minIntervalMs: 0 };
 const browser = new Browser(config, 'watch');
 const statuses = [];
 const fakePortal = {
@@ -169,9 +184,22 @@ const fakePortal = {
     return { id, status };
   },
   notify: async () => ({ sent: false }),
+  putSummary: async (id, summary) => {
+    summaries.set(id, summary);
+    const status = summary.missing?.length ? 'needs_you' : 'prepared';
+    statuses.push({ id, status, summary: true });
+    return { id, status };
+  },
 };
-const item = (id, url) => ({ id, jobId: 1, status: 'queued', company: 'Fixture', title: 'Software Engineer', applyUrl: url });
-const run = (it, over = {}) => applyItem({ config, portal: fakePortal, browser, item: it, accounts: false, allowSubmit: true, submitsLeft: 5, ...over });
+const item = (id, url, status = 'queued') => ({ id, jobId: 1, status, company: 'Fixture', title: 'Software Engineer', applyUrl: url });
+const run = (it, over = {}) => applyItem({ config, portal: fakePortal, browser, item: it, accounts: false, ...over });
+// You read it on the Queue page and approve it, maybe changing answers
+// (by label): what the server stores as approved.
+const approve = (id, changes = {}) => {
+  const s = structuredClone(summaries.get(id));
+  for (const f of s.fields) if (f.label in changes) Object.assign(f, { value: changes[f.label], edited: true });
+  approvedOnes.set(id, s);
+};
 let failed = false;
 try {
   const ctx = await browser.start();
@@ -230,13 +258,21 @@ try {
   await popup.close();
   assert.equal((await browser.status()).connected, true, 'agentStatus says connected');
 
-  // 1. Complete Greenhouse form.
-  const r1 = await run(item('i1', 'https://job-boards.greenhouse.io/fixture/jobs/1'));
-  assert.equal(r1.outcome, 'submitted', JSON.stringify(r1));
+  // 1. Complete Greenhouse form: filled for approval, then sent as approved.
+  const gh = 'https://job-boards.greenhouse.io/fixture/jobs/1';
+  const r1 = await run(item('i1', gh));
+  assert.equal(r1.outcome, 'awaiting_approval', JSON.stringify(r1));
+  assert.equal(submits.length, 0, 'nothing pressed before your approval');
+  const s1 = summaries.get('i1');
+  const first = s1.fields.find((f) => /first name/i.test(f.label));
+  assert.equal(first?.value, 'Pat', 'the whole application, with what it filled: ' + JSON.stringify(s1.fields));
+  approve('i1', { [first.label]: 'Patricia' });
+  const sent1 = await run(item('i1', gh, 'approved'));
+  assert.equal(sent1.outcome, 'submitted', JSON.stringify(sent1));
   assert.equal(submits.length, 1, 'pressed once');
-  assert.match(submits[0], /Pat/);
-  assert.deepEqual(statuses.filter((s) => s.id === 'i1').map((s) => s.status), ['prepared', 'submitted_by_agent']);
-  console.log('ok 1 - Greenhouse: filled, every rule passed, submitted once and confirmed');
+  assert.match(submits[0], /Patricia/, 'your change was sent');
+  assert.deepEqual(statuses.filter((s) => s.id === 'i1').map((s) => s.status), ['prepared', 'submitting', 'submitted']);
+  console.log('ok 1 - Greenhouse: filled for approval; approved with a change, filled again with it, checked, submitted once');
 
   // 2. A required question nobody answered.
   ghPage = 'question';
@@ -249,30 +285,44 @@ try {
   assert.equal(submits.length, 1, 'not pressed');
   console.log('ok 2 - unanswered required question: needs_you with the question, not submitted');
 
+  // 2b. The form changed after your approval: nothing sent, back to you.
+  ghPage = 'question';
+  const changed = await run(item('i1', gh, 'approved'));
+  assert.equal(changed.outcome, 'needs_you', JSON.stringify(changed));
+  assert.match(changed.note, /Not sent/);
+  assert.equal(submits.length, 1, 'not pressed');
+  console.log('ok 2b - the form changed since your approval: not sent, needs_you');
+
   // 3. Workday-like, accounts allowed: sign-in by the extension, three pages, submit.
   const wd = 'https://fixture.wd5.myworkdayjobs.com/en-US/site/job/Remote/Software-Engineer_R1';
   const r3 = await run(item('i3', wd), { accounts: true });
   assert.ok(events.includes('signed-in'), 'the extension signed in by itself: ' + JSON.stringify({ r3, events }));
   assert.equal(r3.pages, 3, 'three pages: ' + JSON.stringify(r3));
-  assert.equal(r3.outcome, 'submitted', JSON.stringify(r3));
+  assert.equal(r3.outcome, 'awaiting_approval', JSON.stringify(r3));
+  assert.equal(summaries.get('i3').pages, 3);
+  assert.equal(events.filter((e) => e === 'submitted').length, 0, 'nothing sent before your approval');
+  approve('i3');
+  const sent3 = await run(item('i3', wd, 'approved'), { accounts: true });
+  assert.equal(sent3.outcome, 'submitted', JSON.stringify(sent3));
   assert.equal(events.filter((e) => e === 'submitted').length, 1, 'submitted once');
-  console.log('ok 3 - Workday-like: signed in by the extension, 3 pages filled, submitted once and confirmed');
+  console.log('ok 3 - Workday-like: signed in, 3 pages filled for approval; approved, every page checked, submitted once');
 
   // 4. The same, accounts off: it asks for the sign-in instead.
+  const signIns = events.filter((e) => e === 'signed-in').length;
   const r4 = await run(item('i4', wd), { accounts: false });
   assert.equal(r4.outcome, 'needs_you', JSON.stringify(r4));
   assert.match(r4.note, /sign/i);
-  assert.equal(events.filter((e) => e === 'signed-in').length, 1, 'no second sign-in');
+  assert.equal(events.filter((e) => e === 'signed-in').length, signIns, 'no sign-in with accounts off');
   console.log('ok 4 - accounts off: needs_you asking for the sign-in, nothing pressed');
   // 5. A careers page whose Apply opens the form in a new tab: reached and
   // filled, but a company's own site is only prepared (not a submit system).
   const before = submits.length;
   const r5 = await run(item('i5', 'https://careers.fixture.example/jobs/123'));
-  assert.equal(r5.outcome, 'ready', JSON.stringify(r5));
+  assert.equal(r5.outcome, 'awaiting_approval', JSON.stringify(r5));
   assert.match(r5.url, /\/jobs\/123\/apply$/);
   assert.equal(statuses.find((s) => s.id === 'i5')?.status, 'prepared');
   assert.equal(submits.length, before, 'not pressed');
-  console.log('ok 5 - careers page: Apply followed into a new tab, filled, left prepared for you');
+  console.log('ok 5 - careers page: Apply followed into a new tab, filled, waiting for your approval');
 
   // 6. A closed posting: needs_you saying so.
   const r6 = await run(item('i6', 'https://careers.fixture.example/jobs/999'));
@@ -283,14 +333,14 @@ try {
   // account with the saved login (ticking Workday's own "I agree"), then fills.
   const r8 = await run(item('i8', 'https://fixture2.wd5.myworkdayjobs.com/en-US/site/job/new/Software-Engineer_R2'), { accounts: true });
   assert.ok(events.includes('sign-in-failed') && events.includes('created'), 'sign-in tried, then account created: ' + JSON.stringify({ r8, events }));
-  assert.equal(r8.outcome, 'submitted', JSON.stringify(r8));
-  console.log('ok 8 - Workday-like, new company: sign-in failed, account created by the extension, filled and submitted');
+  assert.equal(r8.outcome, 'awaiting_approval', JSON.stringify(r8));
+  console.log('ok 8 - Workday-like, new company: sign-in failed, account created by the extension, filled for approval');
 
   // 7. iCIMS-style: the extension gives the email, then signs in, then the form is filled.
   const r7 = await run(item('i7', 'https://careers-fixture.icims.com/jobs/55/software-engineer/login'), { accounts: true });
   assert.ok(events.includes('email') && events.includes('icims-signed-in'), 'email step and sign-in by the extension: ' + JSON.stringify({ r7, events }));
-  assert.equal(r7.outcome, 'ready', JSON.stringify(r7));
-  console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled, left prepared');
+  assert.equal(r7.outcome, 'awaiting_approval', JSON.stringify(r7));
+  console.log('ok 7 - iCIMS-style: email step and sign-in done by the extension, form filled for approval');
   console.log('portal requests:', [...new Set(asked)].join(', '));
 } catch (err) {
   failed = true;

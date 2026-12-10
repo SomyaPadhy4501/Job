@@ -26,7 +26,9 @@
   // `autofill:agentFill`) and returns its report: every field with its group
   // (Filled, Needs you, Skipped, AI drafts), reason, value and whether it is
   // required. `drafts: true` lets the AI answer open questions and waits for it.
-  globalThis.agentFill = async ({ url, resumeId = '', drafts = false } = {}) => {
+  // `summary`: also return this step's items for the approval summary
+  // (`page`: the step, from 0; `title`: its heading).
+  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '' } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
     try {
@@ -34,11 +36,45 @@
         type: 'autofill:agentFill',
         resumeId: String(resumeId || ''),
         drafts: !!drafts,
+        summary: !!summary,
+        page: Number(page) || 0,
+        title: String(title || ''),
       });
       return reply || { ok: false, error: 'no_form', message: 'No frame on this page holds an application form.' };
     } catch (err) {
       return { ok: false, error: 'no_script', message: String(err?.message || err) };
     }
+  };
+
+  // Sends `msg` to the frame of `url`'s tab that holds the form.
+  async function toForm(url, msg, missing) {
+    const tab = await tabFor(url);
+    if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
+    try {
+      return (await chrome.tabs.sendMessage(tab.id, msg)) || { ok: false, error: 'no_form', message: missing };
+    } catch (err) {
+      return { ok: false, error: 'no_script', message: String(err?.message || err) };
+    }
+  }
+
+  // The whole application for your approval on the Queue page, from every
+  // step's `items` (agentFill with `summary: true`), in auto-apply's format.
+  globalThis.agentSummary = async ({ url, items = [], resume = null, steps = [], pages = 1 } = {}) =>
+    toForm(url, { type: 'autofill:agentSummary', items, resume, steps, pages }, 'No frame on this page holds the form.');
+
+  // One step of the application you approved: its answers typed in and
+  // every field checked, nothing pressed. The approved summary is read here
+  // with this extension's token; the agent only learns ok or what differs.
+  globalThis.agentCheck = async ({ url, itemId = '', page = 0, final = false, title = '' } = {}) => {
+    let got;
+    try {
+      got = await globalThis.AutofillAutoApply.approved(itemId);
+    } catch (err) {
+      return { ok: false, error: 'no_summary', message: String(err?.message || err) };
+    }
+    if (got?.signedOut) return { ok: false, error: 'not_connected', message: 'The extension is not connected.' };
+    if (!got?.summary) return { ok: false, error: 'no_summary', message: 'This application is not approved, or the approval changed.' };
+    return toForm(url, { type: 'autofill:agentCheck', summary: got.summary, page, final, title }, 'No frame on this page holds the form.');
   };
 
   // Whether the page holds an application form (in any frame), without

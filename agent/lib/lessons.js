@@ -11,7 +11,7 @@
 // - The last problem the site showed is kept, so the next note can say it.
 //
 // Your answers to the form come back in the queue item's note as a tag the
-// web page writes, `[form: signin=self; submit=yes]` (see parseReply).
+// web page writes, `[form: signin=self]` (see parseReply).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -29,15 +29,13 @@ export function hostOf(u) {
 // Your answer to the agent's form, from the queue item's note.
 //   signin: 'self' (you sign in in the agent's window; it waits for you)
 //         | 'retry' (try the saved job-site login again: you fixed it)
-//   submit: true when you asked it to submit once everything is filled
 export function parseReply(note) {
   const m = /\[form:([^\]]*)\]/i.exec(String(note || ''));
   if (!m) return null;
-  const out = { signin: '', submit: false };
+  const out = { signin: '' };
   for (const part of m[1].split(';')) {
     const [k, v] = part.split('=').map((s) => clean(s).toLowerCase());
     if (k === 'signin' && (v === 'self' || v === 'retry')) out.signin = v;
-    if (k === 'submit') out.submit = v === 'yes';
   }
   return out;
 }

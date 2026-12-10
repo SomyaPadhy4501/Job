@@ -218,8 +218,15 @@ export function ResumeChoice({ item, editable }) {
   );
 }
 
+// Who sends an application you approve: whoever filled it.
+const SENDER = {
+  extension: { who: 'Your browser', check: 'If the form changed since, it stops and asks you instead.' },
+  agent: { who: 'The apply agent on your computer', check: 'It checks every field first; if the form changed since, it stops and asks you instead.' },
+  muse: { who: 'Muse', check: 'Muse is told to type exactly this and to stop if anything differs; the board can’t see its browser to check.' },
+};
+
 const GROUPS = [
-  ['drafted', 'Written by AI', 'Read each one: it goes out as written.'],
+  ['drafted', 'Written by AI', 'Read each one: it goes out as written. Change any with “Edit answers”.'],
   ['filled', 'Filled in', 'From your profile, resume and saved answers.'],
   ['needs', 'Left empty', 'Optional questions nothing answered.'],
   ['skipped', 'Left as the page had it', ''],
@@ -390,16 +397,24 @@ export function AutoSummary({ item }) {
   const qc = useQueryClient();
   const { data, isLoading, error } = useSummary(item);
   const [read, setRead] = useState(false);
-  // "Edit answers": your changes go with the job, and it's filled again with
-  // them (each in its own field), then comes back here for approval.
+  // "Edit answers": waiting for your approval, your changes go with it: the
+  // application is filled again with them (each in its own field), checked,
+  // and sent. An auto-apply job that stopped (needs you) is filled again
+  // with them and comes back here first.
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState({});
   const refill = useStartAutoApply();
   const approve = useMutation({
-    mutationFn: () => api(`/api/me/queue/${item.id}/approve`, { method: 'POST', body: { summarySha: data.summarySha } }),
+    mutationFn: (changes) =>
+      api(`/api/me/queue/${item.id}/approve`, {
+        method: 'POST',
+        body: { summarySha: data.summarySha, ...(changes?.length ? { edits: changes } : {}) },
+      }),
     onSuccess: () => {
+      setEditing(false);
+      setEdits({});
       qc.invalidateQueries({ queryKey: ['queue'] });
-      wakeExtension(item.id);
+      if (isAuto(item)) wakeExtension(item.id);
     },
   });
   if (isLoading) return <div className="skeleton skeleton-row" />;
@@ -414,13 +429,19 @@ export function AutoSummary({ item }) {
   // A multi-step form: the summary is shown step by step.
   const pages = [...new Set([...fields, ...agreements].map((e) => e.page || 0))].sort((a, b) => a - b);
   const stepName = (p) => s.steps?.[p] || fields.find((f) => (f.page || 0) === p && f.step)?.step || `Step ${p + 1}`;
-  const waiting = item.status === 'prepared' && !missing.length;
-  const canEdit = ['prepared', 'needs_you'].includes(item.status);
   const valueOf = (f) => edits[fieldKey(f)] ?? f.value ?? '';
   const changed = fields.filter((f) => editable(f) && edits[fieldKey(f)] !== undefined && edits[fieldKey(f)].trim() !== (f.value || ''));
+  const changes = changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page: f.page || 0, value: valueOf(f).trim() }));
+  // Who fills it again and sends it (the server stamps the summary).
+  const by = SENDER[s.filledBy] || SENDER.extension;
+  // Waiting for your approval; required questions can be answered here too.
+  const approvable = item.status === 'prepared';
+  const stillEmpty = missing.filter((m) => !changed.some((f) => f.label === m && valueOf(f).trim()));
+  const waiting = approvable && !stillEmpty.length;
+  const canEdit = approvable || (isAuto(item) && item.status === 'needs_you');
   const saveEdits = () =>
     refill.mutate(
-      { id: item.id, answers: changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page: f.page || 0, value: valueOf(f).trim() })) },
+      { id: item.id, answers: changes },
       {
         onSuccess: () => {
           setEditing(false);
@@ -445,8 +466,10 @@ export function AutoSummary({ item }) {
       </p>
       {editing && (
         <p className="small">
-          Change any answer below, then press Save. Your browser fills the application again with your answers in place of
-          what it chose, and it comes back here for you to approve. The resume is changed with “Change” above.
+          {approvable
+            ? `Change any answer below, then press Submit. ${by.who} fills the application again with your answers in place of what it chose, checks every field, and sends it.`
+            : 'Change any answer below, then press Save. Your browser fills the application again with your answers in place of what it chose, and it comes back here for you to approve.'}
+          {isAuto(item) ? ' The resume is changed with “Change” above.' : ''}
         </p>
       )}
       {missing.length > 0 && (
@@ -561,7 +584,7 @@ export function AutoSummary({ item }) {
           )}
         </div>
       )}
-      {editing && (
+      {editing && !approvable && (
         <div className="auto-approve">
           {refill.error && <p className="error">{refill.error.message}</p>}
           <div className="row-actions">
@@ -582,17 +605,40 @@ export function AutoSummary({ item }) {
           <p className="small muted">An answer you clear goes back to what your profile says.</p>
         </div>
       )}
-      {waiting && !editing && (
+      {approvable && (editing || waiting) && (
         <div className="auto-approve">
           <label className="check">
             <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> I read all of it, and it’s right
             {ticked.length ? ', including the agreements' : ''}.
           </label>
+          {stillEmpty.length > 0 && <p className="small error">Answer the required questions above first.</p>}
           {approve.error && <p className="error">{approve.error.message}</p>}
-          <button type="button" className="btn btn-primary" disabled={!read || approve.isPending} onClick={() => approve.mutate()}>
-            Submit application
-          </button>
-          <p className="small muted">Your browser sends it exactly as above. If the form changed since, it stops and asks you instead.</p>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!read || !!stillEmpty.length || approve.isPending}
+              onClick={() => approve.mutate(changes)}
+            >
+              {changed.length ? `Submit with ${changed.length} ${changed.length === 1 ? 'change' : 'changes'}` : 'Submit application'}
+            </button>
+            {editing && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => {
+                  setEditing(false);
+                  setEdits({});
+                }}
+              >
+                Cancel changes
+              </button>
+            )}
+          </div>
+          <p className="small muted">
+            {by.who} fills it again with exactly what’s above{changed.length ? ', your changes included,' : ''} and sends it.{' '}
+            {by.check}
+          </p>
         </div>
       )}
     </div>

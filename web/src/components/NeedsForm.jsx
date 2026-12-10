@@ -10,11 +10,10 @@ import { passwordProblem } from './WorkdayLogin.jsx';
 //   form and on any later one that asks the same),
 // - a new job-site password, if you typed one, replaces the saved one,
 // - the job goes back to the agent with your choices as a tag in its note,
-//   `[form: signin=self; submit=yes]`, which the agent reads
-//   (agent/lib/lessons.js parseReply) and the page hides.
-// "Submit it for me" lets the agent press Submit on this one job when the
-// form is complete; its safety checks (CAPTCHA, empty fields, one submit
-// button, the daily cap…) still apply (agent/lib/rules.js).
+//   `[form: signin=self]`, which the agent reads (agent/lib/lessons.js
+//   parseReply) and the page hides.
+// Nothing is sent from here: once the agent has filled it, the whole
+// application comes back to this page for your approval.
 
 const TAG = /\s*\[form:[^\]]*\]\s*/i;
 // The agent's sign-in notes (agent/lib/pipeline.js STOPS), new and old.
@@ -59,7 +58,6 @@ function NeedsFormBody({ item, form }) {
   const [signin, setSignin] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [submit, setSubmit] = useState(true);
   const [problem, setProblem] = useState(null);
   const login = usePrivateQuery(['workday-login'], '/api/me/workday-login', { enabled: form.signIn });
 
@@ -82,11 +80,11 @@ function NeedsFormBody({ item, form }) {
       if (answered) said.push(`${answered} answer${answered === 1 ? '' : 's'} saved`);
       if (signin === 'self') said.push('you’ll sign in yourself in the agent’s window');
       if (signin === 'retry') said.push(password ? 'new job-site password saved; try it' : 'try the saved login again');
-      said.push(submit ? 'submit it when it’s filled' : 'leave it for you to submit');
-      const tag = `[form: ${signin ? `signin=${signin}; ` : ''}submit=${submit ? 'yes' : 'no'}]`;
+      said.push('it comes back here for your approval when it’s filled');
+      const tag = signin ? `[form: signin=${signin}]` : '';
       return api(`/api/me/queue/${item.id}`, {
         method: 'PATCH',
-        body: { status: 'queued', note: `You answered the agent: ${said.join('; ')}. ${tag}` },
+        body: { status: 'queued', note: `You answered the agent: ${said.join('; ')}.${tag ? ' ' + tag : ''}` },
       });
     },
     onSuccess: () => {
@@ -204,13 +202,9 @@ function NeedsFormBody({ item, form }) {
         </fieldset>
       )}
 
-      <label className="field check">
-        <input type="checkbox" checked={submit} onChange={(e) => setSubmit(e.target.checked)} />
-        <span>
-          <strong>Submit it for me</strong> once everything is filled. The agent still stops for a CAPTCHA, an empty
-          required field, an AI-written answer or more than one Submit button.
-        </span>
-      </label>
+      <p className="small muted">
+        Once it’s filled, the whole application comes back to this page: you read it, change anything, and press Submit.
+      </p>
 
       {(problem || send.error) && <p className="error">{problem || send.error.message}</p>}
       <div className="row-actions">

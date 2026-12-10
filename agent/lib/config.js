@@ -26,13 +26,11 @@ const EXTENSION_DIR = findExtension();
 export const DEFAULTS = {
   portalUrl: 'https://job-two-xi.vercel.app',
   agentToken: '',
-  // dry_run: decide and report "would submit", never press Submit.
-  // submit: may press Submit on applications every rule passes.
-  mode: 'dry_run',
-  // The server's resume score (0-100) a job needs.
-  minScore: 75,
-  // Systems the agent may submit on ("*": any). Others are only prepared.
-  submitAts: ['greenhouse', 'lever', 'ashby', 'workday', 'smartrecruiters', 'workable'],
+  // Nothing is ever sent before you approve it: every application the
+  // agent fills waits on the Queue page ("Approval needed"), where you read
+  // it, change any answer and press Submit; then the agent sends exactly
+  // that. (The old "mode", "minScore", "submitAts", "allowWarnings" and
+  // "maxSubmitsPerRun" settings are gone with its auto-submit.)
   // true: the extension may sign in to and create accounts on job sites with
   // the job-site login you saved on the board (Autofill page), so Workday,
   // iCIMS, Oracle and the like need no clicks. Identity providers (Apple ID,
@@ -51,10 +49,11 @@ export const DEFAULTS = {
   // one, with a link to tailor it yourself. "off": never use a tailored
   // resume. "": use tailored resumes that exist, never make one.
   tailor: '',
-  // Match checks (kind) whose "warn" still counts as fine, e.g. ["years"].
-  allowWarnings: [],
-  // Most applications one run may submit (the server has its own daily cap).
-  maxSubmitsPerRun: 5,
+  // true: the AI (the board's drafting, through the extension) writes
+  // answers to open questions ("Why do you want to work here?"); they're
+  // marked "Written by AI" in the application you approve, and you can
+  // change each one there. false: open questions come to you empty.
+  drafts: true,
   // Milliseconds between requests to a non-loopback portal (the live site's
   // firewall blocks bursts: keep 30 s).
   minIntervalMs: 30_000,
@@ -82,7 +81,6 @@ function fromFile() {
 const ENV = {
   portalUrl: 'JOBBOARD_PORTAL',
   agentToken: 'JOBBOARD_AGENT_TOKEN',
-  mode: 'JOBBOARD_AGENT_MODE',
   browser: 'JOBBOARD_BROWSER',
   chromePath: 'JOBBOARD_CHROME_PATH',
   profileDir: 'JOBBOARD_PROFILE_DIR',
@@ -95,7 +93,6 @@ export function loadConfig() {
   const u = new URL(c.portalUrl);
   c.loopback = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
   if (u.protocol !== 'https:' && !c.loopback) throw new Error('portalUrl must be https (or a loopback dev server).');
-  if (!['dry_run', 'submit'].includes(c.mode)) c.mode = 'dry_run';
   if (c.loopback) c.minIntervalMs = Math.min(c.minIntervalMs, 0);
   else c.minIntervalMs = Math.max(30_000, Number(c.minIntervalMs) || 30_000);
   return c;

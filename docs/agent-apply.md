@@ -17,6 +17,9 @@ Status: built. Two things apply for the user, each on its own jobs
   agent/README.md) and **Muse** (muse.rs, while the computer is off) take
   every other job.
 
+Whoever fills it, the user reads the whole application on the Queue page,
+changes any answer, and approves it before anything is sent (see The rule).
+
 The server keeps them apart (`queue::for_auto_apply`, `db::claims`): an item
 with `auto_apply` set, or whose https link is on a ready system, is never
 listed to the agent, claimed by the agent or Muse, or moved by either (409 /
@@ -26,51 +29,57 @@ sit.
 
 ## The rule
 
-### Auto-apply (the extension)
-
 **Nothing submits an application the user didn't approve, exactly as they
-approved it.** The extension's auto-apply submits only a job whose filled
-summary the user read on the Queue page and approved with its hash
-(`approved_sha == summary_sha`); the server refuses `submitted` for anything
-else and logs the attempt as `refused`. Neither an agent token nor Muse
-can claim or move an auto-apply job. Only the user, signed in on
-the web page, approves (`POST /api/me/queue/{id}/approve`), and only the user
-can set `submitted_by_you` (or `skipped`).
+approved it** (owner's call, 2026-12-10; before, the agent could submit on
+its own rules). It holds for every way a form gets filled: auto-apply in the
+extension, the apply agent (its runner and its Claude Code tools) and Muse.
 
-Before this (until 1.25.0) the rule was "nothing ever submits".
+1. Whoever fills it goes to the page with the final Submit and stops there.
+2. Everything it filled (every field and its value, AI drafts marked, the
+   agreements it would tick) goes to the server as a summary, in auto-apply's
+   format, stamped with who filled it (`filledBy`: `extension`, `agent`,
+   `muse`): the extension's `PUT /api/autofill/autoapply/{id}/summary`, the
+   agent's `PUT /api/agent/queue/{id}/summary` (the extension in its browser
+   writes it), Muse's `report_result` with `fields`. The item is `prepared`,
+   "Approval needed" on the Queue page (`needs_you` while a required
+   question is empty).
+3. The user reads all of it, changes any answer there, and presses Submit:
+   `POST /api/me/queue/{id}/approve {summarySha, edits}`. The server writes
+   each edit into its own field (label, type, which one of that label, step),
+   hashes the result, and approves that hash. Only the signed-in user can.
+4. The one who filled it sends it: `approved` → `submitting` → `submitted`
+   (or `needs_you`). The server takes `submitted` only when the approved hash
+   is the stored summary's.
+   - **Extension:** fills the form again without AI, types every approved
+     answer, checks every field against the approval, ticks the approved
+     agreements, presses Submit.
+   - **Apply agent:** opens the application again; on each step the
+     extension (with its own token, `GET /api/autofill/queue/{id}/approved`)
+     types the approved answers and checks every field (`checkApprovedStep`,
+     the same code as auto-apply's); only then does the agent press Next, and
+     Submit on the last step. A changed form, a new required question or a
+     CAPTCHA stops it, nothing sent.
+   - **Muse:** `get_next_job` returns the approved job with `task: "submit"`
+     and the approved values; Muse types them, presses Submit, and reports
+     with `report_submitted`. The server can't see Muse's browser: typing
+     exactly what was approved is Muse's part, and the Queue page says so.
 
-### The apply agent (every other site)
+The agent's old auto-submit (`mode: submit`, `minScore`, `submitAts`,
+`AGENT_SUBMITS_PER_DAY`, "Submit it for me") is gone; `submitted_by_agent`
+stays only on old items. Only the user sets `submitted_by_you` or `skipped`.
 
-**Changed by the owner on 2026-12-09.** The agent may submit an application
-itself only when it's a full match with nothing for a person to look at.
-Every rule in `agent/lib/rules.js` must pass:
+Job-site accounts (agent): only when the config's `accounts` is on (or the
+user says yes in Claude Code). The extension signs in or creates the account
+with the job-site login saved on the board, and fills emailed codes from
+Gmail; neither the runner nor Claude ever sees the password. Never Apple,
+Google, Microsoft, LinkedIn or other identity-provider sign-ins, never a
+CAPTCHA.
 
-- a strong server score with no blocking or warning fit checks (Claude's own
-  read of each job was dropped on 2026-12-09: the server match decides fit);
-- an application system in the config's `submitAts` (Greenhouse, Lever,
-  Ashby, Workday, SmartRecruiters, Workable by default);
-- one submit button, no CAPTCHA, and on a multi-page form every page
-  walked by the agent itself;
-- every required field filled from the profile or saved answers, the
-  resume attached, no AI-written or hand-typed answers;
-- under the daily caps.
-
-The config's mode must be `submit` (the default is `dry_run`, which only
-reports "would submit"). In Claude Code, Claude lists the jobs and waits for
-the user's yes in chat before it submits; the runner submits on the
-standing `submit` setting. Everything else stays a human click: the agent
-leaves it filled in its tab as `prepared` or `needs_you`.
-
-Job-site accounts: only when the config's `accounts` is on (or the user says
-yes in Claude Code). The extension then signs in or creates the account with
-the job-site login saved on the board, and fills emailed codes from Gmail;
-neither the runner nor Claude ever sees the password. Never Apple, Google,
-Microsoft, LinkedIn or other identity-provider sign-ins, never a CAPTCHA.
-
-The server enforces its part: an agent may set `submitted_by_agent` only on
-an item it already `prepared`, at most `AGENT_SUBMITS_PER_DAY` (default 10,
-`0` = off) a day, and still never `submitted_by_you` or `skipped`, which
-stay the user's.
+AI drafts (agent): with the config's `drafts` on (the default) the extension
+asks the board's drafting (Groq, then Gemini) to answer open questions;
+questions only the user can answer (eligibility, sponsorship, EEO, pay,
+dates) are never drafted. Drafts are marked "Written by AI" in the summary,
+for the user to change before approving.
 
 ## The queue
 
@@ -82,12 +91,12 @@ anywhere, with no job id. Statuses:
 |---|---|---|
 | `queued` | The user wants to apply (with `auto_apply`: waiting for the extension, shown "Pending"). | the user (web, Telegram `/apply`) |
 | `filling` | Auto-apply: the extension is filling it in a background window ("Pending"). | **extension only** (from `queued`) |
-| `prepared` | Prep done. Auto-apply: the summary of what was filled waits for the user ("Approval needed"). The agent: the form is filled in its tab, waiting for the user to review and submit. | extension (from `filling`), agent, user |
-| `approved` | The user approved that summary; waiting for the extension to submit it. | **user only**, through `/approve` |
-| `submitting` | The extension is submitting the approved summary. The user can't change it meanwhile. | **extension only** (from `approved`) |
-| `submitted` | The extension submitted it, and the page confirmed. | **extension only**, with an approval of the summary it holds |
-| `needs_you` | Stuck (a question nothing could answer, a CAPTCHA, a changed form, an account to create), or the agent's submit wasn't confirmed. | extension, agent, user |
-| `submitted_by_agent` | The agent submitted it: every auto-submit rule passed (migration 015). | agent (from `prepared` only, daily cap), user |
+| `prepared` | Filled: the summary of everything filled waits for the user ("Approval needed"). | the one who filled it (extension from `filling`; agent, Muse), user |
+| `approved` | The user approved that summary (with their edits written in); waiting for the one who filled it to send it. | **user only**, through `/approve` |
+| `submitting` | Being sent: filled again with the approved summary and checked. The user can't change it meanwhile; a send that stops for 30 minutes turns to `needs_you`. | the one who filled it (from `approved`) |
+| `submitted` | Sent, and the page confirmed. | the one who filled it, only with an approval of the summary it holds |
+| `needs_you` | Stuck (a question nothing could answer, a CAPTCHA, a changed form, an account to create), or a send that didn't go through. | extension, agent, Muse, user |
+| `submitted_by_agent` | The agent submitted it on its own rules, before 2026-12-10. Nothing sets it now. | (old items) |
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
 
@@ -108,35 +117,35 @@ item id is simply not found.
 
 | Call | What it does |
 |---|---|
-| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`), at most 50, `maySet` (`prepared`, `needs_you`, and `submitted_by_agent` while the cap is above 0) and `submitsLeft` today. Logged as a `list` event. |
+| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Logged as a `list` event. |
 | `POST /api/agent/queue` `{"jobId": 123}` or `{"url": "…"}` | Adds a board job to the queue (201 new, 200 already there). |
-| `POST /api/agent/queue/{id}` `{"status": "prepared" \| "needs_you" \| "submitted_by_agent", "note": "…", "questions": [{"label", "required"}]}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitted_by_agent` only from `prepared` and within the daily cap (429 over it, 403 when the cap is 0); `submitted_by_agent` → `needs_you` corrects an unconfirmed submit. With `needs_you`, `questions` (at most 10, encrypted) are the form's open questions; the queue read returns them. Any other move answers 403 and is logged as `refused`. Each move is sent to the user's Telegram chat. |
+| `PUT /api/agent/queue/{id}/summary` `{"summary": {...}}` | Everything the agent filled, in auto-apply's summary format (the extension in its browser writes it): `prepared` ("Approval needed") or `needs_you` when a required question is empty. Only from `queued`, `prepared` or `needs_you`, never for auto-apply's jobs. Sent to Telegram. |
+| `POST /api/agent/queue/{id}` `{"status": "needs_you" \| "submitting" \| "submitted", "note": "…", "questions": [{"label", "required"}]}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitting` only from `approved`; `submitted` only from `submitting` and only while the stored summary is the approved one; `needs_you` from an open status or `submitting`. With `needs_you`, `questions` (at most 10, encrypted) are the form's open questions; the queue read returns them. Any other move answers 403 and is logged as `refused`. Each move is sent to the user's Telegram chat. |
 | `POST /api/agent/notify` `{"text": "…"}` | A message about the agent itself ("the extension isn't connected") to the user's Telegram chat, at most 600 characters and 20 a day. Answers `{sent}`. |
 | `GET /api/agent/jobs/{id}/match` | The resume match for a board job (as on the board) plus the job's description and the picked resume's stored text. Logged as a `match` event. |
 
 There's no endpoint for the agent to delete items, read the profile or
-answers, or download resume files: the extension in the agent's browser
-fills the form with its own (autofill) token.
+answers, download resume files, or read an approved application: the
+extension in the agent's browser fills and checks the form with its own
+(autofill) token (`GET /api/autofill/queue/{id}/approved` answers only while
+the item is `approved` or `submitting`, with the approved summary).
 
 ## Where the human approval sits
 
 ```
-user queues a job ──▶ runner (or Claude Code) matches, opens the application,
- (web / Telegram        signs in if allowed, fills every page ──▶ decide
-  Queue button)                                                   │
-                         ├─ every rule passes, mode submit ──▶ submitted_by_agent
-                         ├─ passes in dry_run ──▶ prepared (user submits)
-                         └─ something missing ──▶ needs_you + questions
+user queues a job ──▶ whoever fills it (extension / agent / Muse) fills every page,
+ (web / Telegram)      stops before the final Submit ──▶ summary ──▶ prepared ("Approval needed")
+                                                                     │
+              USER reads all of it on the Queue page, edits any answer, presses Submit
+              (POST /approve {summarySha, edits}: edits written in, that hash approved)
+                                                                     │
+   submitted ◀── confirmed ◀── Submit ◀── every field checked ◀── filled again ◀── submitting ◀── approved
+   (or needs_you: form changed, new required question, CAPTCHA, no confirmation)
 ```
 
-For `prepared` and `needs_you` the approval is still the user's own click on
-the employer's page, then "I applied" on the Queue page or in Telegram.
-
-The approval step is the user's own click on the employer's page, then
-"I applied" on the Queue page. An agent that fills a form in a browser tab
-must stop before the submit button and set `prepared`. (Auto-apply, above,
-is the one path where the extension presses Submit, after the user's
-approval on the Queue page.)
+A question nothing could answer stops it before the summary (`needs_you`,
+with the questions); the user answers on the Queue page or in Telegram, and
+it is filled again.
 
 ## Auto-apply (phase 1, extended in phase 2)
 
@@ -202,13 +211,14 @@ on the Account page). The bot shows jobs with a Queue button beside each
   The user's reply is saved to the answer bank (encrypted), and when the
   required questions are answered the item goes back to `queued` and the
   runner fills it again, now from the saved answer;
-- **prepared / submitted_by_agent:** the message says so, with a link to the
-  application.
+- **prepared:** the application waits for the user's approval on the
+  Queue page; **submitted:** the approved application was sent. Each with a
+  link.
 
 Answers the agent can't find in the profile are always the user's, never
 the agent's guess (never sponsorship, qualifications, EEO or pay). Claude may
-type an answer the user gave it in chat (`answer_field`), but that
-application is then never auto-submitted.
+type an answer the user gave it in chat (`answer_field`); like every other
+answer, it's in the application the user approves before anything is sent.
 
 ## Muse: the queue while the computer is off
 
@@ -226,10 +236,16 @@ makes it and the message to paste into Muse).
   migration 021) for 30 minutes, renewed by each call about it. The runner
   claims each job too (`POST /api/agent/queue/{id}/claim`, 409 while Muse
   holds it) and skips one Muse holds. A claim that runs out frees the job.
-- **Fill only.** Muse may move a job to `prepared` or `needs_you`
-  (`Actor::Muse` in `may_move`), never to a submitted status, and its
-  instructions say never to press the final Submit. Its notes start with
-  "Muse:"; Telegram gets the same messages as for the runner.
+- **Fills, then waits for the user.** Muse reports every field it filled
+  (`report_result` `prepared` with `fields`: label, type, page, value), which
+  becomes the summary the user approves (`filledBy: "muse"`); it can't report
+  `prepared` without them. After the approval, `get_next_job` gives that job
+  back first (`task: "submit"`, the approved values, status `submitting`),
+  whether or not the computer is on, and Muse reports with
+  `report_submitted` (`submitted` only for an approved summary). The server
+  can't see Muse's browser, so typing exactly the approved values is Muse's
+  part; the Queue page says so. Its notes start with "Muse:"; Telegram gets
+  the same messages as for the runner.
 - **No profile.** Muse sends the labels on the page (`answer_fields`) and gets
   values for those fields only (`accounts::fields`): contact details, links,
   address, education and current job from the profile; work authorization and
@@ -242,8 +258,9 @@ makes it and the message to paste into Muse).
   minutes, HMAC over user, resume and expiry), only while the user has a Muse
   token.
 - **Tools:** `get_next_job`, `answer_fields`, `get_resume_link`,
-  `report_result` (`prepared` | `needs_you`, note, questions), `release_job`,
-  `queue_status`. At most 800 calls a day per user.
+  `report_result` (`prepared` with fields | `needs_you`, note, questions),
+  `report_submitted`, `release_job`, `queue_status`. At most 800 calls a day
+  per user.
 
 What Muse gets goes to Meta under Meta's terms (the Privacy page says so).
 Sign-ins use the job-site login the user saves in Muse itself; the

@@ -15,12 +15,17 @@
 //! computer hasn't checked in for [`PC_FRESH_MINUTES`]. A job Muse takes is
 //! claimed for it (migration 021), so a computer that comes back skips it.
 //!
-//! Muse only fills. It can move a job to `prepared` (filled, waiting for the
-//! user's Submit) or `needs_you` (with the questions it couldn't answer),
-//! never to a submitted status. It never gets the profile or the answer
-//! bank: it sends the labels on the page and gets back values for those
-//! fields only (`accounts::fields`), with everything the user hasn't
-//! answered left empty.
+//! Muse fills, then waits for the user. It reports every field it filled
+//! (`report_result` with `fields`), which becomes the application the user
+//! reads on the Queue page ("Approval needed"), changes if they like, and
+//! approves. Only then does `get_next_job` give it back to Muse to send
+//! (`task: "submit"`, with the approved values), and Muse reports with
+//! `report_submitted`. It can't send anything else: the server takes
+//! `submitted` only for an application the user approved. It never gets the
+//! profile or the answer bank: it sends the labels on the page and gets back
+//! values for those fields only (`accounts::fields`), with everything the
+//! user hasn't answered left empty. The server can't see Muse's browser, so
+//! typing exactly what was approved is Muse's part.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -75,12 +80,19 @@ required) to answer_fields. Type or pick exactly the values it returns. Leave ev
 returns no value for empty: never guess, never write an answer yourself. Upload the resume \
 from the job's resume.downloadUrl (get_resume_link gives a fresh one) where a resume is \
 asked for.\n\
-5. Press Next or Continue between pages. NEVER press the final Submit, Send or Apply button: \
-the user submits.\n\
+5. Press Next or Continue between pages. Do NOT press the final Submit, Send or Apply button \
+yet: the user reads and approves the application first.\n\
 6. Call report_result: prepared when every required field is filled and you are on the page \
-with the final Submit button; needs_you otherwise, with each required field you left empty \
-as a question, and a short note on where you stopped.\n\
-7. Go back to step 1.";
+with the final Submit button, with fields listing EVERY field you filled on every page (label, \
+type, page counted from 0, and the exact value in the box); needs_you otherwise, with each \
+required field you left empty as a question, and a short note on where you stopped.\n\
+7. When get_next_job returns a job with task \"submit\", the user approved it (maybe with \
+changes): open applicationUrl again, fill every field with exactly the value in its fields \
+list (replace anything else in the box), page by page, check each one, then press the final \
+Submit and wait for the site to confirm. Call report_submitted with submitted true only when \
+the site confirmed; if anything differs, a field is missing, or a CAPTCHA appears, don't \
+submit: report submitted false with a note.\n\
+8. Go back to step 1.";
 
 // ---------------------------------------------------------------------------
 // Who is calling
@@ -300,16 +312,48 @@ fn tools() -> Value {
             "inputSchema": item,
         },
         {
+            "name": "report_submitted",
+            "description": "After a submit job (task \"submit\"): submitted true when the site \
+                confirmed the application you sent with exactly the approved values; false, with \
+                a note, when you stopped instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "itemId": { "type": "string" },
+                    "submitted": { "type": "boolean" },
+                    "note": { "type": "string", "maxLength": 1000 },
+                },
+                "required": ["itemId", "submitted"],
+            },
+        },
+        {
             "name": "report_result",
             "description": "Says how the job went and hands it back: prepared (every required \
-                field filled, stopped before the final Submit) or needs_you (with the \
-                questions only the user can answer). The user is told on Telegram.",
+                field filled, stopped before the final Submit, with fields: every field you \
+                filled, for the user to approve) or needs_you (with the questions only the user \
+                can answer). The user is told on Telegram.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "itemId": { "type": "string" },
                     "status": { "type": "string", "enum": ["prepared", "needs_you"] },
                     "note": { "type": "string", "maxLength": 1000 },
+                    "fields": {
+                        "type": "array",
+                        "maxItems": 400,
+                        "description": "With prepared: every field you filled, on every page.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": { "type": "string" },
+                                "value": { "type": "string" },
+                                "type": { "type": "string" },
+                                "page": { "type": "integer", "minimum": 0 },
+                                "required": { "type": "boolean" },
+                            },
+                            "required": ["label", "value"],
+                        },
+                    },
                     "questions": {
                         "type": "array",
                         "maxItems": 10,
@@ -369,6 +413,7 @@ async fn call(state: &AppState, user_id: Uuid, params: &Value) -> Value {
             "answer_fields" => answer_fields(state, user_id, args).await,
             "get_resume_link" => resume_link_tool(state, user_id, args).await,
             "report_result" => report(state, user_id, args).await,
+            "report_submitted" => report_submitted(state, user_id, args).await,
             "release_job" => release(state, user_id, args).await,
             "queue_status" => queue_status(state, user_id).await,
             _ => Err(ApiError::bad(format!("There is no tool {name}."))),
@@ -408,6 +453,11 @@ const NOTHING_FOR_MUSE: &str = "No job is waiting in the queue for Muse. Jobs on
 
 async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
     let pool = state.pool()?;
+    crate::queue::reap_stopped(state, user_id, Actor::Muse).await?;
+    // An application Muse filled that the user approved: send it first.
+    if let Some(job) = approved_job(state, user_id).await? {
+        return Ok(job);
+    }
     if pc_running(state, user_id).await? {
         return Ok(json!({
             "job": null,
@@ -457,6 +507,186 @@ async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
     }))
 }
 
+/// The first application Muse filled that the user approved, taken to
+/// send: moved to `submitting`, with exactly the approved values.
+async fn approved_job(state: &AppState, user_id: Uuid) -> ApiResult<Option<Value>> {
+    let pool = state.pool()?;
+    let approved = vec!["approved".to_owned()];
+    for row in db::queue::list_queue(pool, user_id, Some(&approved), 20).await? {
+        if row.auto_apply || crate::queue::filled_by_of(state, user_id, &row).await? != MUSE {
+            continue;
+        }
+        let Some((enc, sha)) = db::queue::summary_of(pool, user_id, row.id).await? else {
+            continue;
+        };
+        if row.approved_sha.as_deref() != Some(sha.as_str()) {
+            continue;
+        }
+        let claimed = db::claims::claim(
+            pool,
+            user_id,
+            row.id,
+            MUSE,
+            MUSE_CLAIM_MINUTES,
+            crate::queue::AUTO_APPLY_READY,
+        )
+        .await?;
+        if claimed.is_none() {
+            continue;
+        }
+        let row = crate::queue::change(
+            state,
+            user_id,
+            row.id,
+            Actor::Muse,
+            Some("submitting"),
+            None,
+            None,
+        )
+        .await?;
+        let summary = crate::queue::decrypt_summary(state, user_id, &enc)?;
+        let fields: Vec<Value> = summary["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                json!({
+                    "label": f["label"],
+                    "type": f["type"],
+                    "page": f["page"].as_u64().unwrap_or(0),
+                    "value": f["value"],
+                    "required": f["required"],
+                })
+            })
+            .collect();
+        return Ok(Some(json!({
+            "job": {
+                "itemId": row.id,
+                "task": "submit",
+                "company": row.company,
+                "title": row.title,
+                "applicationUrl": application_url(&row.apply_url),
+                "fields": fields,
+            },
+            "steps": INSTRUCTIONS,
+        })));
+    }
+    Ok(None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmittedArgs {
+    #[serde(default)]
+    item_id: String,
+    #[serde(default)]
+    submitted: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// After a submit job: `submitted` (the server checks it's the approved
+/// application) or back to the user.
+async fn report_submitted(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value> {
+    let a: SubmittedArgs = args(raw)?;
+    let row = held(state, user_id, &a.item_id).await?;
+    if row.status != "submitting" {
+        return Err(ApiError::Conflict(
+            "This job isn't being sent: call get_next_job.".into(),
+        ));
+    }
+    let (to, fallback) = if a.submitted {
+        ("submitted", "Muse sent the application you approved.")
+    } else {
+        ("needs_you", "Muse didn't send it.")
+    };
+    let note = a.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let note = format!(
+        "Muse: {}",
+        note.map_or(fallback.into(), crate::queue::plain_agent_note)
+    );
+    let row = crate::queue::change(
+        state,
+        user_id,
+        row.id,
+        Actor::Muse,
+        Some(to),
+        Some(&note),
+        None,
+    )
+    .await?;
+    db::claims::release(state.pool()?, user_id, row.id, None).await?;
+    if NOTIFIED.contains(&row.status.as_str()) {
+        crate::telegram::agent_update(state, user_id, &row).await;
+    }
+    Ok(json!({ "itemId": row.id, "status": row.status, "next": "Call get_next_job." }))
+}
+
+/// A field Muse filled, as `report_result` lists it.
+#[derive(Deserialize)]
+struct FilledIn {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value: Value,
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    page: u32,
+    #[serde(default)]
+    required: bool,
+}
+
+/// What Muse filled, as the Queue page shows applications for approval:
+/// each field with its value, which of that label and type it is on its
+/// page (`n`), and the required ones it left empty as `missing`.
+fn summary_from_fields(filled: &[FilledIn], url: &str, resume: Option<&str>) -> Value {
+    let mut seen: std::collections::HashMap<(u32, String, String), u32> = Default::default();
+    let mut fields = Vec::new();
+    let mut missing = Vec::new();
+    let mut pages = 1;
+    for f in filled.iter().take(400) {
+        let label = accounts::truncate_chars(&accounts::clean_line(&f.label), 400).to_owned();
+        if label.is_empty() {
+            continue;
+        }
+        let value = match &f.value {
+            Value::String(s) => s.trim().to_owned(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        let value = accounts::truncate_chars(&value, crate::queue::MAX_ANSWER_CHARS).to_owned();
+        let kind = accounts::truncate_chars(&accounts::clean_line(&f.kind), 30).to_lowercase();
+        let n = seen
+            .entry((f.page, label.to_lowercase(), kind.clone()))
+            .and_modify(|n| *n += 1)
+            .or_insert(0);
+        pages = pages.max(f.page + 1);
+        if f.required && value.is_empty() {
+            missing.push(label.clone());
+        }
+        fields.push(json!({
+            "label": label,
+            "type": kind,
+            "n": *n,
+            "page": f.page,
+            "value": value,
+            "required": f.required,
+            "group": if value.is_empty() { "needs" } else { "filled" },
+        }));
+    }
+    json!({
+        "version": 1,
+        "fields": fields,
+        "agreements": [],
+        "missing": missing,
+        "pages": pages,
+        "url": url,
+        "resume": resume.map(|name| json!({ "name": name })),
+        "filledAt": rfc(OffsetDateTime::now_utc()),
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ItemArgs {
@@ -484,6 +714,8 @@ struct ReportArgs {
     note: Option<String>,
     #[serde(default)]
     questions: Vec<QuestionIn>,
+    #[serde(default)]
+    fields: Vec<FilledIn>,
 }
 
 fn args<T: serde::de::DeserializeOwned>(v: Value) -> ApiResult<T> {
@@ -592,10 +824,32 @@ async fn report(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value>
     let status = a.status.trim();
     if status != "prepared" && status != "needs_you" {
         return Err(ApiError::bad(
-            "Report prepared or needs_you. Only the user submits.",
+            "Report prepared or needs_you. An application is sent only after the user approves it.",
         ));
     }
     let row = held(state, user_id, &a.item_id).await?;
+    // Filled: the application goes to the user for approval.
+    if status == "prepared" {
+        if a.fields.is_empty() {
+            return Err(ApiError::bad(
+                "With prepared, list every field you filled in fields (label, type, page, value): the user approves them before anything is sent.",
+            ));
+        }
+        let resume = pick_for_item(state, user_id, &row).await.ok().flatten();
+        let summary = summary_from_fields(
+            &a.fields,
+            &application_url(&row.apply_url),
+            resume.as_ref().map(|r| r.1.as_str()),
+        );
+        let row = crate::queue::store_summary(state, user_id, row.id, Actor::Muse, summary).await?;
+        db::claims::release(state.pool()?, user_id, row.id, None).await?;
+        crate::telegram::agent_update(state, user_id, &row).await;
+        return Ok(json!({
+            "itemId": row.id,
+            "status": row.status,
+            "next": "The user reads it on the Queue page. Call get_next_job.",
+        }));
+    }
     let note = a.note.as_deref().map(crate::queue::plain_agent_note);
     let note = note.map(|n| format!("Muse: {n}"));
     let questions = (status == "needs_you").then(|| clean_questions(&a.questions));
@@ -766,13 +1020,34 @@ mod tests {
     fn every_tool_has_a_name_a_description_and_an_object_schema() {
         let list = tools();
         let tools = list.as_array().expect("a list");
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 7);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert!(t["description"].as_str().is_some_and(|d| d.len() > 20));
             assert_eq!(t["inputSchema"]["type"], "object");
         }
-        // Nothing that submits.
-        assert!(!list.to_string().contains("submit_"));
+        // Sending is only reported, after the user's approval.
+        assert!(list.to_string().contains("report_submitted"));
+    }
+
+    #[test]
+    fn what_muse_filled_becomes_the_application_to_approve() {
+        let filled: Vec<FilledIn> = serde_json::from_value(json!([
+            { "label": "First name", "value": "Jane", "type": "text", "required": true },
+            { "label": "Phone", "value": "", "type": "tel", "page": 1, "required": true },
+            { "label": "Phone", "value": "555", "type": "tel", "page": 1 },
+            { "label": "  ", "value": "dropped" },
+            { "label": "Years", "value": 4 },
+        ]))
+        .unwrap();
+        let s = summary_from_fields(&filled, "https://jobs.example/apply", Some("Main"));
+        let fields = s["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[2]["n"], 1, "the second Phone on that page");
+        assert_eq!(fields[1]["group"], "needs");
+        assert_eq!(fields[3]["value"], "4");
+        assert_eq!(s["missing"], json!(["Phone"]));
+        assert_eq!(s["pages"], 2);
+        assert_eq!(s["resume"]["name"], "Main");
     }
 }

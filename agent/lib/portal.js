@@ -99,6 +99,12 @@ export class Portal {
       body: { status, ...(note !== undefined ? { note } : {}), ...(questions?.length ? { questions } : {}) },
     });
   }
+  // The whole application the agent filled, for your approval on the Queue
+  // page (the extension wrote it). Answers with the item: `prepared`
+  // ("Approval needed"), or `needs_you` when a required question is empty.
+  putSummary(itemId, summary) {
+    return this.request('/api/agent/queue/' + encodeURIComponent(itemId) + '/summary', { method: 'PUT', auth: true, body: { summary } });
+  }
   // Takes a queued job before starting on it, so Muse (the cloud agent that
   // works the queue while this computer is off) never fills the same one.
   // { claimed: false, reason } when Muse holds it or it isn't queued any

@@ -35,11 +35,15 @@ pub struct QueueRow {
     pub claimed_at: Option<OffsetDateTime>,
     /// The resume the user picked for auto-apply (none: the best match).
     pub resume_id: Option<Uuid>,
+    /// The apply agent (`pc`) or Muse (`muse`) while its claim on the item
+    /// lasts (migration 021), i.e. while it's filling it.
+    pub filling_by: Option<String>,
 }
 
 pub(crate) const QUEUE_COLUMNS: &str =
     "id, job_id, company, title, apply_url, status, note, questions, added_via, created_at, updated_at,
-     auto_apply, summary_sha, approved_sha, claimed_at, resume_id";
+     auto_apply, summary_sha, approved_sha, claimed_at, resume_id,
+     CASE WHEN claimed_until > now() THEN claimed_by END AS filling_by";
 
 /// Statuses on the way to an approved submit: an approval outlives only these.
 const APPROVED_PATH: &str = "('approved', 'submitting', 'submitted')";
@@ -150,7 +154,7 @@ pub async fn update_item(
         "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END,
              questions = CASE WHEN $6 THEN $7 ELSE questions END,
              approved_sha = CASE WHEN $3 IN {APPROVED_PATH} THEN approved_sha ELSE NULL END,
-             claimed_at = NULL, updated_at = now()
+             claimed_at = CASE WHEN $3 = 'submitting' THEN now() ELSE NULL END, updated_at = now()
          WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
     ))
     .bind(id)
@@ -317,7 +321,7 @@ pub async fn reap_stale(
     Ok(sqlx::query_as(
         "WITH stale AS (
              SELECT id, status FROM apply_queue
-             WHERE user_id = $1 AND auto_apply AND status IN ('filling', 'submitting')
+             WHERE user_id = $1 AND status IN ('filling', 'submitting')
                AND claimed_at < now() - make_interval(mins => $2)
              FOR UPDATE
          )
@@ -413,7 +417,7 @@ pub async fn save_summary(
 ) -> Result<QueueRow> {
     Ok(sqlx::query_as(&format!(
         "UPDATE apply_queue SET summary = $3, summary_sha = $4, approved_sha = NULL, status = $5,
-             note = $6, claimed_at = NULL, updated_at = now()
+             note = $6, questions = NULL, claimed_at = NULL, updated_at = now()
          WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
     ))
     .bind(id)

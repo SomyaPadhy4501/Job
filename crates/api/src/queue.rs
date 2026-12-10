@@ -11,13 +11,14 @@
 //!   (`submitting` -> `submitted` / `needs_you`). It can only submit an item
 //!   the user approved, and only the summary they approved (`approved_sha`);
 //! - an agent (a token with scope `agent`: the runner on the user's computer,
-//!   agent/) or Muse (muse.rs): read, add, and move an item to `prepared` or
-//!   `needs_you`; the agent also `submitted_by_agent`, only from `prepared`
-//!   and at most `AGENT_SUBMITS_PER_DAY` times a day (0 turns it off), when
-//!   it pressed Submit itself under its auto-submit rules (agent/,
-//!   docs/agent-apply.md). It may take that back to `needs_you` when the
-//!   submit didn't go through. Nothing but the user ever sets
-//!   `submitted_by_you` or `skipped`.
+//!   agent/) or Muse (muse.rs): read, add, move an item to `needs_you`, and
+//!   hand in what it filled (`store_summary`: `prepared`, "Approval needed",
+//!   stamped `filledBy`). Once the user approved it (`/approve`, with their
+//!   edits written into it), the one who filled it sends it: `approved` ->
+//!   `submitting` -> `submitted` (only with the approval of the summary it
+//!   holds) or `needs_you` (docs/agent-apply.md). Nothing ever submits an
+//!   application the user didn't approve (owner's call, 2026-12-10), and
+//!   nothing but the user sets `submitted_by_you` or `skipped`.
 //!
 //! Who works which job (owner's call, 2026-12-10): auto-apply in the
 //! extension is first, on the application systems it's ready for
@@ -32,7 +33,7 @@
 //! couldn't answer (`questions`, encrypted; cleared once the item moves on).
 //! The user answers them in Telegram (chat.rs), which saves each answer to
 //! the answer bank and moves the item back to `queued` for the agent.
-//! Every agent move to `needs_you`, `prepared` or `submitted_by_agent` is
+//! Every agent move to `needs_you`, `prepared` or `submitted` is
 //! also sent to the user's linked Telegram chat (telegram.rs), unless the
 //! call says `quiet` (the `prepared` step right before a submit).
 
@@ -76,8 +77,10 @@ pub const STATUSES: &[&str] = &[
     "skipped",
 ];
 /// Statuses the user sets by hand. `approved` comes only from approving a
-/// summary; `filling`, `submitting` and `submitted` only from the extension;
-/// `submitted_by_agent` only from the apply agent.
+/// summary; `filling` only from the extension; `submitting` and `submitted`
+/// only from whoever filled the application (the extension, the apply agent
+/// or Muse), after that approval. `submitted_by_agent` is the agent's old
+/// unapproved submit, kept for history.
 pub const USER_TARGETS: &[&str] = &[
     "queued",
     "prepared",
@@ -85,10 +88,17 @@ pub const USER_TARGETS: &[&str] = &[
     "submitted_by_you",
     "skipped",
 ];
-/// The agent pressed Submit itself.
+/// The agent pressed Submit itself, without an approval (before
+/// 2026-12-10). Nothing sets it any more; old items keep it.
 pub const AGENT_SUBMITTED: &str = "submitted_by_agent";
-/// The daily counter of agent submits (`usage_counters`, subject `user:{id}`).
-pub const AGENT_SUBMIT_BUCKET: &str = "agent_submit";
+/// The moves the apply agent and Muse make with an application the user
+/// approved on the Queue page (the summary they filled): sending it, sent,
+/// or stopped. `submitted` also needs the approval of the summary it holds.
+pub const SUBMIT_MOVES: &[(&str, &str)] = &[
+    ("approved", "submitting"),
+    ("submitting", "submitted"),
+    ("submitting", "needs_you"),
+];
 /// The moves the extension makes while auto-applying, and no others.
 pub const EXTENSION_MOVES: &[(&str, &str)] = &[
     ("queued", "filling"),
@@ -149,7 +159,7 @@ pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
 /// A browser that took an item this long ago and never finished has stopped
 /// (a multi-step form with a sign-in and an emailed code can take a while).
 pub const STALE_MINUTES: i32 = 30;
-/// Statuses an agent may set, besides `submitted_by_agent`.
+/// Statuses an agent may set while filling (sending is [`SUBMIT_MOVES`]).
 pub const AGENT_TARGETS: &[&str] = &["prepared", "needs_you"];
 /// Statuses an agent may still work on.
 pub const AGENT_OPEN: &[&str] = &["queued", "prepared", "needs_you"];
@@ -300,29 +310,16 @@ pub fn may_move(actor: Actor, from: &str, to: &str) -> Result<(), &'static str> 
         }
         Actor::You => Ok(()),
         Actor::Extension if EXTENSION_MOVES.contains(&(from, to)) => Ok(()),
-        Actor::Agent if to == AGENT_SUBMITTED => {
-            if from == "prepared" {
-                Ok(())
-            } else {
-                Err("The agent submits only an application it has prepared.")
-            }
-        }
-        // A submit that didn't go through goes back to the user.
-        Actor::Agent if from == AGENT_SUBMITTED && to == "needs_you" => Ok(()),
-        Actor::Agent if !AGENT_TARGETS.contains(&to) => {
-            Err("Only you can mark an application submitted or skipped.")
-        }
-        Actor::Agent if !AGENT_OPEN.contains(&from) => {
+        // After your approval: send it (the approval itself is checked by
+        // `change`), or stop and hand it back.
+        Actor::Agent | Actor::Muse if SUBMIT_MOVES.contains(&(from, to)) => Ok(()),
+        Actor::Agent | Actor::Muse if !AGENT_TARGETS.contains(&to) => Err(
+            "Only an application you approved on the Queue page is submitted, and only you mark one submitted yourself or skipped.",
+        ),
+        Actor::Agent | Actor::Muse if !AGENT_OPEN.contains(&from) => {
             Err("This job is no longer waiting for the agent.")
         }
-        Actor::Agent => Ok(()),
-        Actor::Muse if !AGENT_TARGETS.contains(&to) => {
-            Err("Muse fills applications; only you submit them.")
-        }
-        Actor::Muse if !AGENT_OPEN.contains(&from) => {
-            Err("This job is no longer waiting for the agent.")
-        }
-        Actor::Muse => Ok(()),
+        Actor::Agent | Actor::Muse => Ok(()),
         // Questions answered in the chat: back to the agent.
         Actor::Chat(_) if from == "needs_you" && to == "queued" => Ok(()),
         Actor::Chat(_) | Actor::Extension => Err("Change the status on the queue page."),
@@ -360,6 +357,9 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "resumeId": row.resume_id,
         "hasSummary": row.summary_sha.is_some(),
         "approved": row.approved_sha.is_some(),
+        // "pc" (the apply agent) or "muse" while one of them is filling a
+        // queued job; shown under In progress on the Queue page.
+        "fillingBy": row.filling_by.as_deref().filter(|_| row.status == "queued"),
     }))
 }
 
@@ -531,43 +531,25 @@ pub(crate) async fn change(
         .await?;
         return Err(ApiError::Forbidden(why.into()));
     }
-    // An agent submit: within the daily cap. Counted only once the move is
-    // allowed, so a refused move never uses it up.
-    if actor == Actor::Agent && to == AGENT_SUBMITTED {
-        let cap = state.config.agent_submits_per_day;
-        let refused = if cap <= 0 {
-            Some(ApiError::Forbidden(
-                "Auto-submit is off on the server (AGENT_SUBMITS_PER_DAY=0).".into(),
-            ))
-        } else {
-            let used = db::bump_counter(
-                pool,
-                &format!("user:{user_id}"),
-                AGENT_SUBMIT_BUCKET,
-                &crate::http::today(),
-                1,
-            )
-            .await?;
-            (used > cap).then(|| {
-                ApiError::TooMany(format!(
-                    "The agent has submitted {cap} applications today. Try again tomorrow."
-                ))
-            })
-        };
-        if let Some(err) = refused {
-            drop(tx);
-            log(
-                state,
-                user_id,
-                id,
-                actor,
-                "refused",
-                Some(&current.status),
-                Some(&to),
-            )
-            .await?;
-            return Err(err);
-        }
+    // Sent: only the application the user approved, exactly as approved.
+    if matches!(actor, Actor::Agent | Actor::Muse)
+        && to == "submitted"
+        && (current.approved_sha.is_none() || current.approved_sha != current.summary_sha)
+    {
+        drop(tx);
+        log(
+            state,
+            user_id,
+            id,
+            actor,
+            "refused",
+            Some(&current.status),
+            Some(&to),
+        )
+        .await?;
+        return Err(ApiError::Forbidden(
+            "Only the application you approved can be submitted.".into(),
+        ));
     }
     // None: keep the note. Some(None): clear it. Some(Some(..)): replace it.
     let enc: Option<Option<Vec<u8>>> = match note {
@@ -1079,7 +1061,7 @@ pub async fn export_summaries(
     Ok(out)
 }
 
-fn decrypt_summary(state: &AppState, user_id: Uuid, enc: &[u8]) -> ApiResult<Value> {
+pub(crate) fn decrypt_summary(state: &AppState, user_id: Uuid, enc: &[u8]) -> ApiResult<Value> {
     let bytes = state
         .keyring()?
         .decrypt(Field::ApplySummary, &user_id, enc)?;
@@ -1108,10 +1090,56 @@ pub async fn summary(
 #[serde(rename_all = "camelCase")]
 pub struct ApproveBody {
     summary_sha: String,
+    /// Answers the user changed while reading it: each replaces the value
+    /// of its own field (label, type, which one of that label, step). The
+    /// application is then sent with them.
+    #[serde(default)]
+    edits: Vec<AnswerIn>,
 }
 
-/// `POST /api/me/queue/{id}/approve`: the user's go-ahead to submit exactly
-/// the summary they read (its hash). The only way to `approved`.
+/// The summary with the user's edits in place: each edit's value in its
+/// own field (marked `edited`), and an edited question no longer listed as
+/// missing. An edit whose field isn't on the summary is refused.
+pub fn apply_edits(mut summary: Value, edits: &[AnswerIn]) -> ApiResult<Value> {
+    let same =
+        |a: &str, b: &str| accounts::clean_line(a).eq_ignore_ascii_case(&accounts::clean_line(b));
+    let mut filled: Vec<String> = Vec::new();
+    {
+        let Some(fields) = summary.get_mut("fields").and_then(Value::as_array_mut) else {
+            return Err(ApiError::bad("This application has nothing to edit."));
+        };
+        for e in edits {
+            let value = accounts::truncate_chars(e.value.trim(), MAX_ANSWER_CHARS).to_owned();
+            let field = fields.iter_mut().find(|f| {
+                same(f["label"].as_str().unwrap_or(""), &e.label)
+                    && f["type"].as_str().unwrap_or("") == e.kind
+                    && f["n"].as_u64().unwrap_or(0) == u64::from(e.n)
+                    && f["page"].as_u64().unwrap_or(0) == u64::from(e.page)
+            });
+            let Some(field) = field else {
+                return Err(ApiError::bad(format!(
+                    "“{}” isn't on this application any more. Read it again.",
+                    accounts::truncate_chars(&e.label, 80)
+                )));
+            };
+            if !value.is_empty() {
+                filled.push(e.label.clone());
+            }
+            field["value"] = json!(value);
+            field["edited"] = json!(true);
+        }
+    }
+    if let Some(missing) = summary.get_mut("missing").and_then(Value::as_array_mut) {
+        missing.retain(|m| !filled.iter().any(|l| same(m.as_str().unwrap_or(""), l)));
+    }
+    Ok(summary)
+}
+
+/// `POST /api/me/queue/{id}/approve` `{summarySha, edits?}`: the user's
+/// go-ahead to submit exactly the application they read (its hash), with
+/// any answers they changed there. Whoever filled it (the extension, the
+/// apply agent or Muse) fills it again with exactly that, checks it, and
+/// sends it. The only way to `approved`.
 pub async fn approve(
     State(state): State<AppState>,
     signed: Signed,
@@ -1125,7 +1153,7 @@ pub async fn approve(
     let current = db::queue::lock_item(&mut tx, user_id, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    if !current.auto_apply || current.status != "prepared" {
+    if current.status != "prepared" {
         return Err(ApiError::Conflict(
             "This application isn't waiting for your approval.".into(),
         ));
@@ -1142,13 +1170,35 @@ pub async fn approve(
             "This application isn't waiting for your approval.".into(),
         ));
     };
-    if !missing_of(&decrypt_summary(&state, user_id, &enc)?).is_empty() {
+    if body.edits.len() > MAX_ANSWERS * 4 {
+        return Err(ApiError::bad("Too many changes at once."));
+    }
+    let read = decrypt_summary(&state, user_id, &enc)?;
+    let edited = !body.edits.is_empty();
+    let summary = if edited {
+        apply_edits(read, &body.edits)?
+    } else {
+        read
+    };
+    if !missing_of(&summary).is_empty() {
         return Err(ApiError::Conflict(
-            "Some required questions are still empty. Press Retry to fill it again, or apply yourself."
+            "Some required questions are still empty. Answer them before you submit, or apply yourself."
                 .into(),
         ));
     }
-    let row = db::queue::approve(&mut tx, user_id, id, body.summary_sha.trim()).await?;
+    // With changes, the application approved is the one with them in.
+    let sha = if edited {
+        let bytes = check_summary(&summary)?;
+        let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let enc = state
+            .keyring()?
+            .encrypt(Field::ApplySummary, &user_id, &bytes);
+        db::queue::update_summary(&mut *tx, user_id, id, &enc, &sha).await?;
+        sha
+    } else {
+        body.summary_sha.trim().to_owned()
+    };
+    let row = db::queue::approve(&mut tx, user_id, id, &sha).await?;
     tx.commit().await.map_err(db::DbError::from)?;
     log(
         &state,
@@ -1290,30 +1340,38 @@ async fn note_on(state: &AppState, user_id: Uuid, id: Uuid, note: &str) -> ApiRe
 /// taken for it: an approved application to submit (with the summary the
 /// user approved), else a queued one to fill. `{ "item": null }` when there's
 /// none. Items a browser took and never finished go to `needs_you` first.
-pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResult<Json<Value>> {
-    let user_id = who.user.id;
-    let pool = state.pool()?;
-    for (id, from) in db::queue::reap_stale(pool, user_id, STALE_MINUTES).await? {
+/// Items a browser took (to fill, or to send after the approval) more than
+/// [`STALE_MINUTES`] ago and never finished: moved to `needs_you` with a
+/// note. Whoever asks for work next (the extension, the agent, Muse) does it.
+pub(crate) async fn reap_stopped(state: &AppState, user_id: Uuid, by: Actor) -> ApiResult<()> {
+    for (id, from) in db::queue::reap_stale(state.pool()?, user_id, STALE_MINUTES).await? {
         // Stopped while sending: the application may well have gone through
         // (a reloaded extension forgets it was waiting for the confirmation),
         // and Retry would send it again.
         let note = if from == "submitting" {
-            "Your browser stopped while it was sending this application, so it may well have gone through. Check your email or the site first, then mark it Submitted. Don't press Retry unless you know it wasn't sent."
+            "It stopped while it was sending this application, so it may well have gone through. Check your email or the site first, then mark it Submitted. Don't send it again unless you know it wasn't sent."
         } else {
             "Your browser stopped before it finished. Press Retry to try again."
         };
-        note_on(&state, user_id, id, note).await?;
+        note_on(state, user_id, id, note).await?;
         log(
-            &state,
+            state,
             user_id,
             id,
-            Actor::Extension,
+            by,
             "stale",
             Some(&from),
             Some("needs_you"),
         )
         .await?;
     }
+    Ok(())
+}
+
+pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResult<Json<Value>> {
+    let user_id = who.user.id;
+    let pool = state.pool()?;
+    reap_stopped(&state, user_id, Actor::Extension).await?;
     // A job on a system auto-apply is ready for is taken as soon as it's
     // queued ("Add to queue" is enough), while today's auto-apply limit
     // lasts (owners aren't counted).
@@ -1428,19 +1486,44 @@ pub struct SummaryBody {
     summary: Value,
 }
 
-/// `PUT /api/autofill/autoapply/{id}/summary`: what the extension filled in.
-/// The item waits for approval (`prepared`), or for the user (`needs_you`)
-/// when a required question is still empty.
-pub async fn auto_summary(
-    State(state): State<AppState>,
-    who: TokenUser,
-    Path(id): Path<String>,
-    JsonBody(body): JsonBody<SummaryBody>,
-) -> ApiResult<Json<Value>> {
-    let id = parse_id(&id)?;
-    let user_id = who.user.id;
-    let bytes = check_summary(&body.summary)?;
-    let missing = missing_of(&body.summary);
+/// Who filled an application, as the server stamped its summary
+/// (`filledBy`): "extension", "agent" or "muse". Older summaries are the
+/// extension's.
+pub fn filled_by(summary: &Value) -> &str {
+    summary
+        .get("filledBy")
+        .and_then(Value::as_str)
+        .unwrap_or("extension")
+}
+
+/// Who filled this item's application, from its stored summary.
+pub(crate) async fn filled_by_of(
+    state: &AppState,
+    user_id: Uuid,
+    row: &QueueRow,
+) -> ApiResult<String> {
+    let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, row.id).await? else {
+        return Ok(String::new());
+    };
+    Ok(filled_by(&decrypt_summary(state, user_id, &enc)?).to_owned())
+}
+
+/// Stores what `actor` filled in (stamped with who it was) and moves the
+/// item on: `prepared` ("Approval needed") or `needs_you` when a required
+/// question is still empty. The extension only for auto-apply's items, the
+/// apply agent and Muse only for the others, from a status they work on.
+pub(crate) async fn store_summary(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    actor: Actor,
+    mut summary: Value,
+) -> ApiResult<QueueRow> {
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("filledBy".into(), json!(actor.as_str()));
+    }
+    let bytes = check_summary(&summary)?;
+    let missing = missing_of(&summary);
     let to = if missing.is_empty() {
         "prepared"
     } else {
@@ -1451,7 +1534,7 @@ pub async fn auto_summary(
     let enc = keys.encrypt(Field::ApplySummary, &user_id, &bytes);
     let note = (!missing.is_empty()).then(|| {
         let text = format!(
-            "It couldn't answer these: {}. Answer them below and press Save and fill again, or apply yourself.",
+            "It couldn't answer these: {}. Answer them below, or apply yourself.",
             missing.join("; ")
         );
         keys.encrypt(
@@ -1465,18 +1548,24 @@ pub async fn auto_summary(
     let current = db::queue::lock_item(&mut tx, user_id, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    if let Err(why) = may_move(Actor::Extension, &current.status, to).and_then(|()| {
-        current
-            .auto_apply
-            .then_some(())
-            .ok_or("This job isn't being auto-applied.")
-    }) {
+    let allowed = match actor {
+        Actor::Extension => may_move(actor, &current.status, to).and_then(|()| {
+            current
+                .auto_apply
+                .then_some(())
+                .ok_or("This job isn't being auto-applied.")
+        }),
+        Actor::Agent | Actor::Muse if for_auto_apply(&current) => Err(FOR_AUTO_APPLY),
+        Actor::Agent | Actor::Muse => may_move(actor, &current.status, to),
+        _ => Err("Only the extension, the apply agent or Muse fills applications."),
+    };
+    if let Err(why) = allowed {
         drop(tx);
         log(
-            &state,
+            state,
             user_id,
             id,
-            Actor::Extension,
+            actor,
             "refused",
             Some(&current.status),
             Some(to),
@@ -1488,16 +1577,81 @@ pub async fn auto_summary(
         db::queue::save_summary(&mut tx, user_id, id, &enc, &sha, to, note.as_deref()).await?;
     tx.commit().await.map_err(db::DbError::from)?;
     log(
-        &state,
+        state,
         user_id,
         id,
-        Actor::Extension,
+        actor,
         "summary",
         Some(&current.status),
         Some(to),
     )
     .await?;
+    Ok(row)
+}
+
+/// `PUT /api/autofill/autoapply/{id}/summary`: what the extension filled in.
+/// The item waits for approval (`prepared`), or for the user (`needs_you`)
+/// when a required question is still empty.
+pub async fn auto_summary(
+    State(state): State<AppState>,
+    who: TokenUser,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<SummaryBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let row = store_summary(&state, user_id, id, Actor::Extension, body.summary).await?;
     Ok(Json(item_json(&state, user_id, &row)?))
+}
+
+/// `PUT /api/agent/queue/{id}/summary` `{summary}`: everything the apply
+/// agent filled in, in auto-apply's format (the extension in its browser
+/// writes it). The job waits on the Queue page for the user's approval
+/// ("Approval needed"), or for their answers.
+pub async fn agent_summary(
+    State(state): State<AppState>,
+    who: AgentUser,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<SummaryBody>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let row = store_summary(&state, user_id, id, Actor::Agent, body.summary).await?;
+    db::claims::release(state.pool()?, user_id, id, None).await?;
+    crate::telegram::agent_update(&state, user_id, &row).await;
+    Ok(Json(item_json(&state, user_id, &row)?))
+}
+
+/// `GET /api/autofill/queue/{id}/approved`: the application the user
+/// approved for a job the apply agent filled, for the extension in the
+/// agent's browser, which types it in and checks every field before the
+/// agent presses Submit. Only while it's approved or being sent, and only
+/// the summary the user approved.
+pub async fn approved_for_extension(
+    State(state): State<AppState>,
+    who: TokenUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_id(&id)?;
+    let user_id = who.user.id;
+    let row = db::queue::get_item(state.pool()?, user_id, id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let waiting = matches!(row.status.as_str(), "approved" | "submitting");
+    let Some((enc, sha)) = db::queue::summary_of(state.pool()?, user_id, id).await? else {
+        return Err(ApiError::Conflict(
+            "This application isn't approved.".into(),
+        ));
+    };
+    if row.auto_apply || !waiting || row.approved_sha.as_deref() != Some(sha.as_str()) {
+        return Err(ApiError::Conflict(
+            "This application isn't approved.".into(),
+        ));
+    }
+    Ok(Json(json!({
+        "summary": decrypt_summary(&state, user_id, &enc)?,
+        "summarySha": sha,
+    })))
 }
 
 /// `GET /api/autofill/autoapply/{id}`: one of the user's queued jobs, for
@@ -1722,12 +1876,26 @@ impl FromRequestParts<AppState> for AgentUser {
     }
 }
 
-/// Jobs waiting for the agent: queued, prepared, or needing the user.
+/// Jobs waiting for the agent: queued, prepared, or needing the user, and
+/// the ones it filled that the user approved (`approved`: to send now).
 pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiResult<Json<Value>> {
     let user_id = who.user.id;
-    let open: Vec<String> = AGENT_OPEN.iter().map(|s| (*s).to_owned()).collect();
+    reap_stopped(&state, user_id, Actor::Agent).await?;
+    let mut open: Vec<String> = AGENT_OPEN.iter().map(|s| (*s).to_owned()).collect();
+    open.push("approved".to_owned());
     let rows = db::queue::list_queue(state.pool()?, user_id, Some(&open), 50).await?;
-    let rows: Vec<QueueRow> = rows.into_iter().filter(|r| !for_auto_apply(r)).collect();
+    let mut mine = Vec::new();
+    for r in rows {
+        if for_auto_apply(&r) {
+            continue;
+        }
+        if r.status == "approved"
+            && filled_by_of(&state, user_id, &r).await? != Actor::Agent.as_str()
+        {
+            continue;
+        }
+        mine.push(r);
+    }
     log(
         &state,
         user_id,
@@ -1738,22 +1906,14 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
         None,
     )
     .await?;
-    let cap = state.config.agent_submits_per_day.max(0);
-    let used = db::get_counter(
-        state.pool()?,
-        &format!("user:{user_id}"),
-        AGENT_SUBMIT_BUCKET,
-        &crate::http::today(),
-    )
-    .await?;
-    let mut may_set: Vec<&str> = AGENT_TARGETS.to_vec();
-    if cap > 0 {
-        may_set.push(AGENT_SUBMITTED);
-    }
+    let may_set: Vec<&str> = AGENT_TARGETS
+        .iter()
+        .copied()
+        .chain(["submitting", "submitted"])
+        .collect();
     Ok(Json(json!({
-        "items": items_json(&state, user_id, &rows)?,
+        "items": items_json(&state, user_id, &mine)?,
         "maySet": may_set,
-        "submitsLeft": (cap - used).max(0),
     })))
 }
 
@@ -1782,12 +1942,12 @@ pub struct AgentBody {
 }
 
 /// Agent moves the user hears about in Telegram.
-pub const NOTIFIED: &[&str] = &["needs_you", "prepared", AGENT_SUBMITTED];
+pub const NOTIFIED: &[&str] = &["needs_you", "prepared", "submitted"];
 
-/// `POST /api/agent/queue/{id}`: `prepared` (ready for the user to review
-/// and submit), `needs_you` (the agent is stuck; `questions` says what it
-/// needs), or `submitted_by_agent` (from `prepared` only, within the daily
-/// cap). Nothing else.
+/// `POST /api/agent/queue/{id}`: `prepared` or `needs_you` (the agent is
+/// stuck; `questions` says what it needs), and, with an application the
+/// user approved: `submitting`, then `submitted` or `needs_you`. Nothing
+/// else. Its filled application goes to `PUT …/summary`.
 pub async fn agent_set(
     State(state): State<AppState>,
     who: AgentUser,
@@ -2000,33 +2160,81 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_submits_only_what_it_prepared_and_never_as_you() {
-        assert!(may_move(Actor::Agent, "queued", "prepared").is_ok());
-        assert!(may_move(Actor::Agent, "prepared", "needs_you").is_ok());
-        assert!(may_move(Actor::Agent, "prepared", "submitted_by_agent").is_ok());
-        assert!(may_move(Actor::Agent, "queued", "submitted_by_agent").is_err());
-        assert!(may_move(Actor::Agent, "needs_you", "submitted_by_agent").is_err());
-        assert!(
-            may_move(Actor::Agent, "submitted_by_agent", "submitted_by_agent").is_err(),
-            "submitted once"
-        );
-        assert!(
-            may_move(Actor::Agent, "submitted_by_agent", "needs_you").is_ok(),
-            "a submit that didn't go through goes back to the user"
-        );
-        assert!(may_move(Actor::Agent, "submitted_by_agent", "prepared").is_err());
-        assert!(may_move(Actor::Agent, "submitted_by_you", "submitted_by_agent").is_err());
-        assert!(may_move(Actor::Agent, "prepared", "submitted_by_you").is_err());
-        assert!(may_move(Actor::Agent, "queued", "submitted_by_you").is_err());
-        assert!(may_move(Actor::Agent, "queued", "skipped").is_err());
-        assert!(
-            may_move(Actor::Agent, "submitted_by_you", "prepared").is_err(),
-            "done is done"
-        );
-        assert!(may_move(Actor::Agent, "skipped", "prepared").is_err());
+    fn agents_send_only_what_you_approved_and_never_as_you() {
+        for actor in [Actor::Agent, Actor::Muse] {
+            assert!(may_move(actor, "queued", "prepared").is_ok());
+            assert!(may_move(actor, "prepared", "needs_you").is_ok());
+            // No submit without your approval, ever.
+            for from in ["queued", "prepared", "needs_you"] {
+                assert!(may_move(actor, from, "submitted_by_agent").is_err());
+                assert!(may_move(actor, from, "submitted").is_err());
+                assert!(may_move(actor, from, "submitting").is_err());
+                assert!(
+                    may_move(actor, from, "approved").is_err(),
+                    "only you approve"
+                );
+            }
+            // After it: sending, sent, or back to you.
+            assert!(may_move(actor, "approved", "submitting").is_ok());
+            assert!(may_move(actor, "submitting", "submitted").is_ok());
+            assert!(may_move(actor, "submitting", "needs_you").is_ok());
+            assert!(
+                may_move(actor, "approved", "submitted").is_err(),
+                "sending comes first"
+            );
+            assert!(
+                may_move(actor, "submitted", "prepared").is_err(),
+                "done is done"
+            );
+            assert!(may_move(actor, "prepared", "submitted_by_you").is_err());
+            assert!(may_move(actor, "queued", "skipped").is_err());
+            assert!(may_move(actor, "skipped", "prepared").is_err());
+        }
         assert!(may_move(Actor::You, "prepared", "submitted_by_you").is_ok());
+        assert!(
+            may_move(Actor::You, "prepared", "approved").is_err(),
+            "approve with /approve"
+        );
         assert!(may_move(Actor::You, "queued", "nonsense").is_err());
         assert!(may_move(Actor::Extension, "queued", "prepared").is_err());
+    }
+
+    #[test]
+    fn your_edits_go_into_their_own_fields() {
+        let summary = json!({
+            "fields": [
+                { "label": "Why us?", "type": "textarea", "n": 0, "page": 0, "value": "AI text", "group": "drafted" },
+                { "label": "Phone", "type": "tel", "n": 0, "page": 1, "value": "", "group": "needs", "required": true },
+                { "label": "Phone", "type": "tel", "n": 1, "page": 1, "value": "555", "group": "filled" },
+            ],
+            "missing": ["Phone"],
+        });
+        let edit = |label: &str, kind: &str, n: u32, page: u32, value: &str| AnswerIn {
+            label: label.into(),
+            value: value.into(),
+            kind: kind.into(),
+            n,
+            page,
+        };
+        let got = apply_edits(
+            summary.clone(),
+            &[
+                edit("why US?", "textarea", 0, 0, " My words "),
+                edit("Phone", "tel", 0, 1, "617"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(got["fields"][0]["value"], "My words");
+        assert_eq!(got["fields"][0]["edited"], true);
+        assert_eq!(got["fields"][1]["value"], "617");
+        assert_eq!(
+            got["fields"][2]["value"], "555",
+            "the other Phone is untouched"
+        );
+        assert!(missing_of(&got).is_empty());
+        // A field that isn't on it: refused.
+        assert!(apply_edits(summary.clone(), &[edit("Why us?", "text", 0, 0, "x")]).is_err());
+        assert!(apply_edits(summary, &[edit("Why us?", "textarea", 0, 1, "x")]).is_err());
     }
 
     #[test]

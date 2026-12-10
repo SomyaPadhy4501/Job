@@ -2438,198 +2438,29 @@ async fn agent_token(b: &mut Browser<'_>) -> String {
     res.json()["token"].as_str().unwrap().to_owned()
 }
 
-#[tokio::test]
-async fn an_agent_submits_only_what_it_prepared_within_its_daily_cap() {
-    let Some(app) = app_with(|c| c.agent_submits_per_day = 2) else {
-        return;
-    };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let token = agent_token(&mut a).await;
-    let mut agent = bearer_browser(&app, &token);
-
-    // The agent queues jobs it found on the board.
-    let mut items = Vec::new();
-    for n in 0..3 {
-        let job = insert_job(&app.pool, &unique("Agentco"), &format!("Engineer {n}")).await;
-        let added = agent
-            .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
-            .await;
-        assert_eq!(
-            added.status,
-            StatusCode::CREATED,
-            "{}",
-            String::from_utf8_lossy(&added.body)
-        );
-        assert_eq!(added.json()["item"]["addedVia"], "agent");
-        items.push(added.json()["item"]["id"].as_str().unwrap().to_owned());
-        if n == 0 {
-            let again = agent
-                .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
-                .await;
-            assert_eq!(again.status, StatusCode::OK);
-            assert_eq!(again.json()["added"], false);
-        }
-    }
-    let unknown = agent
-        .json(
-            Method::POST,
-            "/api/agent/queue",
-            json!({ "jobId": 2_000_000_000 }),
-        )
-        .await;
-    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
-
-    let listed = agent.get("/api/agent/queue").await.json();
-    assert_eq!(
-        listed["maySet"],
-        json!(["prepared", "needs_you", "submitted_by_agent"])
-    );
-    assert_eq!(listed["submitsLeft"], 2);
-    assert_eq!(listed["items"].as_array().unwrap().len(), 3);
-
-    let set = |item: &str| format!("/api/agent/queue/{item}");
-    // Never straight from queued, and that refusal doesn't use up the cap.
-    let res = agent
-        .json(
-            Method::POST,
-            &set(&items[0]),
-            json!({ "status": "submitted_by_agent" }),
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN);
-    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 2);
-
-    // Prepared, then submitted.
-    for item in &items {
-        let res = agent
-            .json(Method::POST, &set(item), json!({ "status": "prepared" }))
-            .await;
-        assert_eq!(res.status, StatusCode::OK);
-    }
-    let done = agent
-        .json(
-            Method::POST,
-            &set(&items[0]),
-            json!({ "status": "submitted_by_agent", "note": "Auto-submitted: every rule held." }),
-        )
-        .await;
-    assert_eq!(
-        done.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&done.body)
-    );
-    assert_eq!(done.json()["status"], "submitted_by_agent");
-    assert_eq!(done.json()["note"], "Auto-submitted: every rule held.");
-    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 1);
-    // Submitted once; never as the user, never skipped.
-    for status in [
-        "submitted_by_agent",
-        "submitted_by_you",
-        "skipped",
-        "prepared",
-    ] {
-        let res = agent
-            .json(Method::POST, &set(&items[0]), json!({ "status": status }))
-            .await;
-        assert_eq!(res.status, StatusCode::FORBIDDEN, "agent {status}");
-    }
-    // A submit that didn't go through goes back to the user.
-    let back = agent
-        .json(
-            Method::POST,
-            &set(&items[0]),
-            json!({ "status": "needs_you", "note": "No confirmation after Submit." }),
-        )
-        .await;
-    assert_eq!(back.status, StatusCode::OK);
-    assert_eq!(back.json()["status"], "needs_you");
-
-    // The cap: 2 a day.
-    let second = agent
-        .json(
-            Method::POST,
-            &set(&items[1]),
-            json!({ "status": "submitted_by_agent" }),
-        )
-        .await;
-    assert_eq!(second.status, StatusCode::OK);
-    let third = agent
-        .json(
-            Method::POST,
-            &set(&items[2]),
-            json!({ "status": "submitted_by_agent" }),
-        )
-        .await;
-    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(agent.get("/api/agent/queue").await.json()["submitsLeft"], 0);
-
-    // The user sees who submitted, and the refusals, in the history.
-    let queue = a.get("/api/me/queue").await.json();
-    let status_of = |id: &str| {
-        queue["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["id"] == id)
-            .unwrap()["status"]
-            .clone()
-    };
-    assert_eq!(status_of(&items[1]), "submitted_by_agent");
-    assert_eq!(status_of(&items[2]), "prepared");
-    let events = a
-        .get(&format!("/api/me/queue/{}/events", items[2]))
-        .await
-        .json()["events"]
-        .clone();
-    let actions: Vec<String> = events
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            format!(
-                "{}:{}:{}",
-                e["actor"].as_str().unwrap(),
-                e["action"].as_str().unwrap(),
-                e["to_status"]
-                    .as_str()
-                    .or(e["toStatus"].as_str())
-                    .unwrap_or("")
-            )
-        })
-        .collect();
-    assert!(
-        actions.iter().any(|a| a.starts_with("agent:add")),
-        "{actions:?}"
-    );
-    assert!(
-        actions
-            .iter()
-            .any(|a| a == "agent:refused:submitted_by_agent"),
-        "{actions:?}"
-    );
-    // The user may still change it either way.
-    let mine = a
-        .json(
-            Method::PATCH,
-            &format!("/api/me/queue/{}", items[1]),
-            json!({ "status": "queued" }),
-        )
-        .await;
-    assert_eq!(mine.json()["status"], "queued");
+/// The agent's application for the Queue page, as the extension writes it.
+fn agent_summary() -> Value {
+    json!({
+        "version": 1,
+        "fields": [
+            { "label": "First name", "type": "text", "n": 0, "page": 0, "value": "Jane", "group": "filled", "required": true },
+            { "label": "Why us?", "type": "textarea", "n": 0, "page": 1, "value": "AI words.", "group": "drafted", "required": true },
+        ],
+        "agreements": [],
+        "missing": [],
+        "pages": 2,
+        // Whoever sends it, the server says who filled it.
+        "filledBy": "extension",
+    })
 }
 
 #[tokio::test]
-async fn agent_submits_are_off_when_the_cap_is_zero() {
-    let Some(app) = app_with(|c| c.agent_submits_per_day = 0) else {
-        return;
-    };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let token = agent_token(&mut a).await;
+async fn the_agent_sends_only_the_application_you_approved_with_your_changes() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let token = agent_token(&mut web).await;
     let mut agent = bearer_browser(&app, &token);
-    let job = insert_job(&app.pool, &unique("Offco"), "Software Engineer").await;
+    let job = insert_job(&app.pool, &unique("Agentco"), "Engineer").await;
     let item = agent
         .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
         .await
@@ -2637,27 +2468,202 @@ async fn agent_submits_are_off_when_the_cap_is_zero() {
         .as_str()
         .unwrap()
         .to_owned();
-    let listed = agent.get("/api/agent/queue").await.json();
-    assert_eq!(listed["maySet"], json!(["prepared", "needs_you"]));
-    assert_eq!(listed["submitsLeft"], 0);
+    let set = |status: &str| json!({ "status": status });
     let path = format!("/api/agent/queue/{item}");
-    let res = agent
-        .json(Method::POST, &path, json!({ "status": "prepared" }))
+
+    // Nothing is sent without your approval: no submit of any kind.
+    for status in ["submitted_by_agent", "submitted", "submitting", "approved"] {
+        let res = agent.json(Method::POST, &path, set(status)).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{status}");
+    }
+
+    // Filled: the whole application waits for you.
+    let put = agent
+        .json(
+            Method::PUT,
+            &format!("{path}/summary"),
+            json!({ "summary": agent_summary() }),
+        )
         .await;
-    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        put.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&put.body)
+    );
+    assert_eq!(put.json()["status"], "prepared");
+    assert_eq!(put.json()["hasSummary"], true);
+    let shown = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json();
+    assert_eq!(
+        shown["summary"]["filledBy"], "agent",
+        "the server stamps who filled it"
+    );
+    let sha = shown["summarySha"].as_str().unwrap().to_owned();
+    // Not approved yet: the extension can't read it to send, the agent can't send.
+    let approved_path = format!("/api/autofill/queue/{item}/approved");
+    assert_eq!(ext.get(&approved_path).await.status, StatusCode::CONFLICT);
+    assert_eq!(
+        agent
+            .json(Method::POST, &path, set("submitting"))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+
+    // You change the AI's answer and press Submit.
+    let edit = json!({ "label": "Why us?", "type": "textarea", "n": 0, "page": 1, "value": "My own words." });
+    let stale = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": "0".repeat(64), "edits": [edit.clone()] }),
+        )
+        .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "only the one you read");
+    let wrong = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha, "edits": [{ "label": "Not on it", "type": "text", "value": "x" }] }),
+        )
+        .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let ok = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({ "summarySha": sha, "edits": [edit] }),
+        )
+        .await;
+    assert_eq!(
+        ok.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&ok.body)
+    );
+    assert_eq!(ok.json()["status"], "approved");
+
+    // The agent sees it to send; the extension in its browser reads exactly
+    // what you approved, your change in it.
+    let listed = agent.get("/api/agent/queue").await.json();
+    assert!(
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == item.as_str() && i["status"] == "approved")
+    );
+    let got = ext.get(&approved_path).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.json()["summary"]["fields"][1]["value"], "My own words.");
+    assert_eq!(got.json()["summary"]["fields"][1]["edited"], true);
+    assert_eq!(got.json()["summary"]["fields"][0]["value"], "Jane");
+    // The agent's own token can't read it; nor can a stranger's extension.
+    assert_ne!(agent.get(&approved_path).await.status, StatusCode::OK);
+    let (_, mut other_ext) = auto_user(&app).await;
+    assert_eq!(
+        other_ext.get(&approved_path).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // It can't be refilled behind your back once approved.
+    let again = agent
+        .json(
+            Method::PUT,
+            &format!("{path}/summary"),
+            json!({ "summary": agent_summary() }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+
+    // Sending, then sent.
+    assert_eq!(
+        agent
+            .json(Method::POST, &path, set("submitted"))
+            .await
+            .status,
+        StatusCode::FORBIDDEN,
+        "sending comes first"
+    );
+    assert_eq!(
+        agent
+            .json(Method::POST, &path, set("submitting"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "submitting");
+    let sent = agent.json(Method::POST, &path, set("submitted")).await;
+    assert_eq!(
+        sent.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&sent.body)
+    );
+    assert_eq!(status_of(&app.pool, &item).await, "submitted");
+}
+
+#[tokio::test]
+async fn a_send_needs_the_approval_of_the_application_it_holds() {
+    let Some(app) = app() else { return };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+    let job = insert_job(&app.pool, &unique("Shaco"), "Engineer").await;
+    let item = agent
+        .json(Method::POST, "/api/agent/queue", json!({ "jobId": job }))
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/agent/queue/{item}");
+    agent
+        .json(
+            Method::PUT,
+            &format!("{path}/summary"),
+            json!({ "summary": agent_summary() }),
+        )
+        .await;
+    let sha = web
+        .get(&format!("/api/me/queue/{item}/summary"))
+        .await
+        .json()["summarySha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    web.json(
+        Method::POST,
+        &format!("/api/me/queue/{item}/approve"),
+        json!({ "summarySha": sha }),
+    )
+    .await;
+    agent
+        .json(Method::POST, &path, json!({ "status": "submitting" }))
+        .await;
+    // The stored application changed after the approval (it can't through
+    // the API; this is the server's last check).
+    sqlx::query("UPDATE apply_queue SET summary_sha = 'changed' WHERE id = $1::uuid")
+        .bind(&item)
+        .execute(&app.pool)
+        .await
+        .unwrap();
     let res = agent
+        .json(Method::POST, &path, json!({ "status": "submitted" }))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    // It goes back to you instead.
+    let back = agent
         .json(
             Method::POST,
             &path,
-            json!({ "status": "submitted_by_agent" }),
+            json!({ "status": "needs_you", "note": "Not sent." }),
         )
         .await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN);
-    assert!(
-        String::from_utf8_lossy(&res.body).contains("AGENT_SUBMITS_PER_DAY=0"),
-        "{}",
-        String::from_utf8_lossy(&res.body)
-    );
+    assert_eq!(back.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -3099,7 +3105,7 @@ async fn an_agents_questions_are_answered_in_telegram_and_go_back_to_the_agent()
     let sent = sent_to(&outbox, chat_id);
     assert_eq!(sent.len(), 2);
     let text = sent[1]["text"].as_str().unwrap();
-    assert!(text.contains("Filled by the apply agent"), "{text}");
+    assert!(text.contains("waiting for your approval"), "{text}");
     assert!(!text.contains("Questions"), "{text}");
     let late = tap(&mut hook, chat_id, "private", &first).await;
     let notice = late.json()["text"].as_str().unwrap_or("").to_owned();
@@ -6569,6 +6575,134 @@ fn tool(id: i64, name: &str, arguments: Value) -> Value {
 }
 
 #[tokio::test]
+async fn muse_sends_only_the_application_you_approved() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let made = a
+        .json(Method::POST, "/api/me/muse-tokens", json!({}))
+        .await
+        .json();
+    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
+    let job = insert_job(&app.pool, &unique("Musey"), "Engineer").await;
+    a.json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+        .await;
+    let call = |n: i64, name: &str, args: Value| tool(n, name, args);
+    let next = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", call(1, "get_next_job", json!({})))
+            .await,
+    );
+    let item = next["result"]["structuredContent"]["job"]["itemId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Prepared needs every field it filled: that's what you approve.
+    let bare = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                call(
+                    2,
+                    "report_result",
+                    json!({ "itemId": item, "status": "prepared" }),
+                ),
+            )
+            .await,
+    );
+    assert_eq!(bare["result"]["isError"], true, "{bare}");
+    let filled = json!({
+        "itemId": item,
+        "status": "prepared",
+        "fields": [
+            { "label": "First name", "value": "Ada", "type": "text", "required": true },
+            { "label": "Why us?", "value": "Muse wrote this.", "type": "textarea", "page": 1 },
+        ],
+    });
+    let done = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", call(3, "report_result", filled))
+            .await,
+    );
+    assert_eq!(
+        done["result"]["structuredContent"]["status"], "prepared",
+        "{done}"
+    );
+    // Nothing to send before you approve.
+    let none = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", call(4, "get_next_job", json!({})))
+            .await,
+    );
+    assert_ne!(none["result"]["structuredContent"]["job"]["task"], "submit");
+    let early = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                call(
+                    5,
+                    "report_submitted",
+                    json!({ "itemId": item, "submitted": true }),
+                ),
+            )
+            .await,
+    );
+    assert_eq!(early["result"]["isError"], true);
+
+    // You read it, change one answer, and approve.
+    let shown = a.get(&format!("/api/me/queue/{item}/summary")).await.json();
+    assert_eq!(shown["summary"]["filledBy"], "muse");
+    assert_eq!(shown["summary"]["pages"], 2);
+    let ok = a
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{item}/approve"),
+            json!({
+                "summarySha": shown["summarySha"],
+                "edits": [{ "label": "Why us?", "type": "textarea", "n": 0, "page": 1, "value": "My words." }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        ok.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&ok.body)
+    );
+
+    // Muse gets it back to send, with exactly what you approved.
+    let send = ok_json(
+        &muse
+            .json(Method::POST, "/api/mcp", call(6, "get_next_job", json!({})))
+            .await,
+    );
+    let job = &send["result"]["structuredContent"]["job"];
+    assert_eq!(job["task"], "submit", "{send}");
+    assert_eq!(job["fields"][1]["value"], "My words.");
+    assert_eq!(status_of(&app.pool, &item).await, "submitting");
+    let sent = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                call(
+                    7,
+                    "report_submitted",
+                    json!({ "itemId": item, "submitted": true }),
+                ),
+            )
+            .await,
+    );
+    assert_eq!(
+        sent["result"]["structuredContent"]["status"], "submitted",
+        "{sent}"
+    );
+}
+
+#[tokio::test]
 async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
     let Some(app) = app() else { return };
     let mut a = Browser::new(&app);
@@ -6604,7 +6738,7 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
         init["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("NEVER press")
+            .contains("Do NOT press")
     );
     let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
     let res = muse.json(Method::POST, "/api/mcp", note).await;
@@ -6614,7 +6748,7 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
             .json(Method::POST, "/api/mcp", rpc(2, "tools/list", json!({})))
             .await,
     );
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
     let unknown = ok_json(
         &muse
             .json(Method::POST, "/api/mcp", rpc(3, "nope", json!({})))
@@ -6663,6 +6797,16 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
         )
         .await;
     assert_eq!(claim.status, StatusCode::CONFLICT);
+    // The Queue page shows it as being filled by Muse.
+    let mine = a.get("/api/me/queue").await.json();
+    let shown = mine["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == item.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(shown["fillingBy"], "muse");
 
     // Values for what the user told the board; the rest is left empty.
     let fields = json!({
@@ -8598,4 +8742,17 @@ async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
         "{}",
         String::from_utf8_lossy(&claim.body)
     );
+    // The Queue page shows it as being filled by the apply agent.
+    let mine = a.get("/api/me/queue").await.json();
+    let shown = |id: &str| {
+        mine["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()["fillingBy"]
+            .clone()
+    };
+    assert_eq!(shown(own.as_str()), "pc");
+    assert!(shown(gh.as_str()).is_null());
 }

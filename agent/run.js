@@ -40,7 +40,10 @@ async function warn(key, text) {
 
 async function pass() {
   const q = await portal.queue();
-  const todo = (q.items || []).filter((i) => i.status === 'queued').slice(0, config.maxPerPass);
+  // Applications you approved go first (sent now), then queued ones (filled
+  // for your approval).
+  const items = q.items || [];
+  const todo = [...items.filter((i) => i.status === 'approved'), ...items.filter((i) => i.status === 'queued')].slice(0, config.maxPerPass);
   if (!todo.length) return 0;
   if (lockHolder()) {
     say('Claude Code is using the agent browser; the queue waits.');
@@ -55,38 +58,21 @@ async function pass() {
     return 0;
   }
   warned = '';
-  let submitted = 0;
-  let submitsLeft = q.submitsLeft ?? 0;
   for (const item of todo) {
     const claim = await portal.claim(item.id);
     if (!claim.claimed) {
       say(`  skipped ${item.company}: ${claim.reason}`);
       continue;
     }
-    say(`→ ${item.company}: ${item.title}`);
-    const r = await applyItem({
-      config,
-      portal,
-      browser,
-      item,
-      accounts: !!config.accounts,
-      allowSubmit: config.mode === 'submit',
-      // "Submit it for me" in the Queue page's form: that one job, safety checks still on.
-      approvals: true,
-      submitsLeft,
-      submittedThisRun: submitted,
-    });
-    if (r.outcome === 'submitted') {
-      submitted += 1;
-      submitsLeft -= 1;
-    }
+    say(`${item.status === 'approved' ? '↗ sending' : '→'} ${item.company}: ${item.title}`);
+    const r = await applyItem({ config, portal, browser, item, accounts: !!config.accounts });
     say('  ' + line(r));
   }
   return todo.length;
 }
 
 say(
-  `Apply agent watching your queue (mode ${config.mode}, accounts ${config.accounts ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${HOME}\\config.json. Ctrl+C stops it.`
+  `Apply agent watching your queue (accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${HOME}\\config.json. Ctrl+C stops it.`
 );
 if (!config.agentToken) {
   say('No agentToken in config.json: create one on the board (Auto-apply page), then start this again.');

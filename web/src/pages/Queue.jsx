@@ -28,8 +28,9 @@ import {
 //
 // Auto-apply takes the jobs on the systems it's ready for (Greenhouse, Lever,
 // Ashby…). Every other job is the apply agent's (agent/, on your computer;
-// Muse while it's off): it may submit one itself under its auto-submit rules
-// ("Agent applied"). When the agent is stuck ("Needs you") its form is open
+// Muse while it's off). Whoever fills it, the whole application waits here
+// for your approval ("Approval needed"): you change any answer and press
+// Submit, and only then is it sent. When the agent is stuck ("Needs you") its form is open
 // under the job: every question it couldn't answer and what it needs to get
 // past a sign-in, then "Send to the agent" (components/NeedsForm.jsx).
 // Telegram's Answer buttons still work too.
@@ -50,21 +51,28 @@ const STATUS = {
 };
 // The same, for an auto-apply job.
 const AUTO_STATUS = { ...STATUS, queued: 'Pending', prepared: 'Approval needed' };
-const label = (item) => (isAuto(item) ? AUTO_STATUS : STATUS)[item.status] ?? item.status;
+// A job with a filled application to approve (whoever filled it) is shown
+// the auto-apply way too.
+const reviewed = (item) => isAuto(item) || !!item.hasSummary;
+// The apply agent ("pc") or Muse filling a queued job (their claim on it).
+const FILLER = { pc: 'The apply agent on your computer', muse: 'Muse' };
+const filling = (item) => item.status === 'queued' && !isAuto(item) && !!FILLER[item.fillingBy];
+const label = (item) => (filling(item) ? 'Filling' : ((reviewed(item) ? AUTO_STATUS : STATUS)[item.status] ?? item.status));
 const DONE = ['submitted', 'submitted_by_you', 'submitted_by_agent', 'skipped'];
 
 // Which group a job is in: what it needs from you now.
 function stateOf(item) {
   if (DONE.includes(item.status)) return 'done';
-  if (isAuto(item) && item.status === 'prepared') return 'approval';
+  if (reviewed(item) && item.status === 'prepared') return 'approval';
   if (item.status === 'needs_you') return 'needs';
   if (isAuto(item) && AUTO_ACTIVE.includes(item.status)) return 'working';
+  if (['approved', 'submitting'].includes(item.status) || filling(item)) return 'working';
   return 'todo';
 }
 const GROUPS = [
-  { key: 'approval', title: 'Waiting for your approval', tab: 'To approve', hint: 'Your browser filled these. Read each one, then press Submit to send it.' },
+  { key: 'approval', title: 'Waiting for your approval', tab: 'To approve', hint: 'Filled for you (by your browser, the apply agent or Muse). Read each one, change any answer, then press Submit to send it.' },
   { key: 'needs', title: 'Needs you', tab: 'Needs you', hint: 'Auto-apply or the apply agent stopped on these. Answer what it asks, or apply yourself.' },
-  { key: 'working', title: 'In progress', tab: 'In progress', hint: 'Your browser is on these in a background window.' },
+  { key: 'working', title: 'In progress', tab: 'In progress', hint: 'Being filled, or being sent after your approval.' },
   { key: 'todo', title: 'To apply', tab: 'To apply', hint: 'Apply yourself, let Auto-apply fill it for your approval, or leave it to the apply agent.' },
 ];
 const DONE_GROUP = { key: 'done', title: 'Done', tab: 'Done', hint: 'Applied, sent or skipped.' };
@@ -86,13 +94,13 @@ export default function Queue() {
 function QueuePage() {
   const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue', {
     // While your browser works on an auto-apply job: every few seconds.
-    refetchInterval: (q) => (q.state.data?.items?.some((i) => isAuto(i) && AUTO_ACTIVE.includes(i.status)) ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.items?.some((i) => stateOf(i) === 'working') ? 4000 : false),
   });
   const items = data?.items ?? [];
   const byState = Object.fromEntries([...GROUPS.map((g) => [g.key, []]), ['done', []]]);
   for (const item of items) byState[stateOf(item)].push(item);
   const open = items.length - byState.done.length;
-  const autoWaiting = byState.working.length > 0;
+  const autoWaiting = byState.working.some((i) => !filling(i));
   const [tab, setTab] = useState(tabFromUrl);
   const choose = (key) => {
     setTab(key);
@@ -134,7 +142,7 @@ function QueuePage() {
   const EMPTY = {
     approval: 'Nothing waits for your approval. Jobs your browser fills with Auto-apply show up here.',
     needs: 'Nothing needs you right now.',
-    working: 'Your browser isn’t working on any job right now.',
+    working: 'Nothing is filling or sending a job right now.',
     todo: 'Nothing to apply to. Press “Add to queue” on any job on the board, or add a link above.',
     done: 'Nothing applied, sent or skipped yet.',
   };
@@ -413,11 +421,17 @@ function Item({ item, state }) {
       {working && (
         <p className="qcard-status">
           <span className="qcard-dot" aria-hidden="true" />
-          {item.status === 'queued'
+          {filling(item)
+            ? `${FILLER[item.fillingBy]} is filling it. It stops before the final Submit.`
+            : item.status === 'queued'
             ? 'Waiting for your browser to open it.'
             : item.status === 'filling'
               ? 'Your browser is filling it in a background window. Nothing is sent until you approve it here.'
-              : 'Your browser is sending the application you approved.'}
+              : autoItem
+                ? 'Your browser is sending the application you approved.'
+                : item.status === 'approved'
+                  ? 'Approved. Whoever filled it (the apply agent or Muse) sends it on its next look, within a few minutes.'
+                  : 'Being sent: filled again with exactly what you approved, checked, then submitted.'}
         </p>
       )}
       {item.status === 'queued' && autoItem && waited > 3 && (

@@ -258,9 +258,10 @@ pub struct AgentUpdate<'a> {
     pub questions: &'a [Question],
 }
 
-const SUBMITTED_LINE: &str = "✅ Submitted by the apply agent.";
-const PREPARED_LINE: &str = "📝 Filled by the apply agent and ready: check it in the agent’s \
-                             browser on your computer, then press Submit.";
+const SUBMITTED_LINE: &str = "✅ Sent: the application you approved was submitted.";
+const PREPARED_LINE: &str = "📝 Filled and waiting for your approval: read the whole \
+                             application on the Queue page, change anything you like, then \
+                             press Submit there.";
 const NEEDS_YOU_LINE: &str = "✋ The apply agent needs you.";
 const ANSWER_HINT: &str = "Tap a question to answer it here. Your answers are saved to your \
                            answer bank, and the agent tries again once the required ones are in.";
@@ -269,7 +270,7 @@ const ANSWER_HINT: &str = "Tap a question to answer it here. Your answers are sa
 /// question, then the queue and the application.
 pub fn agent_message(site: &str, u: &AgentUpdate<'_>) -> (String, Value) {
     let headline = match u.status {
-        crate::queue::AGENT_SUBMITTED => SUBMITTED_LINE,
+        crate::queue::AGENT_SUBMITTED | "submitted" => SUBMITTED_LINE,
         "prepared" => PREPARED_LINE,
         _ => NEEDS_YOU_LINE,
     };

@@ -1,13 +1,9 @@
 {
   "portalUrl": "https://job-two-xi.vercel.app",
   "agentToken": "paste the token from the board's Auto-apply page",
-  "mode": "dry_run",
   "accounts": false,
-  "minScore": 75,
+  "drafts": true,
   "tailor": "",
-  "submitAts": ["greenhouse", "lever", "ashby", "workday", "smartrecruiters", "workable"],
-  "allowWarnings": [],
-  "maxSubmitsPerRun": 5,
   "watchIntervalMs": 120000,
   "browser": "chromium"
 }

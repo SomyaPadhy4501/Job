@@ -467,6 +467,20 @@
       if (!here) return;
       agentFill(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
       return true;
+    } else if (msg?.type === 'autofill:agentSummary') {
+      // Putting the steps together needs no form (Workday's last step, its
+      // Review, has none): the page itself answers.
+      if (window !== window.top) return;
+      agentSummary(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
+      return true;
+    } else if (msg?.type === 'autofill:agentCheck') {
+      let here = false;
+      try {
+        here = adapter.collect().length > 0;
+      } catch {}
+      if (!here) return;
+      agentCheck(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err), problems: err?.problems || [] }));
+      return true;
     } else if (msg?.type === 'autofill:agentProbe') {
       // Whether this frame holds an application form (nothing is filled).
       let count = 0;
@@ -1342,11 +1356,17 @@
   // answers with what happened to every field, so the agent can decide
   // whether the application is complete. It never presses submit.
   const AGENT_VALUE_CHARS = 300;
+  // An AI draft or a long answer, whole: it goes to the Queue page.
+  const AGENT_LONG_CHARS = 4000;
   function agentRecord(r) {
     const d = r.d;
     let value = '';
     try {
-      value = F.clean(String(adapter.read(d) ?? '')).slice(0, AGENT_VALUE_CHARS);
+      const raw = String(adapter.read(d) ?? '');
+      value =
+        r.group === 'AI drafts' || d.type === 'textarea'
+          ? raw.trim().slice(0, AGENT_LONG_CHARS)
+          : F.clean(raw).slice(0, AGENT_VALUE_CHARS);
     } catch {}
     let kind = '';
     try {
@@ -1392,7 +1412,27 @@
     if (outcome.drafting && opts.drafts) {
       await Promise.race([outcome.drafting, pause(45_000)]);
     }
+    // `summary`: this step as the Queue page will show it for your approval
+    // (agentSummary puts the steps together). The agreements the step won't
+    // go on without are ticked, as auto-apply does: they're listed there for
+    // you to read, and nothing is sent before you approve.
+    let items;
+    if (opts.summary) {
+      const page = Number(opts.page) || 0;
+      const title = F.clean(opts.title || '').slice(0, 200);
+      items = itemsOf(outcome.records, page, title);
+      const agreements = F.autoSummary(items).agreements.filter((a) => a.required && a.answer);
+      try {
+        await tickAgreements(agreements, page, items);
+      } catch {}
+      for (const r of outcome.records) {
+        const it = summaryItem(r.d);
+        if (r.group === 'Needs you' && it.kind === 'protected' && agreements.some((a) => F.clean(a.label) === F.clean(it.label)) && !adapter.blank(r.d))
+          Object.assign(r, { group: 'Filled', reason: 'Agreement ticked: read it on the Queue page before you approve', action: null });
+      }
+    }
     return {
+      ...(items ? { items, resume: outcome.resume ? { id: outcome.resume.id, title: outcome.resume.title, fileName: outcome.resume.fileName } : null } : {}),
       ok: true,
       url: location.href,
       ats,
@@ -1402,6 +1442,39 @@
       status: F.clean(status.textContent),
       fields: outcome.records.map(agentRecord),
     };
+  }
+  // The application as the Queue page shows it for your approval: every
+  // step's items (from agentFill with `summary`), put together the way
+  // auto-apply's own summary is.
+  async function agentSummary(opts = {}) {
+    const items = Array.isArray(opts.items) ? opts.items : [];
+    const steps = (Array.isArray(opts.steps) ? opts.steps : []).map((t) => F.clean(t).slice(0, 200));
+    const summary = summaryOf(items, opts.resume || null, steps);
+    summary.pages = Math.max(1, Number(opts.pages) || 1);
+    return { ok: true, summary };
+  }
+  // The apply agent's submit, one step: the approved application's answers
+  // typed in and every field checked (checkApprovedStep). Nothing is
+  // pressed here: the agent presses Next, and Submit on the last step, only
+  // when this answers ok. `summary` comes from the worker, which reads the
+  // approved one from the job board with this extension's own token.
+  async function agentCheck(opts = {}) {
+    if (!openFromPanel()) return { ok: false, error: 'no_form', message: 'No application form in this frame.' };
+    const until = Date.now() + 20_000;
+    while ((!account || fill.disabled || busy) && Date.now() < until) await pause(200);
+    if (!account) return { ok: false, error: 'not_connected', message: F.clean(status.textContent) || 'The extension is not connected.' };
+    const summary = opts.summary;
+    if (!summary || !Array.isArray(summary.fields)) return { ok: false, error: 'no_summary', message: 'The approved application is missing.' };
+    const page = Number(opts.page) || 0;
+    try {
+      // The last step is the one the approved application ends on.
+      const last = page === Math.max(1, Number(summary.pages) || 1) - 1;
+      const final = await checkApprovedStep(summary, page, last, F.clean(opts.title || '').slice(0, 200));
+      if (final && adapter.challenge()) return { ok: false, error: 'captcha', message: CAPTCHA_STOP };
+      return { ok: true, final };
+    } catch (err) {
+      return { ok: false, error: 'differs', message: explain(err), problems: err?.problems || [] };
+    }
   }
   // ─── After you submit: offer to save the new answers ─────────────────────
   // Watches passively (never blocks or delays anything). When you submit an
@@ -2131,8 +2204,13 @@
     return false;
   }
 
-  async function submitStep(task, page, final, title) {
-    const summary = task.summary;
+  // One step of an approved application, before anything is pressed: every
+  // approved answer typed into its own field, every field checked against
+  // what you approved (a new required question stops it), and the
+  // agreements you read ticked. Throws `stopped(...)` with the problems.
+  // Returns whether this is the last step. Used by auto-apply's submit and
+  // by the apply agent's (agentCheck).
+  async function checkApprovedStep(summary, page, final, title) {
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
     if (!final && page === pages - 1 && !Flows.nextButton(document) && Flows.pendingSubmit(document)) final = true;
@@ -2210,6 +2288,11 @@
       page,
       null
     );
+    return final;
+  }
+
+  async function submitStep(task, page, final, title) {
+    final = await checkApprovedStep(task.summary, page, final, title);
     if (!final) {
       const next = Flows.nextButton(document);
       if (!next) throw new Error(`Couldn’t find how to go on from “${title}”. Use Open to finish it yourself.`);
@@ -2218,8 +2301,7 @@
       await goOn(next, title);
       return false;
     }
-    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
-    const button = Flows.submitButton(document) || adapter.submitButton().el;
+    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);    const button = Flows.submitButton(document) || adapter.submitButton().el;
     if (!button) throw new Error('Couldn’t find the Submit button on this page. Use Open to apply yourself.');
     // The worker notes the press before it happens: the page may navigate.
     const go = await report({ id: task.id, stage: 'clicking' });

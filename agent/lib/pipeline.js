@@ -11,7 +11,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, log } from './config.js';
-import { decide, applicationUrl } from './rules.js';
+import { applicationUrl } from './rules.js';
 import { tailoredFor, withTailored } from './tailor.js';
 import { Lessons, parseReply, heldNote, hostOf } from './lessons.js';
 
@@ -99,18 +99,23 @@ const STOPS = {
 /**
  * @returns {Promise<object>} the result kept in results.json:
  *   { itemId, jobId, company, title, url, ats, score, pages, outcome, note, questions, reasons, at }
- *   outcome: submitted | ready (filled, Submit is yours) | would_submit (dry run) | needs_you | error
+ *   outcome: awaiting_approval (filled; the whole application waits for you
+ *   on the Queue page) | submitted (the application you approved, sent) |
+ *   needs_you | error
  */
+// Nothing is sent before you approve it on the Queue page. A queued job is
+// filled to the page with Submit and the whole application goes to the
+// Queue page ("Approval needed"), where you read it, change any answer, and
+// press Submit. That job comes back here `approved`: it is filled again
+// with exactly what you approved (the extension types it and checks every
+// field, page by page), and only then is Submit pressed.
 // resume: go on from the item's open tab (after answers were typed into it)
-// instead of opening the application again. edited: answers typed by hand
-// (Claude, with yours) are in the form, so it is never auto-submitted.
-// approvals: honour "submit it for me" from the Queue page's form (the
-// background runner only; Claude Code's tools never submit by themselves).
-export async function applyItem({ config, portal, browser, item, accounts = false, allowSubmit = false, approvals = false, drafts = false, submitsLeft = 0, submittedThisRun = 0, resume = false, edited = 0, lessons = new Lessons(HOME) }) {
+// instead of opening the application again.
+export async function applyItem({ config, portal, browser, item, accounts = false, drafts, resume = false, lessons = new Lessons(HOME) }) {
   // Your answers to the agent's form on the Queue page, if any.
   const reply = parseReply(item.note);
-  const approved = !!(approvals && reply?.submit);
   const started = Date.now();
+  const sending = item.status === 'approved';
   const base = { itemId: item.id, jobId: item.jobId, company: item.company, title: item.title, at: new Date().toISOString() };
   const finish = async (r, status, statusNote, questions) => {
     const result = { ...base, ...r, seconds: Math.round((Date.now() - started) / 1000) };
@@ -140,10 +145,10 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   const best = (match?.resumes || [])[0];
   base.score = best?.score ?? null;
   // The company's tailored resume (docs/resume-tailoring.md), made first when
-  // config.tailor asks for it; else the match's pick. The rules see the one
-  // that's attached.
+  // config.tailor asks for it; else the match's pick. A send uses the resume
+  // the approved application names (the extension attaches it).
   // Going on from an open tab never makes one: the form has its resume.
-  const tailored = await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  const tailored = sending ? {} : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
   // "tailor": "ask": stop before the fill until you've tailored one (or not).
   if (tailored.ask) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
   if (tailored.resumeId) match = withTailored(match, tailored);
@@ -158,14 +163,17 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   const signIn = lessons.signInPlan(site, reply);
   const hosts = accounts && signIn === 'try' && host(firstUrl) ? [host(firstUrl)] : [];
   try {
+    // Sending: the server knows it's on its way (a stop turns it to "needs you").
+    if (sending) await portal.setStatus(item.id, 'submitting', 'Sending the application you approved.');
     await browser.allowAccounts(hosts);
-    if (resume) browser.use(item.id);
+    // A send always starts from a fresh application, as the approval was read.
+    if (resume && !sending) browser.use(item.id);
     else await browser.open(firstUrl, item.id);
     const onWait = (h) =>
       portal
-        .notify(`${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then fills the application.`)
+        .notify(`${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then ${sending ? 'sends the application you approved' : 'fills the application'}.`)
         .catch(() => {});
-    const reach = resume ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+    const reach = resume && !sending ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
     if (!reach.ok) {
       const a = reach.account || reach;
       // Learned: a failed sign-in isn't repeated here until you say what to do.
@@ -174,11 +182,15 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
         reach.stop === 'held' ? heldNote(a.host || site, lessons.get(site)) : (STOPS[reach.stop] || (() => reach.stop))(a);
       if (reach.stop !== 'held' && reach.stop !== 'closed' && reach.stop !== 'applied') lessons.problem(site, note);
       const closeTab = reach.stop === 'closed' || reach.stop === 'applied';
-      return finish({ outcome: 'needs_you', note, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', note);
+      return finish({ outcome: 'needs_you', note: sending ? `Not sent: ${note}` : note, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', sending ? `Not sent: ${note}` : note);
     }
     if (reach.signedIn) lessons.signInWorked(site, reach.signedIn.by);
     if (reach.fellBack && firstUrl !== postingUrl) lessons.update(site, { postingFirst: true });
-    const all = await browser.fillAll({ resumeId, drafts });
+    if (sending) return await sendApproved({ browser, item, finish });
+
+    // AI drafts (config.drafts, on by default) answer open questions; you
+    // read and edit them with everything else before it's sent.
+    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
     if (all.stop !== 'final') {
@@ -191,51 +203,75 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       return finish({ outcome: 'needs_you', note, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', note, questions);
     }
 
-    // Every page filled, on the one with Submit: the rules.
-    const page = await browser.inspect();
-    const pageForRules = {
-      ...page,
-      ats: fill.ats && fill.ats !== 'generic' ? fill.ats : page.ats,
-      steps: fill.pages > 1 ? 2 : page.steps,
-    };
-    const d = decide({ config, item, match, fill, page: pageForRules, submitsLeft, submittedThisRun, approved });
-    if (edited) {
-      d.reasons.unshift(`${edited} answer(s) were typed in by hand.`);
-      d.submit = d.wouldSubmit = false;
-      if (d.next === 'submit') d.next = 'prepared';
-    }
-    const common = { url, ats: pageForRules.ats, pages: fill.pages, reasons: d.reasons.slice(0, 8) };
-
-    if (d.submit && (allowSubmit || approved)) {
-      const why = approved ? 'you asked for it in the form and every safety check passed' : 'every auto-submit rule passed';
-      // The server takes submitted_by_agent only from prepared.
-      if (item.status !== 'prepared') await portal.setStatus(item.id, 'prepared', `Filled by the agent; ${why}.`);
-      await portal.setStatus(item.id, 'submitted_by_agent', `Submitted by the agent: ${why}.`);
-      const r = await browser.submit();
-      if (r.confirmed) return finish({ ...common, outcome: 'submitted', note: `Submitted and confirmed (${r.how}).` });
-      const note = `Submit ${r.pressed ? 'was pressed' : 'was not pressed'}, but ${r.why} Check the tab and finish it yourself.`;
+    // Every page filled, on the one with Submit: the whole application goes
+    // to the Queue page for your approval. Nothing is pressed.
+    const common = { url, ats: fill.ats && fill.ats !== 'generic' ? fill.ats : null, pages: fill.pages };
+    const items = all.pages.flatMap((p) => p.items || []);
+    const resumeUsed = all.pages.find((p) => p.resume)?.resume || null;
+    const built = await browser.summarize({ items, resume: resumeUsed, pages: all.pages.length });
+    if (!built?.ok || !built.summary) {
+      const note = `Filled, but the application couldn't be put together for your approval: ${built?.message || 'no answer from the extension'}. Send it back to the agent to try again.`;
       return finish({ ...common, outcome: 'needs_you', note }, 'needs_you', note);
     }
-    if (d.wouldSubmit) {
-      const note = d.submit
-        ? 'Filled; every auto-submit rule passed. Waiting for your go-ahead to submit.'
-        : 'Dry run: filled, and every auto-submit rule passed, so it would have been submitted.';
-      return finish({ ...common, outcome: d.submit ? 'ready_to_submit' : 'would_submit', note }, 'prepared', note);
-    }
-    const why = d.reasons.slice(0, 3).join(' ');
-    if (d.next === 'needs_you') {
-      const note = `Filled, but: ${why}`;
-      lessons.problem(site, note);
+    let saved;
+    try {
+      saved = await portal.putSummary(item.id, built.summary);
+    } catch (err) {
+      const note = `Filled, but the job board didn't take the application for your approval: ${clean(err.message).slice(0, 200)}`;
       return finish({ ...common, outcome: 'needs_you', note }, 'needs_you', note);
     }
-    const note = `Filled and waiting for you to check and press Submit. Not auto-submitted: ${why}`;
-    return finish({ ...common, outcome: 'ready', note }, 'prepared', note);
+    const waiting = saved?.status === 'prepared';
+    const note = waiting
+      ? 'Filled. The whole application waits for your approval on the Queue page: read it, change any answer, then press Submit there.'
+      : 'Filled, but some required questions are still empty: answer them on the Queue page.';
+    return finish({ ...common, outcome: waiting ? 'awaiting_approval' : 'needs_you', note });
   } catch (err) {
     log('item error', item.id, err?.stack || err);
     const note = `The agent hit an error: ${clean(err?.message).slice(0, 300)}`;
-    return finish({ outcome: 'error', note, url: (() => { try { return browser.current().url(); } catch { return ''; } })() }, 'needs_you', note);
+    return finish({ outcome: 'error', note: sending ? `Not sent. ${note}` : note, url: (() => { try { return browser.current().url(); } catch { return ''; } })() }, 'needs_you', sending ? `Not sent. ${note}` : note);
   } finally {
     await browser.allowAccounts([]).catch(() => {});
+  }
+}
+
+// The application you approved, sent: page by page, the extension types
+// exactly what you approved and checks every field (a new required
+// question, a changed form, a CAPTCHA: it stops, nothing sent); Next
+// between pages, and Submit on the last one, are pressed only after that.
+async function sendApproved({ browser, item, finish }) {
+  const stop = (why, problems = []) => {
+    const which = problems.map((p) => `"${clean(p.label).slice(0, 60)}"${p.error ? ` (${clean(p.error).slice(0, 80)})` : ''}`).slice(0, 4);
+    const note = `Not sent: ${clean(why).slice(0, 300)}${which.length ? ` ${which.join('; ')}.` : ''} Check it and approve it again, or apply yourself.`.slice(0, 1000);
+    return finish({ outcome: 'needs_you', note, url: browser.current().url() }, 'needs_you', note);
+  };
+  for (let n = 0; n < 12; n++) {
+    // A step with nothing to fill (Workday's Review) was a step in the fill
+    // too: moved past, or the last one.
+    if (n > 0 && !(await browser.probe(3000))) {
+      const next = await browser.nextButton();
+      if (next && !next.submit) {
+        const moved = await browser.advance(next);
+        if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
+        continue;
+      }
+      return submitNow();
+    }
+    const r = await browser.checkApproved({ itemId: item.id, page: n });
+    if (!r?.ok) return stop(r?.message || 'the form isn’t what you approved any more.', r?.problems || []);
+    if (r.final) return submitNow();
+    const next = await browser.nextButton();
+    if (!next) return stop(`couldn't find how to go on from step ${n + 1}.`);
+    const moved = await browser.advance(next);
+    if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
+  }
+  return stop('more steps than the application you approved.');
+
+  async function submitNow() {
+    const s = await browser.submit();
+    const url = browser.current().url();
+    if (s.confirmed) return finish({ outcome: 'submitted', note: `Sent and confirmed (${s.how}).`, url }, 'submitted', `Sent the application you approved; the site confirmed it (${s.how}).`);
+    const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} Check the agent's window and finish it yourself.`;
+    return finish({ outcome: 'needs_you', note, url }, 'needs_you', note);
   }
 }
 

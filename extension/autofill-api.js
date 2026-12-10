@@ -582,6 +582,12 @@
     next: () => autoApplyRequest('POST', '/api/autofill/autoapply/next'),
     // One queued job, for "Open and fill": { item: { id, url, company, title, answers } }.
     item: async (id) => autoApplyRequest('GET', itemPath(id)),
+    // The application you approved for a job the apply agent fills (any
+    // site): { summary, summarySha }, only while it waits to be sent.
+    approved: async (id) => {
+      if (!/^[\w-]{1,64}$/.test(String(id))) throw new Error('Not a queue item.');
+      return autoApplyRequest('GET', `/api/autofill/queue/${encodeURIComponent(id)}/approved`);
+    },
     summary: async (id, summary) => autoApplyRequest('PUT', itemPath(id) + '/summary', { summary }),
     // `problems`: [{ label, type, n, error, value }], the fields the job
     // board should ask you about.

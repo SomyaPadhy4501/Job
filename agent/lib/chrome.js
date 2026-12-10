@@ -273,14 +273,16 @@ export class Browser {
     return '';
   }
 
-  async fill({ resumeId = '', drafts = false } = {}) {
+  // `summary`: also collect this step's items for the approval summary
+  // (`page`: the step, from 0).
+  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0 } = {}) {
     const page = this.current();
     const sw = await this.worker();
     // A form drawn after load (Ashby, Lever) needs a moment to appear.
     let report = null;
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
-      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts });
+      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step });
       if (report?.ok || !['no_form', 'no_script'].includes(report?.error)) break;
       await page.waitForTimeout(2000);
     }
@@ -765,8 +767,8 @@ export class Browser {
       // only a step to move past, or the last one.
       const hasForm = n === 0 || !!(await this.probe(3000));
       const report = hasForm
-        ? await this.fill({ resumeId, drafts })
-        : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], status: 'Nothing to fill on this page.' };
+        ? await this.fill({ resumeId, drafts, summary: true, page: n })
+        : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], items: [], status: 'Nothing to fill on this page.' };
       if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
       pages.push(report);
       if ((await this.pageState()) === 'applied') return { ok: true, pages, stop: 'applied' };
@@ -774,23 +776,55 @@ export class Browser {
       if (open.length) return { ok: true, pages, stop: 'needs_you', open };
       const next = await this.nextButton();
       if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-      const before = await this.signature();
-      await next.locator.scrollIntoViewIfNeeded().catch(() => {});
-      await next.locator.click({ timeout: 10_000 }).catch(() => {});
-      let moved = false;
-      const until = Date.now() + 20_000;
-      while (Date.now() < until) {
-        await this.current().waitForTimeout(800);
-        if ((await this.signature()) !== before) {
-          moved = true;
-          break;
-        }
-      }
-      if (!moved) return { ok: true, pages, stop: 'stuck', errors: await this.errors() };
-      await this.settle(1200);
-      if (Browser.isGate(await this.gate())) return { ok: true, pages, stop: 'account_mid_way' };
+      const moved = await this.advance(next);
+      if (moved.stop) return { ok: true, pages, ...moved };
     }
     return { ok: true, pages, stop: 'too_many_pages' };
+  }
+
+  // Presses Next (`next`, from nextButton) and waits for the next step.
+  // { stop } when it didn't move, or a sign-in showed up mid-way.
+  async advance(next) {
+    const before = await this.signature();
+    await next.locator.scrollIntoViewIfNeeded().catch(() => {});
+    await next.locator.click({ timeout: 10_000 }).catch(() => {});
+    let moved = false;
+    const until = Date.now() + 20_000;
+    while (Date.now() < until) {
+      await this.current().waitForTimeout(800);
+      if ((await this.signature()) !== before) {
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) return { stop: 'stuck', errors: await this.errors() };
+    await this.settle(1200);
+    if (Browser.isGate(await this.gate())) return { stop: 'account_mid_way' };
+    return {};
+  }
+
+  // The whole application for your approval, from every step's items, in
+  // the summary format the Queue page shows (the extension writes it).
+  async summarize({ items = [], resume = null, pages = 1 } = {}) {
+    const page = this.current();
+    const sw = await this.worker();
+    return sw.evaluate((a) => globalThis.agentSummary(a), { url: page.url(), items, resume, steps: [], pages });
+  }
+
+  // One step of the application you approved: the extension types the
+  // approved answers in and checks every field; nothing is pressed.
+  // { ok, final } or { ok: false, message, problems }.
+  async checkApproved({ itemId, page: step = 0 } = {}) {
+    const page = this.current();
+    const sw = await this.worker();
+    let r = null;
+    for (let i = 0; i < 5; i++) {
+      await page.bringToFront().catch(() => {});
+      r = await sw.evaluate((a) => globalThis.agentCheck(a), { url: page.url(), itemId, page: step });
+      if (r?.ok || !['no_form', 'no_script'].includes(r?.error)) break;
+      await page.waitForTimeout(2000);
+    }
+    return r || { ok: false, message: 'The extension did not answer.' };
   }
 
   async close() {

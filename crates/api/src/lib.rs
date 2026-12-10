@@ -14,8 +14,8 @@
 //! - `/api/me/alerts`, `/api/me/chat`, `/api/me/queue`: job alerts, the linked
 //!   Telegram chat and the apply queue; `/api/telegram/webhook` takes the
 //!   bot's messages, `/api/agent/*` is for an apply agent (bearer token,
-//!   scope `agent`): the queue (list, add, move; `submitted_by_agent` only
-//!   from `prepared` and within `AGENT_SUBMITS_PER_DAY`) and match scores
+//!   scope `agent`): the queue (list, add, move, the filled application
+//!   for approval; sending only what the user approved) and match scores
 //!   with the job's text and the picked resume's text
 //!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
 //!   short note to the user's linked Telegram chat (20 a day).
@@ -131,9 +131,6 @@ pub struct Config {
     /// Workday rows a user's extension may send per day, counted apart: the
     /// owner's Workday collection reads ~256 employers every 6 hours.
     pub workday_shares_per_day: i64,
-    /// Applications an apply agent may submit per user per day
-    /// (`submitted_by_agent`). 0 turns agent submits off. Owners count too.
-    pub agent_submits_per_day: i64,
     /// Telegram settings for alerts and chat.
     pub notify: notify::Settings,
     /// Drafting answers with Gemini (`POST /api/autofill/draft`).
@@ -173,7 +170,6 @@ impl Default for Config {
             collect_token: None,
             shares_per_day: 3000,
             workday_shares_per_day: 20_000,
-            agent_submits_per_day: 10,
             notify: notify::Settings::default(),
             drafts: drafts::Settings::default(),
             embed: semantic::Settings::default(),
@@ -245,7 +241,6 @@ impl Config {
                 "WORKDAY_SHARES_PER_USER_PER_DAY",
                 d.workday_shares_per_day,
             ),
-            agent_submits_per_day: env_int("AGENT_SUBMITS_PER_DAY", d.agent_submits_per_day),
             notify: notify::Settings::from_env(),
             drafts: drafts::Settings::from_env(),
             embed: semantic::Settings::from_env(),
@@ -526,6 +521,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
         .route("/api/autofill/autoapply/next", post(queue::auto_next))
+        .route(
+            "/api/autofill/queue/{id}/approved",
+            get(queue::approved_for_extension),
+        )
         .route("/api/autofill/autoapply/{id}", get(queue::auto_item))
         .route(
             "/api/autofill/autoapply/{id}/summary",
@@ -552,6 +551,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
         .route("/api/agent/queue/{id}/claim", post(queue::agent_claim))
+        .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
         .route("/api/agent/tailored", get(tailor::for_agent))
         .route("/api/agent/tailored/{id}/file", get(tailor::agent_file))

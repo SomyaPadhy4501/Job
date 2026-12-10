@@ -128,8 +128,9 @@ export default function Privacy() {
           matches the job. In Claude Code these go to Claude as part of your conversation, under Anthropic's terms. The
           token can't read your profile, answers or resume files. The agent fills forms with the extension in its own
           browser window. If you turn on job-site accounts, the extension signs in or creates the account with your
-          job-site login; the agent itself never sees the password. It submits an application only when every
-          auto-submit rule passes and you've set it to submit. The questions it couldn't answer (the form's labels, not
+          job-site login; the agent itself never sees the password. Everything it fills (every field and its value)
+          is stored encrypted on the queue item for you to read on the Queue page, and it sends an application only
+          after you approve it there, exactly as approved. The questions it couldn't answer (the form's labels, not
           your answers) are stored encrypted on the queue item and sent to your linked Telegram chat; what you reply is
           saved to your answer bank. Each move it makes is in the queue's history.
           Revoke the token in Settings to stop it.
@@ -140,8 +141,10 @@ export default function Privacy() {
           site's MCP server it gets each queued job (company, title and link), the values for the form fields it asks
           about (only the ones you already answered in your profile or saved answers), and the resume file the match
           picks for that job, through a link that works for 15 minutes. That goes to Meta's servers, under Meta's terms.
-          It can't read your whole profile or answer bank, and it can only leave an application ready for you or
-          needing you, never mark it submitted. Each step it takes is in the queue's history. Revoke the "Muse" token
+          It can't read your whole profile or answer bank. It reports every field it filled, which you read on the
+          Queue page; only after you approve it does Muse get your approved values back to send that application. The
+          board can't see Muse's browser, so typing exactly what you approved is up to Muse. Each step it takes is in
+          the queue's history. Revoke the "Muse" token
           in Settings to stop it.
         </li>
         <li>
