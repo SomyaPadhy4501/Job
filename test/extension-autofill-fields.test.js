@@ -1265,3 +1265,29 @@ test('a list\'s "0 - Other", one-choice agreement dropdowns, and "confirm receip
   // Confirming a fact is no agreement.
   assert.deepEqual(summary('Please confirm your phone number', ['Yes', 'No']).agreements.map((a) => a.answer), []);
 });
+
+test("SmartRecruiters' screening wordings (live, Bosch): the job's location, sponsorship for work authorization, a link word, decline and veteran answers", () => {
+  const radio = (label, options = ['Yes', 'No']) => ({ type: 'radio', label, options, members: options.map(() => ({})) });
+  assert.deepEqual(F.classify(radio("Are you authorized to work in the job's location? *")), { kind: 'authorizedUS' });
+  assert.deepEqual(F.classify(radio('Will you now or in the future require sponsorship for work authorization in the U.S.? *')), { kind: 'sponsorship', when: 'either' });
+  assert.deepEqual(F.classify(radio('Are you a protected veteran? (definitions) *', ['Yes', 'No', 'Prefer not to answer'])), { kind: 'eeo', field: 'veteran' });
+  const pick = (d, profile) => d.options[F.pick(d.options, F.resolve(d, profile))] || '';
+  const gender = { type: 'combo', label: 'Gender', options: ['Male', 'Female', 'Prefer not to answer'] };
+  assert.equal(pick(gender, { eeo: { gender: 'decline' } }), 'Prefer not to answer');
+  const veteran = radio('Are you a protected veteran? (definitions) *', ['Yes', 'No', 'Prefer not to answer']);
+  assert.equal(pick(veteran, { eeo: { veteran: 'I am not a protected veteran' } }), 'No');
+  assert.equal(pick(veteran, { eeo: { veteran: 'I am a protected veteran' } }), 'Yes');
+  // Not being a protected veteran doesn't say whether you served: yours.
+  const served = radio('Are you a veteran? *');
+  assert.equal(pick(served, { eeo: { veteran: 'I am not a protected veteran' } }), '');
+  assert.equal(pick(served, { eeo: { veteran: 'I am a protected veteran' } }), 'Yes');
+});
+
+test("a dropdown agreement keeps its options in the summary, so the Queue page can ask it as a dropdown (Coinbase's \"Please confirm receipt\")", () => {
+  const label = 'Please confirm receipt of the above linked Global Data Privacy Notice and US Arbitration Agreement.*';
+  const s = F.autoSummary([{ label, type: 'combo', kind: 'protected', required: true, options: ['Confirmed'], value: '', group: 'Needs you' }]);
+  assert.deepEqual(s.agreements.map((a) => [a.answer, a.options]), [['Confirmed', ['Confirmed']]]);
+  // A single box has no options to keep.
+  const box = F.autoSummary([{ label: 'I agree to the privacy policy', type: 'checkbox', kind: 'protected', required: true, options: [''], value: '', single: true }]);
+  assert.equal(box.agreements[0].options, undefined);
+});

@@ -670,7 +670,7 @@
   // Redraft replaces. Answers come back in the records' order.
   async function askDrafts(list, binding, resumeId, previous = []) {
     const title = F.clean(document.querySelector('h1')?.textContent || document.title);
-    const company = F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName();
+    const company = jobCompany();
     const questions = list.map((r, i) =>
       r.choice
         ? { id: 'q' + i, label: F.clean(r.d.label).slice(0, 1000), kind: 'choice', options: r.choice }
@@ -1328,6 +1328,8 @@
     if (ats === 'greenhouse')
       return new URLSearchParams(location.search).get('for') || (parts[0] !== 'embed' ? parts[0] : '') || '';
     if (ats === 'workday') return location.hostname.split('.')[0];
+    // SmartRecruiters: /BoschGroup/744…, or /oneclick-ui/company/BoschGroup/… on its form.
+    if (ats === 'smartrecruiters') return (parts[0] === 'oneclick-ui' ? parts[parts.indexOf('company') + 1] : parts[0]) || '';
     return location.hostname.replace(/^(?:www|careers|jobs|apply)\./, '').split('.')[0];
   }
   // Custom questions answered on this page (or step). Compared with the answer
@@ -1530,6 +1532,17 @@
   const CAPTCHA_STOP = 'This application has an “I’m not a robot” check, so auto-apply leaves it to you. Use Open to apply yourself.';
   const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
   const APPROVED_GONE = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.';
+  // The job's company as the board lists it, for an auto-apply run
+  // (Bosch Group on SmartRecruiters' /oneclick-ui/ page).
+  let autoCompany = '';
+  // The company an application goes to: the board's, else the page's
+  // (its posting, then its address). A job added by its link on a hiring
+  // system's address may carry only the system's name ("Smartrecruiters").
+  function jobCompany() {
+    const bare = (s) => F.clean(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const board = autoCompany && bare(autoCompany) !== bare(ats) ? autoCompany : '';
+    return board || F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName();
+  }
   let autoTask = '', // the queue item this page works on
     autoClicked = null, // { id, at } once Submit was pressed on this page
     autoResume; // the resume this page attaches, once chosen
@@ -1588,7 +1601,7 @@
     const summary = F.autoSummary(items, {
       url: location.href,
       title: F.clean(document.querySelector('h1')?.textContent || document.title),
-      company: F.clean(globalThis.__jobPage?.state?.()?.company || '') || companyName(),
+      company: jobCompany(),
       resume: resume ? { id: resume.id, name: resume.title || resume.fileName } : null,
       filledAt: new Date().toISOString(),
     });
@@ -1725,7 +1738,7 @@
     if (terms && !terms.checked) throw new Error('Couldn’t tick Oracle’s terms. Use Open to do it yourself.');
     const next = Flows.nextButton(document);
     if (!next) return false;
-    next.click();
+    Flows.press(next);
     await pause(4000);
     return true;
   }
@@ -1733,7 +1746,7 @@
   // new page ends this script, and the worker sends the run on to it).
   async function goOn(button, step) {
     const before = signature();
-    button.click();
+    Flows.press(button);
     const moved = await waitFor(() => signature() !== before, 20000, 400);
     if (!moved) {
       const why = adapter.formError();
@@ -1762,7 +1775,13 @@
     for (const a of list) {
       const key = F.entryKey({ ...a, page });
       const d = byKey.get(key);
-      if (!d || F.agreementAnswer(summaryItem(d)) !== a.answer)
+      // A dropdown whose options show only once it's open (Coinbase's
+      // "Please confirm receipt…", one choice): read from its open list, as
+      // the fill read it. One already holding the approved answer is fine.
+      let item = d ? summaryItem(d) : null;
+      if (item && !item.options.length && (d.type === 'combo' || d.picker) && shownValue(d) !== F.clean(a.answer))
+        item = { ...item, options: F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected).catch(() => []), 250) };
+      if (!d || (shownValue(d) !== F.clean(a.answer) && F.agreementAnswer(item) !== a.answer))
         throw stopped('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”.', {
           problems: [problemOf({ ...a, page }, 'This agreement changed on the form', '')],
           retry: true,
@@ -1905,7 +1924,7 @@
             status.textContent = 'Opening the application form…';
             return void location.assign(href);
           }
-          start.click();
+          Flows.press(start);
           started = Date.now();
           await pause(3000);
           continue;
@@ -2119,7 +2138,7 @@
     if (!go?.go) throw new Error('Auto-apply stopped before submitting. Press Retry.');
     autoClicked = { id: task.id, at: Date.now(), page };
     status.textContent = 'Sent the application you approved. Waiting for the site to confirm…';
-    button.click();
+    Flows.press(button);
     return true;
   }
 
@@ -2217,6 +2236,7 @@
     // The worker asks again until a page answers: one run per page.
     if (autoTask) return void reply({ accepted: autoTask === msg.id });
     autoTask = msg.id;
+    autoCompany = typeof msg.company === 'string' ? F.clean(msg.company).slice(0, 120) : '';
     // A search box that lists nothing while this window is hidden (adapters'
     // search): the worker brings the window forward a few seconds.
     globalThis.__jobReveal = async () => {

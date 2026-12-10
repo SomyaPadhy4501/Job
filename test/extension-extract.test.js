@@ -165,3 +165,13 @@ test('LinkedIn job cards: URN ids, {text} fields, view links', () => {
   assert.strictEqual(r.location, 'Seattle, WA (On-site)');
   assert.strictEqual(r.external_id, 'www.linkedin.com:401234561');
 });
+
+test("SmartRecruiters' application page names its company after /company/ (both page readers)", () => {
+  const form = 'https://jobs.smartrecruiters.com/oneclick-ui/company/BoschGroup/publication/73b32b60-aa68-4d89-8f69-b84dabe5a58c?dcr_ci=BoschGroup';
+  assert.strictEqual(X.companyFromUrl(form), 'BoschGroup');
+  assert.strictEqual(X.companyFromUrl('https://jobs.smartrecruiters.com/BoschGroup/744000166070129-ai-research-scientist'), 'BoschGroup');
+  globalThis.JobApplicationPages = require('../extension/application-pages.js');
+  const P = require('../extension/job-extract.js');
+  assert.strictEqual(P.companyFromUrl(form), 'BoschGroup');
+  assert.strictEqual(P.companyFromUrl('https://jobs.smartrecruiters.com/BoschGroup/744000166070129-ai-research-scientist'), 'BoschGroup');
+});

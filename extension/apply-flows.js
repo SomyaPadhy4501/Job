@@ -66,13 +66,24 @@
     return true;
   }
   const words = (b) => clean(b.textContent || b.value || b.getAttribute?.('aria-label') || '');
-  // The site's own header, menus and footer, never the form's: a <header>
-  // or <footer> inside a <form> is the form's (Oracle's Next and Submit sit
-  // in <footer class="apply-flow-pagination__buttons"> in its form).
+  // The site's own header, menus and footer, never the form's. A <header>
+  // or <footer> inside the page's content (a <form>, <main>, <article>,
+  // <section> or <aside>) is that part's own, as browsers and screen
+  // readers read it: only one outside them is the site's banner or
+  // footer. Oracle's Next and Submit sit in <footer
+  // class="apply-flow-pagination__buttons"> in its form; SmartRecruiters'
+  // Next in <footer class="form-section"> in <main>, with no form at all.
   const CHROME = 'header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"],[role="dialog"][aria-label*="cookie" i]';
   function inPageChrome(b) {
     const c = b.closest(CHROME);
-    return !!c && !(['header', 'footer'].includes(c.localName) && c.closest('form'));
+    return !!c && !(['header', 'footer'].includes(c.localName) && c.closest('form,main,article,section,aside'));
+  }
+  // Presses a page's button where a person's click lands: a web component's
+  // button (SmartRecruiters' <spl-button>) draws its own <button> inside,
+  // and a click there reaches the page's handlers on the outer one too.
+  function press(b) {
+    const inner = b?.shadowRoot?.querySelector('button,input[type="submit"],[role="button"]');
+    (inner && !inner.disabled ? inner : b)?.click();
   }
   const usable = (b) => visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !inPageChrome(b);
   function buttons(doc) {
@@ -349,6 +360,7 @@
     startButton,
     applicationFrame,
     pendingSubmit,
+    press,
     codeBox,
     codeButton,
     waitingForEmail,

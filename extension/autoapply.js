@@ -163,7 +163,9 @@
   // `sections`/`steps`: what the steps before held), and the settings.
   async function taskFor(run) {
     const { autoApplyAccounts } = await chrome.storage.local.get({ autoApplyAccounts: true });
-    const base = { id: run.id, entry: run.entry, page: run.page || 0, accounts: autoApplyAccounts !== false, account: run.account || null };
+    // `company`: the job's company as the board lists it (the page's own
+    // address may name only the hiring system).
+    const base = { id: run.id, entry: run.entry, page: run.page || 0, company: run.company || '', accounts: autoApplyAccounts !== false, account: run.account || null };
     return run.task === 'submit'
       ? { ...base, type: 'autoapply:submit', summary: run.summary }
       : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', sections: run.sections || [], steps: run.steps || [] };

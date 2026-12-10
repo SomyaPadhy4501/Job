@@ -29,9 +29,13 @@ const NO_RESUME = mode === 'noresume';
 // its submit step too. Submit's own request carries the made-up applicant,
 // so it is blocked like everything else: nothing reaches the company.
 const APPROVE = mode === 'approve';
+// FAKE_UPLOADS=1: uploads get a made-up "stored" reply instead of being
+// refused (nothing is sent either way).
+const FAKE_UPLOADS = !!process.env.FAKE_UPLOADS;
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXT = path.resolve(HERE, '..', '..', 'extension');
+// EXT_DIR: another copy of the extension (one with debug logging, say).
+const EXT = process.env.EXT_DIR || path.resolve(HERE, '..', '..', 'extension');
 const BOARD = 'http://localhost:5173';
 const jobs = readFileSync(jobsFile, 'utf8').trim().split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,7 +44,10 @@ const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const dir = mkdtempSync(path.join(tmpdir(), 'local-autoapply-'));
 const chrome = spawn(
   CHROME,
-  ['--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', '--window-size=1280,900', 'about:blank'],
+  ['--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', `--user-data-dir=${dir}`, '--no-first-run', '--no-default-browser-check', '--window-size=1280,900',
+    // A headless browser's own user agent gets SmartRecruiters' robot check (DataDome).
+    '--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+    'about:blank'],
   { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] }
 );
 const toChrome = chrome.stdio[3],
@@ -76,6 +83,8 @@ listeners.push(async (m) => {
     const s = m.params.sessionId,
       t = m.params.targetInfo;
     try {
+      // A frame the page opens (a CAPTCHA's), for the timeline.
+      if (t.type === 'iframe') timeline.push({ at: Date.now(), frame: (t.url || '').slice(0, 160) });
       if (['page', 'iframe'].includes(t.type)) {
         await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] }, s);
         await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, s);
@@ -111,8 +120,17 @@ listeners.push(async (m) => {
       (request.hasPostData && !request.postData) ||
       /multipart\/form-data/i.test(request.headers?.['Content-Type'] || request.headers?.['content-type'] || '') ||
       /testa|probe@|example\.com|6175550123|617[ .)-]*555|1 example st|%PDF|Testa-Probe/i.test(body);
+    const file = (request.hasPostData && !request.postData) || /multipart\/form-data/i.test(request.headers?.['Content-Type'] || request.headers?.['content-type'] || '') || /%PDF/.test(body);
     if (read || !carries) send('Fetch.continueRequest', { requestId }, m.sessionId).catch(() => {});
-    else {
+    else if (FAKE_UPLOADS && file) {
+      // FAKE_UPLOADS=1: an upload is answered here as if the site stored it
+      // (the file never leaves this machine), so a form that needs one
+      // (SmartRecruiters' "Resume *") can go on to its next step.
+      const name = new URL(request.url).searchParams.get('filename') || 'resume.pdf';
+      const reply = { id: 'local-test-file', fileId: 'local-test-file', fileName: name, name, attachmentType: 'RESUME' };
+      blocked.push('faked ' + request.method + ' ' + request.url.slice(0, 110));
+      send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(JSON.stringify(reply)).toString('base64') }, m.sessionId).catch(() => {});
+    } else {
       blocked.push(request.method + ' ' + request.url.slice(0, 120));
       send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, m.sessionId).catch(() => {});
     }

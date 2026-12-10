@@ -733,7 +733,8 @@
       '(?:require|need) (?:employment |employer |immigration |visa |work visa )?sponsorship(?: ' +
       time +
       ')?' +
-      '(?: for (?:an? )?(?:employment visa status|work visa)| (?:to work|for employment) in (?:the )?(?:us|united states)| to work at [\\w.-]+)?' +
+      // "…sponsorship for work authorization in the U.S.?" (Bosch on SmartRecruiters).
+      '(?: for (?:an? )?(?:employment visa status|work visa)| for (?:work|employment) authori[sz]ation(?: in (?:the )?(?:us|u\\.s\\.?|united states))?| (?:to work|for employment) in (?:the )?(?:us|united states)| to work at [\\w.-]+)?' +
       // "...in this country" / "...where the job is located": every job on
       // this board is in the US, so these mean the US (marked "check it").
       '(?: in (?:this country|the country where (?:the|this) (?:job|role|position) is located))?$'
@@ -783,7 +784,8 @@
       };
     }
     if (
-      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country where (?:the|this) (?:job|role|position) is located)$/.test(
+      // "…in the job's location" (SmartRecruiters): where the job is, the US here.
+      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country where (?:the|this) (?:job|role|position) is located|the (?:job|role|position)(?:'s|’s)? location|the location of (?:the|this) (?:job|role|position))$/.test(
         q
       )
     )
@@ -1523,9 +1525,13 @@
   // Race and ethnicity as a group of boxes, named only by its section
   // ("Application questions" on Eightfold): known by its choices.
   const RACE_CHOICE = /american indian|alaska|\basian\b|black|african american|hispanic|latin[oax]|native hawaiian|pacific islander|\bwhite\b|two or more races/i;
+  // A link word after a question ("Are you a protected veteran?
+  // (definitions)" on SmartRecruiters) is no part of it.
+  const LINK_WORDS = /\s*\((?:see )?(?:definitions?|details|more info(?:rmation)?|learn more|click here|read more)\)/gi;
   function classifyLabel(d) {
-    const label = key(d.label);
-    const plain = labelKey(d.label);
+    const said = clean(d.label).replace(LINK_WORDS, ' ');
+    const label = key(said);
+    const plain = labelKey(said);
     const ids = [d.automationId, d.name, d.id].filter(Boolean).map(idKey);
     const context = [label, ...ids, d.safetyText, ...(d.options || [])].join(' ');
     if (d.type === 'checkbox' && d.row?.section === 'experience' && CURRENT_JOB.test(label) && !protectedText.test(context))
@@ -1840,6 +1846,12 @@
     'Do not wish to answer',
     'Prefer not to disclose',
     'I prefer not to disclose',
+    // SmartRecruiters and others.
+    'Prefer not to answer',
+    'I prefer not to answer',
+    'Prefer not to respond',
+    'I prefer not to respond',
+    'Decline to state',
   ];
   // The profile stores one wording per veteran answer; forms use others
   // (Ashby: "I identify as one or more of the classifications of protected
@@ -1995,7 +2007,12 @@
       case 'eeo':
         value = profile.eeo?.[c.field];
         if (value === 'decline') return decline;
-        if (c.field === 'veteran' && veteranLabels[value]) return veteranLabels[value];
+        if (c.field === 'veteran' && veteranLabels[value]) {
+          // A Yes/No question ("Are you a protected veteran?"): Yes for a
+          // protected veteran; No only when it asks about a protected one.
+          const yesNo = value === 'I am a protected veteran' ? 'Yes' : /\bprotected\b/.test(key(d.label)) ? 'No' : '';
+          return yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value];
+        }
         if (c.field === 'gender' && genderLabels[value]) return genderLabels[value];
         if (c.field === 'disability' && disabilityLabels[value]) return disabilityLabels[value];
         if (c.field === 'race' && (value || profile.eeo?.hispanicLatino === 'Yes'))
@@ -2817,6 +2834,8 @@ ZW|Zimbabwe|ZWE|263`;
         // `continued`: a step that wouldn't go on without it, so it was
         // ticked during the fill (nothing was sent).
         const question = clean(it.question).slice(0, 2000);
+        // A dropdown's or Yes/No's options, so the Queue page can ask it as one.
+        const options = ['select', 'radio', 'yesno', 'combo'].includes(it.type) || it.picker ? realOptions(it.options || [], 250) : [];
         agreements.push({
           label,
           type: it.type,
@@ -2824,6 +2843,7 @@ ZW|Zimbabwe|ZWE|263`;
           required,
           answer: required ? answer : '',
           ...(question ? { question } : {}),
+          ...(options.length ? { options } : {}),
           ...where,
           ...(it.ticked ? { continued: true } : {}),
         });

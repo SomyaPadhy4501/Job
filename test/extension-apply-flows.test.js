@@ -201,3 +201,23 @@ test('Oracle on its own branded address, Greenhouse inside a company page, a PIN
   assert.equal(A.nextButton(oracle)?.textContent, 'Next');
   assert.ok(A.nextButton(oracle).closest('form'));
 });
+
+test("SmartRecruiters' Next sits in <main>'s <footer> with no form, and a web component's button is pressed on its own inner button", () => {
+  const doc = page(
+    'https://jobs.smartrecruiters.com/oneclick-ui/company/BoschGroup/publication/73b32b60-aa68-4d89-8f69-b84dabe5a58c',
+    '<header><button>Next</button></header><main><oc-oneclick-form><footer class="form-section"><spl-button type="primary">Next</spl-button></footer></oc-oneclick-form></main><footer><a href="/privacy">Privacy Notice</a></footer>'
+  );
+  const next = A.nextButton(doc);
+  assert.equal(next?.localName, 'spl-button');
+  // A <footer> outside the page's content is still the site's own.
+  const site = page('https://acme.example/apply', '<main><input name="q"></main><footer><button>Next</button></footer>');
+  assert.equal(A.nextButton(site), null);
+  // The press lands on the button the component draws inside.
+  const pressed = [];
+  const inner = doc.createElement('button');
+  inner.addEventListener('click', () => pressed.push('inner'));
+  next.attachShadow({ mode: 'open' }).appendChild(inner);
+  next.addEventListener('click', () => pressed.push('outer only'));
+  A.press(next);
+  assert.deepEqual(pressed, ['inner']);
+});

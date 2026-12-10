@@ -2207,3 +2207,82 @@ test("a city search that lists nothing while its window is hidden: brought forwa
     delete globalThis.__jobReveal;
   }
 });
+
+test("a web component's option takes the press inside its own drawing (SmartRecruiters' City, from the extension's own copy of the page)", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><label for="city">City</label><input id="city" type="text" role="combobox" aria-autocomplete="list" aria-controls="menu-city" aria-expanded="false" aria-haspopup="listbox">' +
+      '<div id="menu-city" role="listbox"></div></main>'
+  );
+  window.MouseEvent = window.MouseEvent || window.Event;
+  const city = document.getElementById('city');
+  const menu = document.getElementById('menu-city');
+  // Each option draws a <spl-dropdown-item> whose own shadow root holds the
+  // [role=option] that takes a click; the outer element has no handler (the
+  // page's click() on it is never seen from the extension's copy).
+  city.addEventListener('input', () => {
+    if (!city.value) return (menu.innerHTML = '');
+    menu.innerHTML = ['Boston, NY, US', 'Boston, MA, US'].map((p) => `<spl-select-option value="${p}">${p}</spl-select-option>`).join('');
+    for (const o of menu.children) {
+      const item = document.createElement('spl-dropdown-item');
+      o.attachShadow({ mode: 'open' }).appendChild(item);
+      const inner = document.createElement('div');
+      inner.setAttribute('role', 'option');
+      item.attachShadow({ mode: 'open' }).appendChild(inner);
+      inner.addEventListener('click', () => {
+        city.value = o.getAttribute('value');
+        menu.innerHTML = '';
+      });
+    }
+  });
+  const d = adapter.collect().find((f) => f.el === city);
+  const values = F.resolve(d, { address: { city: 'Boston', state: 'Massachusetts', country: 'United States' } });
+  assert.equal(await adapter.write(d, values), true);
+  assert.equal(city.value, 'Boston, MA, US');
+});
+
+test("SmartRecruiters' screening step (live, Bosch): labels slotted in from outside, drawn Yes/No choices, a ticked agreement", async () => {
+  const { adapter, document, window } = fixture(
+    'generic',
+    '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><spl-radio-group id="g"><span slot="label-content">Are you authorized to work in the job\'s location?</span>' +
+      '<spl-radio id="g1" role="radio" label="Yes" value="1" aria-checked="false"></spl-radio><spl-radio id="g2" role="radio" label="No" value="0" aria-checked="false"></spl-radio></spl-radio-group>' +
+      '<spl-checkbox id="c"><span slot="label-content">I certify that I am at least 18 years of age</span></spl-checkbox></main>'
+  );
+  window.MouseEvent = window.MouseEvent || window.Event;
+  // As drawn: the question's text comes into the label through a <slot>; the
+  // choices into the radiogroup's.
+  document.getElementById('g').attachShadow({ mode: 'open' }).innerHTML =
+    '<label id="g-label"><slot name="label-content"></slot><span>*</span></label><fieldset role="radiogroup" aria-labelledby="g-label" aria-required="true"><slot></slot></fieldset>';
+  document.getElementById('c').attachShadow({ mode: 'open' }).innerHTML =
+    '<label id="c-label"><slot name="label-content"></slot><span>*</span></label><input type="checkbox" aria-labelledby="c-label" aria-required="true">';
+  for (const id of ['g1', 'g2'])
+    document.getElementById(id).addEventListener('click', () => {
+      for (const r of document.querySelectorAll('spl-radio')) r.setAttribute('aria-checked', String(r.id === id));
+    });
+  const fields = adapter.collect();
+  const radio = fields.find((f) => f.type === 'radio');
+  const box = fields.find((f) => f.type === 'checkbox');
+  assert.equal(radio.label, "Are you authorized to work in the job's location?*");
+  assert.deepEqual(radio.options, ['Yes', 'No']);
+  assert.equal(radio.required, true);
+  assert.deepEqual(F.classify(radio), { kind: 'authorizedUS' });
+  assert.equal(await adapter.write(radio, F.resolve(radio, { workAuth: { authorizedUS: true } })), true);
+  assert.equal(document.getElementById('g1').getAttribute('aria-checked'), 'true');
+  assert.equal(adapter.read(radio), 'Yes');
+  assert.equal(box.label, 'I certify that I am at least 18 years of age*');
+  assert.equal(F.agreementAnswer({ label: box.label, type: 'checkbox', options: [''] }), 'Checked');
+});
+
+test("an attached file's name drawn in its upload component's own shadow root counts as attached (SmartRecruiters' Resume)", async () => {
+  const { adapter, document } = fixture('generic', '<main><label for="fn">First name</label><input id="fn"><label for="ln">Last name</label><input id="ln"><label for="em">Email</label><input id="em" type="email"><oc-resume-upload><h2>Resume *</h2><spl-dropzone data-test="resume-upload"></spl-dropzone></oc-resume-upload></main>');
+  const zone = document.querySelector('spl-dropzone');
+  const root = zone.attachShadow({ mode: 'open' });
+  root.innerHTML = '<div class="c-spl-dropzone"><input type="file" accept=".pdf"></div><spl-file-list></spl-file-list>';
+  const d = adapter.collect().find((f) => f.type === 'file');
+  assert.equal(d.label, 'Resume');
+  assert.equal(adapter.holds(d, ['Devarshi-Resume.pdf']), false);
+  // After the upload: the list draws the stored file, in its own shadow root.
+  root.querySelector('spl-file-list').attachShadow({ mode: 'open' }).innerHTML = '<span class="c-spl-file-list-item-name">Devarshi-Resume.pdf</span>';
+  assert.equal(adapter.holds(d, ['Devarshi-Resume.pdf']), true);
+  assert.equal(adapter.read(d), 'Devarshi-Resume.pdf');
+});
