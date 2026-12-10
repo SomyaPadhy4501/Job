@@ -1985,8 +1985,19 @@
         if (c.path === 'misc.howDidYouHear' && typeof value === 'string' && clean(value)) return loose([clean(value)]);
         break;
       case 'row':
-        if (d.row.section === 'education' || d.row.section === 'experience')
-          return eduValues(c.field, profile[d.row.section]?.[d.row.index], d);
+        if (d.row.section === 'education' || d.row.section === 'experience') {
+          const values = eduValues(c.field, profile[d.row.section]?.[d.row.index], d);
+          // Your own answer to this exact question (saved from the Queue
+          // page, where the apply agent asked it), for the first row: tried
+          // first, ahead of the profile's wording, since a site's list may
+          // spell your school or field its own way ("Savitribai Phule Pune
+          // University"). Never for later rows: every row asks the same.
+          const own = d.row.index === 0 && c.field !== 'current' ? savedAnswer(d.label, answers, company) : null;
+          if (!own || values.some((v) => key(v) === key(own))) return values;
+          const out = [clean(own), ...values];
+          for (const k of Object.keys(values)) if (!/^\d+$/.test(k)) out[k] = values[k];
+          return out;
+        }
         value = profile[d.row.section]?.[d.row.index]?.[c.field];
         break;
       case 'education': {

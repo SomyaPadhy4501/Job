@@ -1291,3 +1291,21 @@ test("a dropdown agreement keeps its options in the summary, so the Queue page c
   const box = F.autoSummary([{ label: 'I agree to the privacy policy', type: 'checkbox', kind: 'protected', required: true, options: [''], value: '', single: true }]);
   assert.equal(box.agreements[0].options, undefined);
 });
+
+test('an education row takes your saved answer to its exact question first (first row only)', () => {
+  const profile = { education: [{ school: 'Pune University', field: 'Computer Engineering', degree: 'Bachelor of Engineering' }] };
+  const answers = [{ question: 'School or University*', answer: 'Savitribai Phule Pune University' }];
+  const school = (index) => ({ label: 'School or University*', type: 'text', row: { section: 'education', index } });
+  assert.equal(F.classify(school(0)).kind, 'row');
+  const first = F.resolve(school(0), profile, answers);
+  assert.equal(first[0], 'Savitribai Phule Pune University', 'your answer, in the site’s wording, first');
+  assert.ok(first.includes('Pune University'), 'the profile’s wording still follows: ' + JSON.stringify(first));
+  assert.ok(first.near, 'the closest-option fallback is kept');
+  // A second row asks the same question about another school: never yours.
+  const two = { education: [...profile.education, { school: 'MIT', field: 'CS' }] };
+  assert.equal(F.resolve(school(1), two, answers)[0], 'MIT');
+  // No saved answer: the profile, as before.
+  assert.equal(F.resolve(school(0), profile, [])[0], 'Pune University');
+  // Nothing in the profile either: the saved answer alone.
+  assert.equal(F.resolve(school(0), {}, answers)[0], 'Savitribai Phule Pune University');
+});

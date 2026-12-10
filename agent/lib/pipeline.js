@@ -81,6 +81,9 @@ function openQuestions(fields) {
   return out;
 }
 
+// A question's label without the options openQuestions puts after it.
+const splitLabel = (label) => String(label || '').replace(/\s*\[options:.*\]$/, '');
+
 const STOPS = {
   needs_account: (a) =>
     a?.why ||
@@ -206,9 +209,13 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       // those fields are the questions, with what the page said.
       const flagged = all.stop === 'stuck' && all.fields?.length;
       const questions = all.stop === 'needs_you' ? openQuestions(all.open) : flagged ? all.fields.map((f) => ({ label: f.label, required: true })) : [];
+      // Why each was left (the extension's reason): "Not in your profile",
+      // or "Check the value or choose an option" when the site's list
+      // didn't take your wording.
+      const why = (q) => clean((all.open || []).find((f) => clean(f.label || f.name || '') === splitLabel(q.label))?.reason || '');
       const note =
         all.stop === 'needs_you'
-          ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => q.label).join('; ')}`.slice(0, 1000)
+          ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000)
           : flagged
             ? `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000)
             : (STOPS[all.stop] || (() => all.stop))(all);
