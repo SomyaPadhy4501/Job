@@ -64,6 +64,25 @@ pub async fn save_session(
     Ok(())
 }
 
+/// Whether the user's conversation was answered less than `seconds` ago:
+/// every answer keeps it for `minutes` from then.
+pub async fn answered_within(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    minutes: i64,
+    seconds: i64,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM voice_sessions WHERE user_id = $1
+           AND expires_at > now() + make_interval(mins => $2) - make_interval(secs => $3))",
+    )
+    .bind(user_id)
+    .bind(i32::try_from(minutes).unwrap_or(i32::MAX))
+    .bind(seconds as f64)
+    .fetch_one(db)
+    .await?)
+}
+
 /// Ends the conversation ("bye").
 pub async fn end_session(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<()> {
     sqlx::query("DELETE FROM voice_sessions WHERE user_id = $1")

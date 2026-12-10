@@ -84,13 +84,14 @@ Ask about a job, like: does number 2 sponsor visas? What's in my queue? \
 Answer the agent's questions. Pause my alerts. Say stop when you're done.";
 const UNCLEAR: &str = "Sorry, I can only help with your job search. You can say: show me the \
 jobs from the past hour, tell me about number 2, or queue them. Say stop when you're done.";
+/// An empty sentence this soon after an answer: the Shortcut sends no words.
+const NO_WORDS_SECONDS: i64 = 120;
 const WHICH_JOB: &str = "Which one? Say its number, like: does number 2 sponsor visas?";
 
 // ---------------------------------------------------------------------------
 // The request and the answer
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Default)]
 pub struct VoiceIn {
     /// What the user said. Empty starts the conversation.
     pub text: String,
@@ -99,6 +100,173 @@ pub struct VoiceIn {
     pub now: Option<String>,
     /// The same, as minutes east of UTC (the web page).
     pub utc_offset_minutes: Option<i32>,
+    /// The names of the fields the request sent, to tell a Shortcut that
+    /// sends no words what it sends instead.
+    pub fields: Vec<String>,
+}
+
+/// Field names a Shortcut's words may come under, squashed (lower case,
+/// letters and digits only): its fields are set up by hand or by an AI,
+/// so "Text", "Said" or "Provided Input" mean `text` too.
+const TEXT_KEYS: &[&str] = &[
+    "text",
+    "said",
+    "input",
+    "providedinput",
+    "dictatedtext",
+    "query",
+    "message",
+    "prompt",
+    "words",
+    "request",
+    "question",
+    "command",
+    "utterance",
+    "transcript",
+    "q",
+];
+/// Fields that are never the words.
+const NOT_TEXT_KEYS: &[&str] = &[
+    "now",
+    "date",
+    "currentdate",
+    "time",
+    "utcoffsetminutes",
+    "timezone",
+    "token",
+    "authorization",
+];
+
+fn squash(key: &str) -> String {
+    key.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// A field's value as words: text, a number, or a list of texts.
+fn words_in(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        _ => None,
+    }
+}
+
+/// `application/x-www-form-urlencoded` text as a JSON object.
+fn form_fields(body: &str) -> Value {
+    fn decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        let hex = |b: u8| (b as char).to_digit(16);
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push((hi * 16 + lo) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                },
+                b => out.push(b),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    let mut map = serde_json::Map::new();
+    for pair in body.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(decode(k), Value::String(decode(v)));
+    }
+    Value::Object(map)
+}
+
+impl VoiceIn {
+    /// Reads a JSON body leniently: the words under `text` or any name in
+    /// [`TEXT_KEYS`], else the one text field that isn't a date or a
+    /// token; a body that's only a JSON string is the words.
+    pub fn from_json(v: &Value) -> VoiceIn {
+        if let Value::String(s) = v {
+            return VoiceIn {
+                text: s.clone(),
+                ..VoiceIn::default()
+            };
+        }
+        let Some(obj) = v.as_object() else {
+            return VoiceIn::default();
+        };
+        let get = |names: &[&str]| {
+            obj.iter()
+                .find(|(k, _)| names.contains(&squash(k).as_str()))
+                .map(|(_, v)| v)
+        };
+        let text = TEXT_KEYS
+            .iter()
+            .find_map(|k| get(&[*k]).and_then(words_in))
+            .or_else(|| {
+                let mut texts = obj
+                    .iter()
+                    .filter(|(k, v)| v.is_string() && !NOT_TEXT_KEYS.contains(&squash(k).as_str()));
+                match (texts.next(), texts.next()) {
+                    (Some((_, v)), None) => words_in(v),
+                    _ => None,
+                }
+            })
+            .unwrap_or_default();
+        VoiceIn {
+            text,
+            now: get(&["now", "date", "currentdate", "time"])
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            utc_offset_minutes: get(&["utcoffsetminutes"])
+                .and_then(Value::as_i64)
+                .and_then(|m| i32::try_from(m).ok()),
+            fields: obj
+                .keys()
+                .map(|k| {
+                    let k: String = k
+                        .chars()
+                        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '_')
+                        .collect();
+                    chat::short(k.trim(), 30)
+                })
+                .filter(|k| !k.is_empty())
+                .take(6)
+                .collect(),
+        }
+    }
+
+    /// Reads a Siri request's body: JSON, a form, or plain text.
+    pub fn read(content_type: &str, body: &[u8]) -> VoiceIn {
+        // A JSON object or string; a bare "2" or "true" is spoken words.
+        if let Ok(v) = serde_json::from_slice::<Value>(body)
+            && (v.is_object() || v.is_string())
+        {
+            return VoiceIn::from_json(&v);
+        }
+        let raw = String::from_utf8_lossy(body);
+        let raw = raw.trim();
+        if content_type
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+        {
+            return VoiceIn::from_json(&form_fields(raw));
+        }
+        VoiceIn {
+            text: raw.to_owned(),
+            ..VoiceIn::default()
+        }
+    }
 }
 
 /// One answer: `speech` to say, `text` to show, the jobs it read out.
@@ -184,8 +352,14 @@ impl FromRequestParts<AppState> for VoiceUser {
 pub async fn siri(
     State(state): State<AppState>,
     who: Result<VoiceUser, ApiError>,
-    JsonBody(body): JsonBody<VoiceIn>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let body = VoiceIn::read(content_type, &body);
     let who = match who {
         Ok(who) => who,
         Err(ApiError::Unauthorized) => {
@@ -210,9 +384,9 @@ pub async fn siri(
 pub async fn web(
     State(state): State<AppState>,
     signed: Signed,
-    JsonBody(body): JsonBody<VoiceIn>,
+    JsonBody(body): JsonBody<Value>,
 ) -> Response {
-    respond(&state, signed.user.id, &body).await
+    respond(&state, signed.user.id, &VoiceIn::from_json(&body)).await
 }
 
 async fn respond(state: &AppState, user_id: Uuid, body: &VoiceIn) -> Response {
@@ -445,6 +619,15 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
     )
     .await?;
     let text = accounts::truncate_chars(body.text.trim(), MAX_TEXT_CHARS);
+    // An empty sentence starts a conversation. Right after an answer, it
+    // means the Shortcut isn't passing on what was said: say so and stop,
+    // rather than greeting again and again.
+    if text.is_empty()
+        && db::voice::answered_within(pool, user_id, SESSION_MINUTES, NO_WORDS_SECONDS).await?
+    {
+        db::voice::end_session(pool, user_id).await?;
+        return Ok(no_words(&body.fields));
+    }
     let clock = Clock::of(body);
     let intent = speech::parse(text);
     let mut s = db::voice::session(pool, user_id).await?.unwrap_or_default();
@@ -545,6 +728,18 @@ async fn understand(state: &AppState, s: &VoiceSession, text: &str) -> ApiResult
         offer: s.offer.as_ref().map(Vec::len),
     };
     Ok(voice_ai::understand(state, &context, text).await)
+}
+
+/// What to fix when a Shortcut sends no words, naming what it sends.
+fn no_words(fields: &[String]) -> Said {
+    let sent = if fields.is_empty() {
+        " It sent no fields at all.".to_owned()
+    } else {
+        format!(" It sent these fields: {}.", and_list(fields))
+    };
+    ended(format!(
+        "I didn't get any words from the shortcut, so I can't tell what you said. Open Job Board          in the Shortcuts app: Get Contents of URL needs a JSON field named text, set to the Said          variable, and Set Variable Said, set to Provided Input, must come right after Ask for          Input. The quickest fix is the Update my shortcut prompt on the board's Siri page.{sent}"
+    ))
 }
 
 async fn keep(state: &AppState, user_id: Uuid, s: &VoiceSession) -> ApiResult<()> {
@@ -1556,6 +1751,80 @@ mod tests {
             ..s
         };
         assert_eq!(one_job(&focused, &Target::That), Some(20));
+    }
+
+    #[test]
+    fn shortcut_bodies_are_read_leniently() {
+        let plain = VoiceIn::from_json(&json!({
+            "text": "queue them",
+            "now": "2026-12-09T10:00:00-05:00",
+            "utcOffsetMinutes": -300,
+        }));
+        assert_eq!(plain.text, "queue them");
+        assert_eq!(plain.now.as_deref(), Some("2026-12-09T10:00:00-05:00"));
+        assert_eq!(plain.utc_offset_minutes, Some(-300));
+        assert_eq!(VoiceIn::from_json(&json!({ "Text": "more" })).text, "more");
+        assert_eq!(
+            VoiceIn::from_json(&json!({ "Provided Input": "more" })).text,
+            "more"
+        );
+        assert_eq!(
+            VoiceIn::from_json(&json!({ "said": ["queue", "it"] })).text,
+            "queue it"
+        );
+        // A name no one expects: the one text field that isn't a date.
+        let odd = VoiceIn::from_json(
+            &json!({ "Said Text": "more", "Current Date": "2026-12-09T10:00:00Z" }),
+        );
+        assert_eq!(odd.text, "more");
+        assert_eq!(odd.now.as_deref(), Some("2026-12-09T10:00:00Z"));
+        assert!(odd.fields.contains(&"Said Text".to_owned()) && odd.fields.len() == 2);
+        assert_eq!(
+            VoiceIn::from_json(&json!({ "a": "x", "b": "y" })).text,
+            "",
+            "two strangers: neither is taken"
+        );
+        let none = VoiceIn::from_json(&json!({ "now": "2026-12-09T10:00:00Z" }));
+        assert_eq!(none.text, "");
+        assert_eq!(none.fields, vec!["now".to_owned()]);
+
+        assert_eq!(
+            VoiceIn::read("application/json", br#"{"text":"more"}"#).text,
+            "more"
+        );
+        assert_eq!(VoiceIn::read("", br#""more""#).text, "more");
+        assert_eq!(
+            VoiceIn::read(
+                "application/x-www-form-urlencoded; charset=utf-8",
+                b"Provided+Input=queue%20number%202&now=x"
+            )
+            .text,
+            "queue number 2"
+        );
+        assert_eq!(VoiceIn::read("text/plain", b"  more \n").text, "more");
+        assert_eq!(
+            form_fields("a=%E2%9C%93&b=%zz&c")["a"],
+            "\u{2713}",
+            "percent-encoded UTF-8"
+        );
+        assert_eq!(form_fields("b=%zz")["b"], "%zz");
+        assert_eq!(form_fields("c")["c"], "");
+    }
+
+    #[test]
+    fn no_words_names_what_came() {
+        let v = no_words(&["now".into(), "Text".into()]).json();
+        assert_eq!(v["next"], "done");
+        let speech = v["speech"].as_str().unwrap();
+        assert!(speech.starts_with("I didn't get any words"), "{speech}");
+        assert!(
+            speech.ends_with("It sent these fields: now and Text."),
+            "{speech}"
+        );
+        assert!(
+            no_words(&[]).speech.ends_with("It sent no fields at all."),
+            "nothing sent"
+        );
     }
 
     #[test]

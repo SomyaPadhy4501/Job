@@ -7071,3 +7071,73 @@ async fn siri_with_the_ai_reads_loose_sentences_and_answers_questions_about_a_jo
     );
     assert_eq!(seen.lock().unwrap().len(), 6);
 }
+
+#[tokio::test]
+async fn siri_reads_loose_bodies_and_says_when_no_words_come() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let made = a
+        .json(Method::POST, "/api/me/voice-tokens", json!({}))
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let token = made.json()["token"].as_str().unwrap().to_owned();
+    let mut siri = bearer_browser(&app, &token);
+
+    // Greeting, then an empty sentence again right away: the Shortcut
+    // isn't passing on what was said. Say so and stop, don't greet again.
+    let hello = talk(&mut siri, "/api/voice", "").await;
+    assert!(
+        hello["speech"].as_str().unwrap().starts_with("Hi!"),
+        "{hello}"
+    );
+    let empty = talk(&mut siri, "/api/voice", "").await;
+    let speech = empty["speech"].as_str().unwrap();
+    assert!(speech.starts_with("I didn't get any words"), "{speech}");
+    assert!(speech.ends_with("It sent these fields: text."), "{speech}");
+    assert_eq!(empty["next"], "done");
+    // That ended the conversation: the next run is greeted.
+    let again = talk(&mut siri, "/api/voice", "").await;
+    assert!(
+        again["speech"].as_str().unwrap().starts_with("Hi!"),
+        "{again}"
+    );
+
+    // The words under another name, as a form, or as plain text.
+    let help = |res: &Res| {
+        let v = ok_json(res);
+        assert!(
+            v["speech"].as_str().unwrap().starts_with("You can say"),
+            "{v}"
+        );
+    };
+    help(
+        &siri
+            .json(
+                Method::POST,
+                "/api/voice",
+                json!({ "Text": "help", "now": "2026-12-09T10:00:00Z" }),
+            )
+            .await,
+    );
+    help(
+        &siri
+            .send(
+                Method::POST,
+                "/api/voice",
+                Some("application/x-www-form-urlencoded"),
+                b"Provided+Input=help".to_vec(),
+            )
+            .await,
+    );
+    help(
+        &siri
+            .send(
+                Method::POST,
+                "/api/voice",
+                Some("text/plain"),
+                b"help".to_vec(),
+            )
+            .await,
+    );
+}
