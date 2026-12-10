@@ -63,10 +63,11 @@ export default function Board() {
       level: filters.level,
       source: filters.source,
       restriction: germany ? 'all' : filters.restriction,
+      abroad: germany ? 'all' : filters.abroad,
       page: filters.page,
       limit: filters.limit,
     }),
-    [filters.country, filters.search, filters.title, filters.sponsorship, filters.visa, filters.role, filters.level, filters.source, filters.restriction, filters.page, filters.limit],
+    [filters.country, filters.search, filters.title, filters.sponsorship, filters.visa, filters.role, filters.level, filters.source, filters.restriction, filters.abroad, filters.page, filters.limit],
   );
   const scope = { ...query, page: undefined, limit: undefined };
   // Rows held for this country (stats before migration 013 have no split).

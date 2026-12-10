@@ -37,6 +37,7 @@ pub mod alerts;
 pub mod answers;
 pub mod auth;
 pub mod autofill;
+pub mod board_check;
 pub mod capture;
 pub mod chat;
 pub mod connectors;
@@ -525,7 +526,8 @@ pub fn router(state: AppState) -> Router {
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
         .route("/api/cron/alerts", post(alerts::run))
-        .route("/api/cron/embed", post(semantic::cron));
+        .route("/api/cron/embed", post(semantic::cron))
+        .route("/api/cron/board-check", post(board_check::cron));
 
     Router::new()
         .route("/api/health", get(health))

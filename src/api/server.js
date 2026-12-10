@@ -84,7 +84,12 @@ function parseFilters(req) {
   // 'US' (the default) or 'DE'.
   const country = String(req.query.country || '').toUpperCase() === 'DE' ? 'DE' : 'US';
 
-  return { search, title, sponsorship, company, role, level, source, restriction, country };
+  // US-board postings the AI check placed abroad: hidden by default, like
+  // restriction, and for the same reason the fallback is 'hide'.
+  const abroadRaw = (req.query.abroad || '').toString().toLowerCase();
+  const abroad = ['hide', 'all', 'only'].includes(abroadRaw) ? abroadRaw : 'hide';
+
+  return { search, title, sponsorship, company, role, level, source, restriction, country, abroad };
 }
 
 function parsePage(req) {
@@ -118,13 +123,13 @@ function createApp() {
   }));
 
   app.get('/jobs', safe(async (req, res) => {
-    const { search, title, sponsorship, company, role, level, source, restriction, country } = parseFilters(req);
+    const { search, title, sponsorship, company, role, level, source, restriction, country, abroad } = parseFilters(req);
     const { limit, page, offset } = parsePage(req);
 
     // `restriction` MUST be in the cache key — without it a hide= request and
     // an all= request collide and serve each other's bodies for the 30s TTL,
     // and the Vercel edge would pin the wrong one publicly.
-    const cacheKey = JSON.stringify({ search, title, sponsorship, company, role, level, source, restriction, country, limit, offset });
+    const cacheKey = JSON.stringify({ search, title, sponsorship, company, role, level, source, restriction, country, abroad, limit, offset });
     const cached = jobsCache.get(cacheKey);
     if (cached) {
       res.setHeader('x-cache', 'HIT');
@@ -132,7 +137,7 @@ function createApp() {
     }
 
     const { total, rows } = await queryJobs({
-      search, title, sponsorship, company, role, level, source, restriction, country, limit, offset,
+      search, title, sponsorship, company, role, level, source, restriction, country, abroad, limit, offset,
     });
     const body = {
       data: rows,
@@ -142,7 +147,7 @@ function createApp() {
         total,
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
-      filters: { search, title, sponsorship, company, role, level, source, restriction, country },
+      filters: { search, title, sponsorship, company, role, level, source, restriction, country, abroad },
     };
 
     jobsCache.set(cacheKey, body);

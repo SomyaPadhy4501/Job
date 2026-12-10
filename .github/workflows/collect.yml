@@ -128,3 +128,14 @@ jobs:
         env:
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SITE_URL:    https://job-two-xi.vercel.app
+
+      # The board's AI check of the new postings the rules couldn't settle
+      # (abroad, no sponsorship, citizens only). A few Groq requests, 40 s
+      # apart; board-check.yml reads the rest. Never fails the collect.
+      - name: Check new postings
+        run: bash .github/scripts/board-check.sh
+        continue-on-error: true
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL:    https://job-two-xi.vercel.app
+          MAX_CALLS:   6

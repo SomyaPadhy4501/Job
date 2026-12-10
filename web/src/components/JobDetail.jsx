@@ -7,6 +7,7 @@ import { fetchJobs } from '../api.js';
 import Icon from './Icon.jsx';
 import ModePicker, { TAILOR_OPTIONS, useTailorMode } from './ModePicker.jsx';
 import {
+  AiCheckPill,
   Age,
   fmtDateTime,
   LevelPill,
@@ -499,6 +500,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
             <SponsorTag job={job} />
             <LevelPill job={job} />
             <RestrictionPill job={job} />
+            <AiCheckPill job={job} />
             <RepostTag job={job} />
             {status !== 'new' && <span className={`status-tag status-${status}`}>{STATUS_LABEL[status]}</span>}
           </div>
@@ -553,6 +555,15 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
             <Fact label="Work authorization">
               <RestrictionPill job={job} />
               <span className="fact-note">{restrictionTitle(job)}</span>
+            </Fact>
+          )}
+          {job.country !== 'DE' && (job.ai_us === 0 || (!job.restriction && job.ai_restriction)) && (
+            <Fact label="AI check">
+              <AiCheckPill job={job} />
+              <span className="fact-note">
+                {job.ai_us === 0 ? 'The posting places this job outside the US.' : 'The posting limits who can be hired.'}
+                {job.ai_note ? ` It says: “${job.ai_note}”` : ''}
+              </span>
             </Fact>
           )}
           <Fact label={job.date_posted ? 'Posted' : 'First seen'}>{fmtDateTime(postedAt(job))}</Fact>

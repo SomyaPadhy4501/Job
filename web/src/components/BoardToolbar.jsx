@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import {
+  ABROAD_OPTIONS,
   COUNTRY_OPTIONS,
   LEVEL_OPTIONS,
   RESTRICTION_OPTIONS,
@@ -153,7 +154,8 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
         {filters.country !== 'DE' && (
           <>
             <Drop {...common} name="sponsorship" label="Visa" value={filters.sponsorship} options={SPONSORSHIP_OPTIONS} onChange={set('sponsorship')} defaultValue="YES" clearTo="ANY" counts={stats ? bySponsor : null} open={open === 'sponsorship'} />
-            <Drop {...common} name="restriction" label="Clearance/ITAR roles" value={filters.restriction} options={RESTRICTION_OPTIONS} onChange={set('restriction')} defaultValue="hide" clearTo="all" open={open === 'restriction'} />
+            <Drop {...common} name="restriction" label="No-sponsor & citizens-only" value={filters.restriction} options={RESTRICTION_OPTIONS} onChange={set('restriction')} defaultValue="hide" clearTo="all" open={open === 'restriction'} />
+            <Drop {...common} name="abroad" label="Outside the US" value={filters.abroad} options={ABROAD_OPTIONS} onChange={set('abroad')} defaultValue="hide" clearTo="all" open={open === 'abroad'} />
           </>
         )}
         <Drop {...common} name="source" label="Source" value={filters.source} options={sources} onChange={set('source')} defaultValue="" counts={stats ? bySource : null} open={open === 'source'} />

@@ -16,6 +16,7 @@ use uuid::Uuid;
 pub use sqlx;
 
 pub mod alerts;
+pub mod board_check;
 pub mod chat;
 pub mod claims;
 pub mod connectors;

@@ -391,7 +391,7 @@ async function finishRun(id, stats) {
 
 // WHERE clause shared by queryJobs and queryCompanies, so the grouped view
 // and the flat list can never disagree about which rows a filter admits.
-function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction, country }) {
+function buildWhere({ search, title, sponsorship, company, companies, role, level, source, restriction, country, abroad }) {
   const clauses = [];
   const params = [];
   let idx = 1;
@@ -421,6 +421,12 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
   // see what they always saw.
   clauses.push(`country = $${idx++}`);
   params.push(country === 'DE' ? 'DE' : 'US');
+  // Postings the AI check (migrations/022) placed outside the US: hidden from
+  // the US board unless asked ('all' shows them too, 'only' lists them).
+  if (country !== 'DE') {
+    if (abroad === 'only') clauses.push('ai_us = 0');
+    else if (abroad !== 'all') clauses.push('ai_us IS DISTINCT FROM 0');
+  }
   if (sponsorship) {
     clauses.push(`sponsorship = $${idx++}`);
     params.push(sponsorship);
@@ -448,10 +454,12 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
   // from. EXPORT_ADVISORY / CLEARANCE_PREFERRED stay visible — they name a
   // restriction without imposing one. Literal enum, no bind param, so `idx`
   // is undisturbed.
+  // The AI check's verdicts (ai_restriction: no sponsorship, citizenship,
+  // clearance) count with the rules'.
   if (restriction === 'hide') {
-    clauses.push(`restriction NOT IN (${DISQUALIFYING_SQL})`);
+    clauses.push(`restriction NOT IN (${DISQUALIFYING_SQL}) AND ai_restriction = ''`);
   } else if (restriction === 'only') {
-    clauses.push(`restriction IN (${DISQUALIFYING_SQL})`);
+    clauses.push(`(restriction IN (${DISQUALIFYING_SQL}) OR ai_restriction <> '')`);
   }
 
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -476,7 +484,8 @@ async function queryJobs(filters) {
     `SELECT id, source, company_name, job_title, location, apply_url,
             date_posted, sponsorship, role_type, category, restriction, yoe_min,
             is_entry_level, is_mid_level, is_senior, country, lang, title_en,
-            first_seen_at, last_seen_at, repost_count, listed_since
+            first_seen_at, last_seen_at, repost_count, listed_since,
+            ai_us, ai_country, ai_restriction, ai_note
        FROM jobs
        ${where}
       -- Undated rows (Tesla and most captures) sort by when the board first
@@ -532,6 +541,7 @@ async function queryNewestJobs(filters, companies) {
               date_posted, sponsorship, role_type, category, restriction, yoe_min,
               is_entry_level, is_mid_level, first_seen_at, last_seen_at,
               repost_count, listed_since, is_senior, country, lang, title_en,
+              ai_us, ai_country, ai_restriction, ai_note,
               ROW_NUMBER() OVER (
                 PARTITION BY company_name
                 ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC

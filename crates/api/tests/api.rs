@@ -6687,3 +6687,183 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
     assert!(sc["job"].is_null(), "{next}");
     assert!(sc["reason"].as_str().unwrap().contains("computer"));
 }
+
+// ---------------------------------------------------------------------------
+// The board's AI check (POST /api/cron/board-check, migrations/022)
+
+/// A fake Groq that answers the board check for every posting it is sent:
+/// `verdicts` by id, "unsure" for the rest (other tests' jobs share the
+/// database). Records each request's body.
+async fn fake_board_groq(
+    verdicts: std::collections::HashMap<i64, Value>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+    let got = seen.clone();
+    let verdicts = std::sync::Arc::new(verdicts);
+    let app = Router::new().fallback(move |body: axum::body::Bytes| {
+        let (got, verdicts) = (got.clone(), verdicts.clone());
+        async move {
+            let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let user = sent["messages"][1]["content"].as_str().unwrap_or("").to_owned();
+            got.lock().unwrap().push(sent);
+            let jobs: Vec<Value> = user
+                .lines()
+                .filter_map(|l| l.strip_prefix("### id "))
+                .filter_map(|n| n.trim().parse::<i64>().ok())
+                .map(|id| {
+                    verdicts.get(&id).cloned().unwrap_or_else(|| {
+                        json!({ "id": id, "us_ok": "unsure", "country": "", "sponsorship": "unstated", "citizenship": false, "evidence": "" })
+                    })
+                })
+                .collect();
+            axum::Json(json!({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": { "role": "assistant", "content": json!({ "jobs": jobs }).to_string() },
+                }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+            }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+/// ai_key, ai_us, ai_country, ai_restriction, ai_note.
+type AiRow = (
+    Option<String>,
+    Option<i16>,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+#[tokio::test]
+async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
+    let Some(probe) = app() else { return };
+    let (abroad, _) = insert_described_job(
+        &probe.pool,
+        "Backend Engineer",
+        "You will build payment services in Go. This role is fully remote within India.",
+    )
+    .await;
+    // A bare "Remote": the description decides where it is.
+    sqlx::query("UPDATE jobs SET location = 'Remote' WHERE id = $1")
+        .bind(abroad)
+        .execute(&probe.pool)
+        .await
+        .unwrap();
+    let (refuses, _) = insert_described_job(
+        &probe.pool,
+        "Data Engineer",
+        "You will own our pipelines. We are not in a position to offer visa support for this role.",
+    )
+    .await;
+    let (made_up, _) = insert_described_job(
+        &probe.pool,
+        "Platform Engineer",
+        "You will run Kubernetes. Candidates must be based in the United States.",
+    )
+    .await;
+    let mut verdicts = std::collections::HashMap::new();
+    verdicts.insert(
+        i64::from(abroad),
+        json!({ "id": abroad, "us_ok": "no", "country": "IN", "sponsorship": "unstated", "citizenship": false, "evidence": "fully remote within India" }),
+    );
+    verdicts.insert(
+        i64::from(refuses),
+        json!({ "id": refuses, "us_ok": "yes", "country": "US", "sponsorship": "no", "citizenship": false, "evidence": "not in a position to offer visa support" }),
+    );
+    // A verdict whose quote isn't in the posting hides nothing.
+    verdicts.insert(
+        i64::from(made_up),
+        json!({ "id": made_up, "us_ok": "no", "country": "CA", "sponsorship": "no", "citizenship": true, "evidence": "must live in Toronto, Canada" }),
+    );
+    let (groq_url, seen) = fake_board_groq(verdicts).await;
+    let Some(app) = app_with(move |c| {
+        c.cron_secret = Some("a-long-enough-cron-secret".into());
+        c.drafts.groq_key = Some(GROQ_KEY.into());
+        c.drafts.groq_base = groq_url;
+    }) else {
+        return;
+    };
+
+    // Without the secret: refused.
+    let mut anon = Browser::new(&app);
+    anon.csrf = false;
+    let res = anon
+        .json(Method::POST, "/api/cron/board-check", json!({}))
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let mut cron = Browser::new(&app);
+    cron.csrf = false;
+    cron.bearer = Some("a-long-enough-cron-secret".into());
+    let read = |id: i32| {
+        let pool = app.pool.clone();
+        async move {
+            sqlx::query_as::<_, AiRow>(
+                "SELECT ai_key, ai_us, ai_country, ai_restriction, ai_note FROM jobs WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // Newest first, 8 a call: a few calls reach this test's jobs whatever
+    // other tests added.
+    for _ in 0..12 {
+        let res = cron
+            .json(Method::POST, "/api/cron/board-check", json!({}))
+            .await;
+        assert_eq!(
+            res.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&res.body)
+        );
+        assert_eq!(res.json()["error"], Value::Null, "{}", res.json());
+        if read(abroad).await.0.is_some()
+            && read(refuses).await.0.is_some()
+            && read(made_up).await.0.is_some()
+        {
+            break;
+        }
+    }
+    let (key, us, country, restriction, note) = read(abroad).await;
+    assert!(key.is_some());
+    assert_eq!(
+        (us, country.as_deref(), restriction.as_str()),
+        (Some(0), Some("IN"), "")
+    );
+    assert_eq!(note.as_deref(), Some("fully remote within India"));
+    let (_, us, _, restriction, _) = read(refuses).await;
+    assert_eq!((us, restriction.as_str()), (Some(1), "NO_SPONSORSHIP"));
+    let (key, us, _, restriction, note) = read(made_up).await;
+    assert!(key.is_some());
+    assert_eq!((us, restriction.as_str(), note), (None, "", None));
+
+    // Only excerpts were sent, never the whole posting.
+    let sent = seen.lock().unwrap().clone();
+    let all = sent.iter().map(|b| b.to_string()).collect::<String>();
+    assert!(all.contains("fully remote within India"), "{all}");
+    assert!(!all.contains("build payment services in Go"), "{all}");
+    assert_eq!(
+        sent[0]["response_format"]["json_schema"]["strict"],
+        json!(true)
+    );
+
+    // Read once: a second pass sends nothing new about these jobs.
+    let before = seen.lock().unwrap().len();
+    cron.json(Method::POST, "/api/cron/board-check", json!({}))
+        .await;
+    let after = seen.lock().unwrap().clone();
+    let again = after[before..]
+        .iter()
+        .map(|b| b.to_string())
+        .collect::<String>();
+    assert!(!again.contains(&format!("### id {abroad}\n")), "{again}");
+}

@@ -58,6 +58,13 @@ export const RESTRICTION_OPTIONS = [
   ['only', 'Only these'],
 ];
 
+// US-board postings the AI check found are based outside the US.
+export const ABROAD_OPTIONS = [
+  ['hide', 'Hidden'],
+  ['all', 'Shown'],
+  ['only', 'Only these'],
+];
+
 export const SPONSORSHIP_LABEL = { YES: 'Sponsors', NO: 'No sponsorship', UNKNOWN: 'Sponsorship unknown' };
 
 // The Germany board's visa filter: what the posting itself says
@@ -216,6 +223,24 @@ export function SponsorTag({ job }) {
 
 // Fixed base class + data attribute rather than an interpolated class name, so
 // a value without a specific CSS rule still renders styled instead of invisible.
+// The AI check's verdict (migrations/022): a posting it found outside the
+// US, or refusing sponsorship / needing citizenship, with the posting's own
+// words as the tooltip. Shown when a filter lets such a job through.
+const AI_RESTRICTION_LABEL = { NO_SPONSORSHIP: 'no sponsorship', CITIZENSHIP: 'US citizens only', CLEARANCE: 'clearance' };
+export function AiCheckPill({ job }) {
+  if (job.country === 'DE') return null;
+  const abroad = job.ai_us === 0;
+  const r = !job.restriction && AI_RESTRICTION_LABEL[job.ai_restriction];
+  if (!abroad && !r) return null;
+  const label = abroad ? `outside US${job.ai_country && job.ai_country !== 'US' ? ` (${job.ai_country})` : ''}` : r;
+  const said = job.ai_note ? ` The posting says: “${job.ai_note}”` : '';
+  return (
+    <span className="tag tag-restriction" data-reason={abroad ? 'ABROAD' : job.ai_restriction} title={`Read by AI.${said}`}>
+      {label}
+    </span>
+  );
+}
+
 export function RestrictionPill({ job }) {
   const r = job.restriction;
   if (!r) return null;

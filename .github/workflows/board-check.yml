@@ -1,0 +1,35 @@
+name: board-check
+
+# The board's AI check, on demand: the same step the collect runs after
+# storing new postings (.github/scripts/board-check.sh, POST
+# /api/cron/board-check). Use it to read the board's existing postings after
+# migration 022 or a change to the check. Each call sends one Groq request
+# (up to 8 postings) and marks postings with nothing to read; calls are 40 s
+# apart. It stops when none are left, Groq's quota runs out or the day's cap
+# (BOARD_CHECKS_PER_DAY, default 300 requests) is reached.
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: Most calls to make (one Groq request each)
+        type: number
+        default: 120
+
+concurrency:
+  group: board-check
+  cancel-in-progress: false
+
+jobs:
+  board-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check board postings
+        run: bash .github/scripts/board-check.sh
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL:    https://job-two-xi.vercel.app
+          MAX_CALLS:   ${{ inputs.calls }}

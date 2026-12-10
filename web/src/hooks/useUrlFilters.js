@@ -24,6 +24,11 @@ const DEFAULT_RESTRICTION = 'hide';
 // read back as the default on reload and silently re-apply the YES filter.
 const DEFAULT_SPONSORSHIP = 'YES';
 
+// 'hide' is the default: postings the AI check found are outside the US
+// (migrations/022) can't be taken from the US.
+const DEFAULT_ABROAD = 'hide';
+const ABROAD = ['hide', 'all', 'only'];
+
 // The Germany board's visa filter (src/services/sponsorship-de.js reads it
 // from the posting). Its own key, 'visa' in the URL: most German postings
 // don't say, so it starts at 'ANY', and the US default must not carry over.
@@ -58,6 +63,7 @@ export const INITIAL = {
   level: '',
   source: '',
   restriction: DEFAULT_RESTRICTION,
+  abroad: DEFAULT_ABROAD,
   status: DEFAULT_STATUS,
   view: DEFAULT_VIEW,
   page: 1,
@@ -79,6 +85,7 @@ function readFromUrl() {
     level: p.get('level') || '',
     source: p.get('source') || '',
     restriction: p.get('restriction') || DEFAULT_RESTRICTION,
+    abroad: ABROAD.includes(p.get('abroad')) ? p.get('abroad') : DEFAULT_ABROAD,
     status: STATUSES.includes(p.get('status')) ? p.get('status') : DEFAULT_STATUS,
     view: p.get('view') === 'list' ? 'list' : DEFAULT_VIEW,
     page: Math.max(1, Number(p.get('page')) || 1),
@@ -105,6 +112,7 @@ function writeToUrl(filters) {
   if (filters.restriction && filters.restriction !== DEFAULT_RESTRICTION) {
     p.set('restriction', filters.restriction);
   }
+  if (filters.abroad && filters.abroad !== DEFAULT_ABROAD) p.set('abroad', filters.abroad);
   if (filters.status !== DEFAULT_STATUS) p.set('status', filters.status);
   if (filters.view !== DEFAULT_VIEW) p.set('view', filters.view);
   if (filters.page > 1) p.set('page', filters.page);
@@ -129,6 +137,7 @@ export const FILTER_DEFAULTS = {
   level: '',
   source: '',
   restriction: DEFAULT_RESTRICTION,
+  abroad: DEFAULT_ABROAD,
   status: DEFAULT_STATUS,
 };
 
