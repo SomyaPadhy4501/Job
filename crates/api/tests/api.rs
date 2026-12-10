@@ -6764,7 +6764,7 @@ async fn the_board_check_reads_postings_with_groq_and_keeps_quoted_verdicts() {
     let (made_up, _) = insert_described_job(
         &probe.pool,
         "Platform Engineer",
-        "You will run Kubernetes. Candidates must be based in the United States.",
+        "You will run Kubernetes. Candidates must be authorized to work in the United States.",
     )
     .await;
     let mut verdicts = std::collections::HashMap::new();
