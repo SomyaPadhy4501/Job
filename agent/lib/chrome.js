@@ -646,6 +646,28 @@ export class Browser {
     let codePressed = 0;
     let s = {};
     let toldYou = false;
+    // Once: the agent's own press of Sign In, when the extension's didn't
+    // reach the site (Citi's Workday: email and password in, Sign In
+    // pressed, and the page neither moved nor said a word). A real mouse
+    // press, as on Save and Continue (advance), then Enter in the password
+    // box. True once the sign-in step is gone.
+    let pressedOurselves = false;
+    const pressOurselves = async () => {
+      if (pressedOurselves) return false;
+      pressedOurselves = true;
+      for (const how of ['mouse', 'enter']) {
+        if (!(await this.pressSignIn(how))) return false;
+        log('sign-in pressed by the agent', how);
+        for (let i = 0; i < 12; i++) {
+          await page.waitForTimeout(1500);
+          if (!Browser.isGate(await this.gate())) return true;
+          // The site answered (a wrong password, an unverified account):
+          // that's for you, with its words.
+          if ((await this.errors()).length) return false;
+        }
+      }
+      return false;
+    };
     while (Date.now() < until) {
       await page.waitForTimeout(1500);
       g = await this.gate();
@@ -663,6 +685,10 @@ export class Browser {
       // It's yours: the extension couldn't sign in. You're told once, with
       // the window in front, and it waits as long as the extension does.
       if (s.state === 'your-turn') {
+        // The extension pressed and the site said nothing: pressed once more
+        // by the agent, like a person, before it's handed to you.
+        if (!toldYou && !(await this.errors()).length && (await pressOurselves()))
+          return { state: 'done', url: page.url(), by: 'extension' };
         until = Math.min(longest, Math.max(until, s.until || Date.now() + 8 * 60_000));
         if (!toldYou) {
           toldYou = true;
@@ -693,6 +719,36 @@ export class Browser {
       // agent's form for you starts from it, and lessons.js keeps it.
       pageSays: (await this.errors()).join(' | ').slice(0, 300),
     };
+  }
+
+  // Workday's Sign In, pressed by the agent: `mouse`, a real press at the
+  // button's centre (Workday's transparent click_filter over it takes it);
+  // `enter`, Enter in the password box. Only on the sign-in view (not
+  // Create Account) with both boxes already filled by the extension;
+  // nothing is typed here. False when there's nothing to press.
+  async pressSignIn(how = 'mouse') {
+    const page = this.current();
+    const panel = page.locator('[data-automation-id="signInContent"]').filter({ visible: true }).first();
+    if (!(await panel.count().catch(() => 0))) return false;
+    const ready = await panel
+      .evaluate((p) => {
+        const email = p.querySelector('input[data-automation-id="email"]');
+        const password = p.querySelector('input[type="password"][data-automation-id="password"]');
+        return !!(email?.value && password?.value) && !p.querySelector('[data-automation-id="verifyPassword"]');
+      })
+      .catch(() => false);
+    if (!ready) return false;
+    if (how === 'enter') {
+      const box = panel.locator('input[type="password"][data-automation-id="password"]').first();
+      return box.press('Enter', { timeout: 5000 }).then(() => true, () => false);
+    }
+    const button = panel.locator('[data-automation-id="signInSubmitButton"]').first();
+    if (!(await button.count().catch(() => 0))) return false;
+    await button.scrollIntoViewIfNeeded().catch(() => {});
+    const box = await button.boundingBox().catch(() => null);
+    if (!box) return false;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    return true;
   }
 
   // What the extension's sign-in helper is doing on this page (agentSignIn):

@@ -30,6 +30,8 @@
 //      required: that field comes back as a question, with Workday's words.
 //  14. Verizon's first step: Address Line 1 and "How Did You Hear About
 //      Us?" asked once, then filled from your answers on the next run.
+//  15. Citi: the extension's Sign In press doesn't reach the site and it
+//      says nothing; the agent presses it itself, signs in, fills.
 //  13. Tempus's typed acknowledgement: asked once, then your answer is
 //      typed on the next run (read afresh, matched by its first 300
 //      characters) and kept.
@@ -109,7 +111,9 @@ function signIn() {
     '<label for="pw">Password</label><input id="pw" data-automation-id="password" type="password">' +
     '<button data-automation-id="signInSubmitButton">Sign In</button>' +
     '<button data-automation-id="createAccountLink">Create Account</button></div>';
-  app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', () => {
+  app.querySelector('[data-automation-id=signInSubmitButton]').addEventListener('click', (e) => {
+    // /trusted/: a Sign In that takes only a real press (Citi's).
+    if (location.pathname.includes('/trusted/') && !e.isTrusted) return void fetch('/__event/untrusted-sign-in', { method: 'POST' });
     if (app.querySelector('#pw').value === 'test-pass-only' && app.querySelector('#em').value === 'pat@example.invalid') {
       fetch('/__event/signed-in', { method: 'POST' });
       render(1);
@@ -480,6 +484,19 @@ try {
   profile.answers.length = 0;
   delete profile.profile.misc;
   console.log('ok 14 - questions your profile doesn\'t answer: asked once, your answers used on the next run');
+
+  // 15. Citi: an account this browser made here before, and a Sign In that
+  // takes only a real press. The extension's press doesn't reach it and the
+  // site says nothing; the agent presses it itself and goes on.
+  await sw.evaluate(() =>
+    chrome.storage.local.get('jobSiteAccounts').then((r) => chrome.storage.local.set({ jobSiteAccounts: { ...(r.jobSiteAccounts || {}), fixture15: { created: Date.now() } } }))
+  );
+  const signedBefore = events.filter((e) => e === 'signed-in').length;
+  const r15 = await run(item('i15', 'https://fixture15.wd5.myworkdayjobs.com/en-US/site/job/trusted/Software-Engineer_R15'), { accounts: true });
+  assert.ok(events.includes('untrusted-sign-in'), 'the extension pressed first: ' + JSON.stringify(events));
+  assert.equal(events.filter((e) => e === 'signed-in').length, signedBefore + 1, 'signed in by the agent\'s own press: ' + JSON.stringify(r15));
+  assert.equal(r15.outcome, 'awaiting_approval', JSON.stringify(r15));
+  console.log('ok 15 - a Sign In that takes only a real press: pressed by the agent, signed in, filled for approval');
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();
