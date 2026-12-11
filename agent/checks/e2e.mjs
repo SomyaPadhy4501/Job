@@ -27,6 +27,9 @@
 //      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
 //      required: that field comes back as a question, with Workday's words.
+//  13. Tempus's typed acknowledgement: asked once, then your answer is
+//      typed on the next run (read afresh, matched by its first 300
+//      characters) and kept.
 //   9. A locked Workday account: the extension's sign-in (auto-apply's, also
 //      the agent's since 2026-12-10) reads Workday's message and stops; the
 //      agent stops at once with those words, not after its 3-minute wait.
@@ -124,6 +127,13 @@ const PAGES = {
 const UNMARKED = location.pathname.includes('/unmarked/');
 if (UNMARKED)
   PAGES[1] += '<div data-automation-id="formField-source"><label for="src">How Did You Hear About Us?</label><input id="src"></div>';
+// /ack/: Tempus's typed acknowledgement, a required box under a question
+// far longer than the 300 characters the agent's form shows.
+if (location.pathname.includes('/ack/'))
+  PAGES[2] += '<div data-automation-id="formField-ack"><label for="ack">Please type your full name in the box below to acknowledge: ' +
+    'I have read and fully understand the questions asked in this application. '.repeat(3) +
+    'I certify that the information on this application and its supporting documents is true, accurate and complete. '.repeat(3) +
+    '</label><textarea id="ack" required aria-required="true"></textarea></div>';
 // /overlay/: Workday's transparent "click_filter" lies over the footer
 // button, and only it takes a press (the button itself ignores clicks).
 const OVERLAY = location.pathname.includes('/overlay/');
@@ -406,6 +416,24 @@ try {
   assert.match(r10.note, /required and must have a value/, 'with Workday\'s words: ' + r10.note);
   assert.ok(statuses.find((s) => s.id === 'i10')?.questions?.length, 'questions sent with the status');
   console.log('ok 10 - Workday page that won\'t move on: the field it marked is asked, with its message');
+
+  // 13. The typed acknowledgement: asked once; your answer (saved under
+  // the question's first 300 characters, as the Queue page saves it) is
+  // typed on the very next run, minutes later, and kept.
+  const ack = 'https://fixture13.wd5.myworkdayjobs.com/en-US/site/job/ack/Software-Engineer_R13';
+  const r13a = await run(item('i13', ack), { accounts: true });
+  assert.equal(r13a.outcome, 'needs_you', JSON.stringify(r13a));
+  const askedAck = r13a.questions?.find((q) => /acknowledge/.test(q.label));
+  assert.ok(askedAck && askedAck.label.length <= 300, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
+  profile.answers.push({ question: askedAck.label, answer: 'Pat Example' });
+  const r13 = await run(item('i13', ack), { accounts: true });
+  assert.equal(r13.outcome, 'awaiting_approval', JSON.stringify(r13));
+  assert.ok(
+    summaries.get('i13').fields.some((f) => /acknowledge/.test(f.label) && f.value === 'Pat Example'),
+    'your answer is in the application: ' + JSON.stringify(summaries.get('i13').fields.filter((f) => /acknowledge/.test(f.label)))
+  );
+  profile.answers.length = 0;
+  console.log('ok 13 - a long acknowledgement: asked once, your answer typed on the next run and kept');
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();

@@ -1244,6 +1244,8 @@
           // it's listed for you to read before anything is sent.
           const own = F.savedAnswer(d.label, data.answers, companyName());
           if (await adapter.write(d, [own], null, active, { own: true })) {
+            // What the final check looks for in the box: this answer.
+            values = [own];
             group = 'Filled';
             reason = 'Your own answer to this acknowledgement: read it before you submit';
           } else {
@@ -1274,6 +1276,7 @@
               const answer = d.row && !own ? rowAnswer(d) : '';
               const mineValues = answer && F.clean(answer) !== F.clean(values[0]) ? F.answerValues(d, answer) : null;
               if (mineValues && d.el.isConnected && adapter.blank(d) && (await adapter.write(d, mineValues, null, active, { own: true }))) {
+                values = mineValues;
                 group = 'Filled';
                 reason = mineValues.note || 'Your saved answer to this question';
               } else {
