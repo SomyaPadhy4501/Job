@@ -1344,3 +1344,19 @@ test('a long question cut short where it was asked keeps its saved answer (Tempu
   // A short question is never taken as the start of a longer one.
   assert.equal(F.savedAnswer('Are you willing to relocate to Austin?', [{ question: 'Are you willing to relocate', answer: 'Yes' }]), null);
 });
+
+test('a field your profile leaves empty takes your saved answer to it (Address Line 1 answered on the Queue page)', () => {
+  const answers = [
+    { question: 'Address Line 1', answer: '12 Main St' },
+    { question: 'Postal Code', answer: '02115' },
+  ];
+  assert.deepEqual([...F.resolve(field('Address Line 1'), { address: { city: 'Boston' } }, answers)], ['12 Main St']);
+  assert.deepEqual([...F.resolve(field('Postal Code'), { address: { city: 'Boston' } }, answers)], ['02115']);
+  // Your profile's own value still comes first.
+  assert.deepEqual([...F.resolve(field('Postal Code'), { address: { postalCode: '10001' } }, answers)], ['10001']);
+  // "How did you hear": your answer matched loosely, as the profile's is
+  // (LinkedIn is also "Job Board - LinkedIn").
+  const hear = F.answerValues({ label: 'How Did You Hear About Us?', type: 'text' }, 'LinkedIn');
+  assert.deepEqual([...hear], ['LinkedIn']);
+  assert.equal(hear.loose, true);
+});

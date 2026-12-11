@@ -78,14 +78,19 @@ function openQuestions(fields) {
     const bare = questionOf(f);
     if (!bare || seen.has(bare.toLowerCase())) continue;
     seen.add(bare.toLowerCase());
-    const options = (f.options || []).map(clean).filter(Boolean).slice(0, 12);
+    const options = [...new Set((f.options || []).map(clean).filter(Boolean))];
     const searched = [...new Set((f.searched || []).map(clean).filter(Boolean))];
-    let tail = options.length >= 2 ? ` [options: ${options.join(' | ')}]` : '';
-    if (!tail && searched.length) {
-      // As many as fit in the label's 300 characters.
-      const room = 300 - bare.length - ' [suggestions: ]'.length;
+    // As many as fit in the label's 300 characters.
+    const fit = (list, word) => {
+      const room = 300 - bare.length - ` [${word}: ]`.length;
       const kept = [];
-      for (const o of searched) if ([...kept, o].join(' | ').length <= room) kept.push(o);
+      for (const o of list) if ([...kept, o].join(' | ').length <= room) kept.push(o);
+      return kept;
+    };
+    const choices = fit(options, 'options');
+    let tail = choices.length >= 2 ? ` [options: ${choices.join(' | ')}]` : '';
+    if (!tail && searched.length) {
+      const kept = fit(searched, 'suggestions');
       if (kept.length) tail = ` [suggestions: ${kept.join(' | ')}]`;
     }
     const label = tail && bare.length + tail.length <= 300 ? bare + tail : bare.slice(0, 300);

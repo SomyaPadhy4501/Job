@@ -28,6 +28,8 @@
 //      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
 //      required: that field comes back as a question, with Workday's words.
+//  14. Verizon's first step: Address Line 1 and "How Did You Hear About
+//      Us?" asked once, then filled from your answers on the next run.
 //  13. Tempus's typed acknowledgement: asked once, then your answer is
 //      typed on the next run (read afresh, matched by its first 300
 //      characters) and kept.
@@ -128,6 +130,12 @@ const PAGES = {
 const UNMARKED = location.pathname.includes('/unmarked/');
 if (UNMARKED)
   PAGES[1] += '<div data-automation-id="formField-source"><label for="src">How Did You Hear About Us?</label><input id="src"></div>';
+// /hear/: Verizon's first step: Address Line 1 (not in the profile) and
+// "How Did You Hear About Us?" without the profile's answer on its list.
+if (location.pathname.includes('/hear/'))
+  PAGES[1] +=
+    '<div data-automation-id="formField-addressLine1"><label for="a1">Address Line 1</label><input id="a1" required aria-required="true"></div>' +
+    '<div data-automation-id="formField-source"><label for="hear">How Did You Hear About Us?</label><select id="hear" required aria-required="true"><option value="">Select One</option><option value="c">Company Career Site</option><option value="r">Recruitment Event / Conference</option></select></div>';
 // /ack/: Tempus's typed acknowledgement, a required box under a question
 // far longer than the 300 characters the agent's form shows.
 if (location.pathname.includes('/ack/'))
@@ -449,6 +457,29 @@ try {
   );
   profile.answers.length = 0;
   console.log('ok 13 - a long acknowledgement: asked once, your answer typed on the next run and kept');
+
+  // 14. Questions your profile doesn't answer, answered once on the Queue
+  // page (saved answers, as the form saves them): used on the next run, an
+  // empty profile field and one whose profile value isn't on the list alike.
+  profile.profile.misc = { howDidYouHear: 'Glassdoor' };
+  const hear = 'https://fixture14.wd5.myworkdayjobs.com/en-US/site/job/hear/Software-Engineer_R14';
+  const r14a = await run(item('i14', hear), { accounts: true });
+  assert.equal(r14a.outcome, 'needs_you', JSON.stringify(r14a));
+  const q14 = (re) => r14a.questions?.find((q) => re.test(q.label));
+  assert.ok(q14(/Address Line 1/), 'Address Line 1 is asked: ' + JSON.stringify(r14a.questions));
+  const hearQ = q14(/How Did You Hear/);
+  assert.ok(hearQ, 'How Did You Hear is asked: ' + JSON.stringify(r14a.questions));
+  assert.match(hearQ.label, /\[options: .*Company Career Site/, 'with its options');
+  const bare = (label) => label.replace(/\s*\[(?:options|suggestions):.*\]$/, '');
+  profile.answers.push({ question: bare(q14(/Address Line 1/).label), answer: '12 Main St' }, { question: bare(hearQ.label), answer: 'Company Career Site' });
+  const r14 = await run(item('i14', hear), { accounts: true });
+  assert.equal(r14.outcome, 'awaiting_approval', JSON.stringify(r14));
+  const f14 = summaries.get('i14').fields;
+  assert.ok(f14.some((f) => /Address Line 1/.test(f.label) && f.value === '12 Main St'), 'your address: ' + JSON.stringify(f14));
+  assert.ok(f14.some((f) => /How Did You Hear/.test(f.label) && f.value === 'Company Career Site'), 'your answer, not the profile\'s: ' + JSON.stringify(f14));
+  profile.answers.length = 0;
+  delete profile.profile.misc;
+  console.log('ok 14 - questions your profile doesn\'t answer: asked once, your answers used on the next run');
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();

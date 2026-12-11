@@ -1415,6 +1415,9 @@
           return [...new Set(await pickerOptions(d, active))];
         } finally {
           closePrompt(d);
+          // Not left focused: a focused box reads as one you're typing in
+          // (and then gets no AI draft).
+          if (d.el.isConnected && doc.activeElement === d.el) d.el.blur?.();
         }
       }
       if (d.type !== 'combo' || !available(d)) return [];

@@ -1409,6 +1409,8 @@
     const c = classify(d);
     const field = c.kind === 'row' || c.kind === 'education' ? (c.field === 'highest' ? 'degree' : c.field) : '';
     if (['degree', 'school', 'field'].includes(field) && clean(answer)) return eduValues(field, { [field]: clean(answer) }, d);
+    // "LinkedIn" is also "Job Board - LinkedIn", as from your profile.
+    if (c.path === 'misc.howDidYouHear' && clean(answer)) return loose([clean(answer)]);
     return [answer];
   }
 
@@ -2036,8 +2038,9 @@
           const typed = dateAsShown(value, d.placeholder);
           if (typed) return [typed];
         }
-        // Nothing in the profile: a saved answer to the same question, if any.
-        if ((value == null || value === '') && /^(?:preferences|misc)\./.test(c.path)) value = savedAnswer(d.label, answers, company);
+        // Nothing in the profile: a saved answer to the same question, if any
+        // (Address Line 1 you answered on the Queue page, a preference…).
+        if (value == null || value === '') value = savedAnswer(d.label, answers, company);
         if (c.path === 'preferences.workMode') return workModeLabels[value] || [];
         // Option lists spell states their own way (a Workday dropdown too,
         // whose options show only once it's open).

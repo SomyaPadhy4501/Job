@@ -630,16 +630,18 @@
   // Still-empty open questions an AI may draft (F.draftCandidates).
   function draftableRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
       .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, maxLength: r.d.el?.maxLength, record: r }));
     return F.draftCandidates(items).map((item) => item.record);
   }
   // Still-empty Yes/No and dropdown questions an AI may answer
   // (F.choiceCandidates): no rule settled them, or your profile has the
   // answer but no option is spelled that way (`retry`).
+  // (None of these takes a field whose answer was a category, "Job Board":
+  // its own choices go to you to pick from, never an AI's draft.)
   function choiceRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
       .map((r) => {
         // `ask`: a question your profile answers (a language, a license,
         // travel) that it didn't settle this time: the AI may, with the same facts.
@@ -653,7 +655,7 @@
   // field each asks for (F.lookupCandidates), and it's filled from there.
   function lookupRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
       .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, record: r }));
     return F.lookupCandidates(items).map((item) => item.record);
   }
@@ -1270,15 +1272,21 @@
             } else if (values.choices?.length) {
               reason = '“' + F.clean(values[0]).slice(0, 60) + '” has more choices under it: pick one';
             } else {
-              // A school, degree or field of study the list doesn't have:
-              // your own saved answer to this question (the one you gave on
-              // the Queue page when it was asked), closest option too.
-              const answer = d.row && !own ? rowAnswer(d) : '';
+              // A list without your profile's value (a school, a field of
+              // study, how you heard of the job): your own saved answer to
+              // this question (the one you gave on the Queue page when it
+              // was asked), when it says something else; its closest option
+              // too.
+              const answer = own || !['row', 'profile', 'education', 'experience'].includes(kind) ? '' : d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, companyName());
               const mineValues = answer && F.clean(answer) !== F.clean(values[0]) ? F.answerValues(d, answer) : null;
               if (mineValues && d.el.isConnected && adapter.blank(d) && (await adapter.write(d, mineValues, null, active, { own: true }))) {
                 values = mineValues;
                 group = 'Filled';
                 reason = mineValues.note || 'Your saved answer to this question';
+              } else if (mineValues?.choices?.length) {
+                // Your answer is a category ("Job Board"): its choices.
+                values.choices = mineValues.choices;
+                reason = '“' + F.clean(mineValues[0]).slice(0, 60) + '” has more choices under it: pick one';
               } else {
                 reason = country ? 'Choose ' + country : 'Not in this list: choose one of its options';
                 // What the list offered when it was searched.
@@ -1342,7 +1350,7 @@
         if (!r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
         const kind = F.classify(r.d).kind;
         if (['resume', 'coverLetter', 'protected', 'question', 'manual'].includes(kind)) continue;
-        const missed = r.group === 'Needs you' && !r.action && /^(?:Check the value|Choose )/.test(r.reason || '');
+        const missed = r.group === 'Needs you' && !r.action && /^(?:Check the value|Not in this list|Choose )/.test(r.reason || '');
         if (r.group !== 'Filled' && !missed) continue;
         const ok = await adapter.write(r.d, r.values, null, active).catch(() => false);
         if (ok && missed) Object.assign(r, { group: 'Filled', reason: SENSITIVE[kind] || '' });
@@ -1490,7 +1498,9 @@
       value,
       drafted: r.group === 'AI drafts',
       // A choice nothing settled: its options, for the agent's form for you.
-      options: Array.isArray(r.choice) ? r.choice.slice(0, 12).map((o) => F.clean(o).slice(0, 80)) : [],
+      // A category's choices ("Job Board > LinkedIn") when your answer was
+      // the category.
+      options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : []).slice(0, 30).map((o) => F.clean(o).slice(0, 80)),
       // What a search list showed when nothing in it was taken: offered as
       // suggestions (you may still type your own).
       // The row it's in, as the page numbers it ("Education 2").
