@@ -993,9 +993,15 @@ export class Browser {
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
       r = await sw.evaluate((a) => globalThis.agentCheck(a), { url: page.url(), itemId, page: step });
-      if (r?.ok || !['no_form', 'no_script'].includes(r?.error)) break;
-      await page.waitForTimeout(2000);
+      if (r?.ok || !['no_form', 'no_script', 'page_changed'].includes(r?.error)) break;
+      // The step was still drawing itself under the check (Workday's My
+      // Experience): wait for it to stop, then type and check it again, as
+      // the first fill does.
+      if (r?.error === 'page_changed') await this.steady();
+      else await page.waitForTimeout(2000);
     }
+    if (r?.error === 'page_changed')
+      return { ...r, message: 'the page kept changing while your approved answers were typed in (it never settled).' };
     return r || { ok: false, message: 'The extension did not answer.' };
   }
 

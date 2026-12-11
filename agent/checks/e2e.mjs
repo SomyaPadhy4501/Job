@@ -22,7 +22,8 @@
 //   7. iCIMS-style login (email, then password), accounts allowed: the
 //      extension does both steps, then the form is filled for approval.
 //   8. A new Workday company: sign-in fails, the account is created, filled.
-//  12. A step that draws its fields late: the agent waits for it, fills it.
+//  12. A step that draws its fields late: the agent waits for it, fills it;
+//      approved, the same wait while sending, then submitted once.
 //  11. Workday's overlay over its Save and Continue button: the press goes
 //      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
@@ -148,6 +149,13 @@ function render(n) {
   const pressed = OVERLAY ? app.querySelector('[data-automation-id=click_filter]') : app.querySelector('[data-automation-id=pageFooterNextButton]');
   if (OVERLAY) app.querySelector('[data-automation-id=pageFooterNextButton]').addEventListener('click', () => fetch('/__event/button-ignored', { method: 'POST' }));
   if (late) setTimeout(() => { const at = app.querySelector('#later'); if (at) at.outerHTML = PAGES[n].slice(PAGES[n].indexOf('<div data-automation-id="formField-')); }, 2500);
+  // …and, as Workday does once it reads an attached resume, draws a new
+  // first field above the others while the step is being filled.
+  if (SLOW && n === 2)
+    app.addEventListener('change', (e) => {
+      if (e.target.id !== 'cv' || app.querySelector('#jt')) return;
+      setTimeout(() => app.querySelector('[data-automation-id="formField-resume"]')?.insertAdjacentHTML('beforebegin', '<div data-automation-id="formField-jobTitle"><label for="jt">Job Title</label><input id="jt"></div>'), 300);
+    });
   pressed.addEventListener('click', () => {
     if (n === 3) {
       fetch('/__event/submitted', { method: 'POST' });
@@ -401,7 +409,14 @@ try {
   assert.equal(r12.outcome, 'awaiting_approval', JSON.stringify(r12));
   assert.equal(r12.pages, 3, 'every page reached: ' + JSON.stringify(r12));
   assert.ok(summaries.get('i12').fields.some((f) => /resume/i.test(f.label)), 'the late field was filled: ' + JSON.stringify(summaries.get('i12').fields));
-  console.log('ok 12 - a step that draws its fields late: waited for and filled, 3 pages for approval');
+  // Approved: the same late step while sending (Tempus, 2026-12-11: "Not
+  // sent: The page changed while it was being filled").
+  const before12 = events.filter((e) => e === 'submitted').length;
+  approve('i12');
+  const sent12 = await run(item('i12', 'https://fixture12.wd5.myworkdayjobs.com/en-US/site/job/slow/Software-Engineer_R12', 'approved'), { accounts: true });
+  assert.equal(sent12.outcome, 'submitted', JSON.stringify(sent12));
+  assert.equal(events.filter((e) => e === 'submitted').length, before12 + 1, 'submitted once');
+  console.log('ok 12 - a step that draws its fields late: waited for and filled, 3 pages for approval; approved, sent once');
 
   // 11. The footer button under Workday's overlay: pressed through it.
   const r11 = await run(item('i11', 'https://fixture11.wd5.myworkdayjobs.com/en-US/site/job/overlay/Software-Engineer_R11'), { accounts: true });

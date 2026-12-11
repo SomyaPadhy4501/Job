@@ -1584,7 +1584,9 @@
       if (final && adapter.challenge()) return { ok: false, error: 'captcha', message: CAPTCHA_STOP };
       return { ok: true, final };
     } catch (err) {
-      return { ok: false, error: 'differs', message: explain(err), problems: err?.problems || [] };
+      // `page_changed`: the step was still drawing itself (Workday adds its
+      // fields a few at a time); the agent waits for it and checks again.
+      return { ok: false, error: err?.code || 'differs', message: explain(err), problems: err?.problems || [] };
     }
   }
   // ─── After you submit: offer to save the new answers ─────────────────────
@@ -2335,7 +2337,7 @@
     // profile; then the check below.
     const approved = fields.filter((f) => !isFile(f) && f.value).map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page, value: f.value }));
     const out = await runFill({ auto: true, drafts: false, resumeId, answers: approved, page });
-    if (!out) throw new Error('The page changed while it was being filled. Press Retry to try again.');
+    if (!out) throw Object.assign(new Error('The page changed while it was being filled. Press Retry to try again.'), { code: 'page_changed' });
     await pause(600);
     // Your approved answers where the fill still left a box empty.
     // Something else already in a box is never replaced: the check stops.
