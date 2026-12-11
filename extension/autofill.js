@@ -1239,20 +1239,24 @@
               if (!text || !(await adapter.write(d, [text], null, () => true))) throw new Error('Paste it yourself');
             },
           };
-        } else if (kind === 'protected' && ['text', 'textarea'].includes(d.type) && F.savedAnswer(d.label, data.answers, companyName())) {
-          // A box you sign by typing ("Please type your full name in the box
-          // below to acknowledge…", Workday on Tempus): only your own saved
-          // answer to that exact question, never your profile's name, and
-          // it's listed for you to read before anything is sent.
+        } else if ((kind === 'protected' || kind === 'manual') && d.type !== 'checkbox' && F.savedAnswer(d.label, data.answers, companyName())) {
+          // A question only you answer ("Complete personally": a box you
+          // sign by typing your name, work authorization or sponsorship
+          // worded the site's own way, relatives at the company): only your
+          // own saved answer to that exact question (the one you gave on
+          // the Queue page when it was asked), never your profile's, and
+          // it's listed for you to read before anything is sent. A box to
+          // tick (an agreement) never takes one.
           const own = F.savedAnswer(d.label, data.answers, companyName());
-          if (await adapter.write(d, [own], null, active, { own: true })) {
+          const mine = ['text', 'textarea'].includes(d.type) ? [own] : F.loosely([own]);
+          if (await adapter.write(d, mine, null, active, { own: true })) {
             // What the final check looks for in the box: this answer.
-            values = [own];
+            values = mine;
             group = 'Filled';
-            reason = 'Your own answer to this acknowledgement: read it before you submit';
+            reason = 'Your own answer to this question: read it before you submit';
           } else {
             group = d.required ? 'Needs you' : 'Skipped';
-            reason = 'Complete personally';
+            reason = 'Your answer “' + F.clean(own).slice(0, 40) + '” isn’t one of its options: choose one';
           }
         } else if (kind === 'protected') {
           group = d.required ? 'Needs you' : 'Skipped';
@@ -1500,7 +1504,9 @@
       // A choice nothing settled: its options, for the agent's form for you.
       // A category's choices ("Job Board > LinkedIn") when your answer was
       // the category.
-      options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : []).slice(0, 30).map((o) => F.clean(o).slice(0, 80)),
+      options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
+        .slice(0, 30)
+        .map((o) => F.clean(o).slice(0, 80)),
       // What a search list showed when nothing in it was taken: offered as
       // suggestions (you may still type your own).
       // The row it's in, as the page numbers it ("Education 2").
@@ -1533,6 +1539,12 @@
     if (outcome.drafting && opts.drafts) {
       await Promise.race([outcome.drafting, pause(45_000)]);
     }
+    // Dropdowns still open whose options show only once opened (Workday's
+    // "Select One"): read, nothing chosen, so the question put to you on
+    // the Queue page offers the site's own choices.
+    try {
+      await peekChoices(outcome.records);
+    } catch {}
     // `summary`: this step as the Queue page will show it for your approval
     // (agentSummary puts the steps together). The agreements the step won't
     // go on without are ticked, as auto-apply does: they're listed there for

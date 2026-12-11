@@ -28,8 +28,10 @@
 //      to the overlay, the pages move on, the application is filled.
 //  10. A Workday page that won't move on because of a field it didn't mark
 //      required: that field comes back as a question, with Workday's words.
-//  14. Verizon's first step: Address Line 1 and "How Did You Hear About
-//      Us?" asked once, then filled from your answers on the next run.
+//  14. Verizon's first step: Address Line 1, "How Did You Hear About Us?"
+//      and a work authorization question only you answer (Citi's wording,
+//      with its options), asked once, then filled from your answers on the
+//      next run.
 //  15. Citi: the extension's Sign In press doesn't reach the site and it
 //      says nothing; the agent presses it itself, signs in, fills.
 //  13. Tempus's typed acknowledgement: asked once, then your answer is
@@ -139,7 +141,8 @@ if (UNMARKED)
 if (location.pathname.includes('/hear/'))
   PAGES[1] +=
     '<div data-automation-id="formField-addressLine1"><label for="a1">Address Line 1</label><input id="a1" required aria-required="true"></div>' +
-    '<div data-automation-id="formField-source"><label for="hear">How Did You Hear About Us?</label><select id="hear" required aria-required="true"><option value="">Select One</option><option value="c">Company Career Site</option><option value="r">Recruitment Event / Conference</option></select></div>';
+    '<div data-automation-id="formField-source"><label for="hear">How Did You Hear About Us?</label><select id="hear" required aria-required="true"><option value="">Select One</option><option value="c">Company Career Site</option><option value="r">Recruitment Event / Conference</option></select></div>' +
+    '<div data-automation-id="formField-auth"><label for="auth">Are you legally authorized to work in the country or jurisdiction where the position to which you are applying is located?</label><select id="auth" required aria-required="true"><option value="">Select One</option><option value="y">Yes</option><option value="n">No</option></select></div>';
 // /ack/: Tempus's typed acknowledgement, a required box under a question
 // far longer than the 300 characters the agent's form shows.
 if (location.pathname.includes('/ack/'))
@@ -475,12 +478,21 @@ try {
   assert.ok(hearQ, 'How Did You Hear is asked: ' + JSON.stringify(r14a.questions));
   assert.match(hearQ.label, /\[options: .*Company Career Site/, 'with its options');
   const bare = (label) => label.replace(/\s*\[(?:options|suggestions):.*\]$/, '');
-  profile.answers.push({ question: bare(q14(/Address Line 1/).label), answer: '12 Main St' }, { question: bare(hearQ.label), answer: 'Company Career Site' });
+  // A question only you answer ("Complete personally"), with its options.
+  const authQ = q14(/legally authorized/);
+  assert.ok(authQ, 'the work authorization question is asked: ' + JSON.stringify(r14a.questions));
+  assert.match(authQ.label, /\[options: Yes \| No\]/, 'with its options');
+  profile.answers.push(
+    { question: bare(q14(/Address Line 1/).label), answer: '12 Main St' },
+    { question: bare(hearQ.label), answer: 'Company Career Site' },
+    { question: bare(authQ.label), answer: 'Yes' }
+  );
   const r14 = await run(item('i14', hear), { accounts: true });
   assert.equal(r14.outcome, 'awaiting_approval', JSON.stringify(r14));
   const f14 = summaries.get('i14').fields;
   assert.ok(f14.some((f) => /Address Line 1/.test(f.label) && f.value === '12 Main St'), 'your address: ' + JSON.stringify(f14));
   assert.ok(f14.some((f) => /How Did You Hear/.test(f.label) && f.value === 'Company Career Site'), 'your answer, not the profile\'s: ' + JSON.stringify(f14));
+  assert.ok(f14.some((f) => /legally authorized/.test(f.label) && f.value === 'Yes'), 'your answer to a question only you answer: ' + JSON.stringify(f14));
   profile.answers.length = 0;
   delete profile.profile.misc;
   console.log('ok 14 - questions your profile doesn\'t answer: asked once, your answers used on the next run');
