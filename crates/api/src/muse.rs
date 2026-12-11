@@ -14,6 +14,9 @@
 //! user's computer goes first, and Muse takes a queued job only while that
 //! computer hasn't checked in for [`PC_FRESH_MINUTES`]. A job Muse takes is
 //! claimed for it (migration 021), so a computer that comes back skips it.
+//! A user who sends Workday to Muse (Auto-apply page, migration 026) has
+//! Muse take their queued Workday jobs even while the computer runs, and
+//! the computer's agent leaves them alone.
 //!
 //! Muse fills, then waits for the user. It reports every field it filled
 //! (`report_result` with `fields`), which becomes the application the user
@@ -178,6 +181,49 @@ pub async fn create_token(
             "mcpUrl": format!("{}/api/mcp", site(&state)),
         })),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct WorkdayBody {
+    on: bool,
+}
+
+/// `GET /api/me/workday-muse`: whether the user's Workday applications go
+/// to Muse (migration 026), and when Muse last checked in.
+pub async fn workday_setting(
+    State(state): State<AppState>,
+    signed: Signed,
+) -> ApiResult<Json<Value>> {
+    workday_json(&state, signed.user.id).await
+}
+
+/// `PUT /api/me/workday-muse` `{on}`: send Workday applications to Muse, or
+/// back to the apply agent on the computer.
+pub async fn set_workday_setting(
+    State(state): State<AppState>,
+    signed: Signed,
+    JsonBody(body): JsonBody<WorkdayBody>,
+) -> ApiResult<Json<Value>> {
+    let pool = state.pool()?;
+    db::claims::set_workday_to_muse(pool, signed.user.id, body.on).await?;
+    db::audit(
+        pool,
+        Some(signed.user.id),
+        if body.on {
+            "workday_to_muse_on"
+        } else {
+            "workday_to_muse_off"
+        },
+    )
+    .await?;
+    workday_json(&state, signed.user.id).await
+}
+
+async fn workday_json(state: &AppState, user_id: Uuid) -> ApiResult<Json<Value>> {
+    let pool = state.pool()?;
+    let on = db::claims::workday_to_muse(pool, user_id).await?;
+    let seen = db::claims::last_seen(pool, user_id, MUSE_SCOPE).await?;
+    Ok(Json(json!({ "on": on, "museSeen": seen.map(rfc) })))
 }
 
 fn site(state: &AppState) -> &str {
@@ -458,12 +504,18 @@ async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
     if let Some(job) = approved_job(state, user_id).await? {
         return Ok(job);
     }
-    if pc_running(state, user_id).await? {
+    // While the computer's agent runs it has the queue, except Workday jobs
+    // when the user sends those to Muse (migration 026).
+    let workday = if !pc_running(state, user_id).await? {
+        db::claims::Workday::Any
+    } else if db::claims::workday_to_muse(pool, user_id).await? {
+        db::claims::Workday::Only
+    } else {
         return Ok(json!({
             "job": null,
             "reason": "The apply agent on the user's computer is running, so it has the queue.",
         }));
-    }
+    };
     let Some(id) = db::claims::claim_next(
         pool,
         user_id,
@@ -471,10 +523,18 @@ async fn next_job(state: &AppState, user_id: Uuid) -> ApiResult<Value> {
         MUSE_CLAIM_MINUTES,
         0,
         crate::queue::AUTO_APPLY_READY,
+        workday,
     )
     .await?
     else {
-        return Ok(json!({ "job": null, "reason": NOTHING_FOR_MUSE }));
+        return Ok(json!({
+            "job": null,
+            "reason": if workday == db::claims::Workday::Only {
+                "No Workday job is waiting for Muse. The apply agent on the user's computer is running and has the other jobs."
+            } else {
+                NOTHING_FOR_MUSE
+            },
+        }));
     };
     let Some(row) = db::queue::get_item(pool, user_id, id).await? else {
         return Ok(json!({ "job": null, "reason": "No job is waiting in the queue." }));
@@ -529,6 +589,7 @@ async fn approved_job(state: &AppState, user_id: Uuid) -> ApiResult<Option<Value
             MUSE,
             MUSE_CLAIM_MINUTES,
             crate::queue::AUTO_APPLY_READY,
+            db::claims::Workday::Any,
         )
         .await?;
         if claimed.is_none() {
@@ -738,6 +799,7 @@ async fn held(state: &AppState, user_id: Uuid, item: &str) -> ApiResult<db::queu
         MUSE,
         MUSE_CLAIM_MINUTES,
         crate::queue::AUTO_APPLY_READY,
+        db::claims::Workday::Any,
     )
     .await?
     .is_none()

@@ -151,6 +151,42 @@ function musePrompt(url, token) {
   ].join('\n');
 }
 
+// Workday applications to Muse instead of the agent on this computer
+// (/api/me/workday-muse, migration 026): it takes them even while the
+// computer is on, and the computer's agent leaves them alone.
+function WorkdayToMuse() {
+  const qc = useQueryClient();
+  const setting = usePrivateQuery(['workday-muse'], '/api/me/workday-muse');
+  const change = useMutation({
+    mutationFn: (on) => api('/api/me/workday-muse', { method: 'PUT', body: { on } }),
+    onSuccess: (d) => qc.setQueryData(['workday-muse'], d),
+  });
+  const on = !!setting.data?.on;
+  return (
+    <div className="workday-muse">
+      <label className="field check">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={setting.isLoading || change.isPending}
+          onChange={(e) => change.mutate(e.target.checked)}
+        />
+        <span>
+          <strong>Workday jobs go to Muse</strong>, even while your computer is on. The agent on your computer leaves
+          them alone and does every other job. An application it already filled and you approved is still sent by it.
+        </span>
+      </label>
+      {on && setting.data && !setting.data.museSeen && (
+        <p className="muted small">Muse hasn't connected yet: create a token and send Muse the message below.</p>
+      )}
+      {on && setting.data?.museSeen && (
+        <p className="muted small">Muse last checked the queue {new Date(setting.data.museSeen).toLocaleString()}.</p>
+      )}
+      {change.error && <p className="error">{change.error.message}</p>}
+    </div>
+  );
+}
+
 function MuseSetup() {
   const qc = useQueryClient();
   const [made, setMade] = useState(null);
@@ -169,13 +205,14 @@ function MuseSetup() {
       <p>
         Muse, Meta's AI agent, has a browser on a cloud computer of its own, so it keeps going when your computer is
         off or asleep. Connect it to this board and it takes over the queue whenever the agent on your computer hasn't
-        checked in for a few minutes. Never both on one job: the job is held for whichever one started it.
+        checked in for a few minutes, and your Workday jobs at any time if you choose so below. Never both on one job:
+        the job is held for whichever one started it.
       </p>
       <ul className="substeps">
         <li>
-          <strong>It only fills.</strong> Muse leaves each application at its final page as <em>Ready for you to
-          submit</em>, or as <em>Needs you</em> with its questions, and you hear about it on Telegram. It can't mark
-          anything submitted.
+          <strong>Nothing is sent before you approve it.</strong> Muse fills each application, and the whole of it comes
+          to the <Link to="/queue">Queue</Link> page (<em>Approval needed</em>), or <em>Needs you</em> with its
+          questions. You read it, change any answer and approve; only then does Muse send exactly that.
         </li>
         <li>
           <strong>It never gets your profile.</strong> It sends the labels on the page and gets back values for those
@@ -186,6 +223,7 @@ function MuseSetup() {
           so it can sign in to job sites. The extension's copy stays on your computer.
         </li>
       </ul>
+      <WorkdayToMuse />
       <ol className="substeps">
         <li>
           {made ? (

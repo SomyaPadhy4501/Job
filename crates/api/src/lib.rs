@@ -475,6 +475,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
         .route("/api/me/muse-tokens", post(muse::create_token))
+        .route(
+            "/api/me/workday-muse",
+            get(muse::workday_setting).put(muse::set_workday_setting),
+        )
         // Alexa: the page's settings and links, and allowing a link.
         .route("/api/me/alexa", get(alexa::show))
         .route("/api/me/alexa/link-code", post(alexa::link_code))

@@ -376,6 +376,14 @@ fn on_host(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// Whether the link is on Workday ([`db::claims::WORKDAY_HOSTS`]).
+pub fn on_workday(url: &str) -> bool {
+    https_host(url).is_some_and(|host| db::claims::WORKDAY_HOSTS.iter().any(|d| on_host(&host, d)))
+}
+
+/// The agent's claim of a Workday job the user sends to Muse.
+const FOR_MUSE: &str = "Workday jobs go to Muse (your choice on the Auto-apply page), so the apply agent on your computer leaves this one alone.";
+
 /// Whether auto-apply may fill and submit this application: an https link
 /// on one of the systems it's ready for ([`AUTO_APPLY_READY`]), never
 /// through the job boards that forbid it.
@@ -1884,9 +1892,14 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
     let mut open: Vec<String> = AGENT_OPEN.iter().map(|s| (*s).to_owned()).collect();
     open.push("approved".to_owned());
     let rows = db::queue::list_queue(state.pool()?, user_id, Some(&open), 50).await?;
+    // Workday jobs Muse takes (migration 026): not this agent's to fill.
+    let to_muse = db::claims::workday_to_muse(state.pool()?, user_id).await?;
     let mut mine = Vec::new();
     for r in rows {
         if for_auto_apply(&r) {
+            continue;
+        }
+        if to_muse && r.status != "approved" && on_workday(&r.apply_url) {
             continue;
         }
         if r.status == "approved"
@@ -1994,6 +2007,7 @@ pub async fn agent_claim(
     let id = parse_id(&id)?;
     let pool = state.pool()?;
     let user_id = who.user.id;
+    let to_muse = db::claims::workday_to_muse(pool, user_id).await?;
     let claimed = db::claims::claim(
         pool,
         user_id,
@@ -2001,6 +2015,11 @@ pub async fn agent_claim(
         crate::muse::PC,
         PC_CLAIM_MINUTES,
         AUTO_APPLY_READY,
+        if to_muse {
+            db::claims::Workday::NotQueued
+        } else {
+            db::claims::Workday::Any
+        },
     )
     .await?;
     if let Some(until) = claimed {
@@ -2011,6 +2030,9 @@ pub async fn agent_claim(
         .ok_or(ApiError::NotFound)?;
     if for_auto_apply(&row) {
         return Err(ApiError::Conflict(FOR_AUTO_APPLY.to_owned()));
+    }
+    if to_muse && row.status == "queued" && on_workday(&row.apply_url) {
+        return Err(ApiError::Conflict(FOR_MUSE.to_owned()));
     }
     let holder = db::claims::holder(pool, user_id, id).await?;
     Err(ApiError::Conflict(match holder {

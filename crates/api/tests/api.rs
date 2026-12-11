@@ -6703,6 +6703,116 @@ async fn muse_sends_only_the_application_you_approved() {
 }
 
 #[tokio::test]
+async fn workday_jobs_go_to_muse_when_you_say_so() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let agent_token = a
+        .json(Method::POST, "/api/me/agent-tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut agent = bearer_browser(&app, &agent_token);
+    let made = a
+        .json(Method::POST, "/api/me/muse-tokens", json!({}))
+        .await
+        .json();
+    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
+    let workday = insert_job(&app.pool, &unique("Citi"), "Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(workday)
+        .bind(format!(
+            "https://citi.wd5.myworkdayjobs.com/en-US/2/job/NY/{}",
+            unique("Engineer")
+        ))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let other = insert_job(&app.pool, &unique("Initech"), "Engineer").await;
+    let mut ids = vec![];
+    for job in [workday, other] {
+        let res = a
+            .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        ids.push(res.json()["item"]["id"].as_str().unwrap().to_owned());
+    }
+    let (wd_item, other_item) = (ids[0].clone(), ids[1].clone());
+    let listed = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let next = |n: i64| tool(n, "get_next_job", json!({}));
+
+    // Off (the default): the computer's agent has both, and while it runs
+    // Muse gets nothing.
+    assert_eq!(a.get("/api/me/workday-muse").await.json()["on"], false);
+    let both = listed(&agent.get("/api/agent/queue").await.json());
+    assert!(
+        both.contains(&wd_item) && both.contains(&other_item),
+        "{both:?}"
+    );
+    let none = ok_json(&muse.json(Method::POST, "/api/mcp", next(1)).await);
+    assert!(
+        none["result"]["structuredContent"]["job"].is_null(),
+        "{none}"
+    );
+
+    // On: the computer's agent no longer lists or claims the Workday job.
+    let on = a
+        .json(Method::PUT, "/api/me/workday-muse", json!({ "on": true }))
+        .await;
+    assert_eq!(on.status, StatusCode::OK);
+    assert_eq!(on.json()["on"], true);
+    let mine = listed(&agent.get("/api/agent/queue").await.json());
+    assert!(
+        !mine.contains(&wd_item) && mine.contains(&other_item),
+        "{mine:?}"
+    );
+    let refused = agent
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{wd_item}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&refused.body).contains("Muse"));
+
+    // Muse takes it while the computer's agent runs, and only it.
+    let got = ok_json(&muse.json(Method::POST, "/api/mcp", next(2)).await);
+    assert_eq!(
+        got["result"]["structuredContent"]["job"]["itemId"], wd_item,
+        "{got}"
+    );
+    let then = ok_json(&muse.json(Method::POST, "/api/mcp", next(3)).await);
+    assert!(
+        then["result"]["structuredContent"]["job"].is_null(),
+        "{then}"
+    );
+    // The other job is still the computer's.
+    let claim = agent
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{other_item}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(claim.status, StatusCode::OK);
+
+    // Off again: the next queued Workday job is the computer's.
+    a.json(Method::PUT, "/api/me/workday-muse", json!({ "on": false }))
+        .await;
+    assert_eq!(a.get("/api/me/workday-muse").await.json()["on"], false);
+}
+
+#[tokio::test]
 async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
     let Some(app) = app() else { return };
     let mut a = Browser::new(&app);
