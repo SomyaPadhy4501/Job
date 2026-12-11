@@ -8756,3 +8756,437 @@ async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
     assert_eq!(shown(own.as_str()), "pc");
     assert!(shown(gh.as_str()).is_null());
 }
+
+// ---------------------------------------------------------------------------
+// Alexa: account linking (OAuth) and the skill
+
+const ALEXA_SECRET: &str = "test-alexa-client-secret";
+const ALEXA_REDIRECT: &str = "https://pitangui.amazon.com/api/skill/link/M2TESTVENDOR";
+
+fn alexa_app() -> Option<TestApp> {
+    app_with(|c| {
+        c.notify.site_url = "https://board.example".into();
+        c.alexa.client_secret = Some(ALEXA_SECRET.into());
+        // Amazon's signature can't be made in a test (alexa_verify.rs has
+        // its own tests with a test root).
+        c.alexa.verify_requests = false;
+    })
+}
+
+fn link_request(state: &str) -> Value {
+    json!({
+        "clientId": "job-board-alexa",
+        "redirectUri": ALEXA_REDIRECT,
+        "state": state,
+        "responseType": "code",
+    })
+}
+
+/// Amazon's side of linking: the code from the redirect, traded for tokens.
+async fn alexa_token(app: &TestApp, form: &str, secret: &str) -> Res {
+    let mut amazon = Browser::new(app);
+    amazon.csrf = false;
+    let basic = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("job-board-alexa:{secret}")
+        )
+    );
+    amazon
+        .send_with(
+            Method::POST,
+            "/api/alexa/token",
+            Some("application/x-www-form-urlencoded"),
+            form.as_bytes().to_vec(),
+            &[("authorization", basic.as_str())],
+        )
+        .await
+}
+
+fn code_of(redirect: &str, state: &str) -> String {
+    let url = url::Url::parse(redirect).unwrap();
+    assert_eq!(url.host_str(), Some("pitangui.amazon.com"));
+    let q: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(q["state"], state);
+    q["code"].clone()
+}
+
+/// What Alexa sends for a request, with the linked access token (if any).
+fn alexa_body(token: Option<&str>, request: Value) -> Value {
+    json!({
+        "version": "1.0",
+        "session": { "new": false, "sessionId": "s", "attributes": { "utcOffsetMinutes": -300 } },
+        "context": { "System": {
+            "application": { "applicationId": "amzn1.ask.skill.test" },
+            "user": { "userId": "amzn1.ask.account.test", "accessToken": token },
+        } },
+        "request": request,
+    })
+}
+
+async fn alexa_says(app: &TestApp, token: Option<&str>, request: Value) -> Value {
+    let mut alexa = Browser::new(app);
+    alexa.csrf = false;
+    ok_json(
+        &alexa
+            .json(Method::POST, "/api/alexa", alexa_body(token, request))
+            .await,
+    )
+}
+
+fn intent(name: &str, slot: &str, value: &str) -> Value {
+    json!({
+        "type": "IntentRequest", "timestamp": "2026-12-10T12:00:00Z",
+        "intent": { "name": name, "slots": { slot: { "name": slot, "value": value } } },
+    })
+}
+
+fn speech(res: &Value) -> &str {
+    res["response"]["outputSpeech"]["text"]
+        .as_str()
+        .unwrap_or("")
+}
+
+#[tokio::test]
+async fn alexa_links_with_oauth_talks_and_refreshes() {
+    let Some(app) = alexa_app() else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+
+    // The Alexa page: what to type into the developer console.
+    let page = ok_json(&a.get("/api/me/alexa").await);
+    assert_eq!(page["links"], json!([]));
+    assert_eq!(page["skill"]["endpoint"], "https://board.example/api/alexa");
+    assert_eq!(
+        page["skill"]["authorizationUrl"],
+        "https://board.example/alexa/authorize"
+    );
+    assert_eq!(
+        page["skill"]["tokenUrl"],
+        "https://board.example/api/alexa/token"
+    );
+    assert_eq!(page["skill"]["clientId"], "job-board-alexa");
+    // Not the owner: the board's secret isn't shown.
+    assert!(page["skill"]["clientSecret"].is_null());
+    assert_eq!(
+        page["skill"]["interactionModel"]["interactionModel"]["languageModel"]["invocationName"],
+        "job board"
+    );
+
+    // Before linking, the skill asks for it.
+    let unlinked = alexa_says(&app, None, json!({ "type": "LaunchRequest" })).await;
+    assert_eq!(unlinked["response"]["card"]["type"], "LinkAccount");
+    assert_eq!(unlinked["response"]["shouldEndSession"], true);
+
+    // A request that doesn't come from the skill, or doesn't go back to Alexa.
+    let mut wrong = link_request("st1");
+    wrong["redirectUri"] = json!("https://evil.example/api/skill/link/M2");
+    let res = a.json(Method::POST, "/api/me/alexa/authorize", wrong).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let mut wrong = link_request("st1");
+    wrong["clientId"] = json!("someone-else");
+    let res = a.json(Method::POST, "/api/me/alexa/authorize", wrong).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    // Allowed: back to Amazon with a code and the same state.
+    let allowed = ok_json(
+        &a.json(Method::POST, "/api/me/alexa/authorize", link_request("st1"))
+            .await,
+    );
+    let code = code_of(allowed["redirect"].as_str().unwrap(), "st1");
+
+    // Amazon trades it: the wrong secret is refused, the right one gets tokens.
+    let form = format!(
+        "grant_type=authorization_code&code={code}&redirect_uri={}",
+        url::form_urlencoded::byte_serialize(ALEXA_REDIRECT.as_bytes()).collect::<String>()
+    );
+    let res = alexa_token(&app, &form, "wrong-secret").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(res.json()["error"], "invalid_client");
+    let tokens = ok_json(&alexa_token(&app, &form, ALEXA_SECRET).await);
+    assert_eq!(tokens["token_type"], "Bearer");
+    assert_eq!(tokens["expires_in"], 86400);
+    let access = tokens["access_token"].as_str().unwrap().to_owned();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
+    assert!(access.starts_with("jbt_") && refresh.starts_with("jbr_"));
+    // A code works once.
+    let again = alexa_token(&app, &form, ALEXA_SECRET).await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+    assert_eq!(again.json()["error"], "invalid_grant");
+
+    // The page lists the link; Settings lists its token as "Alexa".
+    let page = ok_json(&a.get("/api/me/alexa").await);
+    assert_eq!(page["links"].as_array().unwrap().len(), 1);
+    let tokens_list = ok_json(&a.get("/api/me/tokens").await);
+    assert!(
+        tokens_list["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "Alexa" && t["scopes"] == json!(["alexa"])),
+        "{tokens_list}"
+    );
+
+    // "Alexa, open Job Board": the greeting, and it keeps listening.
+    let hello = alexa_says(&app, Some(&access), json!({ "type": "LaunchRequest" })).await;
+    assert!(speech(&hello).starts_with("Hi!"), "{hello}");
+    assert_eq!(hello["response"]["shouldEndSession"], false);
+    assert!(hello["response"]["reprompt"]["outputSpeech"]["text"].is_string());
+    assert_eq!(hello["sessionAttributes"]["utcOffsetMinutes"], -300);
+    // Opening again right away is still a greeting, not "no words".
+    let hello = alexa_says(&app, Some(&access), json!({ "type": "LaunchRequest" })).await;
+    assert!(speech(&hello).starts_with("Hi!"), "{hello}");
+
+    // Jobs, then "queue number two" (a phrase after a fixed start).
+    let tag = spoken_tag();
+    for n in 0..3 {
+        insert_job(
+            &app.pool,
+            &unique("Alexaco"),
+            &format!("{tag} Engineer {n}"),
+        )
+        .await;
+    }
+    let shown = alexa_says(
+        &app,
+        Some(&access),
+        intent(
+            "TalkIntent",
+            "said",
+            &format!("show me {tag} jobs from the past hour"),
+        ),
+    )
+    .await;
+    assert!(
+        speech(&shown).contains(&format!("I found 3 {tag} jobs from the last hour")),
+        "{shown}"
+    );
+    let queued = alexa_says(
+        &app,
+        Some(&access),
+        intent("QueueIntent", "query", "number two"),
+    )
+    .await;
+    assert!(speech(&queued).starts_with("Done. I queued"), "{queued}");
+    let queue = a.get("/api/me/queue").await.json();
+    assert_eq!(queue["items"].as_array().unwrap().len(), 1);
+    // Words Alexa couldn't place, and "stop".
+    let unclear = alexa_says(
+        &app,
+        Some(&access),
+        json!({ "type": "IntentRequest", "intent": { "name": "AMAZON.FallbackIntent" } }),
+    )
+    .await;
+    assert!(speech(&unclear).starts_with("Sorry, I didn't catch that"));
+    assert_eq!(unclear["response"]["shouldEndSession"], false);
+    let bye = alexa_says(
+        &app,
+        Some(&access),
+        json!({ "type": "IntentRequest", "intent": { "name": "AMAZON.StopIntent" } }),
+    )
+    .await;
+    assert_eq!(bye["response"]["shouldEndSession"], true);
+    // The end of a session takes an empty answer.
+    let ended = alexa_says(
+        &app,
+        Some(&access),
+        json!({ "type": "SessionEndedRequest" }),
+    )
+    .await;
+    assert_eq!(ended["response"], json!({}));
+
+    // A refresh: new tokens, the old access token stops working.
+    let refreshed = ok_json(
+        &alexa_token(
+            &app,
+            &format!("grant_type=refresh_token&refresh_token={refresh}"),
+            ALEXA_SECRET,
+        )
+        .await,
+    );
+    let access2 = refreshed["access_token"].as_str().unwrap().to_owned();
+    let refresh2 = refreshed["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(access2, access);
+    assert_ne!(refresh2, refresh);
+    let old = alexa_says(&app, Some(&access), json!({ "type": "LaunchRequest" })).await;
+    assert_eq!(old["response"]["card"]["type"], "LinkAccount");
+    let new = alexa_says(&app, Some(&access2), json!({ "type": "LaunchRequest" })).await;
+    assert!(speech(&new).starts_with("Hi!"), "{new}");
+    // Amazon retrying a refresh whose answer it lost still works once more…
+    let retried = ok_json(
+        &alexa_token(
+            &app,
+            &format!("grant_type=refresh_token&refresh_token={refresh}"),
+            ALEXA_SECRET,
+        )
+        .await,
+    );
+    let refresh3 = retried["refresh_token"].as_str().unwrap().to_owned();
+    // …and a refresh token two back doesn't.
+    let ok = ok_json(
+        &alexa_token(
+            &app,
+            &format!("grant_type=refresh_token&refresh_token={refresh3}"),
+            ALEXA_SECRET,
+        )
+        .await,
+    );
+    let refresh4 = ok["refresh_token"].as_str().unwrap().to_owned();
+    let stale = alexa_token(
+        &app,
+        &format!("grant_type=refresh_token&refresh_token={refresh}"),
+        ALEXA_SECRET,
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::BAD_REQUEST);
+    // Still one link, still one live Alexa token.
+    let page = ok_json(&a.get("/api/me/alexa").await);
+    assert_eq!(page["links"].as_array().unwrap().len(), 1);
+    let live = ok_json(&a.get("/api/me/tokens").await)["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["label"] == "Alexa")
+        .count();
+    assert_eq!(live, 1);
+
+    // Unlinking on the page ends it: the token and the refresh token.
+    let id = page["links"][0]["id"].as_str().unwrap().to_owned();
+    let res = a
+        .send(
+            Method::DELETE,
+            &format!("/api/me/alexa/links/{id}"),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let gone = alexa_token(
+        &app,
+        &format!("grant_type=refresh_token&refresh_token={refresh4}"),
+        ALEXA_SECRET,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::BAD_REQUEST);
+    assert_eq!(gone.json()["error"], "invalid_grant");
+    let page = ok_json(&a.get("/api/me/alexa").await);
+    assert_eq!(page["links"], json!([]));
+}
+
+#[tokio::test]
+async fn alexa_links_with_a_typed_code_and_ends_when_settings_revoke_it() {
+    let Some(app) = alexa_app() else {
+        return;
+    };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    let made = a
+        .json(Method::POST, "/api/me/alexa/link-code", json!({}))
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED);
+    let typed = made.json()["code"].as_str().unwrap().to_lowercase();
+
+    // The Alexa app's browser, not signed in: the code instead.
+    let mut phone = Browser::new(&app);
+    let mut req = link_request("st2");
+    req["linkCode"] = json!("ZZZZ-ZZZZ");
+    let res = phone.json(Method::POST, "/api/alexa/authorize", req).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let mut req = link_request("st2");
+    req["linkCode"] = json!(typed);
+    let allowed = ok_json(
+        &phone
+            .json(Method::POST, "/api/alexa/authorize", req.clone())
+            .await,
+    );
+    let code = code_of(allowed["redirect"].as_str().unwrap(), "st2");
+    // A typed code works once.
+    let res = phone.json(Method::POST, "/api/alexa/authorize", req).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+
+    let tokens = ok_json(
+        &alexa_token(
+            &app,
+            &format!("grant_type=authorization_code&code={code}"),
+            ALEXA_SECRET,
+        )
+        .await,
+    );
+    let access = tokens["access_token"].as_str().unwrap().to_owned();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_owned();
+    let hello = alexa_says(&app, Some(&access), json!({ "type": "LaunchRequest" })).await;
+    assert!(speech(&hello).starts_with("Hi!"), "{hello}");
+
+    // Revoking the "Alexa" token in Settings ends the link for good.
+    let list = ok_json(&a.get("/api/me/tokens").await);
+    let id = list["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["label"] == "Alexa")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = a
+        .send(
+            Method::DELETE,
+            &format!("/api/me/tokens/{id}"),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert!(res.status.is_success(), "{}", res.status);
+    let after = alexa_says(&app, Some(&access), json!({ "type": "LaunchRequest" })).await;
+    assert_eq!(after["response"]["card"]["type"], "LinkAccount");
+    let res = alexa_token(
+        &app,
+        &format!("grant_type=refresh_token&refresh_token={refresh}"),
+        ALEXA_SECRET,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let page = ok_json(&a.get("/api/me/alexa").await);
+    assert_eq!(page["links"], json!([]));
+}
+
+#[tokio::test]
+async fn alexa_shows_the_owner_the_client_secret_and_refuses_other_skills() {
+    let Some(app) = app_with(|c| {
+        c.notify.site_url = "https://board.example".into();
+        c.alexa.verify_requests = false;
+        c.alexa.skill_id = Some("amzn1.ask.skill.mine".into());
+        c.owner_subs = vec!["alexa-owner".into()];
+    }) else {
+        return;
+    };
+    let mut owner = Browser::new(&app);
+    let res = owner.sign_in_as("alexa-owner").await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let page = ok_json(&owner.get("/api/me/alexa").await);
+    // Derived from the data key when ALEXA_CLIENT_SECRET isn't set.
+    let secret = page["skill"]["clientSecret"].as_str().unwrap();
+    assert_eq!(secret.len(), 40);
+    assert_eq!(page["skill"]["secretFromEnv"], false);
+    assert_eq!(page["skill"]["skillIdSet"], true);
+
+    // A request from another skill is refused outright.
+    let mut alexa = Browser::new(&app);
+    alexa.csrf = false;
+    let res = alexa
+        .json(
+            Method::POST,
+            "/api/alexa",
+            alexa_body(None, json!({ "type": "LaunchRequest" })),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}

@@ -185,7 +185,7 @@ pub async fn rate_limit(
     Ok(())
 }
 
-fn ip_subject(state: &AppState, headers: &HeaderMap) -> String {
+pub(crate) fn ip_subject(state: &AppState, headers: &HeaderMap) -> String {
     let ip = client_ip(headers);
     let salt = state
         .keys

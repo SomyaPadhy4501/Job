@@ -12,6 +12,8 @@ import Queue from './pages/Queue.jsx';
 import Insights from './pages/Insights.jsx';
 import AutoApply from './pages/AutoApply.jsx';
 import Siri from './pages/Siri.jsx';
+import Alexa from './pages/Alexa.jsx';
+import AlexaAuthorize from './pages/AlexaAuthorize.jsx';
 import Shell from './components/Shell.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
@@ -31,6 +33,7 @@ const PAGES = {
   '/insights': Insights,
   '/auto-apply': AutoApply,
   '/siri': Siri,
+  '/alexa': Alexa,
 };
 
 const Loading = () => (
@@ -49,6 +52,10 @@ export default function App() {
   }
   // Everything else needs an account: signed-out visitors get the sign-in page.
   if (isLoading) return <main className="main page page-solo"><Loading /></main>;
+  // Alexa's Link Account page: also for an in-app browser that isn't signed in.
+  if (path === '/alexa/authorize') {
+    return <main className="main page page-solo"><AlexaAuthorize /></main>;
+  }
   if (!data?.user) return <Landing />;
 
   if (path === '/') {

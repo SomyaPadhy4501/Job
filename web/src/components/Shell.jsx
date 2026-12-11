@@ -23,6 +23,7 @@ const GROUPS = [
     { to: '/autofill', label: 'Autofill', icon: 'autofill' },
     { to: '/auto-apply', label: 'Auto-apply', icon: 'check' },
     { to: '/siri', label: 'Siri & voice', icon: 'mic' },
+    { to: '/alexa', label: 'Alexa', icon: 'speaker' },
     { to: '/alerts', label: 'Alerts & Connectors', icon: 'alerts' },
   ] },
   { label: 'You', items: [

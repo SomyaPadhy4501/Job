@@ -27,6 +27,10 @@
 //!   (cookie): talking to the board, from Siri or the board's own box
 //!   (`voice.rs`, read by `speech.rs`): list jobs, queue them by time window
 //!   or number, hear the queue, answer the agent's questions.
+//! - `/api/alexa` (the Alexa skill, signed by Amazon), `/api/alexa/token`
+//!   and `/api/alexa/authorize` (account linking, OAuth 2.0), and
+//!   `/api/me/alexa*` (the Alexa page): the same conversation from Alexa
+//!   (`alexa.rs`, `alexa_verify.rs`).
 //!
 //! Every response is `Cache-Control: private, no-store`. The Node routes
 //! (`/jobs`, `/companies`, …) are edge-cached for 30 s; nothing under `/api`
@@ -35,6 +39,8 @@
 pub mod account;
 pub mod ai_scores;
 pub mod alerts;
+pub mod alexa;
+pub mod alexa_verify;
 pub mod answers;
 pub mod auth;
 pub mod autofill;
@@ -145,6 +151,8 @@ pub struct Config {
     /// Name a pasted job link from its posting's public API (Greenhouse,
     /// Lever, Ashby). Off: from the link alone (tests).
     pub look_up_links: bool,
+    /// The Alexa skill: its account-linking client and skill id.
+    pub alexa: alexa::Settings,
 }
 
 impl Default for Config {
@@ -176,11 +184,12 @@ impl Default for Config {
             auto_apply_per_day: 20,
             look_up_links: true,
             ai_scores_per_day: 60,
+            alexa: alexa::Settings::default(),
         }
     }
 }
 
-fn env_list(name: &str) -> Vec<String> {
+pub(crate) fn env_list(name: &str) -> Vec<String> {
     std::env::var(name)
         .unwrap_or_default()
         .split(',')
@@ -247,6 +256,7 @@ impl Config {
             auto_apply_per_day: env_int("AUTOAPPLY_PER_DAY", d.auto_apply_per_day),
             look_up_links: d.look_up_links,
             ai_scores_per_day: env_int("AI_SCORES_PER_DAY", d.ai_scores_per_day),
+            alexa: alexa::Settings::from_env(),
         }
     }
 
@@ -469,6 +479,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
         .route("/api/me/muse-tokens", post(muse::create_token))
+        // Alexa: the page's settings and links, and allowing a link.
+        .route("/api/me/alexa", get(alexa::show))
+        .route("/api/me/alexa/link-code", post(alexa::link_code))
+        .route("/api/me/alexa/authorize", post(alexa::authorize))
+        .route("/api/me/alexa/links/{id}", delete(alexa::unlink))
         .route(
             "/api/me/workday-login",
             get(workday_login::show)
@@ -560,6 +575,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/muse/resume", get(muse::resume_file))
         // Siri (an Apple Shortcut): a voice token.
         .route("/api/voice", post(voice::siri))
+        // Alexa: the skill (signed by Amazon), and account linking (OAuth).
+        .route("/api/alexa", post(alexa::skill))
+        .route("/api/alexa/token", post(alexa::token))
+        .route("/api/alexa/authorize", post(alexa::authorize_with_code))
         // Telegram and the alert run: their own secrets, no cookies.
         .route("/api/telegram/webhook", post(telegram::webhook))
         .route("/api/cron/alerts", post(alerts::run))
@@ -607,6 +626,10 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "draftProviders": providers,
         "aiMatch": state.embedder.as_ref().map(|e| e.provider()),
         "reviewProviders": semantic::review_providers(&state),
+        "alexa": {
+            "verifiesRequests": state.config.alexa.verify_requests,
+            "skillIdSet": state.config.alexa.skill_id.is_some(),
+        },
     }))
 }
 

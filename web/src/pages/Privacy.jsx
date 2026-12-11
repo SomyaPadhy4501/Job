@@ -86,6 +86,14 @@ export default function Privacy() {
           your saved answers as they do from Telegram. Check Groq's own terms for how it handles requests.
         </li>
         <li>
+          <strong>Alexa (Amazon).</strong> Only if you make and link the Job Board skill: Amazon turns what you say to
+          Alexa into text and sends it to this site, which answers the same way as for Siri (Groq included, above).
+          Amazon sees what you say and the answers read back, under Amazon's own terms. Linking keeps, on this site,
+          only ids, hashes and times: the Alexa token shows in Settings, and unlinking (on the Alexa page or by
+          revoking that token) ends it. To tell what "today" means, this site asks Amazon for your Alexa device's time
+          zone (not its location).
+        </li>
+        <li>
           <strong>Auto-apply.</strong> When you press Auto-apply, the extension in your
           browser opens the application in a background window and fills it like Fill this page (AI drafts included).
           What it filled is stored here encrypted, as a summary for you to read on the Queue page, and deleted 30 days after

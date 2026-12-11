@@ -92,6 +92,14 @@
     {
       "source": "/siri",
       "destination": "/index.html"
+    },
+    {
+      "source": "/alexa",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/alexa/authorize",
+      "destination": "/index.html"
     }
   ],
   "headers": [

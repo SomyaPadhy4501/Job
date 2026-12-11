@@ -39,6 +39,34 @@ const MAX_MODELS: usize = 3;
 const UNDERSTAND_TIME: Duration = Duration::from_secs(6);
 /// Answering one question about jobs.
 const ANSWER_TIME: Duration = Duration::from_secs(9);
+/// The same for Alexa, which gives up on a skill after 8 seconds in all.
+const QUICK_UNDERSTAND_TIME: Duration = Duration::from_millis(3000);
+const QUICK_ANSWER_TIME: Duration = Duration::from_millis(4000);
+
+/// How long the AI may take: Siri waits longer than Alexa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pace {
+    #[default]
+    Normal,
+    /// Alexa: the whole answer must be back within 8 seconds.
+    Quick,
+}
+
+impl Pace {
+    fn understand(self) -> Duration {
+        match self {
+            Pace::Normal => UNDERSTAND_TIME,
+            Pace::Quick => QUICK_UNDERSTAND_TIME,
+        }
+    }
+
+    fn answer(self) -> Duration {
+        match self {
+            Pace::Normal => ANSWER_TIME,
+            Pace::Quick => QUICK_ANSWER_TIME,
+        }
+    }
+}
 /// Characters of postings sent with one question, shared by its jobs.
 const POSTING_CHARS: usize = 9000;
 /// The longest answer read out.
@@ -308,12 +336,17 @@ pub fn context_text(c: &Context<'_>, said: &str) -> String {
 
 /// Reads a sentence. `None` when the AI is off or gave no usable command:
 /// the keyword rules answer then.
-pub async fn understand(state: &AppState, c: &Context<'_>, said: &str) -> Option<Intent> {
+pub async fn understand(
+    state: &AppState,
+    c: &Context<'_>,
+    said: &str,
+    pace: Pace,
+) -> Option<Intent> {
     let messages = json!([
         { "role": "system", "content": UNDERSTAND_RULES },
         { "role": "user", "content": context_text(c, said) },
     ]);
-    let raw = send(state, messages, true, 300, 0.0, UNDERSTAND_TIME).await?;
+    let raw = send(state, messages, true, 300, 0.0, pace.understand()).await?;
     let intent = read_command(&raw);
     if intent.is_none() {
         eprintln!("voice ai: an answer that isn't a command");
@@ -554,12 +587,17 @@ pub fn spoken_answer(raw: &str) -> Option<String> {
 
 /// Answers a question about jobs from their postings; `None` when the AI is
 /// off or didn't answer.
-pub async fn answer(state: &AppState, question: &str, jobs: &[JobFacts]) -> Option<String> {
+pub async fn answer(
+    state: &AppState,
+    question: &str,
+    jobs: &[JobFacts],
+    pace: Pace,
+) -> Option<String> {
     let messages = json!([
         { "role": "system", "content": ANSWER_RULES },
         { "role": "user", "content": question_text(question, jobs) },
     ]);
-    let raw = send(state, messages, false, 250, 0.2, ANSWER_TIME).await?;
+    let raw = send(state, messages, false, 250, 0.2, pace.answer()).await?;
     spoken_answer(&raw)
 }
 

@@ -17,6 +17,7 @@ pub use sqlx;
 
 pub mod ai_scores;
 pub mod alerts;
+pub mod alexa;
 pub mod board_check;
 pub mod chat;
 pub mod claims;

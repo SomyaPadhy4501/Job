@@ -104,6 +104,11 @@ pub struct VoiceIn {
     /// The names of the fields the request sent, to tell a Shortcut that
     /// sends no words what it sends instead.
     pub fields: Vec<String>,
+    /// How long the AI may take (Alexa can't wait as long as Siri).
+    pub pace: voice_ai::Pace,
+    /// The empty sentence opens a conversation on purpose (Alexa's "open
+    /// Job Board"), so it's never read as a Shortcut that sends no words.
+    pub opening: bool,
 }
 
 /// Field names a Shortcut's words may come under, squashed (lower case,
@@ -244,6 +249,8 @@ impl VoiceIn {
                 .filter(|k| !k.is_empty())
                 .take(6)
                 .collect(),
+            pace: voice_ai::Pace::Normal,
+            opening: false,
         }
     }
 
@@ -296,7 +303,7 @@ impl Said {
     }
 }
 
-fn say(speech: impl Into<String>) -> Said {
+pub(crate) fn say(speech: impl Into<String>) -> Said {
     Said {
         speech: speech.into(),
         expects_reply: true,
@@ -304,7 +311,7 @@ fn say(speech: impl Into<String>) -> Said {
     }
 }
 
-fn ended(speech: impl Into<String>) -> Said {
+pub(crate) fn ended(speech: impl Into<String>) -> Said {
     Said {
         speech: speech.into(),
         ..Said::default()
@@ -624,6 +631,7 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
     // means the Shortcut isn't passing on what was said: say so and stop,
     // rather than greeting again and again.
     if text.is_empty()
+        && !body.opening
         && db::voice::answered_within(pool, user_id, SESSION_MINUTES, NO_WORDS_SECONDS).await?
     {
         db::voice::end_session(pool, user_id).await?;
@@ -646,7 +654,9 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
 
     // The AI reads what the keyword rules could get wrong.
     let intent = if voice_ai::worth_asking(text, &intent) {
-        understand(state, &s, text).await?.unwrap_or(intent)
+        understand(state, &s, text, body.pace)
+            .await?
+            .unwrap_or(intent)
     } else {
         intent
     };
@@ -690,7 +700,7 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
         }
         Intent::Help => say(HELP),
         Intent::Ask { target, question } => {
-            ask_about(state, &mut s, &target, &question, &clock).await?
+            ask_about(state, &mut s, &target, &question, &clock, body.pace).await?
         }
         Intent::Unclear => say(UNCLEAR),
         Intent::No | Intent::Bye => {
@@ -705,7 +715,12 @@ pub async fn converse(state: &AppState, user_id: Uuid, body: &VoiceIn) -> ApiRes
 
 /// The AI's reading of a sentence, given the list just read out; `None`
 /// when it's off or gave no usable command.
-async fn understand(state: &AppState, s: &VoiceSession, text: &str) -> ApiResult<Option<Intent>> {
+async fn understand(
+    state: &AppState,
+    s: &VoiceSession,
+    text: &str,
+    pace: voice_ai::Pace,
+) -> ApiResult<Option<Intent>> {
     if state.groq.is_none() {
         return Ok(None);
     }
@@ -728,7 +743,7 @@ async fn understand(state: &AppState, s: &VoiceSession, text: &str) -> ApiResult
         focus: s.focus.and_then(number),
         offer: s.offer.as_ref().map(Vec::len),
     };
-    Ok(voice_ai::understand(state, &context, text).await)
+    Ok(voice_ai::understand(state, &context, text, pace).await)
 }
 
 /// What to fix when a Shortcut sends no words, naming what it sends.
@@ -1073,6 +1088,7 @@ async fn ask_about(
     target: &Target,
     question: &str,
     clock: &Clock,
+    pace: voice_ai::Pace,
 ) -> ApiResult<Said> {
     let ids: Vec<i32> = match target {
         Target::Numbers(numbers) => {
@@ -1130,7 +1146,7 @@ async fn ask_about(
                 .unwrap_or_default(),
         })
         .collect();
-    let Some(answer) = voice_ai::answer(state, question, &facts).await else {
+    let Some(answer) = voice_ai::answer(state, question, &facts, pace).await else {
         return Ok(say(
             "Sorry, I can't answer questions about jobs right now. Say tell me about number 2 \
              for the basics, or queue it.",

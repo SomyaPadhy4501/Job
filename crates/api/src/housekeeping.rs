@@ -59,6 +59,11 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
             eprintln!("summary sweep: {e:?}");
             0
         });
+    // Alexa linking codes (migration 025) past their few minutes.
+    let alexa_codes = db::alexa::delete_expired(pool).await.unwrap_or_else(|e| {
+        eprintln!("alexa cleanup: {e:?}");
+        0
+    });
     // AI resume scores (migration 024): kept 30 days.
     let ai_scores = db::ai_scores::drop_old(pool, 30).await.unwrap_or_else(|e| {
         eprintln!("ai scores sweep: {e:?}");
@@ -67,6 +72,7 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
         "matching": matching, "voiceSessions": voice, "summariesDeleted": summaries, "aiScoresDeleted": ai_scores,
+        "alexaCodesDeleted": alexa_codes,
     })))
 }
 

@@ -30,7 +30,7 @@ const EXAMPLES = [
   'Answer the questions',
 ];
 
-function Copy({ value, label = 'Copy' }) {
+export function Copy({ value, label = 'Copy' }) {
   const [done, setDone] = useState(false);
   return (
     <button
@@ -48,7 +48,7 @@ function Copy({ value, label = 'Copy' }) {
   );
 }
 
-function Field({ name, value }) {
+export function Field({ name, value }) {
   return (
     <div className="copy-row">
       <span className="muted small">{name}</span>
