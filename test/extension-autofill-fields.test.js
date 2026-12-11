@@ -300,7 +300,6 @@ test('non-US and multi-country authorization or sponsorship questions stay blank
     'Are you legally authorized to work in Canada?',
     'Are you legally authorized to work in the United Kingdom?',
     'Are you authorized to work in the EU?',
-    'Are you legally authorized to work in the country in which this job is located?',
     'Are you legally authorized to work in the US or Canada?',
     'Will you require sponsorship to work in the United Kingdom?',
     'Will you now or in the future require sponsorship to work in Germany?',
@@ -1292,20 +1291,45 @@ test("a dropdown agreement keeps its options in the summary, so the Queue page c
   assert.equal(box.agreements[0].options, undefined);
 });
 
-test('an education row takes your saved answer to its exact question first (first row only)', () => {
-  const profile = { education: [{ school: 'Pune University', field: 'Computer Engineering', degree: 'Bachelor of Engineering' }] };
-  const answers = [{ question: 'School or University*', answer: 'Savitribai Phule Pune University' }];
+test('a school a list names its own way: found by its own words, never by "University"', () => {
+  const profile = { education: [{ school: 'Northeastern University' }, { school: 'Savitribai Phule Pune University', degree: 'B.E.' }] };
   const school = (index) => ({ label: 'School or University*', type: 'text', row: { section: 'education', index } });
-  assert.equal(F.classify(school(0)).kind, 'row');
-  const first = F.resolve(school(0), profile, answers);
-  assert.equal(first[0], 'Savitribai Phule Pune University', 'your answer, in the site’s wording, first');
-  assert.ok(first.includes('Pune University'), 'the profile’s wording still follows: ' + JSON.stringify(first));
-  assert.ok(first.near, 'the closest-option fallback is kept');
-  // A second row asks the same question about another school: never yours.
-  const two = { education: [...profile.education, { school: 'MIT', field: 'CS' }] };
-  assert.equal(F.resolve(school(1), two, answers)[0], 'MIT');
-  // No saved answer: the profile, as before.
-  assert.equal(F.resolve(school(0), profile, [])[0], 'Pune University');
-  // Nothing in the profile either: the saved answer alone.
-  assert.equal(F.resolve(school(0), {}, answers)[0], 'Savitribai Phule Pune University');
+  const values = F.resolve(school(1), profile, []);
+  assert.equal(values[0], 'Savitribai Phule Pune University');
+  // Tempus's Workday, searched for "Pune" (seen live, 2026-12-10).
+  const tempus = ["Arthur's Beauty School Inc-Pine Bluff", 'Pine Manor College', 'Pine Technical College', 'Pune University', 'University of Arkansas at Pine Bluff'];
+  assert.deepEqual(F.listPick(tempus, values), { index: 3, how: 'closest', tier: 2 });
+  // The search tries the school's own words after its full name.
+  const queries = F.searchQueries(values);
+  assert.equal(queries[0], 'Savitribai Phule Pune University');
+  assert.ok(queries.includes('Pune'), JSON.stringify(queries));
+  assert.ok(!queries.some((q) => /^university$/i.test(q)), 'never the word "University" alone');
+  // The other way round: the list's name is longer than yours.
+  const short = F.resolve(school(0), { education: [{ school: 'Pune University' }] }, []);
+  assert.equal(F.listPick(['Savitribai Phule Pune University', 'MIT'], short).index, 0);
+  // A Pune institute of technology is another kind of school.
+  assert.equal(F.listPick(['Savitribai Phule Pune University', 'Pune Institute of Computer Technology'], short).index, 0);
+  // Two of the same kind that both hold your words: ambiguous, none.
+  assert.equal(F.listPick(['Savitribai Phule Pune University', 'Pune University Extension'], short).how === 'closest', false);
+  // Not the same school: no pick (Ohio State isn't Ohio University).
+  const ohio = F.resolve(school(0), { education: [{ school: 'Ohio State University' }] }, []);
+  assert.equal(F.listPick(['Ohio University', 'Ohio Dominican University'], ohio).how === 'closest', false);
+  // The same words in another order beat a longer name.
+  const pune = F.resolve(school(0), { education: [{ school: 'Pune University' }] }, []);
+  assert.equal(F.listPick(['Savitribai Phule Pune University', 'University of Pune'], pune).index, 1);
+});
+
+test("Workday's Application Questions as Tempus words them (live, 2026-12-10)", () => {
+  // "The country in which this job is located" is the job's country, as
+  // "the country where the job is located" always was: the US, on this
+  // US-only board (it used to stay blank, so Tempus could never go on).
+  assert.equal(F.classify(field('Are you legally authorized to work in the country in which this job is located?')).kind, 'authorizedUS');
+  const authorized = { workAuth: { authorizedUS: true, requiresSponsorshipNow: false, requiresSponsorshipFuture: false } };
+  const yesNo = (label) => ({ label, type: 'combo', options: ['Yes', 'No'], required: true });
+  const eligible = yesNo('Are you eligible to work in the Country in which this position is located?*');
+  assert.equal(F.classify(eligible).kind, 'authorizedUS');
+  assert.equal(eligible.options[F.pick(eligible.options, F.resolve(eligible, authorized))], 'Yes');
+  const sponsor = yesNo('Do you now or in the future require sponsorship to work in the US?*');
+  assert.equal(F.classify(sponsor).kind, 'sponsorship');
+  assert.equal(sponsor.options[F.pick(sponsor.options, F.resolve(sponsor, authorized))], 'No');
 });

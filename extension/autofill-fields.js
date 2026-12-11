@@ -785,7 +785,7 @@
     }
     if (
       // "…in the job's location" (SmartRecruiters): where the job is, the US here.
-      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country where (?:the|this) (?:job|role|position) is located|the (?:job|role|position)(?:'s|’s)? location|the location of (?:the|this) (?:job|role|position))$/.test(
+      /^(?:are you (?:currently )?(?:legally )?(?:authori[sz]ed|eligible|permitted) to work|do you have (?:the )?(?:legal )?(?:right|authori[sz]ation) to work) in (?:(?:the )?(?:us|united states(?: of america)?)|this country|the country (?:where|in which) (?:the|this) (?:job|role|position) is (?:located|based)|the (?:job|role|position)(?:'s|’s)? location|the location of (?:the|this) (?:job|role|position))$/.test(
         q
       )
     )
@@ -1172,6 +1172,42 @@
     /^(?:(?:\d+\s*[-–:.)]\s*)?others?|others?\s*[-–(:,]\s*(?:(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? )?(?:is )?not (?:listed|(?:in|on) (?:the|this) list)\)?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
   // The option to choose for `values` among `labels`: { index, how, tier }.
   // how: 'exact' (your own answer), 'closest' or 'other'; index -1 if none.
+  // ─── Schools a list names its own way ──────────────────────────────────
+  // "Savitribai Phule Pune University" is "Pune University" on Tempus's
+  // Workday. A school's own words (never "University", "College", "of"…):
+  // an option whose words are all yours (or yours all its), and the only
+  // such option, is the same school. "State" and "Technology" count: Ohio
+  // State University isn't Ohio University.
+  const SCHOOL_STOP = new Set(['university', 'college', 'institute', 'school', 'of', 'the', 'and', 'at', 'in', 'for', 'campus']);
+  function schoolWords(text) {
+    return clean(text)
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w && !SCHOOL_STOP.has(w));
+  }
+  // Words that say what kind of school it is: they must agree on both sides
+  // (Ohio State University isn't Ohio University).
+  const SCHOOL_KIND = new Set(['state', 'technology', 'tech', 'technical', 'polytechnic', 'community', 'medical', 'agricultural', 'open', 'national', 'international', 'central', 'engineering', 'law', 'arts', 'art', 'design', 'music', 'business', 'science', 'sciences']);
+  function schoolTier(labels, text) {
+    const mine = new Set(schoolWords(text));
+    if (!mine.size) return [-1, 0];
+    const kinds = (w) => [...new Set(w)].filter((x) => SCHOOL_KIND.has(x)).sort().join(' ');
+    const mineKind = kinds([...mine]);
+    // The same words in any order first, then a list name within yours,
+    // then yours within the list's: the first with exactly one option wins.
+    for (const within of [
+      (w) => w.length === mine.size && w.every((x) => mine.has(x)),
+      (w) => w.every((x) => mine.has(x)),
+      (w) => [...mine].every((x) => w.includes(x)),
+    ]) {
+      const hits = labels.map((l, i) => [i, schoolWords(l)]).filter(([, w]) => w.length && kinds(w) === mineKind && within(w));
+      if (hits.length === 1) return [hits[0][0], 2];
+      if (hits.length > 1) return [-1, 0];
+    }
+    return [-1, 0];
+  }
+
   function listPick(labels, values) {
     const exact = pick(labels, values);
     if (exact >= 0) return { index: exact, how: 'exact', tier: 0 };
@@ -1181,6 +1217,7 @@
       tier = 0;
     if (near.kind === 'field') [index, tier] = fieldTier(labels, near.text);
     else if (near.kind === 'degree') [index, tier] = [levelOption(labels, near.level), 1];
+    else if (near.kind === 'school') [index, tier] = schoolTier(labels, near.text);
     if (index >= 0) return { index, how: 'closest', tier };
     if (near.other) {
       const other = labels.findIndex((l) => OTHER_OPTION.test(clean(l).toLowerCase()));
@@ -1208,6 +1245,15 @@
       }
       const family = fieldFamily(values.near.text);
       if (family) out.push(...family.prefer.slice(0, 2));
+    }
+    // A school: its own words one at a time, the last first (the place is
+    // usually there: "… Pune University", "… California, Berkeley").
+    if (values.near?.kind === 'school') {
+      const words = clean(values.near.text)
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !SCHOOL_STOP.has(w.toLowerCase()));
+      if (words.length > 1) out.push(...[...words].reverse());
     }
     return [...new Set(out)].slice(0, 5);
   }
@@ -1985,19 +2031,8 @@
         if (c.path === 'misc.howDidYouHear' && typeof value === 'string' && clean(value)) return loose([clean(value)]);
         break;
       case 'row':
-        if (d.row.section === 'education' || d.row.section === 'experience') {
-          const values = eduValues(c.field, profile[d.row.section]?.[d.row.index], d);
-          // Your own answer to this exact question (saved from the Queue
-          // page, where the apply agent asked it), for the first row: tried
-          // first, ahead of the profile's wording, since a site's list may
-          // spell your school or field its own way ("Savitribai Phule Pune
-          // University"). Never for later rows: every row asks the same.
-          const own = d.row.index === 0 && c.field !== 'current' ? savedAnswer(d.label, answers, company) : null;
-          if (!own || values.some((v) => key(v) === key(own))) return values;
-          const out = [clean(own), ...values];
-          for (const k of Object.keys(values)) if (!/^\d+$/.test(k)) out[k] = values[k];
-          return out;
-        }
+        if (d.row.section === 'education' || d.row.section === 'experience')
+          return eduValues(c.field, profile[d.row.section]?.[d.row.index], d);
         value = profile[d.row.section]?.[d.row.index]?.[c.field];
         break;
       case 'education': {

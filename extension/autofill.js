@@ -1188,6 +1188,19 @@
               if (!text || !(await adapter.write(d, [text], null, () => true))) throw new Error('Paste it yourself');
             },
           };
+        } else if (kind === 'protected' && ['text', 'textarea'].includes(d.type) && F.savedAnswer(d.label, data.answers, companyName())) {
+          // A box you sign by typing ("Please type your full name in the box
+          // below to acknowledge…", Workday on Tempus): only your own saved
+          // answer to that exact question, never your profile's name, and
+          // it's listed for you to read before anything is sent.
+          const own = F.savedAnswer(d.label, data.answers, companyName());
+          if (await adapter.write(d, [own], null, active, { own: true })) {
+            group = 'Filled';
+            reason = 'Your own answer to this acknowledgement: read it before you submit';
+          } else {
+            group = d.required ? 'Needs you' : 'Skipped';
+            reason = 'Complete personally';
+          }
         } else if (kind === 'protected') {
           group = d.required ? 'Needs you' : 'Skipped';
           reason = 'Complete personally';

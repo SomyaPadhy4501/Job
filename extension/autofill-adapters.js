@@ -188,6 +188,10 @@
     const shown = el.localName === 'button' || attr(el, 'role') === 'button' ? F.clean(el.textContent) : '';
     if (shown && label.length > shown.length && label.toLowerCase().endsWith(' ' + shown.toLowerCase()))
       label = label.slice(0, label.length - shown.length).trim();
+    // Only what the button shows ("Select One Required" on Workday's
+    // Application Questions, live on Tempus 2026-12-10): no question. The
+    // field's legend names it instead.
+    else if (shown && label.toLowerCase() === shown.toLowerCase()) label = '';
     return { label, required };
   }
   const rowSelectors = {
