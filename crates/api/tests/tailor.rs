@@ -301,13 +301,6 @@ async fn base_resume(b: &mut Browser<'_>) -> String {
     res.json()["resume"]["id"].as_str().unwrap().to_owned()
 }
 
-async fn save(b: &mut Browser<'_>, meta: Value, version: &str) -> Res {
-    let meta = meta.to_string();
-    let (ct, body) = multipart(&[("source", SOURCE), ("meta", &meta)], Some(&pdf(version)));
-    b.send(Method::POST, "/api/me/tailored", Some(&ct), body)
-        .await
-}
-
 #[tokio::test]
 async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_honest() {
     let (url, seen, answer) = fake_gemini().await;
@@ -439,7 +432,7 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
 }
 
 #[tokio::test]
-async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
+async fn tailored_resumes_are_never_stored_here_and_old_ones_can_be_moved_off() {
     let (url, _, _) = fake_gemini().await;
     let Some(app) = app(&url) else { return };
     let mut b = Browser::new(&app);
@@ -447,54 +440,99 @@ async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
     let base = base_resume(&mut b).await;
     let company = unique("Acme");
     let job = insert_job(&app.pool, &company, "Backend Engineer").await;
-    let name = format!("{} - Backend Engineer - 2026-12-09 1430", &company[..20]);
 
-    let meta = json!({
-        "company": format!("{company}, Inc."), "title": name, "roles": ["Backend Engineer"],
-        "mode": "aggressive", "jobIds": [job], "baseResumeId": base,
-    });
-    let res = save(&mut b, meta, "tailored-1").await;
-    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
-    let saved = res.json();
-    let id = saved["resume"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(saved["resume"]["title"], name.as_str());
-    assert_eq!(saved["resume"]["fileName"], format!("{name}.pdf"));
-    assert_eq!(saved["resume"]["isDefault"], false);
-    assert_eq!(saved["tailored"]["mode"], "aggressive");
-    assert_eq!(saved["tailored"]["baseResumeId"], base.as_str());
+    // Saving a tailored resume here is gone: it's kept on the user's computer.
+    let (ct, body) = multipart(
+        &[
+            ("source", SOURCE),
+            ("meta", r#"{"company":"Acme","mode":"honest"}"#),
+        ],
+        Some(&pdf("tailored-new")),
+    );
+    let res = b
+        .send(Method::POST, "/api/me/tailored", Some(&ct), body)
+        .await;
+    assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED, "{}", res.text());
+    let tailored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tailored_resumes t JOIN resumes r ON r.id = t.resume_id
+         WHERE r.user_id = (SELECT user_id FROM resumes WHERE id = $1::uuid)",
+    )
+    .bind(&base)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(tailored, 0);
+
+    // The apply agent's routes are gone too: it reads its own folder.
+    let token = b
+        .json(Method::POST, "/api/me/agent-tokens", json!({}))
+        .await
+        .json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut agent = Browser::new(&app);
+    agent.bearer = Some(token);
     assert_eq!(
-        b.get(&format!("/api/me/resumes/{id}/source")).await.json()["source"],
+        agent.get("/api/agent/tailored").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        agent
+            .get(&format!("/api/agent/tailored/{base}/file"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // One saved here before the move (an ordinary resume row plus its
+    // tailored_resumes row, as the old save left them).
+    let (ct, body) = multipart(
+        &[("title", "Old tailored"), ("tags", ""), ("source", SOURCE)],
+        Some(&pdf("tailored-old")),
+    );
+    let res = b
+        .send(Method::POST, "/api/me/resumes", Some(&ct), body)
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let old = res.json()["resume"]["id"].as_str().unwrap().to_owned();
+    sqlx::query(
+        "INSERT INTO tailored_resumes (resume_id, user_id, company_key, company, roles, mode, job_ids, base_resume_id)
+         SELECT id, user_id, $2, $3, ARRAY['Backend Engineer'], 'aggressive', ARRAY[$4::int], $5::uuid
+         FROM resumes WHERE id = $1::uuid",
+    )
+    .bind(&old)
+    .bind(company.to_lowercase().replace('-', ""))
+    .bind(&company)
+    .bind(job)
+    .bind(&base)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+
+    // Listed for the Resumes page's "Move to this computer", with its file
+    // and LaTeX there to copy.
+    let list = b.get("/api/me/tailored").await.json();
+    assert_eq!(list["tailored"].as_array().unwrap().len(), 1, "{list:#}");
+    assert_eq!(list["tailored"][0]["resumeId"], old.as_str());
+    assert_eq!(list["tailored"][0]["mode"], "aggressive");
+    assert_eq!(list["tailored"][0]["baseResumeId"], base.as_str());
+    let file = b.get(&format!("/api/me/resumes/{old}/file")).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert_eq!(file.body, pdf("tailored-old"));
+    assert!(
+        file.headers
+            .get(header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("attachment"))
+    );
+    assert_eq!(
+        b.get(&format!("/api/me/resumes/{old}/source")).await.json()["source"],
         SOURCE
     );
 
-    // The same company, spelled another way: refused, the first one stays.
-    let again = json!({
-        "company": company.to_uppercase(), "title": "Another", "roles": ["Platform Engineer"],
-        "mode": "honest", "jobIds": [job],
-    });
-    let res = save(&mut b, again, "tailored-2").await;
-    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text());
-    assert!(
-        res.json()["error"].as_str().unwrap().contains("reused"),
-        "{}",
-        res.text()
-    );
-    let list = b.get("/api/me/tailored").await.json();
-    assert_eq!(list["tailored"].as_array().unwrap().len(), 1);
-    assert_eq!(list["tailored"][0]["resumeId"], id.as_str());
-
-    // Several roles in Aggressive: refused.
-    let many = json!({
-        "company": unique("Globex"), "title": "Globex - SWE - 2026-12-09 1430",
-        "roles": ["SWE", "SRE"], "mode": "aggressive",
-    });
-    assert_eq!(
-        save(&mut b, many, "tailored-3").await.status,
-        StatusCode::BAD_REQUEST
-    );
-
-    // Tailored resumes aren't the server's pick for other jobs, and aren't
-    // counted against the resume limit.
+    // Until it's moved it still isn't the server's pick for other jobs, nor
+    // part of the truth check's evidence.
     let other = insert_job(&app.pool, &unique("Initech"), "Backend Engineer").await;
     let m = b.get(&format!("/api/me/jobs/{other}/match")).await.json();
     assert!(
@@ -502,7 +540,7 @@ async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|r| r["id"] != id.as_str()),
+            .all(|r| r["id"] != old.as_str()),
         "{m:#}"
     );
     // The job's keywords, for the tailoring page's score.
@@ -513,51 +551,6 @@ async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
             .any(|k| k["name"] == "Java" && k["mustHave"].is_boolean()),
         "{m:#}"
     );
-
-    // The agent finds it by company and downloads it.
-    let token = b
-        .json(Method::POST, "/api/me/agent-tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut agent = Browser::new(&app);
-    agent.bearer = Some(token);
-    let path = format!("/api/agent/tailored?company={}", company.to_lowercase());
-    let found = agent.get(&path).await;
-    assert_eq!(found.status, StatusCode::OK, "{}", found.text());
-    assert_eq!(found.json()["resume"]["id"], id.as_str());
-    // All of them at once, with the names the agent saves them under.
-    let all = agent.get("/api/agent/tailored").await.json();
-    assert_eq!(all["tailored"].as_array().unwrap().len(), 1, "{all:#}");
-    assert_eq!(all["tailored"][0]["resumeId"], id.as_str());
-    assert_eq!(all["tailored"][0]["fileName"], format!("{name}.pdf"));
-    let file = agent.get(&format!("/api/agent/tailored/{id}/file")).await;
-    assert_eq!(file.status, StatusCode::OK);
-    assert_eq!(file.body, pdf("tailored-1"));
-    assert!(
-        file.headers
-            .get(header::CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("attachment"))
-    );
-    // Only tailored resumes, only with an agent token.
-    assert_eq!(
-        agent
-            .get(&format!("/api/agent/tailored/{base}/file"))
-            .await
-            .status,
-        StatusCode::NOT_FOUND
-    );
-    let none = agent
-        .get("/api/agent/tailored?company=Nobody%20Here")
-        .await
-        .json();
-    assert!(none["resume"].is_null());
-    assert_eq!(b.get(&path).await.status, StatusCode::UNAUTHORIZED);
-
-    // Its own evidence never includes a tailored resume.
     let ev = b.get("/api/me/tailor/evidence").await.json();
     let ids: Vec<&str> = ev["resumes"]
         .as_array()
@@ -567,11 +560,11 @@ async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
         .collect();
     assert_eq!(ids, vec![base.as_str()]);
 
-    // Deleting it frees the company for a new one.
+    // Moved: the page deletes it here once its copy is on the computer.
     assert_eq!(
         b.send(
             Method::DELETE,
-            &format!("/api/me/resumes/{id}"),
+            &format!("/api/me/resumes/{old}"),
             None,
             Vec::new()
         )
@@ -579,18 +572,13 @@ async fn one_tailored_resume_per_company_and_the_agent_reuses_it() {
         .status,
         StatusCode::NO_CONTENT
     );
+    let list = b.get("/api/me/tailored").await.json();
+    assert_eq!(list["tailored"].as_array().unwrap().len(), 0);
     let rows: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM tailored_resumes WHERE resume_id = $1::uuid")
-            .bind(&id)
+            .bind(&old)
             .fetch_one(&app.pool)
             .await
             .unwrap();
     assert_eq!(rows, 0);
-    let fresh = json!({
-        "company": company, "title": "Fresh", "roles": ["Backend Engineer"], "mode": "honest",
-    });
-    assert_eq!(
-        save(&mut b, fresh, "tailored-4").await.status,
-        StatusCode::CREATED
-    );
 }

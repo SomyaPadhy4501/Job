@@ -112,6 +112,20 @@ only. Its text is read only when you press Tailor or Read from page. It goes
 only to the bridge on this Mac, never to the job board or the matcher.
 Autofill doesn't run there.
 
+## Tailored resumes kept on this computer (1.30.0)
+
+Resumes tailored on the board (Tailor resume) are kept on your computer, never
+on the job board's server: in a folder you pick, else the board's own browser
+storage. The board page hands this extension a copy of each PDF
+(`tailored-local.js`, IndexedDB in this browser profile) through
+`board-version.js`, which only runs on the board's own address. Autofill lists
+them as "Tailored for Company · on this computer" and picks the one for the
+page's company; the apply agent hands over its copy from its folder
+(`agentPutTailored`) and fills with `local:<company key>`. The board's Resumes
+page keeps these copies in step (adds new ones, removes deleted ones). Only the
+board's top frame may add, delete or list them; Autofill's script may list them
+and read one PDF by its id, as it reads your resumes from the board.
+
 ## Fill an application
 
 Autofill works by itself on every job application (1.22.0). On Workday,

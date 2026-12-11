@@ -7,7 +7,7 @@ The apply agent works your apply queue on your own computer.
 
 For each job it:
 
-1. Gets the server's resume match, and the company's tailored resume if there is one (with `tailor` set, it makes one first; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)).
+1. Gets the server's resume match, and the company's tailored resume from your tailored resumes folder if there is one (with `tailor` set, it makes one first and keeps it there; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)).
 2. Opens the application itself, not just the posting, in a Chromium window of its own with the Job Board extension.
 3. Gets through any sign-in. With `accounts` on, the extension uses the job-site login saved on the board to sign in or create the account, and fills emailed codes from Gmail.
 4. Fills every page with the extension (AI drafts for open questions), up to the page with Submit, which it never presses then.
@@ -33,7 +33,7 @@ It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`,
 
 Most people should follow the board's **Auto-apply** page (`/auto-apply`). It has the download, and copy-paste commands with your token filled in.
 
-1. **Agent token:** create one on the Auto-apply page. It can only reach `/api/agent/*`, which covers your queue, matches, statuses, Telegram notices and your **Tailored resumes** (their list and PDFs, kept in `%USERPROFILE%\.jobboard-agent\Tailored resumes\`). It can't read your profile, answers or other resume files.
+1. **Agent token:** create one on the Auto-apply page. It can only reach `/api/agent/*`, which covers your queue, matches, statuses and Telegram notices. It can't read your profile, answers or resume files. Tailored resumes aren't on the server at all: the agent reads them from your tailored resumes folder (`tailoredFolder`, below).
 2. **Config:** `%USERPROFILE%\.jobboard-agent\config.json` (on macOS or Linux, `~/.jobboard-agent/config.json`). See `config.example.json`.
 3. **Install:** `npm install`, then `npm run setup` to download the agent's Chromium.
 4. **Start:** `npm run watch`. When there's work, the agent's window opens.
@@ -54,6 +54,7 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | `watchIntervalMs` | 120000 | How often the runner looks at the queue. |
 | `idleCloseMs` | 600000 | When it closes an idle browser. It never closes one that has a filled form waiting in a tab. |
 | `maxPerPass` | 10 | The most items in one pass. |
+| `tailoredFolder` | `""` | Where your tailored resumes are kept on this computer: a PDF and a `.tailored.json` record for each. `""`: `Documents/Tailored resumes` in your home folder. Pick the same folder on the board's Resumes page. |
 | `tailor` | `""` | `honest` or `aggressive`: a company with no tailored resume gets one before the fill. The agent opens the board's tailoring page in its window (sign in to the board there once); the page saves only what passes the truth check. `""`: use tailored resumes that exist, never make one. |
 
 ## Claude Code tools
@@ -135,7 +136,7 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | `lib/rules.js` | Direct application links and the CAPTCHA words. Pure, tested in `test/agent-rules.test.mjs`. |
 | `lib/portal.js` | The board and agent API client, paced and cached. |
 | `lib/lessons.js` | What it learned per site (`lessons.json`), and your form answers read from the item's note. Tested in `test/agent-lessons.test.mjs`. |
-| `lib/tailor.js` | The company's tailored resume: find it, keep a local copy, or have the board make one. Tested in `test/agent-tailor.test.mjs`. |
+| `lib/tailor.js` | The company's tailored resume: find it in the folder, hand it to the extension, or have the board make one and keep it in the folder. Tested in `test/agent-tailor.test.mjs`. |
 | `lib/config.js` | Config file and environment overrides. |
 | `startup.js` | `startup:on` / `startup:off`. |
 | `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`. Real Chromium and the extension, on fake pages, with a temporary home. |

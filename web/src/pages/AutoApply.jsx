@@ -386,6 +386,11 @@ function AutoApplyPage() {
             {TAILOR_CHOICES.find((c) => c.key === tailor)?.tip} One tailored resume per company: every role there gets the
             same one. Your work never changes in either mode.
           </p>
+          <p className="muted small">
+            Tailored resumes stay on your computer, never on this site’s server. The agent reads and writes them in
+            Documents/Tailored resumes (or the folder named by <code>tailoredFolder</code> in config.json); pick the same
+            folder on the Resumes page so the ones you make there are used too.
+          </p>
           <p>
             Run this in {shell}. It writes <code>{configPath}</code>
             {token ? ' with your token filled in.' : '. Create the token in step 1 first, or replace the placeholder by hand.'}

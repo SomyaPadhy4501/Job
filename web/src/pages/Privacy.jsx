@@ -73,8 +73,10 @@ export default function Privacy() {
           skills text and, in Aggressive mode, the names of skills in your other materials. Never your name or contact
           details. Aggressive also reads the company's public GitHub organization and the public repositories of people who
           list themselves as its members, to see which technologies it uses; only how often each technology appears is
-          kept, never a person's name or account. The tailored resume is compiled in your browser and saved only if you
-          save it.
+          kept, never a person's name or account. The tailored resume is compiled in your browser and, when you save it,
+          kept only on your computer: in a folder you pick (or your browser's own storage), with a copy in the Job Board
+          extension so Autofill can attach it. This site's server never stores it. Tailored resumes saved on the server
+          before this change can be moved to your computer, which deletes them from the server, on the Resumes page.
         </li>
         <li>
           <strong>Siri &amp; voice (Groq).</strong> Only when you talk to the board through the Siri shortcut or the

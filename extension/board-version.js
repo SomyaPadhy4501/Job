@@ -22,6 +22,26 @@
   // "Open and fill" carries only a queue item's id: the worker asks the
   // board where that job is.
   let last = 0;
+  async function tailored(data) {
+    const rid = String(data.rid || '').slice(0, 64);
+    const answer = (r) => window.postMessage({ type: 'job-board:tailored-reply', rid, ...r }, location.origin);
+    if (!rid || !chrome.runtime?.id) return;
+    try {
+      let msg;
+      if (data.op === 'put') {
+        const bytes = new Uint8Array(data.pdf instanceof ArrayBuffer ? data.pdf : []);
+        let raw = '';
+        for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        msg = { type: 'tailoredLocal:put', entry: data.entry, base64: btoa(raw) };
+      } else if (data.op === 'delete') msg = { type: 'tailoredLocal:delete', companyKey: String(data.companyKey || '') };
+      else if (data.op === 'list') msg = { type: 'tailoredLocal:list' };
+      else return answer({ ok: false, error: 'unknown' });
+      const r = await chrome.runtime.sendMessage(msg);
+      answer(r?.ok ? { ok: true, items: r.items } : { ok: false, error: r?.error || 'failed' });
+    } catch (err) {
+      answer({ ok: false, error: String(err?.message || err).slice(0, 200) });
+    }
+  }
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin) return;
     const type = e.data?.type;
@@ -30,6 +50,13 @@
     // so the page can ask you to reload it.
     if (type === 'job-board:ping') {
       if (chrome.runtime?.id) window.postMessage({ type: 'job-board:pong', version: chrome.runtime.getManifest().version }, location.origin);
+      return;
+    }
+    // Tailored resumes kept on this computer (tailored-local.js): the board
+    // page hands over a copy of each PDF for Autofill, deletes one, or asks
+    // which the extension holds. The answer goes back to this page only.
+    if (type === 'job-board:tailored') {
+      tailored(e.data);
       return;
     }
     if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;

@@ -49,6 +49,10 @@ export const DEFAULTS = {
   // one, with a link to tailor it yourself. "off": never use a tailored
   // resume. "": use tailored resumes that exist, never make one.
   tailor: '',
+  // Where tailored resumes are kept on this computer (never on the board's
+  // server): pick the same folder on the board's Resumes page. "": the
+  // "Tailored resumes" folder in your Documents.
+  tailoredFolder: '',
   // true: the AI (the board's drafting, through the extension) writes
   // answers to open questions ("Why do you want to work here?"); they're
   // marked "Written by AI" in the application you approve, and you can

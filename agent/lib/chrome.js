@@ -284,6 +284,13 @@ export class Browser {
 
   // `summary`: also collect this step's items for the approval summary
   // (`page`: the step, from 0).
+  // A tailored resume from the folder, handed to the extension so the fill
+  // can attach it ("local:<company key>"; extension/tailored-local.js).
+  async putTailored({ entry, base64 }) {
+    const sw = await this.worker();
+    return sw.evaluate((a) => (globalThis.agentPutTailored ? globalThis.agentPutTailored(a) : { ok: false, error: 'the extension is older than 1.30.0' }), { entry, base64 });
+  }
+
   async fill({ resumeId = '', drafts = false, summary = false, page: step = 0 } = {}) {
     const page = this.current();
     const sw = await this.worker();

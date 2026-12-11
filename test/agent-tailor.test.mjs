@@ -1,106 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The agent's HOME (and so its "Tailored resumes" folder) is read at import.
+// The agent's HOME is read at import.
 const home = mkdtempSync(join(tmpdir(), 'agent-tailor-'));
 process.env.JOBBOARD_AGENT_HOME = home;
-const { FOLDER, companyKey, findFor, pageOptions, safeFileName, tailoredFor, withTailored } = await import('../agent/lib/tailor.js');
+const { companyKey, findFor, folderOf, pageOptions, readFolder, safeFileName, tailoredFor, withTailored, writeToFolder } = await import('../agent/lib/tailor.js');
 const web = await import('../web/src/latex/tailor.js');
 
 test.after(() => rmSync(home, { recursive: true, force: true }));
 
-const ACME = { resumeId: 'r1', companyKey: 'acme', company: 'Acme', title: 'Acme - Backend Engineer - 2026-12-09 1430', fileName: 'Acme - Backend Engineer - 2026-12-09 1430.pdf' };
+const PDF = Buffer.from('%PDF-1.5 tailored');
+let n = 0;
+const freshFolder = () => {
+  const dir = join(home, `folder-${++n}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
 
-function fakePortal(lists) {
-  const calls = [];
-  return {
-    calls,
-    cache: new Map(),
-    async request(path, opts) {
-      calls.push([path, opts]);
-      return { tailored: lists.length > 1 ? lists.shift() : lists[0] };
-    },
-    turn: (fn) => fn(),
-  };
+// A tailored resume as the board page writes it (web/src/tailored-local.js).
+function keep(dir, { company, title, roles = ['Backend Engineer'], mode = 'honest', savedAt = '2026-12-09T14:30:00.000Z' }) {
+  const fileName = `${title}.pdf`;
+  writeFileSync(join(dir, fileName), PDF);
+  const record = { format: 1, kind: 'tailored-resume', company, companyKey: web.companyKey(company), title, fileName, roles, mode, jobIds: [5], savedAt, source: '\\documentclass{article}' };
+  writeFileSync(join(dir, `${title}.tailored.json`), JSON.stringify(record));
+  return record;
 }
 
-function fakeFetch(body = 'PDF-BYTES') {
-  const seen = [];
-  globalThis.fetch = async (url, init) => {
-    seen.push([url, init.headers.Authorization]);
-    return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(body).buffer };
-  };
-  return seen;
-}
-
-test('the agent, the web page and the server key companies the same way', () => {
-  for (const name of ['Acme, Inc.', 'ACME', 'Acme Corp', 'Procter & Gamble Co.', 'Nestlé S.A.', 'Inc', 'Acme Robotics'])
-    assert.equal(companyKey(name), web.companyKey(name), name);
-});
-
-test('file names are safe on Windows and keep the tailored name', () => {
-  assert.equal(safeFileName('Acme - SWE - 2026-12-09 1430.pdf'), 'Acme - SWE - 2026-12-09 1430.pdf');
-  assert.equal(safeFileName('A/B: "Labs" - SWE - 2026-12-09 1430'), 'A B Labs - SWE - 2026-12-09 1430.pdf');
-  assert.equal(safeFileName('..'), 'Tailored resume.pdf');
-});
-
-test('the company’s tailored resume is used for every role there, and kept in the local folder', async () => {
-  const portal = fakePortal([[ACME]]);
-  const seen = fakeFetch();
-  const config = { portalUrl: 'https://board.example', agentToken: 'agent-token', tailor: '' };
-  const t = await tailoredFor({ config, portal, browser: null, item: { id: 'i1', jobId: 5, company: 'ACME Inc', title: 'Platform Engineer' } });
-  assert.equal(t.resumeId, 'r1');
-  assert.equal(t.made, false);
-  assert.match(t.note, /Used the tailored resume for Acme/);
-  assert.equal(t.file, join(FOLDER, ACME.fileName));
-  assert.equal(readFileSync(t.file, 'utf8'), 'PDF-BYTES');
-  assert.deepEqual(seen, [['https://board.example/api/agent/tailored/r1/file', 'Bearer agent-token']]);
-  assert.deepEqual(portal.calls[0], ['/api/agent/tailored', { auth: true, cache: true }]);
-
-  // A second role at the company: the same resume, no second download.
-  const again = await tailoredFor({ config, portal, browser: null, item: { id: 'i2', jobId: 6, company: 'Acme', title: 'Backend Engineer' } });
-  assert.equal(again.resumeId, 'r1');
-  assert.equal(seen.length, 1);
-});
-
-test('no tailored resume and tailoring off: the match’s pick, nothing opened', async () => {
-  const portal = fakePortal([[ACME]]);
-  const browser = { start: () => assert.fail('no page is opened when tailoring is off') };
-  const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'off' }, portal, browser, item: { jobId: 7, company: 'Globex' } });
-  assert.deepEqual(t, { resumeId: '', note: '' });
-});
-
-test('tailoring off: even a company’s tailored resume isn’t used', async () => {
-  const portal = fakePortal([[ACME]]);
-  const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'off' }, portal, browser: null, item: { id: 'i9', jobId: 9, company: 'Acme' } });
-  assert.deepEqual(t, { resumeId: '', note: '' });
-  assert.equal(portal.calls.length, 0);
-});
-
-test('tailoring "ask": stops once with a link, then goes on as is', async () => {
-  const browser = { start: () => assert.fail('"ask" never tailors by itself') };
-  const config = { portalUrl: 'https://board.example', tailor: 'ask' };
-  const item = { id: 'q-ask', jobId: 77, company: 'Hooli', title: 'SWE' };
-  const first = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item });
-  assert.equal(first.ask, true);
-  assert.match(first.note, /Tailor your resume for Hooli\? .*https:\/\/board\.example\/resumes\/latex\?tailor=77 .*Try again/);
-  const second = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item });
-  assert.equal(second.ask, undefined);
-  assert.equal(second.resumeId, '');
-  assert.match(second.note, /used your resume as it is/);
-  // A company that has one is never asked about.
-  const acme = await tailoredFor({ config, portal: fakePortal([[ACME]]), browser, item: { id: 'q-acme', jobId: 78, company: 'Acme' } });
-  assert.equal(acme.resumeId, 'r1');
-});
-
-function fakeBrowser(verdict) {
-  const opened = [];
+// The agent's browser: the extension takes the PDF, or (older than 1.30.0) doesn't.
+function fakeBrowser({ verdict = null, extension = true } = {}) {
+  const opened = [],
+    put = [];
   return {
     opened,
+    put,
+    async putTailored(a) {
+      put.push(a);
+      return extension ? { ok: true, id: `local:${a.entry.companyKey}` } : { ok: false, error: 'the extension is older than 1.30.0' };
+    },
     async start() {
+      if (!verdict) assert.fail('no page is opened here');
       return {
         async newPage() {
           return {
@@ -118,18 +59,113 @@ function fakeBrowser(verdict) {
   };
 }
 
-test('tailoring on: the board page makes it once, then it is used', async () => {
-  const made = { ...ACME, resumeId: 'r2', companyKey: 'globex', company: 'Globex', title: 'Globex - SWE - 2026-12-09 1500', fileName: 'Globex - SWE - 2026-12-09 1500.pdf' };
-  const portal = fakePortal([[ACME], [ACME, made]]);
-  fakeFetch('GLOBEX');
-  const browser = fakeBrowser({ state: 'saved', resumeId: 'r2', message: made.title });
-  const config = { portalUrl: 'https://board.example', agentToken: 't', tailor: 'Aggressive' };
-  const t = await tailoredFor({ config, portal, browser, item: { id: 'i3', jobId: 42, company: 'Globex', title: 'SWE' } });
+test('the agent, the web page and the server key companies the same way', () => {
+  for (const name of ['Acme, Inc.', 'ACME', 'Acme Corp', 'Procter & Gamble Co.', 'Nestlé S.A.', 'Inc', 'Acme Robotics'])
+    assert.equal(companyKey(name), web.companyKey(name), name);
+});
+
+test('file names are safe on Windows and keep the tailored name', () => {
+  assert.equal(safeFileName('Acme - SWE - 2026-12-09 1430.pdf'), 'Acme - SWE - 2026-12-09 1430.pdf');
+  assert.equal(safeFileName('A/B: "Labs" - SWE - 2026-12-09 1430'), 'A B Labs - SWE - 2026-12-09 1430.pdf');
+  assert.equal(safeFileName('..'), 'Tailored resume.pdf');
+});
+
+test('the folder: config.json tailoredFolder, else Documents/Tailored resumes', () => {
+  assert.equal(folderOf({}), join(homedir(), 'Documents', 'Tailored resumes'));
+  assert.equal(folderOf({ tailoredFolder: '/data/tailored' }), '/data/tailored');
+  assert.equal(folderOf({ tailoredFolder: '~/Resumes/tailored' }), join(homedir(), 'Resumes/tailored'));
+});
+
+test('the folder is read as the board page writes it: a PDF and its record, one per company', () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme, Inc.', title: 'Acme - Backend Engineer - 2026-12-09 1430' });
+  keep(dir, { company: 'ACME', title: 'Acme - SRE - 2026-12-08 0900', savedAt: '2026-12-08T09:00:00.000Z' });
+  // A record without its PDF, and a stray file, are left alone.
+  writeFileSync(join(dir, 'Globex - SWE.tailored.json'), JSON.stringify({ kind: 'tailored-resume', company: 'Globex', fileName: 'Globex - SWE.pdf' }));
+  writeFileSync(join(dir, 'notes.txt'), 'hi');
+  const all = readFolder(dir);
+  assert.equal(all.length, 1);
+  assert.equal(all[0].title, 'Acme - Backend Engineer - 2026-12-09 1430');
+  assert.equal(all[0].companyKey, 'acme');
+  assert.equal(readFolder(join(dir, 'missing')).length, 0);
+});
+
+test('the company’s tailored resume is used for every role there, attached by the extension, nothing from the server', async () => {
+  const dir = freshFolder();
+  const acme = keep(dir, { company: 'Acme', title: 'Acme - Backend Engineer - 2026-12-09 1430' });
+  const browser = fakeBrowser();
+  const config = { portalUrl: 'https://board.example', tailor: '', tailoredFolder: dir };
+  globalThis.fetch = () => assert.fail('the server is never asked for a tailored resume');
+  const t = await tailoredFor({ config, browser, item: { id: 'i1', jobId: 5, company: 'ACME Inc', title: 'Platform Engineer' } });
+  assert.equal(t.resumeId, 'local:acme');
+  assert.equal(t.made, false);
+  assert.match(t.note, /Used the tailored resume for Acme/);
+  assert.equal(t.file, join(dir, acme.fileName));
+  assert.equal(browser.put.length, 1);
+  assert.equal(browser.put[0].entry.companyKey, 'acme');
+  assert.equal(Buffer.from(browser.put[0].base64, 'base64').toString(), PDF.toString());
+  const again = await tailoredFor({ config, browser, item: { id: 'i2', jobId: 6, company: 'Acme', title: 'Backend Engineer' } });
+  assert.equal(again.resumeId, 'local:acme');
+});
+
+test('an extension older than 1.30.0 can’t attach it: the pick, and why', async () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme', title: 'Acme - SWE - 2026-12-09 1430' });
+  const t = await tailoredFor({ config: { tailor: '', tailoredFolder: dir }, browser: fakeBrowser({ extension: false }), item: { jobId: 5, company: 'Acme' } });
+  assert.equal(t.resumeId, '');
+  assert.match(t.note, /couldn’t be attached .*1\.30\.0.*as it is/);
+});
+
+test('tailoring off: even a company’s tailored resume isn’t used, and nothing is opened', async () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme', title: 'Acme - SWE - 2026-12-09 1430' });
+  const browser = fakeBrowser();
+  const t = await tailoredFor({ config: { tailor: 'off', tailoredFolder: dir }, browser, item: { id: 'i9', jobId: 9, company: 'Acme' } });
+  assert.deepEqual(t, { resumeId: '', note: '' });
+  assert.equal(browser.put.length, 0);
+});
+
+test('tailoring "ask": stops once with a link, then goes on as is', async () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme', title: 'Acme - SWE - 2026-12-09 1430' });
+  const config = { portalUrl: 'https://board.example', tailor: 'ask', tailoredFolder: dir };
+  const item = { id: 'q-ask', jobId: 77, company: 'Hooli', title: 'SWE' };
+  const first = await tailoredFor({ config, browser: fakeBrowser(), item });
+  assert.equal(first.ask, true);
+  assert.match(first.note, /Tailor your resume for Hooli\? .*https:\/\/board\.example\/resumes\/latex\?tailor=77 .*folder .*Try again/);
+  const second = await tailoredFor({ config, browser: fakeBrowser(), item });
+  assert.equal(second.ask, undefined);
+  assert.equal(second.resumeId, '');
+  assert.match(second.note, /used your resume as it is/);
+  // A company that has one is never asked about.
+  const acme = await tailoredFor({ config, browser: fakeBrowser(), item: { id: 'q-acme', jobId: 78, company: 'Acme' } });
+  assert.equal(acme.resumeId, 'local:acme');
+});
+
+test('tailoring on: the board page makes it once, the agent keeps it in the folder, then it is used', async () => {
+  const dir = join(freshFolder(), 'not yet made');
+  const entry = { format: 1, kind: 'tailored-resume', company: 'Globex', companyKey: 'globex', title: 'Globex - SWE - 2026-12-09 1500', fileName: 'Globex - SWE - 2026-12-09 1500.pdf', roles: ['SWE'], mode: 'aggressive', savedAt: '2026-12-09T15:00:00.000Z', source: 'x' };
+  const browser = fakeBrowser({ verdict: { state: 'saved', resumeId: 'local:globex', message: entry.title, made: { entry, pdf: PDF.toString('base64') } } });
+  const config = { portalUrl: 'https://board.example', tailor: 'Aggressive', tailoredFolder: dir };
+  const t = await tailoredFor({ config, browser, item: { id: 'i3', jobId: 42, company: 'Globex', title: 'SWE' } });
   assert.deepEqual(browser.opened, ['https://board.example/resumes/latex?tailor=42&auto=aggressive&template=jake&fit=1']);
-  assert.equal(t.resumeId, 'r2');
+  assert.equal(t.resumeId, 'local:globex');
   assert.equal(t.made, true);
   assert.match(t.note, /^Tailored a resume for Globex/);
-  assert.ok(existsSync(join(FOLDER, made.fileName)));
+  assert.equal(readFileSync(join(dir, entry.fileName)).toString(), PDF.toString());
+  const record = JSON.parse(readFileSync(join(dir, 'Globex - SWE - 2026-12-09 1500.tailored.json'), 'utf8'));
+  assert.equal(record.mode, 'aggressive');
+  // The next role there finds it in the folder without opening the page.
+  const again = await tailoredFor({ config, browser: fakeBrowser(), item: { id: 'i4', jobId: 43, company: 'Globex Inc', title: 'SRE' } });
+  assert.equal(again.resumeId, 'local:globex');
+  assert.equal(again.made, false);
+});
+
+test('writeToFolder refuses what isn’t a PDF', () => {
+  const dir = freshFolder();
+  assert.throws(() => writeToFolder(dir, { entry: { company: 'Acme', title: 'Acme - SWE' }, pdf: Buffer.from('<html>').toString('base64') }), /no PDF/);
+  assert.throws(() => writeToFolder(dir, null), /no PDF/);
+  assert.equal(existsSync(join(dir, 'Acme - SWE.pdf')), false);
 });
 
 test('a refused or signed-out page leaves the pick and says why', async () => {
@@ -137,9 +173,9 @@ test('a refused or signed-out page leaves the pick and says why', async () => {
     [{ state: 'refused', message: 'Experience: “Python” isn’t in your resume for this part' }, /truth check refused it .*Python/],
     [{ state: 'signed_out' }, /sign in to the job board once/],
     [{ state: 'timeout' }, /longer than 4 minutes/],
+    [{ state: 'saved', message: 'x', made: null }, /couldn’t be kept in .*no PDF/],
   ]) {
-    const portal = fakePortal([[]]);
-    const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'honest' }, portal, browser: fakeBrowser(verdict), item: { jobId: 1, company: 'Initech' } });
+    const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'honest', tailoredFolder: freshFolder() }, browser: fakeBrowser({ verdict }), item: { jobId: 1, company: 'Initech' } });
     assert.equal(t.resumeId, '');
     assert.match(t.note, why);
   }
@@ -147,13 +183,13 @@ test('a refused or signed-out page leaves the pick and says why', async () => {
 
 test('the rules see the tailored resume as the pick', () => {
   const match = { pick: { resumeId: 'base', weak: false }, resumes: [{ id: 'base', score: 88 }] };
-  const m = withTailored(match, { resumeId: 'r1' });
-  assert.equal(m.pick.resumeId, 'r1');
+  const m = withTailored(match, { resumeId: 'local:acme' });
+  assert.equal(m.pick.resumeId, 'local:acme');
   assert.equal(m.pick.tailored, true);
   assert.equal(m.resumes[0].score, 88);
   assert.equal(withTailored(match, { resumeId: '' }), match);
-  assert.equal(findFor([ACME], 'acme inc.').resumeId, 'r1');
-  assert.equal(findFor([ACME], ''), null);
+  assert.equal(findFor([{ companyKey: 'acme', company: 'Acme' }], 'acme inc.').company, 'Acme');
+  assert.equal(findFor([{ companyKey: 'acme', company: 'Acme' }], ''), null);
 });
 
 test("the tailoring page gets the template and fit: Jake's and one page unless config says otherwise", () => {

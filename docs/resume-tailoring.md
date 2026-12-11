@@ -1,6 +1,19 @@
 # Resume tailoring (Honest and Aggressive)
 
-A resume tailored to one job, saved in the account's **Tailored resumes** collection and used by the apply agent. It works on Windows, macOS and Linux, unlike the macOS-only `bridge/` (which runs a local Claude Code skill). Routine tailoring costs nothing: it uses the server's free Gemini and Groq keys, the same ones as AI answer drafts. The PDF is compiled in the browser by the LaTeX editor's engine.
+A resume tailored to one job, kept in **Tailored resumes** on the user's own computer (never on the server; see "Where tailored resumes are kept") and used by Autofill and the apply agent. It works on Windows, macOS and Linux, unlike the macOS-only `bridge/` (which runs a local Claude Code skill). Routine tailoring costs nothing: it uses the server's free Gemini and Groq keys, the same ones as AI answer drafts. The PDF is compiled in the browser by the LaTeX editor's engine.
+
+## Where tailored resumes are kept (2026-12-10: on the device only)
+
+The server never stores a tailored resume. `web/src/tailored-local.js` keeps each one on the computer it was made on:
+
+- **A folder you pick once** (Chrome and Edge, the File System Access API; asked on the first save, or with **Choose a folder** on the Resumes page; the handle is remembered in the board's IndexedDB and Chrome may ask again after a restart: **Allow access**). Each tailored resume is two files: `Company - Role - YYYY-MM-DD HHMM.pdf` and the same name with `.tailored.json` (company, company key, title, roles, mode, job ids, base resume id, template, saved time and the tailored LaTeX). A record without its PDF isn't listed.
+- **This browser's storage** (IndexedDB on the board's address) when there's no folder: browsers without folder access (each save is also downloaded there), a folder you declined or stopped using, and the agent's own browser window. Picking a folder later moves these into it.
+- **The extension's copy** (`extension/tailored-local.js`, IndexedDB in the extension, this browser profile only), so Autofill can attach the PDF on an employer's site. The page hands it over through `board-version.js` (`job-board:tailored` messages: `put`, `delete`, `list`, answered with `job-board:tailored-reply`); only the board's own top frame may put, delete or list, Autofill's content script may list and read one by id. The Resumes page keeps the extension in step with what's on the computer (adds what it lacks, removes what's gone), but only when every place is readable, so a folder waiting for permission never empties it. Extension 1.30.0 or later.
+- **The apply agent** reads the same folder: `tailoredFolder` in its config.json, default `Documents/Tailored resumes` in the home folder (`agent/lib/tailor.js` `folderOf`). Pick that folder on the Resumes page so tailored resumes you make there are used by the agent. The agent hands each PDF to the extension in its own browser (`agentPutTailored`, through the DevTools protocol) and fills with `local:<company key>`.
+
+One per company is checked against what's on the computer (the folder and this browser's storage). Tailored resumes don't follow you to another computer or browser profile, and Muse (the cloud agent) can't use them: it sends your regular resume.
+
+**Moving the ones saved on the server before:** `GET /api/me/tailored` still lists them (it's the only tailored route left on the server besides the AI's). The Resumes page shows them with **Move to this computer**: each PDF and its LaTeX are copied to the folder (or this browser), handed to the extension, then deleted on the server with `DELETE /api/me/resumes/{id}`, which removes its `tailored_resumes` row. A company that already has one on the computer is left on the server for you to choose. Until moved they stay out of the server's resume match and Autofill's ranking as before. `POST /api/me/tailored`, `GET /api/agent/tailored` and `GET /api/agent/tailored/{id}/file` are gone. Once everyone has moved theirs, a later migration can drop the table.
 
 ## The tailor engine (2026-12-09)
 
@@ -79,28 +92,29 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 ## One resume per company
 
 - Every tailored resume is saved as `Company - Role - YYYY-MM-DD HHMM` (title, and `.pdf` for the file name), at most 80 characters.
-- One per company: `companyKey()` makes "Acme, Inc." and "ACME" one company. When the company already has a tailored resume, the page offers it instead of making a new one, and the server refuses a second one (unique key `tailored_resumes_one_per_company`). Delete it on the Resumes page to make a new one.
-- Several roles at one company (queued or applied on the Queue page): the one resume has to fit all of them, so the mode is **Honest**, whatever was picked. The page, the server (`mode_for`) and the save all enforce it.
-- Tailored resumes have their own limit (50) and don't count against the 10 resumes. The server's resume match and the extension's resume ranking leave them out, so a company's resume is never picked for another company's job.
+- One per company: `companyKey()` makes "Acme, Inc." and "ACME" one company. When the computer already has a tailored resume for the company, the page offers it (**Open it**) instead of making a new one, and the save refuses a second one. Delete it on the Resumes page to make a new one. A company whose resume is still on the server (from before the move) is offered as "move it on the Resumes page".
+- Several roles at one company (queued or applied on the Queue page): the one resume has to fit all of them, so the mode is **Honest**, whatever was picked. The page and the server (`mode_for`) enforce it.
+- Tailored resumes aren't resumes in your account, so they don't count against the 10 resumes, and the server's resume match never sees them. Autofill lists them as "Tailored for Company · on this computer" and picks the one for the page's company.
 
 ## Where to use it
 
-- **Board:** a job's detail pane has a **Tailor: Honest / Aggressive** dropdown (each mode has an ⓘ; hover it to see what the mode does; the board remembers the last pick) and **Tailor resume**. That opens `/resumes/latex?tailor=<job id>&mode=<mode>&go=1`, which starts tailoring straight away: the panel shows the agent at work ("Tailoring…", its steps) and the LaTeX editor is covered by a scan until the tailored LaTeX is in it, then the page scrolls to it. `go` is dropped from the address so a reload doesn't spend another run. Then read the check → **Save to Tailored resumes**. **Tailor a resume for this job** (under the match) opens the page without starting.
-- **Resumes page:** the **Tailored resumes** section lists them with the company, roles and mode.
+- **Board:** a job's detail pane has a **Tailor: Honest / Aggressive** dropdown (each mode has an ⓘ; hover it to see what the mode does; the board remembers the last pick) and **Tailor resume**. That opens `/resumes/latex?tailor=<job id>&mode=<mode>&go=1`, which starts tailoring straight away: the panel shows the agent at work ("Tailoring…", its steps) and the LaTeX editor is covered by a scan until the tailored LaTeX is in it, then the page scrolls to it. `go` is dropped from the address so a reload doesn't spend another run. Then read the check → **Save to Tailored resumes** (on this computer). **Tailor a resume for this job** (under the match) opens the page without starting.
+- **Resumes page:** the **Tailored resumes** section lists the ones on this computer with the company, roles, mode and where they are (your folder or this browser): Preview, Open, Download, Delete. It also has the folder controls and **Move to this computer** for ones still on the server.
 - **Apply agent:** `agent/lib/tailor.js`.
-  - `tailoredFor()` returns the company's tailored resume, keeps a copy in `%USERPROFILE%\.jobboard-agent\Tailored resumes\`, and the fill attaches it.
+  - `tailoredFor()` finds the company's tailored resume in the folder (`readFolder()`), hands it to the extension in the agent's browser and returns `local:<company key>`, which the fill attaches. An extension older than 1.30.0 can't take it: the match's pick is used and the note says why.
   - `withTailored()` makes it the match's pick, so the rules see the attached resume.
   - The Auto-apply page's **Tailor my resume for each company** dropdown writes `"tailor"` into `config.json`: **No tailoring** (`"off"`: every application gets the match's pick as it is, even when the company has a tailored resume), **Ask me** (`"ask"`), **Honest** or **Aggressive**. `""` (older configs) uses tailored resumes that exist and makes none.
-  - `"ask"`: a company without a tailored resume stops once, before the fill, as **Needs you** with a link to `/resumes/latex?tailor=<job>` (Queue page and Telegram). **Try again** then uses the tailored resume if you saved one, else your resume as it is. Asked queue items are kept in `tailor-asked.json` in the agent's folder.
-  - With `"tailor": "honest"` or `"aggressive"` in `config.json`, a company without one gets one first: the agent opens `/resumes/latex?tailor=<job>&auto=<mode>` in its own browser. The board must be signed in there once. The page tailors, undoes anything flagged, compiles and saves, then reports on `<html data-tailor-state>` (`saved`, `reused`, `refused`, `error`).
+  - `"ask"`: a company without a tailored resume stops once, before the fill, as **Needs you** with a link to `/resumes/latex?tailor=<job>` (Queue page and Telegram) and the folder to save it into. **Try again** then uses the tailored resume if you saved one there, else your resume as it is. Asked queue items are kept in `tailor-asked.json` in the agent's folder.
+  - With `"tailor": "honest"` or `"aggressive"` in `config.json`, a company without one gets one first: the agent opens `/resumes/latex?tailor=<job>&auto=<mode>` in its own browser. The board must be signed in there once. The page tailors, undoes anything flagged, compiles and saves (in that browser's storage: no one is there to pick a folder), leaves the PDF on `window.__jobTailored` (`{ entry, pdf }`, base64) and reports on `<html data-tailor-state>` (`saved`, `reused`, `refused`, `error`). The agent takes the PDF and writes it and its record into the folder (`writeToFolder()`).
   - When nothing passes, the agent uses the match's pick and says why in the result's note.
 
 ## What is sent where
 
+- **Nothing tailored is stored on the server.** The tailored resume stays on the computer (above). The server only passes the text below to the AI and keeps nothing of the answer.
 - **To the AI** (`POST /api/me/tailor`, Groq then Gemini, like drafts): the job's company, title and description; your other role titles at that company; your resume's bullet and skills text; and in Aggressive mode the names of technologies found in your other materials. Your contact details, other resumes' text and saved answers are not sent.
 - **Company research** (`drafts::research_company`) is company-level: the company's own careers board, else a Google-grounded search with the company's name, careers site and job title. Aggressive also runs the GitHub scouts above (public org repos and public members' own repos; counts per technology only).
 - `GET /api/me/tailor/evidence` returns your own profile skills, other resumes' text and saved answers to your own browser, for the check. It sends nothing anywhere.
-- Limits: 20 tailoring runs and 20 tailored saves per user per day (owners unlimited for runs). Runs count against the drafts' server-wide daily AI cap (`DRAFTS_PER_DAY`).
+- Limits: 20 tailoring runs per user per day (owners unlimited). Runs count against the drafts' server-wide daily AI cap (`DRAFTS_PER_DAY`). Saves are on the computer, so they have no server limit.
 
 ## Files
 
@@ -111,7 +125,9 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 | `web/src/components/TailorEngine.jsx` | The engine window (choices, preview, steps, score). |
 | `crates/api/src/stack_scout.rs` | The GitHub sub-agents. |
 | `web/src/components/TailorPanel.jsx` | The panel on `/resumes/latex?tailor=`, including `&auto=` for the agent. |
+| `web/src/tailored-local.js` | Where tailored resumes are kept: the folder, this browser's storage, the extension's copy. Tested in `test/tailored-local.test.mjs`. |
+| `extension/tailored-local.js`, `extension/board-version.js` | The extension's copy for Autofill, and the board page's way to it. Tested in `test/extension-tailored-local.test.mjs`. |
 | `web/src/pages/LatexEditor.jsx`, `Resumes.jsx`, `components/JobDetail.jsx` | Tailor mode in the editor, the collection, the board's link. |
-| `crates/api/src/tailor.rs` | `GET /api/me/tailor/evidence`, `POST /api/me/tailor`, `GET`/`POST /api/me/tailored`, `GET /api/agent/tailored[?company=]`, `GET /api/agent/tailored/{id}/file`. |
-| `crates/db/src/tailored.rs`, `migrations/018_tailored_resumes.sql` | The `tailored_resumes` table. Apply the migration before deploying. |
+| `crates/api/src/tailor.rs` | `GET /api/me/tailor/evidence`, `POST /api/me/tailor`, and `GET /api/me/tailored` (the ones still on the server, to move). |
+| `crates/db/src/tailored.rs`, `migrations/018_tailored_resumes.sql` | The `tailored_resumes` table: only what was saved before the move. |
 | `agent/lib/tailor.js` | The agent's side (above). Tested in `test/agent-tailor.test.mjs`. |

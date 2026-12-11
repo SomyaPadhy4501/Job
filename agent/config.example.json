@@ -4,6 +4,7 @@
   "accounts": false,
   "drafts": true,
   "tailor": "",
+  "tailoredFolder": "",
   "watchIntervalMs": 120000,
   "browser": "chromium"
 }

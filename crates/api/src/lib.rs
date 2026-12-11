@@ -19,10 +19,10 @@
 //!   with the job's text and the picked resume's text
 //!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
 //!   short note to the user's linked Telegram chat (20 a day).
-//! - `/api/me/tailor`, `/api/me/tailored`, `/api/agent/tailored`: resume
-//!   tailoring (`tailor.rs`, docs/resume-tailoring.md): Honest or Aggressive
-//!   rewrites of bullet and skills text, one tailored resume per company, and
-//!   the agent's read of them.
+//! - `/api/me/tailor`, `/api/me/tailored`: resume tailoring (`tailor.rs`,
+//!   docs/resume-tailoring.md): Honest or Aggressive rewrites of bullet and
+//!   skills text. The tailored resume is kept on the user's computer, never
+//!   here.
 //! - `/api/voice` (bearer token, scope `voice`) and `/api/me/voice`
 //!   (cookie): talking to the board, from Siri or the board's own box
 //!   (`voice.rs`, read by `speech.rs`): list jobs, queue them by time window
@@ -421,16 +421,12 @@ pub fn router(state: AppState) -> Router {
             "/api/me/resumes/{id}/source",
             get(resumes::get_source).put(resumes::put_source),
         )
-        // Resume tailoring (tailor.rs): the AI's rewrite, the evidence for the
-        // page's check, and the Tailored resumes collection.
+        // Resume tailoring (tailor.rs): the AI's rewrite and the evidence for
+        // the page's check. Tailored resumes are kept on the user's computer;
+        // /api/me/tailored only lists ones saved here before that, to move.
         .route("/api/me/tailor", post(tailor::tailor))
         .route("/api/me/tailor/evidence", get(tailor::evidence))
-        .route(
-            "/api/me/tailored",
-            get(tailor::list)
-                .post(tailor::save)
-                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
-        )
+        .route("/api/me/tailored", get(tailor::list))
         .route("/api/me/profile", get(profile::show).put(profile::save))
         .route("/api/me/profile/import/{resume_id}", post(profile::import))
         .route("/api/me/answers", get(answers::list).put(answers::save))
@@ -568,8 +564,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/agent/queue/{id}/claim", post(queue::agent_claim))
         .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
-        .route("/api/agent/tailored", get(tailor::for_agent))
-        .route("/api/agent/tailored/{id}/file", get(tailor::agent_file))
         // Muse (Meta's cloud agent): an MCP server, and its resume links.
         .route("/api/mcp", post(muse::mcp).get(muse::mcp_get))
         .route("/api/muse/resume", get(muse::resume_file))

@@ -243,6 +243,7 @@
     account,
     previousStep = '',
     tailored = [], // resumes tailored for this job on this Mac (bridge/, tailor.js)
+    localTailored = [], // tailored resumes kept on this computer (tailored-local.js), ids "local:<company>"
     matched = null, // the portal's match scores for this page, when it has them
     draftRun = 0, // bumped by every Fill and by closing, so a late AI reply never writes
     rankedIds = []; // the portal's resumes in its order, for auto-apply
@@ -252,6 +253,17 @@
   const TAILORED = 'tailored:';
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const tailoredFor = (value) => (String(value).startsWith(TAILORED) ? tailored[Number(value.slice(TAILORED.length))] : null);
+  // A tailored resume kept on this computer, as a resume the fill can attach.
+  const localFor = (value) => {
+    const t = String(value || '').startsWith('local:') && localTailored.find((l) => l.id === value);
+    return t ? { id: t.id, title: t.title, fileName: t.fileName, mimeType: 'application/pdf', local: true } : null;
+  };
+  async function localFile(resume) {
+    const r = await send({ type: 'tailoredLocal:file', id: resume.id });
+    if (!r?.ok) throw new Error(r?.error || 'The tailored resume couldn’t be read from the extension.');
+    const bytes = Uint8Array.from(atob(r.base64), (ch) => ch.charCodeAt(0));
+    return new File([bytes], r.name || resume.fileName, { type: 'application/pdf' });
+  }
   async function tailorApi(type, params = {}) {
     const r = await send({ type: 'tailor:' + type, ...params });
     if (!r?.ok) throw new Error(r?.error || 'Could not reach the tailoring bridge.');
@@ -321,7 +333,7 @@
       account = data;
       const title = F.clean(document.querySelector('h1')?.textContent || document.title);
       picker.add(new Option('Leave resume empty', ''));
-      const [ranked, fields, mine] = await Promise.all([
+      const [ranked, fields, mine, kept] = await Promise.all([
         rank(data, title, settings.autofillDefault),
         // Best effort: the form still fills from its markup without it.
         api('formSchema', { binding: data.binding }).then((r) => r.fields, () => []),
@@ -330,6 +342,8 @@
           (r) => r.applications || [],
           () => []
         ),
+        // Tailored resumes kept on this computer (the board hands them over).
+        send({ type: 'tailoredLocal:forPage' }).then((r) => (r?.ok ? r.items || [] : []), () => []),
       ]);
       if (version !== generation) return;
       if (fields.length)
@@ -345,6 +359,9 @@
           )
         );
       });
+      localTailored = kept;
+      for (const t of localTailored)
+        picker.add(new Option('Tailored for ' + [t.company, (t.roles || []).join(', ')].filter(Boolean).join(' — ') + ' · on this computer', t.id));
       for (const r of ranked) picker.add(new Option(r.title || r.fileName, r.id));
       rankedIds = ranked.map((r) => r.id);
       // A tailored resume for this company comes first; the portal's best
@@ -353,9 +370,11 @@
       const fit = tailored.findIndex(
         (a) => a.servable?.resume && (a.match === 'url' || a.match === 'req' || (norm(a.company) && here.includes(norm(a.company))))
       );
-      picker.value = fit >= 0 ? TAILORED + fit : ranked[0]?.id || '';
+      const company = norm(globalThis.__jobPage?.state?.().company || companyName());
+      const keptFit = localTailored.find((t) => norm(t.company) && (norm(t.company) === company || here.includes(norm(t.company))));
+      picker.value = fit >= 0 ? TAILORED + fit : keptFit ? keptFit.id : ranked[0]?.id || '';
       status.textContent =
-        data.user.email + (fit >= 0 ? ' · your tailored resume is picked; check it, then fill.' : ' · pick the resume for this role, then fill.');
+        data.user.email + (fit >= 0 || keptFit ? ' · your tailored resume is picked; check it, then fill.' : ' · pick the resume for this role, then fill.');
       previousStep = step();
       fill.disabled = false;
     } catch (err) {
@@ -1034,14 +1053,15 @@
       const data = await api('getProfile', { binding: current.binding });
       if (!active()) return;
       const app = opts.auto ? null : tailoredFor(picker.value);
-      const resume = app ? null : data.resumes.find((r) => r.id === (opts.resumeId ?? picker.value));
+      const local = app ? null : localFor(opts.resumeId ?? picker.value);
+      const resume = app ? null : local || data.resumes.find((r) => r.id === (opts.resumeId ?? picker.value));
       // Education and experience come from the resume being attached: each
       // resume can list different jobs and points (set per resume on the
       // Profile page). Without one, the profile's own lists are used. A
       // tailored resume keeps your jobs, titles and dates, so it uses your
       // default resume's.
       const { autofillDefault } = await chrome.storage.local.get('autofillDefault');
-      const basis = resume || (app && (data.resumes.find((r) => r.id === autofillDefault) || data.resumes.find((r) => r.isDefault) || data.resumes[0]));
+      const basis = (resume && !local ? resume : null) || ((app || local) && (data.resumes.find((r) => r.id === autofillDefault) || data.resumes.find((r) => r.isDefault) || data.resumes[0]));
       const own = basis && data.history?.[basis.id];
       const profile = own
         ? {
@@ -1073,7 +1093,7 @@
           kind === 'resume'
             ? app
               ? servable.resume && (() => tailoredFile(app, 'resume'))
-              : resume && (() => fileFor(resume, data.binding))
+              : resume && (() => (local ? localFile(resume) : fileFor(resume, data.binding)))
             : app?.cover && servable.cover && (() => tailoredFile(app, 'cover'));
         if (adapter.read(d)) {
           group = 'Skipped';
@@ -1103,7 +1123,7 @@
         }
         records.push({ d, group, reason, values: attached ? [attached.name] : [] });
       }
-      if (attachedResume && resume && matched)
+      if (attachedResume && resume && !local && matched)
         api('matchChoice', { binding: data.binding, job: { title: F.clean(document.querySelector('h1')?.textContent || document.title) }, resumeId: resume.id }).catch(() => {});
       if (!active()) return;
       await adapter.expand(profile, active);
@@ -1490,8 +1510,8 @@
     if (!account) return { ok: false, error: 'not_connected', message: F.clean(status.textContent) || 'The extension is not connected.' };
     if (fill.disabled || busy) return { ok: false, error: 'busy', message: 'The panel is still busy.' };
     if (opts.resumeId) {
-      if (!account.resumes?.some((r) => r.id === opts.resumeId))
-        return { ok: false, error: 'no_resume', message: 'That resume is not in your account.' };
+      if (!account.resumes?.some((r) => r.id === opts.resumeId) && !localFor(opts.resumeId))
+        return { ok: false, error: 'no_resume', message: 'That resume is not in your account or this computer’s tailored resumes.' };
       picker.value = opts.resumeId;
     }
     const resumeId = picker.value;
@@ -1870,7 +1890,7 @@
     if (autoResume !== undefined) return autoResume;
     let resumeId = picked;
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
-    else if (resumeId && !rankedIds.includes(resumeId)) throw new Error(gone);
+    else if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId)) throw new Error(gone);
     picker.value = resumeId;
     return (autoResume = resumeId);
   }
