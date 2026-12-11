@@ -9,13 +9,44 @@
 // board's Queue page. Answer the questions in Telegram and the item comes
 // back as `queued`; the runner fills it again with your answers.
 //
-// It submits only with "mode": "submit" in config.json and every rule in
-// lib/rules.js passing; it signs in and creates accounts only with
-// "accounts": true. Ctrl+C stops it (and closes its browser).
+// It submits only an application you approved on the Queue page; it signs
+// in and creates accounts only with "accounts": true. Ctrl+C (or a plain
+// kill) stops it and closes its browser. Only one runner works the queue:
+// a second one started meanwhile says so and stops, since two would claim
+// the same application and get in each other's way.
+import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadConfig, log, HOME } from './lib/config.js';
 import { Portal } from './lib/portal.js';
 import { Browser, lockHolder } from './lib/chrome.js';
 import { applyItem, line } from './lib/pipeline.js';
+
+// One runner at a time (runner.lock: its process id while it runs).
+const RUNNER_LOCK = join(HOME, 'runner.lock');
+function otherRunner() {
+  try {
+    const { pid } = JSON.parse(readFileSync(RUNNER_LOCK, 'utf8'));
+    if (!pid || pid === process.pid) return 0;
+    process.kill(pid, 0); // throws when no such process
+    return pid;
+  } catch (err) {
+    return err?.code === 'EPERM' ? 1 : 0;
+  }
+}
+{
+  const pid = otherRunner();
+  if (pid) {
+    console.log(`Another apply agent runner is already working your queue (process ${pid}). Stop that one first (Ctrl+C in its window), or leave it running: one is enough.`);
+    process.exit(1);
+  }
+  mkdirSync(HOME, { recursive: true });
+  writeFileSync(RUNNER_LOCK, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  process.on('exit', () => {
+    try {
+      if (JSON.parse(readFileSync(RUNNER_LOCK, 'utf8')).pid === process.pid) rmSync(RUNNER_LOCK, { force: true });
+    } catch {}
+  });
+}
 
 const config = loadConfig();
 const portal = new Portal(config);
@@ -78,11 +109,14 @@ if (!config.agentToken) {
   say('No agentToken in config.json: create one on the board (Auto-apply page), then start this again.');
   process.exit(1);
 }
-process.on('SIGINT', async () => {
-  say('Stopping.');
-  await browser.close();
-  process.exit(0);
-});
+// Ctrl+C, and a plain kill too: the browser's own handler would otherwise
+// close only the browser and leave this runner going.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+  process.on(signal, async () => {
+    say('Stopping.');
+    await browser.close().catch(() => {});
+    process.exit(0);
+  });
 
 for (;;) {
   try {
