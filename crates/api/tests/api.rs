@@ -8856,24 +8856,15 @@ async fn alexa_links_with_oauth_talks_and_refreshes() {
     let mut a = Browser::new(&app);
     a.sign_in().await;
 
-    // The Alexa page: what to type into the developer console.
+    // The Alexa page: the user's links, and nothing about the skill's client.
     let page = ok_json(&a.get("/api/me/alexa").await);
     assert_eq!(page["links"], json!([]));
-    assert_eq!(page["skill"]["endpoint"], "https://board.example/api/alexa");
-    assert_eq!(
-        page["skill"]["authorizationUrl"],
-        "https://board.example/alexa/authorize"
-    );
-    assert_eq!(
-        page["skill"]["tokenUrl"],
-        "https://board.example/api/alexa/token"
-    );
-    assert_eq!(page["skill"]["clientId"], "job-board-alexa");
-    // Not the owner: the board's secret isn't shown.
-    assert!(page["skill"]["clientSecret"].is_null());
-    assert_eq!(
-        page["skill"]["interactionModel"]["interactionModel"]["languageModel"]["invocationName"],
-        "job board"
+    assert_eq!(page["ready"], true);
+    assert_eq!(page["invocationName"], "job board");
+    assert!(page.get("skill").is_none(), "{page}");
+    assert!(
+        !String::from_utf8_lossy(&a.get("/api/me/alexa").await.body).contains(ALEXA_SECRET),
+        "the client secret must never reach the page"
     );
 
     // Before linking, the skill asks for it.
@@ -9154,7 +9145,7 @@ async fn alexa_links_with_a_typed_code_and_ends_when_settings_revoke_it() {
 }
 
 #[tokio::test]
-async fn alexa_shows_the_owner_the_client_secret_and_refuses_other_skills() {
+async fn alexa_without_a_secret_links_nobody_and_refuses_other_skills() {
     let Some(app) = app_with(|c| {
         c.notify.site_url = "https://board.example".into();
         c.alexa.verify_requests = false;
@@ -9163,6 +9154,7 @@ async fn alexa_shows_the_owner_the_client_secret_and_refuses_other_skills() {
     }) else {
         return;
     };
+    // Even the owner sees no secret: without ALEXA_CLIENT_SECRET there is none.
     let mut owner = Browser::new(&app);
     let res = owner.sign_in_as("alexa-owner").await;
     assert_eq!(
@@ -9172,11 +9164,14 @@ async fn alexa_shows_the_owner_the_client_secret_and_refuses_other_skills() {
         String::from_utf8_lossy(&res.body)
     );
     let page = ok_json(&owner.get("/api/me/alexa").await);
-    // Derived from the data key when ALEXA_CLIENT_SECRET isn't set.
-    let secret = page["skill"]["clientSecret"].as_str().unwrap();
-    assert_eq!(secret.len(), 40);
-    assert_eq!(page["skill"]["secretFromEnv"], false);
-    assert_eq!(page["skill"]["skillIdSet"], true);
+    assert_eq!(page["ready"], false);
+    assert!(page.get("skill").is_none(), "{page}");
+    // So Amazon's token requests are refused, whatever they send.
+    for secret in ["", "anything-at-all-long-enough"] {
+        let res = alexa_token(&app, "grant_type=authorization_code&code=x", secret).await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(res.json()["error"], "invalid_client");
+    }
 
     // A request from another skill is refused outright.
     let mut alexa = Browser::new(&app);

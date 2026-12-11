@@ -1,0 +1,464 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "intents": [
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": [
+            "what can you do",
+            "what can I say"
+          ]
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": [
+            "that's all",
+            "I'm done",
+            "goodbye"
+          ]
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": [
+            "yes please",
+            "go ahead",
+            "do it"
+          ]
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": [
+            "no thanks",
+            "don't"
+          ]
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": [
+            "more",
+            "next five",
+            "keep going"
+          ]
+        },
+        {
+          "name": "TalkIntent",
+          "samples": [
+            "{said}"
+          ],
+          "slots": [
+            {
+              "name": "said",
+              "type": "JobPhrase"
+            }
+          ]
+        },
+        {
+          "name": "ShowIntent",
+          "samples": [
+            "show {query}",
+            "show me {query}",
+            "find {query}",
+            "find me {query}",
+            "search for {query}",
+            "look for {query}",
+            "list {query}",
+            "get me {query}",
+            "give me {query}",
+            "read me {query}",
+            "any {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "QueueIntent",
+          "samples": [
+            "queue {query}",
+            "cue {query}",
+            "queue up {query}",
+            "apply to {query}",
+            "apply for {query}",
+            "add {query}",
+            "save {query}",
+            "no queue {query}",
+            "no just queue {query}",
+            "only queue {query}",
+            "just queue {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "DetailsIntent",
+          "samples": [
+            "tell me about {query}",
+            "tell me more about {query}",
+            "more about {query}",
+            "details on {query}",
+            "details for {query}",
+            "describe {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "DoesIntent",
+          "samples": [
+            "does {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "DoIntent",
+          "samples": [
+            "do {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "IsIntent",
+          "samples": [
+            "is {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "AreIntent",
+          "samples": [
+            "are {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "WhatIntent",
+          "samples": [
+            "what {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "WhatsIntent",
+          "samples": [
+            "what's {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "WhichIntent",
+          "samples": [
+            "which {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "HowIntent",
+          "samples": [
+            "how {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "CanIntent",
+          "samples": [
+            "can {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "AnswerIntent",
+          "samples": [
+            "answer {query}",
+            "answer"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "PauseIntent",
+          "samples": [
+            "pause {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        },
+        {
+          "name": "ResumeIntent",
+          "samples": [
+            "resume {query}"
+          ],
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ]
+        }
+      ],
+      "invocationName": "job board",
+      "types": [
+        {
+          "name": "JobPhrase",
+          "values": [
+            {
+              "name": {
+                "value": "show me the jobs from the past hour"
+              }
+            },
+            {
+              "name": {
+                "value": "jobs from the past hour"
+              }
+            },
+            {
+              "name": {
+                "value": "new jobs from today"
+              }
+            },
+            {
+              "name": {
+                "value": "what's new today"
+              }
+            },
+            {
+              "name": {
+                "value": "show new grad machine learning jobs in seattle"
+              }
+            },
+            {
+              "name": {
+                "value": "find rust jobs at stripe"
+              }
+            },
+            {
+              "name": {
+                "value": "remote software engineer jobs"
+              }
+            },
+            {
+              "name": {
+                "value": "data engineer jobs in new york"
+              }
+            },
+            {
+              "name": {
+                "value": "queue the past one hour jobs"
+              }
+            },
+            {
+              "name": {
+                "value": "queue every job from the last three hours"
+              }
+            },
+            {
+              "name": {
+                "value": "queue number two"
+              }
+            },
+            {
+              "name": {
+                "value": "queue number one and number two"
+              }
+            },
+            {
+              "name": {
+                "value": "queue them"
+              }
+            },
+            {
+              "name": {
+                "value": "queue them all"
+              }
+            },
+            {
+              "name": {
+                "value": "queue it"
+              }
+            },
+            {
+              "name": {
+                "value": "no queue number one number two"
+              }
+            },
+            {
+              "name": {
+                "value": "tell me about number two"
+              }
+            },
+            {
+              "name": {
+                "value": "tell me more about the first one"
+              }
+            },
+            {
+              "name": {
+                "value": "does number two sponsor visas"
+              }
+            },
+            {
+              "name": {
+                "value": "what skills does number one need"
+              }
+            },
+            {
+              "name": {
+                "value": "which of these are remote"
+              }
+            },
+            {
+              "name": {
+                "value": "how much does number three pay"
+              }
+            },
+            {
+              "name": {
+                "value": "what's in my queue"
+              }
+            },
+            {
+              "name": {
+                "value": "how's my queue"
+              }
+            },
+            {
+              "name": {
+                "value": "what did you apply to"
+              }
+            },
+            {
+              "name": {
+                "value": "answer the questions"
+              }
+            },
+            {
+              "name": {
+                "value": "what do you need from me"
+              }
+            },
+            {
+              "name": {
+                "value": "skip this one"
+              }
+            },
+            {
+              "name": {
+                "value": "pause my alerts"
+              }
+            },
+            {
+              "name": {
+                "value": "resume my alerts"
+              }
+            },
+            {
+              "name": {
+                "value": "more"
+              }
+            },
+            {
+              "name": {
+                "value": "the next five"
+              }
+            },
+            {
+              "name": {
+                "value": "read the rest"
+              }
+            },
+            {
+              "name": {
+                "value": "yes queue them"
+              }
+            },
+            {
+              "name": {
+                "value": "no thanks"
+              }
+            },
+            {
+              "name": {
+                "value": "that's all"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

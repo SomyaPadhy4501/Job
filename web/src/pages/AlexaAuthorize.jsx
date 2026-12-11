@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, useAccount } from '../account.js';
+import { api, useAccount, useSignOut } from '../account.js';
 import SignIn from '../components/SignIn.jsx';
 
 // The page Alexa's Link Account opens (OAuth authorization endpoint):
@@ -41,6 +41,7 @@ const CAN = (
 
 export default function AlexaAuthorize() {
   const { data } = useAccount();
+  const signOut = useSignOut();
   const [req] = useState(request);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -83,7 +84,10 @@ export default function AlexaAuthorize() {
       {data?.user ? (
         <>
           <p className="small">
-            Signed in as <strong>{data.user.email}</strong>.
+            Linking your board account <strong>{data.user.email}</strong>.{' '}
+            <button type="button" className="text-btn" disabled={busy} onClick={() => signOut()}>
+              Not you?
+            </button>
           </p>
           <div className="row-actions">
             <button className="btn" disabled={busy} onClick={() => allow('/api/me/alexa/authorize')}>

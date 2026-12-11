@@ -26,6 +26,12 @@
 //! 8 seconds, so the AI gets less time than with Siri and the answer is cut
 //! off at 7. The speaker's time zone comes from Alexa's settings API, once a
 //! session.
+//!
+//! **Setup** is the board owner's, once, in the Alexa developer console
+//! (docs/alexa.md, with the skill's JSON in docs/alexa/interaction-model.json);
+//! other people get the skill as beta testers and only enable it and link
+//! their own board account (the board's Alexa page). Nothing about the skill's
+//! client (its secret above all) is ever shown on the board.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -38,14 +44,13 @@ use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use accounts::token::{ct_eq, hex, looks_like_api_token, new_api_token, random_bytes, sha256};
+use accounts::token::{ct_eq, looks_like_api_token, new_api_token, random_bytes, sha256};
 use db::alexa::CodeKind;
 
 use crate::AppState;
 use crate::auth::{Signed, ip_subject, rate_limit};
 use crate::error::{ApiError, ApiResult};
 use crate::http::JsonBody;
-use crate::roles::Role;
 use crate::voice::{self, Said, VoiceIn};
 use crate::voice_ai::Pace;
 
@@ -81,8 +86,8 @@ your Alexa app: open it and tap Link Account.";
 pub struct Settings {
     /// The client id typed into the skill's account linking settings.
     pub client_id: String,
-    /// `ALEXA_CLIENT_SECRET`; without it the secret is derived from the
-    /// data key (shown to the owner on the Alexa page).
+    /// `ALEXA_CLIENT_SECRET` (16 characters or more), the same value typed
+    /// into the skill's account linking settings. Without it, linking is off.
     pub client_secret: Option<String>,
     /// `ALEXA_SKILL_ID`: when set, requests from any other skill are refused.
     pub skill_id: Option<String>,
@@ -137,44 +142,23 @@ impl Settings {
 }
 
 /// The client secret Amazon must send with token requests.
-fn client_secret(state: &AppState) -> Option<String> {
-    let s = &state.config.alexa;
-    s.client_secret.clone().or_else(|| {
-        let keys = state.keys.as_ref().ok()?;
-        Some(hex(&keys.derive("alexa-client-secret")[..20]))
-    })
-}
-
-fn site(state: &AppState) -> &str {
-    state.config.notify.site_url.trim_end_matches('/')
+fn client_secret(state: &AppState) -> Option<&str> {
+    state.config.alexa.client_secret.as_deref()
 }
 
 // ---------------------------------------------------------------------------
 // The Alexa page
 
-/// `GET /api/me/alexa`: what to type into the Alexa developer console, and
-/// the user's linked Alexa accounts.
+/// `GET /api/me/alexa`: the user's linked Alexa accounts, and whether
+/// linking is set up on the board. Nothing about the skill's client: its
+/// setup is the owner's, in docs/alexa.md.
 pub async fn show(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
     let pool = state.pool()?;
     let links = db::alexa::list_links(pool, signed.user.id).await?;
-    let owner = Role::of(&state.config, &signed.user) == Role::Owner;
-    let s = &state.config.alexa;
-    let site = site(&state);
     Ok(Json(json!({
         "links": links,
-        "skill": {
-            "invocationName": INVOCATION,
-            "endpoint": format!("{site}/api/alexa"),
-            "authorizationUrl": format!("{site}/alexa/authorize"),
-            "tokenUrl": format!("{site}/api/alexa/token"),
-            "clientId": s.client_id,
-            // The secret is the board's, not the user's: only the owner sees it.
-            "clientSecret": if owner { client_secret(&state) } else { None },
-            "secretFromEnv": s.client_secret.is_some(),
-            "scope": ALEXA_SCOPE,
-            "skillIdSet": s.skill_id.is_some(),
-            "interactionModel": interaction_model(),
-        },
+        "invocationName": INVOCATION,
+        "ready": client_secret(&state).is_some(),
     })))
 }
 
@@ -1197,6 +1181,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The copy the owner pastes into the developer console.
+    const DOCS_MODEL: &str = "../../docs/alexa/interaction-model.json";
+
+    #[test]
+    fn the_docs_copy_of_the_model_is_current() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DOCS_MODEL);
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            interaction_model(),
+            "docs/alexa/interaction-model.json is out of date: run \
+             cargo test -p api --lib alexa::tests::write_the_docs_copy -- --ignored"
+        );
+    }
+
+    #[test]
+    #[ignore = "writes docs/alexa/interaction-model.json"]
+    fn write_the_docs_copy() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DOCS_MODEL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut text = serde_json::to_string_pretty(&interaction_model()).unwrap();
+        text.push('\n');
+        std::fs::write(path, text).unwrap();
     }
 
     #[test]
