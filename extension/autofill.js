@@ -1124,17 +1124,46 @@
         if (d.row && index >= 0 && index !== d.row.index) d.row = { ...d.row, index };
       }
       const mixed = new Set([...rowEntries].filter(([, index]) => index < 0).map(([row]) => row));
+      // Each row as the page numbers it ("Education 2"), so a question about
+      // one of them says which.
+      const rowNames = new Map();
+      {
+        const count = {};
+        const NAMES = { education: 'Education', experience: 'Work Experience' };
+        for (const d of fields) {
+          if (!d.row || !d.rowElement || rowNames.has(d.rowElement)) continue;
+          const s = d.row.section;
+          count[s] = (count[s] || 0) + 1;
+          rowNames.set(d.rowElement, (NAMES[s] || s.charAt(0).toUpperCase() + s.slice(1)) + ' ' + count[s]);
+        }
+      }
+      // Your saved answer to one row's question ("Education 2 · Field of
+      // Study"), else to the question in general (never another row's).
+      const rowAnswer = (d) => {
+        const name = rowNames.get(d.rowElement) || '';
+        const tagged = (a) => /^(?:education|work experience|[a-z]+) \d+ · /i.test(F.clean(a.question));
+        const mineOnly = name ? (data.answers || []).filter((a) => F.clean(a.question).toLowerCase().startsWith(name.toLowerCase() + ' · ')) : [];
+        return (
+          (mineOnly.length && F.savedAnswer(name + ' · ' + d.label, mineOnly, companyName())) ||
+          F.savedAnswer(d.label, (data.answers || []).filter((a) => !tagged(a)), companyName())
+        );
+      };
       // Auto-apply: answers you gave for this job on the Queue page (an
       // edit, or a question an earlier fill couldn't answer) come first.
       const mine = opts.answers?.length ? answerFinder(opts.answers) : null;
       const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page: opts.page || 0 }))) : [];
       async function fillOne(d, key) {
         const own = mine?.(d, key);
+        let ownSeen = null;
         if (own && d.el.isConnected && adapter.blank(d)) {
+          // A school, degree or field of study the list words its own way
+          // takes its closest option, as your profile's would.
+          const mineValues = F.answerValues(d, own);
           try {
-            if (await adapter.write(d, [own], null, active, { own: true }))
-              return { d, group: 'Filled', reason: 'Your answer from the Queue page', values: [own], action: null };
+            if (await adapter.write(d, mineValues, null, active, { own: true }))
+              return { d, group: 'Filled', reason: mineValues.note || 'Your answer from the Queue page', values: [own], action: null };
           } catch {}
+          ownSeen = mineValues.seen || null;
         }
         const kind = F.classify(d).kind;
         let values = F.resolve(d, profile, data.answers, companyName());
@@ -1219,7 +1248,20 @@
             } else if (values.choices?.length) {
               reason = '“' + F.clean(values[0]).slice(0, 60) + '” has more choices under it: pick one';
             } else {
-              reason = country ? 'Choose ' + country : 'Check the value or choose an option';
+              // A school, degree or field of study the list doesn't have:
+              // your own saved answer to this question (the one you gave on
+              // the Queue page when it was asked), closest option too.
+              const answer = d.row && !own ? rowAnswer(d) : '';
+              const mineValues = answer && F.clean(answer) !== F.clean(values[0]) ? F.answerValues(d, answer) : null;
+              if (mineValues && d.el.isConnected && adapter.blank(d) && (await adapter.write(d, mineValues, null, active, { own: true }))) {
+                group = 'Filled';
+                reason = mineValues.note || 'Your saved answer to this question';
+              } else {
+                reason = country ? 'Choose ' + country : 'Not in this list: choose one of its options';
+                // What the list offered when it was searched.
+                const offered = [...(values.seen || []), ...(mineValues?.seen || []), ...(ownSeen || [])];
+                if (offered.length) values.seen = [...new Set(offered)].slice(0, 40);
+              }
             }
           } catch (err) {
             console.debug('[Job autofill]', err);
@@ -1246,12 +1288,23 @@
                     ? 'Pick Yes or No for text messages in your profile to fill this'
                     : 'Not in your profile (add it there to fill this)';
         }
-        return { d, group, reason, values, action, ...(values.choices?.length ? { options: values.choices } : {}) };
+        return {
+          d,
+          group,
+          reason,
+          values,
+          action,
+          ...(values.choices?.length ? { options: values.choices } : {}),
+          // A search list's results, offered when nothing was taken.
+          ...(group !== 'Filled' && values.seen?.length ? { seen: values.seen } : {}),
+        };
       }
       for (const [i, d] of fields.entries()) {
         if (!active()) return;
         try {
-          records.push(await fillOne(d, fieldKeys[i]));
+          const record = await fillOne(d, fieldKeys[i]);
+          if (d.row && rowNames.has(d.rowElement)) record.rowName = rowNames.get(d.rowElement);
+          records.push(record);
         } catch (err) {
           console.debug('[Job autofill]', err);
           records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
@@ -1415,6 +1468,11 @@
       drafted: r.group === 'AI drafts',
       // A choice nothing settled: its options, for the agent's form for you.
       options: Array.isArray(r.choice) ? r.choice.slice(0, 12).map((o) => F.clean(o).slice(0, 80)) : [],
+      // What a search list showed when nothing in it was taken: offered as
+      // suggestions (you may still type your own).
+      // The row it's in, as the page numbers it ("Education 2").
+      row: r.rowName || '',
+      searched: Array.isArray(r.seen) ? r.seen.slice(0, 20).map((o) => F.clean(o).slice(0, 80)) : [],
       blank: (() => {
         try {
           return !!adapter.blank(d);

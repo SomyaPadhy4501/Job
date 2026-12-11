@@ -1274,6 +1274,53 @@ test('Field of Study missing from the list: shorter searches, then the closest r
   assert.ok(adapter.holds(field, values));
 });
 
+test('Field of Study nothing in the list comes close to: what the list showed is kept for you; your answer takes its closest option', async () => {
+  const { adapter, document, window } = workdayMyExperience();
+  formPolyfill(window);
+  keyEvents(window);
+  const input = document.getElementById('education-44--fieldOfStudy');
+  const searched = [];
+  const hold = (label) => {
+    input
+      .closest('[data-uxi-widget-type="multiselect"]')
+      .insertAdjacentHTML('beforeend', `<ul role="listbox" data-automation-id="selectedItemList"><li><div role="option" data-automation-id="selectedItem"><p>${label}</p></div></li></ul>`);
+    document.getElementById('results')?.remove();
+    input.value = '';
+  };
+  // Tempus's: no match shows the whole list from the top; one match is
+  // taken by Workday itself on Enter.
+  const list = (q) =>
+    /^computer engineering$/i.test(q) ? ['Computer Engineering'] : /science/i.test(q) ? ['Political Science', 'Biology'] : ['Accounting', 'Actuarial Science', 'Advertising'];
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    searched.push(input.value);
+    document.getElementById('results')?.remove();
+    const found = list(input.value);
+    if (found.length === 1) return hold(found[0]);
+    document.body.insertAdjacentHTML('beforeend', '<div role="listbox" id="results">' + found.map((o) => `<div role="option">${o}</div>`).join('') + '</div>');
+    for (const option of document.querySelectorAll('#results [role="option"]')) option.addEventListener('click', () => hold(option.textContent));
+  });
+  const field = adapter.collect().find((d) => d.el === input);
+  // Your profile's field: nothing close ("Science" alone isn't).
+  const values = F.resolve(field, { education: [{ school: 'Northeastern University', field: 'Library Science' }] });
+  assert.equal(await adapter.write(field, values), false);
+  assert.ok(adapter.blank(field));
+  assert.deepEqual(values.seen, ['Political Science'], 'only results with a word of the search; the list from the top is no answer');
+  // Your profile's "Computer Engineering Pune": Workday takes its one
+  // result for "Computer Engineering" by itself, and that's the closest.
+  searched.length = 0;
+  const pune = F.resolve(field, { education: [{ school: 'Pune University', field: 'Computer Engineering Pune' }] });
+  assert.ok(await adapter.write(field, pune));
+  assert.deepEqual(searched, ['Computer Engineering Pune', 'Computer Engineering']);
+  assert.equal(adapter.read(field), 'Computer Engineering');
+  assert.match(pune.note, /closest option to your “Computer Engineering Pune”/);
+  // Your answer on the Queue page is shaped the same way (closest too).
+  const mine = F.answerValues(field, 'Comp Engineering (Pune)');
+  assert.equal(mine.near.kind, 'field');
+  // Anything else is still your answer as you typed it.
+  assert.deepEqual([...F.answerValues({ label: 'Desired salary', type: 'text' }, '$150k')], ['$150k']);
+});
+
 test('Workday Degree: the button shows the choice; its value is an id (as in Chrome), never the answer', async () => {
   const { adapter, document, window } = workdayMyExperience();
   formPolyfill(window);

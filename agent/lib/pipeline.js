@@ -63,17 +63,31 @@ function combine(pages, stop) {
 
 // The questions to put to you: required fields left open, by label. A
 // choice's options go after the label, ` [options: Yes | No]`, so the Queue
-// page's form can offer them (and Telegram shows them); the form saves the
-// answer under the bare label, the one the extension looks up.
+// page's form can offer them (and Telegram shows them); what a search list
+// showed when none of it was taken (a school or field of study the list
+// words its own way) goes as ` [suggestions: a | b]`, to pick from or type
+// past. The form saves the answer under the bare label, the one the
+// extension looks up.
+// A field's question as you're asked it: in a row, the row first
+// ("Education 2 · Field of Study*"), since every row asks the same.
+const questionOf = (f) => clean(`${f.row ? `${f.row} · ` : ''}${f.label || f.name || ''}`);
 function openQuestions(fields) {
   const seen = new Set();
   const out = [];
   for (const f of fields || []) {
-    const bare = clean(f.label || f.name || '');
+    const bare = questionOf(f);
     if (!bare || seen.has(bare.toLowerCase())) continue;
     seen.add(bare.toLowerCase());
     const options = (f.options || []).map(clean).filter(Boolean).slice(0, 12);
-    const tail = options.length >= 2 ? ` [options: ${options.join(' | ')}]` : '';
+    const searched = [...new Set((f.searched || []).map(clean).filter(Boolean))];
+    let tail = options.length >= 2 ? ` [options: ${options.join(' | ')}]` : '';
+    if (!tail && searched.length) {
+      // As many as fit in the label's 300 characters.
+      const room = 300 - bare.length - ' [suggestions: ]'.length;
+      const kept = [];
+      for (const o of searched) if ([...kept, o].join(' | ').length <= room) kept.push(o);
+      if (kept.length) tail = ` [suggestions: ${kept.join(' | ')}]`;
+    }
     const label = tail && bare.length + tail.length <= 300 ? bare + tail : bare.slice(0, 300);
     out.push({ label, required: !!f.required });
     if (out.length >= 10) break;
@@ -82,7 +96,7 @@ function openQuestions(fields) {
 }
 
 // A question's label without the options openQuestions puts after it.
-const splitLabel = (label) => String(label || '').replace(/\s*\[options:.*\]$/, '');
+const splitLabel = (label) => String(label || '').replace(/\s*\[(?:options|suggestions):.*\]$/, '');
 
 const STOPS = {
   needs_account: (a) =>
@@ -208,11 +222,14 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       // A page that wouldn't move on because of fields it marked wrong:
       // those fields are the questions, with what the page said.
       const flagged = all.stop === 'stuck' && all.fields?.length;
-      const questions = all.stop === 'needs_you' ? openQuestions(all.open) : flagged ? all.fields.map((f) => ({ label: f.label, required: true })) : [];
+      // A flagged field the extension also left open keeps what it offered.
+      const openAs = (f) => (all.open || []).find((o) => clean(o.label || o.name || '') === clean(f.label)) || f;
+      const questions =
+        all.stop === 'needs_you' ? openQuestions(all.open) : flagged ? openQuestions(all.fields.map(openAs)).map((q) => ({ ...q, required: true })) : [];
       // Why each was left (the extension's reason): "Not in your profile",
-      // or "Check the value or choose an option" when the site's list
-      // didn't take your wording.
-      const why = (q) => clean((all.open || []).find((f) => clean(f.label || f.name || '') === splitLabel(q.label))?.reason || '');
+      // or "Not in this list: choose one of its options" when the site's
+      // list didn't take your wording.
+      const why = (q) => clean((all.open || []).find((f) => questionOf(f) === splitLabel(q.label))?.reason || '');
       const note =
         all.stop === 'needs_you'
           ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000)

@@ -1675,6 +1675,21 @@
         closePrompt(d);
       }
     }
+    // Whether a result has a word of the search (its first five letters).
+    function sharesWord(label, query) {
+      const stems = (t) => F.clean(t).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map((w) => w.slice(0, 5));
+      const want = new Set(stems(query));
+      return stems(label).some((w) => want.has(w));
+    }
+    // The options a search listed (`values.seen`, at most 40, "Other"
+    // left out): offered to you when none was taken.
+    function seen(values, labels) {
+      const out = (values.seen ||= []);
+      for (const l of labels) {
+        const label = F.clean(l);
+        if (label && out.length < 40 && !out.includes(label) && !/^others?$/i.test(label)) out.push(label);
+      }
+    }
     // A pick that isn't your own answer (the closest option, "Other"):
     // what the box should hold, and the panel says so.
     function nearPick(values, label, how) {
@@ -1803,6 +1818,9 @@
       }
       let picked = false,
         weaker = null;
+      // What the box held before any search (a pick Workday makes by
+      // itself is told apart from these).
+      const heldBefore = new Set(workdayPicker ? pickedItems(d).map((l) => F.clean(l)) : []);
       // A multiselect may hold several items: the one just picked counts.
       const holding = (ok) => (el.matches('[data-uxi-widget-type="selectinput"]') ? pickedItems(d) : [read(d)]).some(ok);
       // The results now listed for this box.
@@ -1855,6 +1873,17 @@
             // Workday takes a search's one result by itself on Enter (seen
             // live on Vanguard's Skills): held, so nothing to press.
             if (workdayPicker && pickedItems(d).some((l) => match([l]) === 0)) return (picked = true);
+            // …even when it isn't your wording (Tempus: "Computer
+            // Engineering" for your "Computer Engineering Pune"): the
+            // closest option counts as one pressed here does, said so.
+            if (workdayPicker && values.near) {
+              const took = pickedItems(d).filter((l) => !heldBefore.has(F.clean(l)));
+              const choice = took.length ? F.listPick(took, values) : null;
+              if (choice?.index >= 0 && (choice.how !== 'other' || query === 'Other')) {
+                nearPick(values, F.clean(took[choice.index]), choice.how);
+                return (picked = true);
+              }
+            }
             const options = results();
             const index = match(options.map((o) => o.label));
             if (index >= 0) {
@@ -1867,6 +1896,11 @@
             // the list has stayed the same for a moment. "Other" only from
             // its own search, after everything else.
             const fresh = options.filter((o) => !stale.has(F.clean(o.label)));
+            // What the list offered, for you to pick from on the job board
+            // when nothing here is taken.
+            // Only results with a word of the search: Workday shows its whole
+            // list, from the top ("Accounting"…), when nothing matches.
+            seen(values, fresh.map((o) => o.label).filter((l) => sharesWord(l, query)));
             if (values.near && fresh.length) {
               const choice = F.listPick(fresh.map((o) => o.label), values);
               const option = choice.index >= 0 && (choice.how !== 'other' || query === 'Other') ? fresh[choice.index] : null;

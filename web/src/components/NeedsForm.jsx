@@ -27,11 +27,14 @@ export function noteText(note) {
   return String(note || '').replace(TAG, ' ').trim();
 }
 
-// "Label [options: Yes | No]" → { label, options }.
+// "Label [options: Yes | No]" → { label, options }; "Label [suggestions:
+// a | b]" (what the site's search list showed for a school or field of
+// study it words its own way) → { label, options: [], suggestions }.
 export function splitQuestion(raw) {
-  const m = /^(.*?)\s*\[options:\s*(.*)\]$/.exec(String(raw || ''));
-  if (!m) return { label: String(raw || ''), options: [] };
-  return { label: m[1], options: m[2].split(' | ').map((s) => s.trim()).filter(Boolean) };
+  const m = /^(.*?)\s*\[(options|suggestions):\s*(.*)\]$/.exec(String(raw || ''));
+  if (!m) return { label: String(raw || ''), options: [], suggestions: [] };
+  const list = m[3].split(' | ').map((s) => s.trim()).filter(Boolean);
+  return m[2] === 'options' ? { label: m[1], options: list, suggestions: [] } : { label: m[1], options: [], suggestions: list };
 }
 
 // What the form asks, from the agent's note and questions.
@@ -141,6 +144,23 @@ function NeedsFormBody({ item, form }) {
                       </option>
                     ))}
                   </select>
+                ) : q.suggestions.length ? (
+                  <>
+                    <input
+                      list={`needs-${item.id}-${i}`}
+                      required={q.required}
+                      maxLength={300}
+                      placeholder="Pick one of the site's options, or type it"
+                      value={answers[i]}
+                      onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                    />
+                    <datalist id={`needs-${item.id}-${i}`}>
+                      {q.suggestions.map((o) => (
+                        <option key={o} value={o} />
+                      ))}
+                    </datalist>
+                    <small className="muted">The site's list: {q.suggestions.join(' · ')}</small>
+                  </>
                 ) : (
                   <textarea
                     rows={q.label.length > 80 ? 3 : 1}

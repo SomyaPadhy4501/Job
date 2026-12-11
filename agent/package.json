@@ -1,6 +1,6 @@
 {
   "name": "jobboard-agent",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "Apply agent for Claude Code: an MCP server that searches the job board, scores jobs against your resumes, works the apply queue and fills applications in a Chrome profile of its own with the Job Board extension.",
   "type": "module",

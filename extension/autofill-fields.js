@@ -1402,6 +1402,15 @@
     if (field === 'startDate' || field === 'endDate') return datePart(v, d);
     return [clean(v)];
   }
+  // Your own answer to a school, degree or field of study (typed on the
+  // Queue page, or saved in your answers): shaped like your profile's, so a
+  // list without your wording takes its closest option the same way.
+  function answerValues(d, answer) {
+    const c = classify(d);
+    const field = c.kind === 'row' || c.kind === 'education' ? (c.field === 'highest' ? 'degree' : c.field) : '';
+    if (['degree', 'school', 'field'].includes(field) && clean(answer)) return eduValues(field, { [field]: clean(answer) }, d);
+    return [answer];
+  }
 
   // Rows the page filled itself (Workday reads your resume into them, in
   // its own order): each is matched to the profile entry it already holds,
@@ -2966,6 +2975,7 @@ ZW|Zimbabwe|ZWE|263`;
     matchRows,
     closestOption,
     listPick,
+    answerValues,
     nearNote,
     searchQueries,
     choosable,

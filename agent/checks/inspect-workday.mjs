@@ -1,4 +1,4 @@
-// Opt-in diagnosis, not a test: node agent/checks/inspect-workday.mjs <posting url>
+// Opt-in diagnosis, not a test: node agent/checks/inspect-workday.mjs <posting url> [words to search in Field of Study…]
 //
 // Opens a live Workday application in the agent's own browser profile (its
 // sign-ins), fills its first step with the extension and moves on, exactly
@@ -47,13 +47,33 @@ try {
   if (!reach.ok) process.exit(1);
   for (let n = 0; n < 4; n++) {
     const page = browser.current();
-    const hasEdu = await page.evaluate(() => /school or university|field of study/i.test(document.body.innerText));
-    if (hasEdu) break;
     const r = await browser.fill({ summary: false, page: n });
+    const hasEdu = await page.evaluate(() => /school or university|field of study/i.test(document.body.innerText));
     say(`step ${n}: fill ${r?.ok ? 'ok' : r?.error}`);
     // What the extension did with each field it didn't fill (no values).
     for (const f of (r?.fields || []).filter((f) => f.group !== 'Filled'))
-      say(`   ${f.required ? '*' : ' '} [${f.group}] ${f.type}/${f.kind} "${f.label.slice(0, 90)}" — ${f.reason}${f.options?.length ? ` (options: ${f.options.slice(0, 6).join(' | ')})` : ''}`);
+      say(`   ${f.required ? '*' : ' '} [${f.group}] ${f.type}/${f.kind} "${f.label.slice(0, 90)}" — ${f.reason}${f.options?.length ? ` (options: ${f.options.slice(0, 6).join(' | ')})` : ''}${f.searched?.length ? ` (searched: ${f.searched.slice(0, 8).join(' | ')})` : ''}`);
+    // Education rows: what each holds after the fill (school, degree, field).
+    if (hasEdu)
+      for (const f of (r?.fields || []).filter((f) => /school|degree|field of study/i.test(f.label)))
+        say(`   edu [${f.group}] "${f.label}" = "${f.value}" — ${f.reason}`);
+    // --clear: each Field of Study emptied (Workday's own Delete on its
+    // pill), then the step filled again, to see the fill pick it.
+    if (hasEdu && process.argv.includes('--clear')) {
+      for (let k = 0; k < 6; k++) {
+        const pill = page.locator('[data-automation-id="formField-fieldOfStudy"] [data-automation-id="selectedItem"]').first();
+        if (!(await pill.count())) break;
+        await pill.click({ timeout: 3000 }).catch(() => {});
+        await page.keyboard.press('Delete').catch(() => {});
+        await page.waitForTimeout(600);
+      }
+      say('   cleared:', await page.locator('[data-automation-id="formField-fieldOfStudy"] [data-automation-id="selectedItem"]').count(), 'left');
+      await page.mouse.click(5, 5).catch(() => {});
+      const again = await browser.fill({ summary: false, page: n });
+      for (const f of (again?.fields || []).filter((f) => /field of study/i.test(f.label)))
+        say(`   refill [${f.group}] ${f.row || ''} "${f.label}" = "${f.value}" — ${f.reason}${f.searched?.length ? ` (searched: ${f.searched.join(' | ')})` : ''}`);
+    }
+    if (hasEdu) break;
     const next = await browser.nextButton();
     if (!next || next.submit) break;
     const moved = await browser.advance(next);
@@ -90,11 +110,13 @@ try {
   say('errors:', JSON.stringify(await browser.errors()));
   // An empty School picker: what a search for "Pune" offers.
   const empty = rows.find((r) => r.field === 'formField-school' && !r.holds.length);
-  for (const [field, word] of [
+  const words = process.argv.slice(3).filter((w) => !w.startsWith('--'));
+  for (const [field, word] of words.length ? words.map((w) => ['fieldOfStudy', w]) : [
     ['school', 'Pune'],
     ['fieldOfStudy', 'Computer'],
   ]) {
-    const target = rows.find((r) => r.field === `formField-${field}` && !r.holds.length);
+    // Words given: searched in the first Field of Study box, held or not.
+    const target = rows.find((r) => r.field === `formField-${field}` && (words.length || !r.holds.length));
     if (!target) {
       say(`no empty ${field} picker`);
       continue;
@@ -112,6 +134,22 @@ try {
         .map((el) => el.getAttribute('data-automation-label') || el.innerText.trim())
     );
     say(`search "${word}" in ${target.input}:`, JSON.stringify(offered));
+    // Where the listed rows sit (their automation-id ancestors), and what
+    // the box holds now.
+    say(
+      '   rows sit in:',
+      JSON.stringify(
+        await page.evaluate(() => {
+          const chains = new Set();
+          for (const el of [...document.querySelectorAll('[data-automation-id="promptOption"]')].filter((e) => e.offsetWidth || e.offsetHeight)) {
+            const ids = [];
+            for (let n = el.parentElement; n && ids.length < 6; n = n.parentElement) if (n.dataset?.automationId) ids.push(n.dataset.automationId + (n.getAttribute('role') ? `(${n.getAttribute('role')})` : ''));
+            chains.add(ids.join(' < '));
+          }
+          return [...chains].slice(0, 5);
+        })
+      )
+    );
     await page.mouse.click(5, 5).catch(() => {});
     await page.waitForTimeout(800);
   }
