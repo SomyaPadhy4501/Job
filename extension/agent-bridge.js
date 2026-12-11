@@ -31,6 +31,10 @@
   globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '' } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
+    // An application's first step reads your profile and saved answers
+    // afresh: answers you just gave on the Queue page are in it, not a
+    // copy kept from before (kept 10 minutes otherwise).
+    if (!(Number(page) > 0)) await chrome.storage.session.remove('autofillProfile').catch(() => {});
     try {
       const reply = await chrome.tabs.sendMessage(tab.id, {
         type: 'autofill:agentFill',

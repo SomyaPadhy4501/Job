@@ -1828,6 +1828,12 @@
   }
   // A saved answer for this question: the same wording first, else the one
   // most similar wording. Answers saved for one company are used only there.
+  // The same question, or a long one cut short where it was asked (the
+  // agent's form gives the first 300 characters of Tempus's two-page
+  // acknowledgement): the saved wording is the start of this one.
+  function sameQuestion(k, saved) {
+    return k === saved || (saved.length >= 150 && k.startsWith(saved));
+  }
   function savedAnswer(question, answers, company = '') {
     const k = questionKey(question);
     if (!k) return null;
@@ -1843,7 +1849,7 @@
       return values.size === 1 ? values.values().next().value : values.size > 1 ? false : null;
     };
     for (const scoped of [ranked.filter((a) => clean(a.company)), ranked.filter((a) => !clean(a.company))]) {
-      const exact = decide(scoped.filter((a) => questionKey(a.question) === k));
+      const exact = decide(scoped.filter((a) => sameQuestion(k, questionKey(a.question))));
       if (exact === false) return null;
       if (exact) return exact;
     }

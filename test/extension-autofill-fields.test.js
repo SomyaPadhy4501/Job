@@ -1333,3 +1333,14 @@ test("Workday's Application Questions as Tempus words them (live, 2026-12-10)", 
   assert.equal(F.classify(sponsor).kind, 'sponsorship');
   assert.equal(sponsor.options[F.pick(sponsor.options, F.resolve(sponsor, authorized))], 'No');
 });
+
+test('a long question cut short where it was asked keeps its saved answer (Tempus acknowledgement, live 2026-12-11)', () => {
+  const full =
+    'Please type your full name in the box below to acknowledge: I have read and fully understand the questions asked in this application. I certify that the information on this application and its supporting documents is true, accurate and complete. I understand and agree that failure to fully complete the form, or misrepresentation or omission of facts on this application or during any interview, represents grounds for elimination from consideration for employment.';
+  // The agent's form gives the first 300 characters.
+  const asked = full.slice(0, 300);
+  const answers = [{ question: asked, answer: 'Pat Example' }];
+  assert.equal(F.savedAnswer(full, answers), 'Pat Example');
+  // A short question is never taken as the start of a longer one.
+  assert.equal(F.savedAnswer('Are you willing to relocate to Austin?', [{ question: 'Are you willing to relocate', answer: 'Yes' }]), null);
+});
