@@ -1,6 +1,13 @@
 {
- "generatedAt": "2026-12-05T06:35:53.643Z",
+ "generatedAt": "2026-12-11T00:50:36.342Z",
  "companies": [
+  {
+   "source": "ashby",
+   "slug": "1five",
+   "displayName": "1Five",
+   "usSoftware": 2,
+   "postings": 5
+  },
   {
    "source": "ashby",
    "slug": "1mind",
@@ -13,28 +20,35 @@
    "slug": "42dot",
    "displayName": "42dot",
    "usSoftware": 8,
-   "postings": 114
+   "postings": 123
+  },
+  {
+   "source": "ashby",
+   "slug": "4m",
+   "displayName": "4M",
+   "usSoftware": 1,
+   "postings": 5
   },
   {
    "source": "ashby",
    "slug": "a-place-for-mom",
    "displayName": "A Place for Mom",
    "usSoftware": 2,
-   "postings": 29
+   "postings": 34
   },
   {
    "source": "ashby",
    "slug": "aaru",
    "displayName": "Aaru",
-   "usSoftware": 9,
-   "postings": 37
+   "usSoftware": 8,
+   "postings": 38
   },
   {
    "source": "ashby",
    "slug": "abby-care",
    "displayName": "Abby Care",
    "usSoftware": 3,
-   "postings": 30
+   "postings": 32
   },
   {
    "source": "ashby",
@@ -48,35 +62,42 @@
    "slug": "adaptive-innovations",
    "displayName": "Adaptive Innovations",
    "usSoftware": 1,
-   "postings": 12
+   "postings": 13
   },
   {
    "source": "ashby",
    "slug": "adjoe",
    "displayName": "Adjoe",
    "usSoftware": 8,
-   "postings": 40
+   "postings": 42
+  },
+  {
+   "source": "ashby",
+   "slug": "adonis",
+   "displayName": "Adonis",
+   "usSoftware": 5,
+   "postings": 9
   },
   {
    "source": "ashby",
    "slug": "aerovect",
    "displayName": "Aerovect",
    "usSoftware": 10,
-   "postings": 45
+   "postings": 44
   },
   {
    "source": "ashby",
    "slug": "aim",
    "displayName": "AIM",
    "usSoftware": 5,
-   "postings": 22
+   "postings": 23
   },
   {
    "source": "ashby",
    "slug": "airwallex",
    "displayName": "Airwallex",
-   "usSoftware": 34,
-   "postings": 517
+   "usSoftware": 35,
+   "postings": 527
   },
   {
    "source": "ashby",
@@ -90,7 +111,7 @@
    "slug": "alchemi",
    "displayName": "Alchemi",
    "usSoftware": 4,
-   "postings": 14
+   "postings": 13
   },
   {
    "source": "ashby",
@@ -104,14 +125,14 @@
    "slug": "almetra",
    "displayName": "Almetra",
    "usSoftware": 7,
-   "postings": 20
+   "postings": 19
   },
   {
    "source": "ashby",
    "slug": "amber",
    "displayName": "Amber",
    "usSoftware": 7,
-   "postings": 26
+   "postings": 25
   },
   {
    "source": "ashby",
@@ -122,10 +143,17 @@
   },
   {
    "source": "ashby",
+   "slug": "amca",
+   "displayName": "Amca",
+   "usSoftware": 3,
+   "postings": 31
+  },
+  {
+   "source": "ashby",
    "slug": "amplify",
    "displayName": "Amplify",
    "usSoftware": 3,
-   "postings": 18
+   "postings": 21
   },
   {
    "source": "ashby",
@@ -139,7 +167,7 @@
    "slug": "anrok",
    "displayName": "Anrok",
    "usSoftware": 1,
-   "postings": 13
+   "postings": 8
   },
   {
    "source": "ashby",
@@ -152,8 +180,8 @@
    "source": "ashby",
    "slug": "antithesis",
    "displayName": "Antithesis",
-   "usSoftware": 6,
-   "postings": 21
+   "usSoftware": 3,
+   "postings": 17
   },
   {
    "source": "ashby",
@@ -166,15 +194,15 @@
    "source": "ashby",
    "slug": "armadin",
    "displayName": "Armadin",
-   "usSoftware": 8,
-   "postings": 33
+   "usSoftware": 10,
+   "postings": 34
   },
   {
    "source": "ashby",
-   "slug": "array-behavioral-care",
-   "displayName": "Array Behavioral Care",
-   "usSoftware": 1,
-   "postings": 24
+   "slug": "artemis",
+   "displayName": "Artemis",
+   "usSoftware": 6,
+   "postings": 26
   },
   {
    "source": "ashby",
@@ -187,15 +215,8 @@
    "source": "ashby",
    "slug": "astronomer",
    "displayName": "Astronomer",
-   "usSoftware": 3,
-   "postings": 23
-  },
-  {
-   "source": "ashby",
-   "slug": "astroscale-us",
-   "displayName": "Astroscale U.S.",
-   "usSoftware": 1,
-   "postings": 4
+   "usSoftware": 2,
+   "postings": 21
   },
   {
    "source": "ashby",
@@ -223,21 +244,21 @@
    "slug": "august-health",
    "displayName": "August-Health",
    "usSoftware": 1,
-   "postings": 4
+   "postings": 3
   },
   {
    "source": "ashby",
    "slug": "ava-labs",
    "displayName": "Ava Labs",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 10
   },
   {
    "source": "ashby",
    "slug": "avelios-medical",
    "displayName": "Avelios Medical",
    "usSoftware": 12,
-   "postings": 49
+   "postings": 48
   },
   {
    "source": "ashby",
@@ -255,16 +276,30 @@
   },
   {
    "source": "ashby",
+   "slug": "axion",
+   "displayName": "Axion",
+   "usSoftware": 3,
+   "postings": 15
+  },
+  {
+   "source": "ashby",
+   "slug": "baba",
+   "displayName": "Baba",
+   "usSoftware": 4,
+   "postings": 16
+  },
+  {
+   "source": "ashby",
    "slug": "basis-ai",
    "displayName": "Basis AI",
    "usSoftware": 4,
-   "postings": 44
+   "postings": 47
   },
   {
    "source": "ashby",
    "slug": "bedrock-robotics",
    "displayName": "Bedrock Robotics Inc",
-   "usSoftware": 24,
+   "usSoftware": 23,
    "postings": 63
   },
   {
@@ -278,8 +313,8 @@
    "source": "ashby",
    "slug": "black-forest-labs",
    "displayName": "Black Forest Labs",
-   "usSoftware": 11,
-   "postings": 21
+   "usSoftware": 8,
+   "postings": 17
   },
   {
    "source": "ashby",
@@ -293,35 +328,35 @@
    "slug": "blp-digital",
    "displayName": "BLP Digital AG",
    "usSoftware": 1,
-   "postings": 51
+   "postings": 53
   },
   {
    "source": "ashby",
    "slug": "bobyard",
    "displayName": "Bobyard",
    "usSoftware": 7,
-   "postings": 45
+   "postings": 40
   },
   {
    "source": "ashby",
    "slug": "braintrust",
    "displayName": "Braintrust",
    "usSoftware": 8,
-   "postings": 37
+   "postings": 38
   },
   {
    "source": "ashby",
    "slug": "branchinsurance",
    "displayName": "Branchinsurance",
    "usSoftware": 1,
-   "postings": 11
+   "postings": 10
   },
   {
    "source": "ashby",
    "slug": "breeze",
    "displayName": "Breeze",
    "usSoftware": 3,
-   "postings": 16
+   "postings": 12
   },
   {
    "source": "ashby",
@@ -341,8 +376,8 @@
    "source": "ashby",
    "slug": "buspatrol",
    "displayName": "BusPatrol",
-   "usSoftware": 2,
-   "postings": 20
+   "usSoftware": 3,
+   "postings": 22
   },
   {
    "source": "ashby",
@@ -374,6 +409,13 @@
   },
   {
    "source": "ashby",
+   "slug": "carbon-robotics",
+   "displayName": "Carbon Robotics",
+   "usSoftware": 2,
+   "postings": 7
+  },
+  {
+   "source": "ashby",
    "slug": "cari",
    "displayName": "Cari",
    "usSoftware": 1,
@@ -398,14 +440,14 @@
    "slug": "certifyos",
    "displayName": "CertifyOS",
    "usSoftware": 2,
-   "postings": 22
+   "postings": 23
   },
   {
    "source": "ashby",
    "slug": "chalk",
    "displayName": "Chalk",
-   "usSoftware": 3,
-   "postings": 19
+   "usSoftware": 8,
+   "postings": 18
   },
   {
    "source": "ashby",
@@ -437,6 +479,13 @@
   },
   {
    "source": "ashby",
+   "slug": "clarium",
+   "displayName": "Clarium",
+   "usSoftware": 2,
+   "postings": 10
+  },
+  {
+   "source": "ashby",
    "slug": "clark",
    "displayName": "Clark",
    "usSoftware": 2,
@@ -446,29 +495,50 @@
    "source": "ashby",
    "slug": "clera",
    "displayName": "Clera",
-   "usSoftware": 59,
-   "postings": 199
+   "usSoftware": 78,
+   "postings": 278
   },
   {
    "source": "ashby",
    "slug": "cloaked",
    "displayName": "Cloaked",
    "usSoftware": 2,
-   "postings": 12
+   "postings": 13
+  },
+  {
+   "source": "ashby",
+   "slug": "cloudzero",
+   "displayName": "CloudZero",
+   "usSoftware": 4,
+   "postings": 13
+  },
+  {
+   "source": "ashby",
+   "slug": "clubhouse",
+   "displayName": "Clubhouse",
+   "usSoftware": 3,
+   "postings": 4
+  },
+  {
+   "source": "ashby",
+   "slug": "coalesce",
+   "displayName": "Coalesce",
+   "usSoftware": 1,
+   "postings": 2
   },
   {
    "source": "ashby",
    "slug": "code-metal",
    "displayName": "Code Metal",
    "usSoftware": 13,
-   "postings": 44
+   "postings": 46
   },
   {
    "source": "ashby",
    "slug": "coderabbit",
    "displayName": "CodeRabbit",
-   "usSoftware": 7,
-   "postings": 61
+   "usSoftware": 8,
+   "postings": 59
   },
   {
    "source": "ashby",
@@ -488,15 +558,15 @@
    "source": "ashby",
    "slug": "coinflow",
    "displayName": "Coinflow",
-   "usSoftware": 7,
-   "postings": 18
+   "usSoftware": 6,
+   "postings": 17
   },
   {
    "source": "ashby",
    "slug": "collective",
    "displayName": "Collective",
    "usSoftware": 4,
-   "postings": 21
+   "postings": 23
   },
   {
    "source": "ashby",
@@ -510,42 +580,56 @@
    "slug": "column",
    "displayName": "Column",
    "usSoftware": 3,
-   "postings": 23
+   "postings": 26
+  },
+  {
+   "source": "ashby",
+   "slug": "commodityai",
+   "displayName": "CommodityAI",
+   "usSoftware": 3,
+   "postings": 4
   },
   {
    "source": "ashby",
    "slug": "constructor",
    "displayName": "Constructor",
-   "usSoftware": 6,
-   "postings": 36
+   "usSoftware": 5,
+   "postings": 38
   },
   {
    "source": "ashby",
    "slug": "contoro",
    "displayName": "Contoro Inc.",
    "usSoftware": 1,
-   "postings": 15
+   "postings": 16
+  },
+  {
+   "source": "ashby",
+   "slug": "cooper-ai",
+   "displayName": "Cooper AI",
+   "usSoftware": 1,
+   "postings": 10
   },
   {
    "source": "ashby",
    "slug": "coram-ai",
    "displayName": "Coram AI",
    "usSoftware": 3,
-   "postings": 37
+   "postings": 36
   },
   {
    "source": "ashby",
    "slug": "cosuno",
    "displayName": "Cosuno",
    "usSoftware": 3,
-   "postings": 29
+   "postings": 27
   },
   {
    "source": "ashby",
    "slug": "creatoriq",
    "displayName": "CreatorIQ",
    "usSoftware": 1,
-   "postings": 37
+   "postings": 42
   },
   {
    "source": "ashby",
@@ -556,6 +640,13 @@
   },
   {
    "source": "ashby",
+   "slug": "cyberhaven",
+   "displayName": "Cyberhaven",
+   "usSoftware": 1,
+   "postings": 32
+  },
+  {
+   "source": "ashby",
    "slug": "cyvl",
    "displayName": "Cyvl",
    "usSoftware": 2,
@@ -563,17 +654,10 @@
   },
   {
    "source": "ashby",
-   "slug": "dandy",
-   "displayName": "Dandy",
-   "usSoftware": 1,
-   "postings": 76
-  },
-  {
-   "source": "ashby",
    "slug": "darkroom",
    "displayName": "Darkroom",
    "usSoftware": 1,
-   "postings": 41
+   "postings": 40
   },
   {
    "source": "ashby",
@@ -587,28 +671,35 @@
    "slug": "david-ai",
    "displayName": "David AI",
    "usSoftware": 7,
-   "postings": 28
+   "postings": 26
   },
   {
    "source": "ashby",
    "slug": "ddn",
    "displayName": "DDN",
    "usSoftware": 3,
-   "postings": 53
+   "postings": 44
   },
   {
    "source": "ashby",
    "slug": "deepl",
    "displayName": "DeepL",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 7
   },
   {
    "source": "ashby",
    "slug": "delinea",
    "displayName": "Delinea",
-   "usSoftware": 6,
-   "postings": 73
+   "usSoftware": 3,
+   "postings": 74
+  },
+  {
+   "source": "ashby",
+   "slug": "demandbase",
+   "displayName": "Demandbase",
+   "usSoftware": 2,
+   "postings": 10
   },
   {
    "source": "ashby",
@@ -633,17 +724,24 @@
   },
   {
    "source": "ashby",
+   "slug": "docebo",
+   "displayName": "Docebo",
+   "usSoftware": 1,
+   "postings": 39
+  },
+  {
+   "source": "ashby",
    "slug": "docker",
    "displayName": "Docker",
-   "usSoftware": 14,
-   "postings": 45
+   "usSoftware": 13,
+   "postings": 39
   },
   {
    "source": "ashby",
    "slug": "doctolib",
    "displayName": "Doctolib",
-   "usSoftware": 8,
-   "postings": 137
+   "usSoftware": 7,
+   "postings": 127
   },
   {
    "source": "ashby",
@@ -654,10 +752,10 @@
   },
   {
    "source": "ashby",
-   "slug": "double",
-   "displayName": "Double",
-   "usSoftware": 1,
-   "postings": 11
+   "slug": "dubclub",
+   "displayName": "DubClub",
+   "usSoftware": 2,
+   "postings": 5
   },
   {
    "source": "ashby",
@@ -677,8 +775,15 @@
    "source": "ashby",
    "slug": "egym",
    "displayName": "EGYM",
-   "usSoftware": 5,
-   "postings": 47
+   "usSoftware": 3,
+   "postings": 39
+  },
+  {
+   "source": "ashby",
+   "slug": "eleve-talent",
+   "displayName": "Eleve Talent",
+   "usSoftware": 2,
+   "postings": 13
   },
   {
    "source": "ashby",
@@ -689,24 +794,31 @@
   },
   {
    "source": "ashby",
+   "slug": "embo",
+   "displayName": "Embo",
+   "usSoftware": 6,
+   "postings": 9
+  },
+  {
+   "source": "ashby",
    "slug": "emerald-ai",
    "displayName": "Emerald AI",
    "usSoftware": 2,
-   "postings": 10
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "eneba",
    "displayName": "Eneba",
    "usSoftware": 2,
-   "postings": 27
+   "postings": 26
   },
   {
    "source": "ashby",
    "slug": "enpal",
    "displayName": "Enpal",
    "usSoftware": 3,
-   "postings": 192
+   "postings": 196
   },
   {
    "source": "ashby",
@@ -717,17 +829,24 @@
   },
   {
    "source": "ashby",
+   "slug": "ethon",
+   "displayName": "Ethon",
+   "usSoftware": 1,
+   "postings": 3
+  },
+  {
+   "source": "ashby",
    "slug": "everai",
    "displayName": "EverAI",
    "usSoftware": 1,
-   "postings": 78
+   "postings": 37
   },
   {
    "source": "ashby",
    "slug": "everfield",
    "displayName": "Everfield",
    "usSoftware": 1,
-   "postings": 23
+   "postings": 24
   },
   {
    "source": "ashby",
@@ -738,17 +857,31 @@
   },
   {
    "source": "ashby",
+   "slug": "exegy",
+   "displayName": "Exegy",
+   "usSoftware": 1,
+   "postings": 7
+  },
+  {
+   "source": "ashby",
    "slug": "eye-security",
    "displayName": "Eye Security",
    "usSoftware": 3,
-   "postings": 28
+   "postings": 27
   },
   {
    "source": "ashby",
    "slug": "fal-ai",
    "displayName": "Fal.Ai",
    "usSoftware": 11,
-   "postings": 53
+   "postings": 55
+  },
+  {
+   "source": "ashby",
+   "slug": "fin",
+   "displayName": "Fin",
+   "usSoftware": 3,
+   "postings": 10
   },
   {
    "source": "ashby",
@@ -759,17 +892,24 @@
   },
   {
    "source": "ashby",
+   "slug": "flex",
+   "displayName": "Flex",
+   "usSoftware": 6,
+   "postings": 30
+  },
+  {
+   "source": "ashby",
    "slug": "fluidstack",
    "displayName": "Fluidstack",
-   "usSoftware": 43,
-   "postings": 227
+   "usSoftware": 41,
+   "postings": 218
   },
   {
    "source": "ashby",
    "slug": "focused",
    "displayName": "Focused",
-   "usSoftware": 7,
-   "postings": 38
+   "usSoftware": 6,
+   "postings": 37
   },
   {
    "source": "ashby",
@@ -796,7 +936,7 @@
    "source": "ashby",
    "slug": "g2",
    "displayName": "G2",
-   "usSoftware": 6,
+   "usSoftware": 7,
    "postings": 43
   },
   {
@@ -804,7 +944,7 @@
    "slug": "gallatin",
    "displayName": "Gallatin",
    "usSoftware": 9,
-   "postings": 25
+   "postings": 27
   },
   {
    "source": "ashby",
@@ -818,35 +958,49 @@
    "slug": "gamma",
    "displayName": "Gamma",
    "usSoftware": 11,
-   "postings": 21
+   "postings": 18
   },
   {
    "source": "ashby",
    "slug": "gc-ai",
    "displayName": "GC AI",
    "usSoftware": 3,
-   "postings": 29
+   "postings": 26
   },
   {
    "source": "ashby",
    "slug": "gem-technologies",
    "displayName": "GEM Technologies, Inc.",
    "usSoftware": 1,
-   "postings": 46
+   "postings": 50
+  },
+  {
+   "source": "ashby",
+   "slug": "general-medicine",
+   "displayName": "General Medicine",
+   "usSoftware": 2,
+   "postings": 8
+  },
+  {
+   "source": "ashby",
+   "slug": "genki",
+   "displayName": "Genki",
+   "usSoftware": 2,
+   "postings": 13
+  },
+  {
+   "source": "ashby",
+   "slug": "getyourguide",
+   "displayName": "GetYourGuide",
+   "usSoftware": 9,
+   "postings": 77
   },
   {
    "source": "ashby",
    "slug": "giga-energy",
    "displayName": "Giga Energy",
    "usSoftware": 1,
-   "postings": 61
-  },
-  {
-   "source": "ashby",
-   "slug": "glia",
-   "displayName": "Glia",
-   "usSoftware": 1,
-   "postings": 24
+   "postings": 63
   },
   {
    "source": "ashby",
@@ -857,17 +1011,31 @@
   },
   {
    "source": "ashby",
+   "slug": "granica",
+   "displayName": "Granica",
+   "usSoftware": 5,
+   "postings": 10
+  },
+  {
+   "source": "ashby",
+   "slug": "graspium",
+   "displayName": "Graspium",
+   "usSoftware": 2,
+   "postings": 12
+  },
+  {
+   "source": "ashby",
    "slug": "gravie",
    "displayName": "Gravie",
    "usSoftware": 6,
-   "postings": 25
+   "postings": 23
   },
   {
    "source": "ashby",
    "slug": "gravity",
    "displayName": "Gravity",
    "usSoftware": 1,
-   "postings": 12
+   "postings": 13
   },
   {
    "source": "ashby",
@@ -895,21 +1063,21 @@
    "slug": "harmattan-ai",
    "displayName": "Harmattan AI",
    "usSoftware": 1,
-   "postings": 200
+   "postings": 202
   },
   {
    "source": "ashby",
    "slug": "hauler-hero",
    "displayName": "Hauler Hero Inc.",
    "usSoftware": 1,
-   "postings": 13
+   "postings": 14
   },
   {
    "source": "ashby",
    "slug": "headway",
    "displayName": "Headway",
-   "usSoftware": 16,
-   "postings": 80
+   "usSoftware": 15,
+   "postings": 77
   },
   {
    "source": "ashby",
@@ -920,17 +1088,24 @@
   },
   {
    "source": "ashby",
+   "slug": "helion",
+   "displayName": "Helion",
+   "usSoftware": 2,
+   "postings": 59
+  },
+  {
+   "source": "ashby",
    "slug": "honeydew",
    "displayName": "Honeydew",
    "usSoftware": 2,
-   "postings": 11
+   "postings": 10
   },
   {
    "source": "ashby",
    "slug": "hopper",
    "displayName": "Hopper",
-   "usSoftware": 7,
-   "postings": 36
+   "usSoftware": 4,
+   "postings": 44
   },
   {
    "source": "ashby",
@@ -944,35 +1119,28 @@
    "slug": "iambic-therapeutics",
    "displayName": "Iambic Therapeutics, Inc",
    "usSoftware": 7,
-   "postings": 24
+   "postings": 23
   },
   {
    "source": "ashby",
    "slug": "ibotta",
    "displayName": "Ibotta",
    "usSoftware": 7,
-   "postings": 40
-  },
-  {
-   "source": "ashby",
-   "slug": "icounter",
-   "displayName": "iCOUNTER",
-   "usSoftware": 1,
-   "postings": 11
+   "postings": 38
   },
   {
    "source": "ashby",
    "slug": "imprint",
    "displayName": "Imprint",
    "usSoftware": 2,
-   "postings": 24
+   "postings": 22
   },
   {
    "source": "ashby",
    "slug": "incident",
    "displayName": "Incident",
    "usSoftware": 1,
-   "postings": 34
+   "postings": 30
   },
   {
    "source": "ashby",
@@ -980,13 +1148,6 @@
    "displayName": "Indigo",
    "usSoftware": 1,
    "postings": 20
-  },
-  {
-   "source": "ashby",
-   "slug": "industrious",
-   "displayName": "Industrious",
-   "usSoftware": 1,
-   "postings": 77
   },
   {
    "source": "ashby",
@@ -1000,14 +1161,14 @@
    "slug": "inovalon",
    "displayName": "Inovalon",
    "usSoftware": 2,
-   "postings": 54
+   "postings": 55
   },
   {
    "source": "ashby",
    "slug": "instructure",
    "displayName": "Instructure, Inc.",
    "usSoftware": 3,
-   "postings": 54
+   "postings": 50
   },
   {
    "source": "ashby",
@@ -1042,14 +1203,21 @@
    "slug": "joko",
    "displayName": "Joko",
    "usSoftware": 1,
-   "postings": 40
+   "postings": 43
+  },
+  {
+   "source": "ashby",
+   "slug": "jupus",
+   "displayName": "JUPUS",
+   "usSoftware": 1,
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "kayak",
    "displayName": "KAYAK",
-   "usSoftware": 8,
-   "postings": 42
+   "usSoftware": 7,
+   "postings": 39
   },
   {
    "source": "ashby",
@@ -1062,43 +1230,36 @@
    "source": "ashby",
    "slug": "kira",
    "displayName": "Kira",
-   "usSoftware": 8,
-   "postings": 15
+   "usSoftware": 10,
+   "postings": 16
   },
   {
    "source": "ashby",
    "slug": "kivo-health",
    "displayName": "Kivo Health",
    "usSoftware": 1,
-   "postings": 5
+   "postings": 4
   },
   {
    "source": "ashby",
    "slug": "knox-systems",
    "displayName": "Knox Systems",
    "usSoftware": 2,
-   "postings": 15
+   "postings": 14
   },
   {
    "source": "ashby",
    "slug": "kombo",
    "displayName": "Kombo",
    "usSoftware": 2,
-   "postings": 20
+   "postings": 22
   },
   {
    "source": "ashby",
    "slug": "koro",
    "displayName": "KoRo",
    "usSoftware": 3,
-   "postings": 21
-  },
-  {
-   "source": "ashby",
-   "slug": "langdock",
-   "displayName": "Langdock",
-   "usSoftware": 4,
-   "postings": 5
+   "postings": 23
   },
   {
    "source": "ashby",
@@ -1111,29 +1272,22 @@
    "source": "ashby",
    "slug": "lavendo",
    "displayName": "Lavendo",
-   "usSoftware": 2,
+   "usSoftware": 4,
    "postings": 16
-  },
-  {
-   "source": "ashby",
-   "slug": "lead-forensics",
-   "displayName": "Lead Forensics",
-   "usSoftware": 1,
-   "postings": 20
   },
   {
    "source": "ashby",
    "slug": "legora",
    "displayName": "Legora",
    "usSoftware": 9,
-   "postings": 322
+   "postings": 326
   },
   {
    "source": "ashby",
    "slug": "light",
    "displayName": "Light",
    "usSoftware": 1,
-   "postings": 7
+   "postings": 6
   },
   {
    "source": "ashby",
@@ -1147,35 +1301,28 @@
    "slug": "lightspeedhq",
    "displayName": "Lightspeedhq",
    "usSoftware": 1,
-   "postings": 130
+   "postings": 134
   },
   {
    "source": "ashby",
    "slug": "linero",
    "displayName": "Linero",
    "usSoftware": 3,
-   "postings": 11
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "lio",
    "displayName": "Lio",
    "usSoftware": 4,
-   "postings": 31
+   "postings": 33
   },
   {
    "source": "ashby",
    "slug": "litellm",
    "displayName": "LiteLLM",
    "usSoftware": 8,
-   "postings": 17
-  },
-  {
-   "source": "ashby",
-   "slug": "liveview-technologies",
-   "displayName": "LiveView Technologies",
-   "usSoftware": 8,
-   "postings": 16
+   "postings": 20
   },
   {
    "source": "ashby",
@@ -1189,28 +1336,35 @@
    "slug": "lovable",
    "displayName": "Lovable",
    "usSoftware": 4,
-   "postings": 75
+   "postings": 80
   },
   {
    "source": "ashby",
    "slug": "lumbra",
    "displayName": "Lumbra",
    "usSoftware": 8,
-   "postings": 14
+   "postings": 15
   },
   {
    "source": "ashby",
    "slug": "lumin-digital",
    "displayName": "Lumin Digital",
    "usSoftware": 5,
-   "postings": 15
+   "postings": 16
   },
   {
    "source": "ashby",
    "slug": "luminovo",
    "displayName": "Luminovo",
-   "usSoftware": 2,
+   "usSoftware": 3,
    "postings": 7
+  },
+  {
+   "source": "ashby",
+   "slug": "lunar",
+   "displayName": "Lunar",
+   "usSoftware": 5,
+   "postings": 22
   },
   {
    "source": "ashby",
@@ -1230,8 +1384,8 @@
    "source": "ashby",
    "slug": "manifest-os",
    "displayName": "Manifest OS",
-   "usSoftware": 2,
-   "postings": 11
+   "usSoftware": 3,
+   "postings": 12
   },
   {
    "source": "ashby",
@@ -1245,35 +1399,35 @@
    "slug": "maxinsights",
    "displayName": "Maxinsights",
    "usSoftware": 7,
-   "postings": 12
+   "postings": 13
   },
   {
    "source": "ashby",
    "slug": "merciv",
    "displayName": "Merciv",
    "usSoftware": 4,
-   "postings": 7
+   "postings": 8
   },
   {
    "source": "ashby",
    "slug": "mercor",
    "displayName": "Mercor",
-   "usSoftware": 36,
-   "postings": 102
+   "usSoftware": 33,
+   "postings": 100
   },
   {
    "source": "ashby",
    "slug": "merge",
    "displayName": "Merge",
    "usSoftware": 4,
-   "postings": 19
+   "postings": 18
   },
   {
    "source": "ashby",
    "slug": "meridianlink",
    "displayName": "MeridianLink",
-   "usSoftware": 10,
-   "postings": 31
+   "usSoftware": 11,
+   "postings": 33
   },
   {
    "source": "ashby",
@@ -1287,21 +1441,21 @@
    "slug": "meter",
    "displayName": "Meter",
    "usSoftware": 3,
-   "postings": 66
+   "postings": 65
   },
   {
    "source": "ashby",
    "slug": "mimica",
    "displayName": "Mimica",
    "usSoftware": 1,
-   "postings": 16
+   "postings": 15
   },
   {
    "source": "ashby",
    "slug": "minerva",
    "displayName": "Minerva",
    "usSoftware": 8,
-   "postings": 18
+   "postings": 19
   },
   {
    "source": "ashby",
@@ -1326,17 +1480,24 @@
   },
   {
    "source": "ashby",
+   "slug": "miter",
+   "displayName": "Miter",
+   "usSoftware": 3,
+   "postings": 11
+  },
+  {
+   "source": "ashby",
    "slug": "monaco",
    "displayName": "Monaco",
-   "usSoftware": 5,
-   "postings": 18
+   "usSoftware": 6,
+   "postings": 19
   },
   {
    "source": "ashby",
    "slug": "moonshot",
    "displayName": "Moonshot",
-   "usSoftware": 5,
-   "postings": 6
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "ashby",
@@ -1361,31 +1522,45 @@
   },
   {
    "source": "ashby",
+   "slug": "mudflap",
+   "displayName": "Mudflap",
+   "usSoftware": 5,
+   "postings": 25
+  },
+  {
+   "source": "ashby",
+   "slug": "munich-electrification",
+   "displayName": "Munich Electrification",
+   "usSoftware": 1,
+   "postings": 7
+  },
+  {
+   "source": "ashby",
    "slug": "n8n",
    "displayName": "N8n",
    "usSoftware": 5,
-   "postings": 87
+   "postings": 84
   },
   {
    "source": "ashby",
    "slug": "neara",
    "displayName": "Neara",
    "usSoftware": 1,
-   "postings": 46
+   "postings": 48
   },
   {
    "source": "ashby",
    "slug": "neko-health",
    "displayName": "Neko Health",
-   "usSoftware": 3,
-   "postings": 117
+   "usSoftware": 1,
+   "postings": 110
   },
   {
    "source": "ashby",
    "slug": "netic",
    "displayName": "Netic",
    "usSoftware": 7,
-   "postings": 28
+   "postings": 27
   },
   {
    "source": "ashby",
@@ -1399,7 +1574,7 @@
    "slug": "nevis",
    "displayName": "Nevis",
    "usSoftware": 2,
-   "postings": 22
+   "postings": 23
   },
   {
    "source": "ashby",
@@ -1412,8 +1587,15 @@
    "source": "ashby",
    "slug": "nexxen",
    "displayName": "Nexxen",
+   "usSoftware": 4,
+   "postings": 34
+  },
+  {
+   "source": "ashby",
+   "slug": "niantic-spatial",
+   "displayName": "Niantic Spatial",
    "usSoftware": 5,
-   "postings": 33
+   "postings": 16
   },
   {
    "source": "ashby",
@@ -1427,35 +1609,35 @@
    "slug": "nivoda",
    "displayName": "Nivoda",
    "usSoftware": 1,
-   "postings": 32
+   "postings": 28
   },
   {
    "source": "ashby",
    "slug": "noda-ai",
    "displayName": "NODA AI",
    "usSoftware": 7,
-   "postings": 32
+   "postings": 33
   },
   {
    "source": "ashby",
    "slug": "norm",
    "displayName": "Norm",
    "usSoftware": 4,
-   "postings": 30
+   "postings": 29
   },
   {
    "source": "ashby",
    "slug": "novellia",
    "displayName": "Novellia",
-   "usSoftware": 4,
-   "postings": 7
+   "usSoftware": 5,
+   "postings": 8
   },
   {
    "source": "ashby",
    "slug": "nubank",
    "displayName": "Nubank",
-   "usSoftware": 10,
-   "postings": 99
+   "usSoftware": 6,
+   "postings": 97
   },
   {
    "source": "ashby",
@@ -1466,24 +1648,31 @@
   },
   {
    "source": "ashby",
+   "slug": "ollama",
+   "displayName": "Ollama",
+   "usSoftware": 5,
+   "postings": 7
+  },
+  {
+   "source": "ashby",
    "slug": "omni",
    "displayName": "Omni",
    "usSoftware": 5,
-   "postings": 31
+   "postings": 30
   },
   {
    "source": "ashby",
    "slug": "onebrief",
    "displayName": "Onebrief",
-   "usSoftware": 3,
-   "postings": 40
+   "usSoftware": 5,
+   "postings": 42
   },
   {
    "source": "ashby",
    "slug": "ontic",
    "displayName": "Ontic",
    "usSoftware": 4,
-   "postings": 13
+   "postings": 14
   },
   {
    "source": "ashby",
@@ -1497,21 +1686,28 @@
    "slug": "opengov",
    "displayName": "OpenGov",
    "usSoftware": 3,
-   "postings": 85
+   "postings": 80
   },
   {
    "source": "ashby",
    "slug": "openrouter",
    "displayName": "OpenRouter",
    "usSoftware": 8,
-   "postings": 27
+   "postings": 29
+  },
+  {
+   "source": "ashby",
+   "slug": "oratomic",
+   "displayName": "Oratomic, Inc.",
+   "usSoftware": 3,
+   "postings": 18
   },
   {
    "source": "ashby",
    "slug": "osmo",
    "displayName": "Osmo",
    "usSoftware": 1,
-   "postings": 56
+   "postings": 49
   },
   {
    "source": "ashby",
@@ -1525,7 +1721,7 @@
    "slug": "outtake",
    "displayName": "Outtake",
    "usSoftware": 3,
-   "postings": 14
+   "postings": 15
   },
   {
    "source": "ashby",
@@ -1538,8 +1734,8 @@
    "source": "ashby",
    "slug": "overjet",
    "displayName": "Overjet",
-   "usSoftware": 4,
-   "postings": 33
+   "usSoftware": 7,
+   "postings": 38
   },
   {
    "source": "ashby",
@@ -1567,7 +1763,7 @@
    "slug": "paraform",
    "displayName": "Paraform",
    "usSoftware": 2,
-   "postings": 18
+   "postings": 20
   },
   {
    "source": "ashby",
@@ -1580,71 +1776,78 @@
    "source": "ashby",
    "slug": "pariveda",
    "displayName": "Pariveda",
-   "usSoftware": 5,
-   "postings": 23
+   "usSoftware": 4,
+   "postings": 20
   },
   {
    "source": "ashby",
    "slug": "parloa",
    "displayName": "Parloa",
-   "usSoftware": 5,
-   "postings": 42
+   "usSoftware": 6,
+   "postings": 38
   },
   {
    "source": "ashby",
    "slug": "parspec",
    "displayName": "Parspec",
    "usSoftware": 3,
-   "postings": 14
+   "postings": 16
   },
   {
    "source": "ashby",
    "slug": "patrianna",
    "displayName": "Patrianna",
    "usSoftware": 1,
-   "postings": 28
+   "postings": 25
   },
   {
    "source": "ashby",
    "slug": "payward",
    "displayName": "Payward",
    "usSoftware": 9,
-   "postings": 62
+   "postings": 61
   },
   {
    "source": "ashby",
    "slug": "pebl",
    "displayName": "Pebl",
-   "usSoftware": 4,
-   "postings": 37
+   "usSoftware": 3,
+   "postings": 35
   },
   {
    "source": "ashby",
    "slug": "pelico",
    "displayName": "Pelico",
-   "usSoftware": 3,
-   "postings": 14
+   "usSoftware": 4,
+   "postings": 16
   },
   {
    "source": "ashby",
    "slug": "pennylane",
    "displayName": "Pennylane SAS",
    "usSoftware": 2,
-   "postings": 210
+   "postings": 203
+  },
+  {
+   "source": "ashby",
+   "slug": "people-culture-talent",
+   "displayName": "People Culture Talent",
+   "usSoftware": 3,
+   "postings": 4
   },
   {
    "source": "ashby",
    "slug": "perk",
    "displayName": "Perk",
    "usSoftware": 2,
-   "postings": 116
+   "postings": 107
   },
   {
    "source": "ashby",
    "slug": "petual",
    "displayName": "Petual",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 10
   },
   {
    "source": "ashby",
@@ -1658,14 +1861,14 @@
    "slug": "planhat",
    "displayName": "Planhat",
    "usSoftware": 1,
-   "postings": 44
+   "postings": 42
   },
   {
    "source": "ashby",
    "slug": "plaud",
    "displayName": "Plaud",
    "usSoftware": 16,
-   "postings": 56
+   "postings": 54
   },
   {
    "source": "ashby",
@@ -1679,14 +1882,14 @@
    "slug": "plenful",
    "displayName": "Plenful",
    "usSoftware": 5,
-   "postings": 15
+   "postings": 17
   },
   {
    "source": "ashby",
    "slug": "plugmotors",
    "displayName": "Plugmotors",
-   "usSoftware": 3,
-   "postings": 16
+   "usSoftware": 2,
+   "postings": 14
   },
   {
    "source": "ashby",
@@ -1714,7 +1917,7 @@
    "slug": "pomelo-care",
    "displayName": "Pomelo Care",
    "usSoftware": 5,
-   "postings": 92
+   "postings": 69
   },
   {
    "source": "ashby",
@@ -1722,13 +1925,6 @@
    "displayName": "Pplwise",
    "usSoftware": 1,
    "postings": 22
-  },
-  {
-   "source": "ashby",
-   "slug": "ppro",
-   "displayName": "PPRO",
-   "usSoftware": 3,
-   "postings": 34
   },
   {
    "source": "ashby",
@@ -1756,7 +1952,7 @@
    "slug": "profound",
    "displayName": "Profound",
    "usSoftware": 25,
-   "postings": 93
+   "postings": 104
   },
   {
    "source": "ashby",
@@ -1770,7 +1966,7 @@
    "slug": "prompt",
    "displayName": "Prompt",
    "usSoftware": 8,
-   "postings": 34
+   "postings": 38
   },
   {
    "source": "ashby",
@@ -1791,48 +1987,55 @@
    "slug": "qonto",
    "displayName": "Qonto",
    "usSoftware": 2,
-   "postings": 60
+   "postings": 63
   },
   {
    "source": "ashby",
    "slug": "qorelo",
    "displayName": "Qorelo",
-   "usSoftware": 1,
-   "postings": 5
+   "usSoftware": 4,
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "quadric",
    "displayName": "Quadric",
    "usSoftware": 4,
-   "postings": 17
+   "postings": 18
   },
   {
    "source": "ashby",
    "slug": "qualified-health-pbc",
    "displayName": "Qualified Health PBC",
-   "usSoftware": 6,
-   "postings": 14
+   "usSoftware": 4,
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "quanta",
    "displayName": "Quanta",
-   "usSoftware": 3,
-   "postings": 5
+   "usSoftware": 2,
+   "postings": 6
+  },
+  {
+   "source": "ashby",
+   "slug": "quantumdiamonds",
+   "displayName": "QuantumDiamonds",
+   "usSoftware": 2,
+   "postings": 20
   },
   {
    "source": "ashby",
    "slug": "quartermaster",
    "displayName": "Quartermaster",
    "usSoftware": 4,
-   "postings": 18
+   "postings": 19
   },
   {
    "source": "ashby",
    "slug": "quo",
    "displayName": "Quo",
-   "usSoftware": 8,
+   "usSoftware": 7,
    "postings": 18
   },
   {
@@ -1840,14 +2043,14 @@
    "slug": "radiant-industries",
    "displayName": "Radiant Industries",
    "usSoftware": 6,
-   "postings": 125
+   "postings": 127
   },
   {
    "source": "ashby",
    "slug": "rain-technologies",
    "displayName": "Rain Technologies Inc.",
    "usSoftware": 2,
-   "postings": 9
+   "postings": 10
   },
   {
    "source": "ashby",
@@ -1868,28 +2071,35 @@
    "slug": "read-ai",
    "displayName": "Read AI, Inc.",
    "usSoftware": 9,
-   "postings": 16
+   "postings": 14
+  },
+  {
+   "source": "ashby",
+   "slug": "rearc",
+   "displayName": "Rearc",
+   "usSoftware": 4,
+   "postings": 7
   },
   {
    "source": "ashby",
    "slug": "rebar",
    "displayName": "Rebar",
    "usSoftware": 3,
-   "postings": 14
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "regscale",
    "displayName": "RegScale",
    "usSoftware": 2,
-   "postings": 14
+   "postings": 13
   },
   {
    "source": "ashby",
    "slug": "reliable-robotics",
    "displayName": "Reliable Robotics Corporation",
-   "usSoftware": 12,
-   "postings": 74
+   "usSoftware": 8,
+   "postings": 72
   },
   {
    "source": "ashby",
@@ -1902,22 +2112,22 @@
    "source": "ashby",
    "slug": "render",
    "displayName": "Render",
-   "usSoftware": 16,
-   "postings": 39
+   "usSoftware": 15,
+   "postings": 41
   },
   {
    "source": "ashby",
    "slug": "renuity",
    "displayName": "Renuity",
    "usSoftware": 1,
-   "postings": 375
+   "postings": 370
   },
   {
    "source": "ashby",
    "slug": "reonic",
    "displayName": "Reonic",
    "usSoftware": 3,
-   "postings": 31
+   "postings": 34
   },
   {
    "source": "ashby",
@@ -1942,73 +2152,80 @@
   },
   {
    "source": "ashby",
+   "slug": "revin",
+   "displayName": "Revin",
+   "usSoftware": 5,
+   "postings": 12
+  },
+  {
+   "source": "ashby",
    "slug": "rho",
    "displayName": "Rho",
    "usSoftware": 2,
-   "postings": 49
+   "postings": 47
   },
   {
    "source": "ashby",
    "slug": "ria-money-transfer",
    "displayName": "Ria Money Transfer",
    "usSoftware": 1,
-   "postings": 44
+   "postings": 63
   },
   {
    "source": "ashby",
    "slug": "rillet",
    "displayName": "Rillet",
    "usSoftware": 4,
-   "postings": 43
+   "postings": 40
   },
   {
    "source": "ashby",
    "slug": "roadrunner",
    "displayName": "Roadrunner",
    "usSoftware": 3,
-   "postings": 14
+   "postings": 15
   },
   {
    "source": "ashby",
    "slug": "robco",
    "displayName": "RobCo",
    "usSoftware": 1,
-   "postings": 33
+   "postings": 31
   },
   {
    "source": "ashby",
    "slug": "rogo",
    "displayName": "Rogo",
    "usSoftware": 10,
-   "postings": 106
+   "postings": 103
   },
   {
    "source": "ashby",
    "slug": "roompricegenie",
    "displayName": "RoomPriceGenie",
    "usSoftware": 2,
-   "postings": 11
+   "postings": 13
   },
   {
    "source": "ashby",
    "slug": "rula",
    "displayName": "Rula",
-   "usSoftware": 10,
-   "postings": 34
+   "usSoftware": 13,
+   "postings": 36
   },
   {
    "source": "ashby",
    "slug": "runlayer",
    "displayName": "Runlayer",
-   "usSoftware": 4,
-   "postings": 17
+   "usSoftware": 5,
+   "postings": 19
   },
   {
    "source": "ashby",
    "slug": "runpod",
    "displayName": "Runpod",
    "usSoftware": 8,
-   "postings": 18
+   "postings": 19
   },
   {
    "source": "ashby",
@@ -2021,22 +2238,22 @@
    "source": "ashby",
    "slug": "sanovio",
    "displayName": "SANOVIO GmbH",
-   "usSoftware": 4,
-   "postings": 8
+   "usSoftware": 3,
+   "postings": 7
   },
   {
    "source": "ashby",
    "slug": "savvy",
    "displayName": "Savvy",
    "usSoftware": 2,
-   "postings": 37
+   "postings": 38
   },
   {
    "source": "ashby",
-   "slug": "savvymoney",
-   "displayName": "SavvyMoney",
-   "usSoftware": 1,
-   "postings": 15
+   "slug": "schemata",
+   "displayName": "Schemata",
+   "usSoftware": 4,
+   "postings": 8
   },
   {
    "source": "ashby",
@@ -2049,7 +2266,7 @@
    "source": "ashby",
    "slug": "scout-ai",
    "displayName": "Scout AI",
-   "usSoftware": 15,
+   "usSoftware": 16,
    "postings": 41
   },
   {
@@ -2057,7 +2274,21 @@
    "slug": "scribe",
    "displayName": "Scribe",
    "usSoftware": 8,
-   "postings": 33
+   "postings": 34
+  },
+  {
+   "source": "ashby",
+   "slug": "second-front-systems",
+   "displayName": "Second Front Systems",
+   "usSoftware": 4,
+   "postings": 22
+  },
+  {
+   "source": "ashby",
+   "slug": "sekai",
+   "displayName": "Sekai",
+   "usSoftware": 4,
+   "postings": 7
   },
   {
    "source": "ashby",
@@ -2065,6 +2296,13 @@
    "displayName": "Semperis",
    "usSoftware": 1,
    "postings": 34
+  },
+  {
+   "source": "ashby",
+   "slug": "serval",
+   "displayName": "Serval",
+   "usSoftware": 11,
+   "postings": 72
   },
   {
    "source": "ashby",
@@ -2082,17 +2320,17 @@
   },
   {
    "source": "ashby",
+   "slug": "shield",
+   "displayName": "Shield",
+   "usSoftware": 79,
+   "postings": 704
+  },
+  {
+   "source": "ashby",
    "slug": "shiftsmart",
    "displayName": "Shiftsmart",
    "usSoftware": 3,
    "postings": 9
-  },
-  {
-   "source": "ashby",
-   "slug": "simile",
-   "displayName": "Simile",
-   "usSoftware": 8,
-   "postings": 17
   },
   {
    "source": "ashby",
@@ -2110,10 +2348,10 @@
   },
   {
    "source": "ashby",
-   "slug": "skelar",
-   "displayName": "SKELAR",
+   "slug": "skip",
+   "displayName": "Skip",
    "usSoftware": 1,
-   "postings": 115
+   "postings": 12
   },
   {
    "source": "ashby",
@@ -2126,43 +2364,57 @@
    "source": "ashby",
    "slug": "slash-financial",
    "displayName": "Slash Financial",
-   "usSoftware": 6,
-   "postings": 17
+   "usSoftware": 5,
+   "postings": 16
   },
   {
    "source": "ashby",
    "slug": "sol",
    "displayName": "Sol",
-   "usSoftware": 2,
-   "postings": 6
+   "usSoftware": 1,
+   "postings": 5
   },
   {
    "source": "ashby",
    "slug": "solace",
    "displayName": "Solace",
-   "usSoftware": 3,
-   "postings": 11
+   "usSoftware": 5,
+   "postings": 12
   },
   {
    "source": "ashby",
    "slug": "solvd",
    "displayName": "Solvd, Inc.",
    "usSoftware": 3,
-   "postings": 23
+   "postings": 22
   },
   {
    "source": "ashby",
    "slug": "span",
    "displayName": "Span",
-   "usSoftware": 2,
-   "postings": 34
+   "usSoftware": 3,
+   "postings": 36
+  },
+  {
+   "source": "ashby",
+   "slug": "spear-ai",
+   "displayName": "Spear AI",
+   "usSoftware": 9,
+   "postings": 18
+  },
+  {
+   "source": "ashby",
+   "slug": "spherecast",
+   "displayName": "Spherecast",
+   "usSoftware": 3,
+   "postings": 4
   },
   {
    "source": "ashby",
    "slug": "stackfuel",
    "displayName": "StackFuel",
    "usSoftware": 6,
-   "postings": 27
+   "postings": 28
   },
   {
    "source": "ashby",
@@ -2175,7 +2427,7 @@
    "source": "ashby",
    "slug": "statista",
    "displayName": "Statista",
-   "usSoftware": 5,
+   "usSoftware": 4,
    "postings": 21
   },
   {
@@ -2183,28 +2435,28 @@
    "slug": "stedi",
    "displayName": "Stedi",
    "usSoftware": 5,
-   "postings": 31
+   "postings": 29
   },
   {
    "source": "ashby",
    "slug": "strider-technologies",
    "displayName": "Strider Technologies",
    "usSoftware": 2,
-   "postings": 7
+   "postings": 8
   },
   {
    "source": "ashby",
    "slug": "sunday-natural",
    "displayName": "Sunday Natural",
    "usSoftware": 1,
-   "postings": 19
+   "postings": 20
   },
   {
    "source": "ashby",
    "slug": "superdial",
    "displayName": "SuperDial",
    "usSoftware": 2,
-   "postings": 10
+   "postings": 9
   },
   {
    "source": "ashby",
@@ -2229,10 +2481,31 @@
   },
   {
    "source": "ashby",
+   "slug": "tae-power-solutions",
+   "displayName": "TAE Power Solutions",
+   "usSoftware": 2,
+   "postings": 12
+  },
+  {
+   "source": "ashby",
+   "slug": "talkiatry",
+   "displayName": "Talkiatry",
+   "usSoftware": 2,
+   "postings": 180
+  },
+  {
+   "source": "ashby",
    "slug": "tar",
    "displayName": "TAR",
    "usSoftware": 2,
-   "postings": 42
+   "postings": 39
+  },
+  {
+   "source": "ashby",
+   "slug": "tensec",
+   "displayName": "Tensec",
+   "usSoftware": 2,
+   "postings": 9
   },
   {
    "source": "ashby",
@@ -2243,24 +2516,17 @@
   },
   {
    "source": "ashby",
-   "slug": "tentens-tech",
-   "displayName": "TENTENS Tech",
-   "usSoftware": 1,
-   "postings": 26
-  },
-  {
-   "source": "ashby",
    "slug": "terac",
    "displayName": "Terac",
-   "usSoftware": 4,
-   "postings": 54
+   "usSoftware": 6,
+   "postings": 55
   },
   {
    "source": "ashby",
    "slug": "tessera-labs",
    "displayName": "Tessera Labs",
-   "usSoftware": 8,
-   "postings": 43
+   "usSoftware": 7,
+   "postings": 35
   },
   {
    "source": "ashby",
@@ -2274,7 +2540,7 @@
    "slug": "thyme-care",
    "displayName": "Thyme Care",
    "usSoftware": 2,
-   "postings": 41
+   "postings": 42
   },
   {
    "source": "ashby",
@@ -2288,13 +2554,13 @@
    "slug": "tilthq",
    "displayName": "Tilthq",
    "usSoftware": 6,
-   "postings": 24
+   "postings": 25
   },
   {
    "source": "ashby",
    "slug": "tin-can",
    "displayName": "Tin Can",
-   "usSoftware": 4,
+   "usSoftware": 3,
    "postings": 15
   },
   {
@@ -2306,17 +2572,24 @@
   },
   {
    "source": "ashby",
+   "slug": "tonal",
+   "displayName": "Tonal",
+   "usSoftware": 2,
+   "postings": 27
+  },
+  {
+   "source": "ashby",
    "slug": "tonies",
    "displayName": "Tonies",
    "usSoftware": 2,
-   "postings": 17
+   "postings": 18
   },
   {
    "source": "ashby",
    "slug": "toogeza",
    "displayName": "Toogeza",
    "usSoftware": 1,
-   "postings": 47
+   "postings": 50
   },
   {
    "source": "ashby",
@@ -2330,14 +2603,14 @@
    "slug": "traversal",
    "displayName": "Traversal",
    "usSoftware": 7,
-   "postings": 29
+   "postings": 25
   },
   {
    "source": "ashby",
    "slug": "treeswift",
    "displayName": "Treeswift Inc",
    "usSoftware": 6,
-   "postings": 12
+   "postings": 11
   },
   {
    "source": "ashby",
@@ -2351,21 +2624,21 @@
    "slug": "trustly",
    "displayName": "Trustly",
    "usSoftware": 8,
-   "postings": 45
+   "postings": 44
   },
   {
    "source": "ashby",
    "slug": "uforce",
    "displayName": "UFORCE",
    "usSoftware": 1,
-   "postings": 50
+   "postings": 52
   },
   {
    "source": "ashby",
    "slug": "united-talent-agency",
    "displayName": "United Talent Agency",
-   "usSoftware": 3,
-   "postings": 47
+   "usSoftware": 2,
+   "postings": 44
   },
   {
    "source": "ashby",
@@ -2379,70 +2652,105 @@
    "slug": "upvest",
    "displayName": "Upvest",
    "usSoftware": 3,
-   "postings": 32
+   "postings": 35
   },
   {
    "source": "ashby",
    "slug": "vaeridion",
    "displayName": "VÆRIDION",
    "usSoftware": 3,
-   "postings": 62
+   "postings": 60
+  },
+  {
+   "source": "ashby",
+   "slug": "valkai",
+   "displayName": "Valkai",
+   "usSoftware": 7,
+   "postings": 15
   },
   {
    "source": "ashby",
    "slug": "valon",
    "displayName": "Valon",
    "usSoftware": 7,
-   "postings": 28
+   "postings": 27
   },
   {
    "source": "ashby",
    "slug": "vendelux",
    "displayName": "Vendelux",
    "usSoftware": 3,
-   "postings": 32
+   "postings": 31
+  },
+  {
+   "source": "ashby",
+   "slug": "verda",
+   "displayName": "Verda",
+   "usSoftware": 1,
+   "postings": 39
+  },
+  {
+   "source": "ashby",
+   "slug": "verisoul",
+   "displayName": "Verisoul",
+   "usSoftware": 4,
+   "postings": 7
   },
   {
    "source": "ashby",
    "slug": "vibe",
    "displayName": "Vibe",
    "usSoftware": 1,
-   "postings": 19
+   "postings": 24
   },
   {
    "source": "ashby",
    "slug": "vinci",
    "displayName": "Vinci",
-   "usSoftware": 16,
-   "postings": 48
+   "usSoftware": 17,
+   "postings": 51
+  },
+  {
+   "source": "ashby",
+   "slug": "vizcom",
+   "displayName": "Vizcom",
+   "usSoftware": 4,
+   "postings": 10
   },
   {
    "source": "ashby",
    "slug": "voize",
    "displayName": "Voize",
-   "usSoftware": 6,
-   "postings": 44
+   "usSoftware": 5,
+   "postings": 43
   },
   {
    "source": "ashby",
    "slug": "warp",
    "displayName": "Warp",
    "usSoftware": 4,
-   "postings": 17
+   "postings": 22
+  },
+  {
+   "source": "ashby",
+   "slug": "watershed",
+   "displayName": "Watershed",
+   "usSoftware": 5,
+   "postings": 44
   },
   {
    "source": "ashby",
    "slug": "webai",
    "displayName": "WebAI",
-   "usSoftware": 17,
-   "postings": 26
+   "usSoftware": 14,
+   "postings": 22
   },
   {
    "source": "ashby",
-   "slug": "wheel",
-   "displayName": "Wheel",
+   "slug": "wellth",
+   "displayName": "Wellth",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 3
   },
   {
    "source": "ashby",
@@ -2456,7 +2764,14 @@
    "slug": "whoop",
    "displayName": "Whoop",
    "usSoftware": 16,
-   "postings": 106
+   "postings": 103
+  },
+  {
+   "source": "ashby",
+   "slug": "whop",
+   "displayName": "Whop",
+   "usSoftware": 6,
+   "postings": 34
   },
   {
    "source": "ashby",
@@ -2483,29 +2798,29 @@
    "source": "ashby",
    "slug": "xdof",
    "displayName": "XDOF",
-   "usSoftware": 16,
-   "postings": 31
+   "usSoftware": 18,
+   "postings": 33
   },
   {
    "source": "ashby",
    "slug": "xero",
    "displayName": "Xero",
    "usSoftware": 1,
-   "postings": 106
+   "postings": 102
   },
   {
    "source": "ashby",
    "slug": "zania",
    "displayName": "Zania",
    "usSoftware": 2,
-   "postings": 17
+   "postings": 18
   },
   {
    "source": "ashby",
-   "slug": "zeal-network",
-   "displayName": "Zeal Network",
+   "slug": "zello",
+   "displayName": "Zello",
    "usSoftware": 1,
-   "postings": 28
+   "postings": 6
   },
   {
    "source": "bamboohr",
@@ -2572,17 +2887,45 @@
   },
   {
    "source": "bamboohr",
+   "slug": "pmat",
+   "displayName": "Pmat",
+   "usSoftware": 1,
+   "postings": 9
+  },
+  {
+   "source": "bamboohr",
+   "slug": "solace",
+   "displayName": "Solace",
+   "usSoftware": 2,
+   "postings": 10
+  },
+  {
+   "source": "bamboohr",
    "slug": "strongbridge",
    "displayName": "Strongbridge",
    "usSoftware": 1,
-   "postings": 3
+   "postings": 4
+  },
+  {
+   "source": "bamboohr",
+   "slug": "wheel",
+   "displayName": "Wheel",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "gem",
    "slug": "apartment-list",
    "displayName": "Apartment-List",
    "usSoftware": 1,
-   "postings": 10
+   "postings": 14
+  },
+  {
+   "source": "gem",
+   "slug": "auger",
+   "displayName": "Auger",
+   "usSoftware": 8,
+   "postings": 20
   },
   {
    "source": "gem",
@@ -2596,7 +2939,7 @@
    "slug": "casap",
    "displayName": "Casap",
    "usSoftware": 4,
-   "postings": 17
+   "postings": 16
   },
   {
    "source": "gem",
@@ -2610,7 +2953,7 @@
    "slug": "daxko",
    "displayName": "Daxko",
    "usSoftware": 1,
-   "postings": 24
+   "postings": 27
   },
   {
    "source": "gem",
@@ -2621,38 +2964,38 @@
   },
   {
    "source": "gem",
+   "slug": "faraday",
+   "displayName": "Faraday",
+   "usSoftware": 2,
+   "postings": 4
+  },
+  {
+   "source": "gem",
    "slug": "felix",
    "displayName": "Felix",
-   "usSoftware": 4,
-   "postings": 153
+   "usSoftware": 3,
+   "postings": 162
   },
   {
    "source": "gem",
    "slug": "fetch",
    "displayName": "Fetch",
-   "usSoftware": 21,
-   "postings": 60
+   "usSoftware": 16,
+   "postings": 48
   },
   {
    "source": "gem",
    "slug": "firestorm",
    "displayName": "Firestorm",
-   "usSoftware": 6,
-   "postings": 76
+   "usSoftware": 7,
+   "postings": 72
   },
   {
    "source": "gem",
    "slug": "function-health",
    "displayName": "Function Health",
    "usSoftware": 3,
-   "postings": 12
-  },
-  {
-   "source": "gem",
-   "slug": "groq",
-   "displayName": "Groq",
-   "usSoftware": 10,
-   "postings": 35
+   "postings": 11
   },
   {
    "source": "gem",
@@ -2679,22 +3022,22 @@
    "source": "gem",
    "slug": "linktree",
    "displayName": "Linktree",
-   "usSoftware": 2,
-   "postings": 22
+   "usSoftware": 1,
+   "postings": 21
   },
   {
    "source": "gem",
    "slug": "modular",
    "displayName": "Modular",
-   "usSoftware": 2,
-   "postings": 25
+   "usSoftware": 1,
+   "postings": 20
   },
   {
    "source": "gem",
    "slug": "nominal",
    "displayName": "Nominal",
    "usSoftware": 20,
-   "postings": 84
+   "postings": 81
   },
   {
    "source": "gem",
@@ -2722,21 +3065,28 @@
    "slug": "revolutionparts",
    "displayName": "Revolutionparts",
    "usSoftware": 4,
-   "postings": 16
+   "postings": 15
   },
   {
    "source": "gem",
    "slug": "shorr-careers",
    "displayName": "Shorr-Careers",
    "usSoftware": 1,
-   "postings": 27
+   "postings": 31
+  },
+  {
+   "source": "gem",
+   "slug": "skillbench-com",
+   "displayName": "Skillbench-Com",
+   "usSoftware": 2,
+   "postings": 3
   },
   {
    "source": "gem",
    "slug": "spotnana",
    "displayName": "Spotnana",
    "usSoftware": 7,
-   "postings": 21
+   "postings": 19
   },
   {
    "source": "gem",
@@ -2749,15 +3099,29 @@
    "source": "gem",
    "slug": "the-boring-company",
    "displayName": "The-Boring-Company",
-   "usSoftware": 2,
-   "postings": 134
+   "usSoftware": 1,
+   "postings": 135
   },
   {
    "source": "gem",
    "slug": "the-swift-group",
    "displayName": "The-Swift-Group",
-   "usSoftware": 37,
-   "postings": 99
+   "usSoftware": 39,
+   "postings": 105
+  },
+  {
+   "source": "gem",
+   "slug": "transluce",
+   "displayName": "Transluce",
+   "usSoftware": 3,
+   "postings": 14
+  },
+  {
+   "source": "gem",
+   "slug": "wyzecam-com",
+   "displayName": "Wyzecam-Com",
+   "usSoftware": 2,
+   "postings": 10
   },
   {
    "source": "greenhouse",
@@ -2768,10 +3132,17 @@
   },
   {
    "source": "greenhouse",
+   "slug": "6sense",
+   "displayName": "6sense",
+   "usSoftware": 9,
+   "postings": 38
+  },
+  {
+   "source": "greenhouse",
    "slug": "a3c41b8b71eff8c4",
    "displayName": "A3c41b8b71eff8c4",
    "usSoftware": 3,
-   "postings": 15
+   "postings": 19
   },
   {
    "source": "greenhouse",
@@ -2785,21 +3156,35 @@
    "slug": "accordion",
    "displayName": "Accordion",
    "usSoftware": 4,
-   "postings": 54
+   "postings": 52
   },
   {
    "source": "greenhouse",
    "slug": "agilysys",
    "displayName": "Agilysys",
    "usSoftware": 1,
-   "postings": 11
+   "postings": 14
   },
   {
    "source": "greenhouse",
    "slug": "air",
    "displayName": "Air",
    "usSoftware": 16,
-   "postings": 37
+   "postings": 40
+  },
+  {
+   "source": "greenhouse",
+   "slug": "amperity",
+   "displayName": "Amperity",
+   "usSoftware": 2,
+   "postings": 15
+  },
+  {
+   "source": "greenhouse",
+   "slug": "amwins",
+   "displayName": "Amwins",
+   "usSoftware": 1,
+   "postings": 106
   },
   {
    "source": "greenhouse",
@@ -2810,52 +3195,73 @@
   },
   {
    "source": "greenhouse",
+   "slug": "aquia",
+   "displayName": "Aquia",
+   "usSoftware": 3,
+   "postings": 3
+  },
+  {
+   "source": "greenhouse",
+   "slug": "arive",
+   "displayName": "ARIVE",
+   "usSoftware": 1,
+   "postings": 4
+  },
+  {
+   "source": "greenhouse",
    "slug": "armada",
    "displayName": "Armada",
    "usSoftware": 2,
-   "postings": 28
+   "postings": 31
   },
   {
    "source": "greenhouse",
    "slug": "artefact",
    "displayName": "Artefact",
    "usSoftware": 1,
-   "postings": 85
+   "postings": 83
   },
   {
    "source": "greenhouse",
    "slug": "atoms",
    "displayName": "Atoms",
-   "usSoftware": 25,
-   "postings": 154
+   "usSoftware": 24,
+   "postings": 143
   },
   {
    "source": "greenhouse",
    "slug": "auterion",
    "displayName": "Auterion",
-   "usSoftware": 6,
-   "postings": 28
+   "usSoftware": 7,
+   "postings": 30
   },
   {
    "source": "greenhouse",
    "slug": "autoscout24",
    "displayName": "AutoScout24",
    "usSoftware": 4,
-   "postings": 33
+   "postings": 36
   },
   {
    "source": "greenhouse",
    "slug": "awin",
    "displayName": "Awin",
    "usSoftware": 1,
-   "postings": 30
+   "postings": 23
   },
   {
    "source": "greenhouse",
    "slug": "bandwidth",
    "displayName": "Bandwidth",
    "usSoftware": 13,
-   "postings": 31
+   "postings": 35
+  },
+  {
+   "source": "greenhouse",
+   "slug": "barbaricum",
+   "displayName": "Barbaricum",
+   "usSoftware": 4,
+   "postings": 94
   },
   {
    "source": "greenhouse",
@@ -2866,24 +3272,17 @@
   },
   {
    "source": "greenhouse",
-   "slug": "blacklane",
-   "displayName": "BLACKLANE",
-   "usSoftware": 1,
-   "postings": 8
-  },
-  {
-   "source": "greenhouse",
-   "slug": "boosta",
-   "displayName": "Boosta",
-   "usSoftware": 1,
-   "postings": 34
+   "slug": "brighthire",
+   "displayName": "BrightHire",
+   "usSoftware": 2,
+   "postings": 6
   },
   {
    "source": "greenhouse",
    "slug": "cadwell",
    "displayName": "Cadwell",
    "usSoftware": 1,
-   "postings": 16
+   "postings": 15
   },
   {
    "source": "greenhouse",
@@ -2897,63 +3296,70 @@
    "slug": "calyxo",
    "displayName": "Calyxo",
    "usSoftware": 1,
-   "postings": 12
+   "postings": 13
   },
   {
    "source": "greenhouse",
    "slug": "canonical",
    "displayName": "Canonical",
-   "usSoftware": 23,
-   "postings": 318
+   "usSoftware": 22,
+   "postings": 319
   },
   {
    "source": "greenhouse",
    "slug": "capco",
    "displayName": "Capco",
-   "usSoftware": 3,
-   "postings": 700
+   "usSoftware": 4,
+   "postings": 705
   },
   {
    "source": "greenhouse",
    "slug": "caronsale",
    "displayName": "CarOnSale",
-   "usSoftware": 2,
-   "postings": 100
+   "usSoftware": 3,
+   "postings": 91
   },
   {
    "source": "greenhouse",
    "slug": "carvana",
    "displayName": "Carvana",
-   "usSoftware": 4,
-   "postings": 1504
+   "usSoftware": 2,
+   "postings": 1497
+  },
+  {
+   "source": "greenhouse",
+   "slug": "caylent",
+   "displayName": "Caylent",
+   "usSoftware": 3,
+   "postings": 48
   },
   {
    "source": "greenhouse",
    "slug": "cellink",
    "displayName": "CelLink Corporation",
    "usSoftware": 1,
-   "postings": 21
+   "postings": 25
+  },
+  {
+   "source": "greenhouse",
+   "slug": "charterup",
+   "displayName": "CharterUP",
+   "usSoftware": 1,
+   "postings": 24
   },
   {
    "source": "greenhouse",
    "slug": "clinchoice",
    "displayName": "Clinchoice",
    "usSoftware": 5,
-   "postings": 66
+   "postings": 68
   },
   {
    "source": "greenhouse",
    "slug": "cloudbeds",
    "displayName": "Cloudbeds",
    "usSoftware": 1,
-   "postings": 48
-  },
-  {
-   "source": "greenhouse",
-   "slug": "commercetools",
-   "displayName": "Commercetools",
-   "usSoftware": 2,
-   "postings": 22
+   "postings": 46
   },
   {
    "source": "greenhouse",
@@ -2966,50 +3372,71 @@
    "source": "greenhouse",
    "slug": "connectwise",
    "displayName": "‎ConnectWise",
-   "usSoftware": 3,
-   "postings": 63
+   "usSoftware": 2,
+   "postings": 62
   },
   {
    "source": "greenhouse",
    "slug": "coupang",
    "displayName": "Coupang",
-   "usSoftware": 32,
-   "postings": 665
+   "usSoftware": 30,
+   "postings": 672
+  },
+  {
+   "source": "greenhouse",
+   "slug": "crunchyroll",
+   "displayName": "Crunchyroll",
+   "usSoftware": 12,
+   "postings": 82
   },
   {
    "source": "greenhouse",
    "slug": "datacamp",
    "displayName": "DataCamp",
-   "usSoftware": 13,
-   "postings": 40
+   "usSoftware": 14,
+   "postings": 47
+  },
+  {
+   "source": "greenhouse",
+   "slug": "dataiku",
+   "displayName": "Dataiku",
+   "usSoftware": 1,
+   "postings": 29
   },
   {
    "source": "greenhouse",
    "slug": "deepintent",
    "displayName": "DeepIntent",
    "usSoftware": 1,
-   "postings": 27
+   "postings": 30
   },
   {
    "source": "greenhouse",
    "slug": "deliveroo",
    "displayName": "Deliveroo",
    "usSoftware": 1,
-   "postings": 192
+   "postings": 184
+  },
+  {
+   "source": "greenhouse",
+   "slug": "densityai",
+   "displayName": "DensityAI",
+   "usSoftware": 1,
+   "postings": 30
   },
   {
    "source": "greenhouse",
    "slug": "dept",
    "displayName": "DEPT",
    "usSoftware": 1,
-   "postings": 203
+   "postings": 201
   },
   {
    "source": "greenhouse",
    "slug": "digitalservice",
    "displayName": "DigitalService",
-   "usSoftware": 3,
-   "postings": 11
+   "usSoftware": 2,
+   "postings": 8
   },
   {
    "source": "greenhouse",
@@ -3030,56 +3457,84 @@
    "slug": "dotmatics",
    "displayName": "Dotmatics",
    "usSoftware": 3,
-   "postings": 42
+   "postings": 43
   },
   {
    "source": "greenhouse",
    "slug": "dragos",
    "displayName": "Dragos, Inc.",
-   "usSoftware": 18,
-   "postings": 65
+   "usSoftware": 15,
+   "postings": 66
+  },
+  {
+   "source": "greenhouse",
+   "slug": "dscout",
+   "displayName": "Dscout",
+   "usSoftware": 3,
+   "postings": 14
   },
   {
    "source": "greenhouse",
    "slug": "dwelly",
    "displayName": "Dwelly",
    "usSoftware": 2,
-   "postings": 26
+   "postings": 21
   },
   {
    "source": "greenhouse",
    "slug": "edb",
    "displayName": "EDB",
-   "usSoftware": 1,
-   "postings": 44
+   "usSoftware": 3,
+   "postings": 53
   },
   {
    "source": "greenhouse",
    "slug": "engine",
    "displayName": "Engine",
+   "usSoftware": 5,
+   "postings": 80
+  },
+  {
+   "source": "greenhouse",
+   "slug": "ensco",
+   "displayName": "ENSCO, Inc.",
    "usSoftware": 3,
-   "postings": 67
+   "postings": 40
   },
   {
    "source": "greenhouse",
    "slug": "ensono",
    "displayName": "Ensono",
-   "usSoftware": 18,
-   "postings": 82
+   "usSoftware": 20,
+   "postings": 91
+  },
+  {
+   "source": "greenhouse",
+   "slug": "exiger",
+   "displayName": "Exiger",
+   "usSoftware": 16,
+   "postings": 48
+  },
+  {
+   "source": "greenhouse",
+   "slug": "falconx",
+   "displayName": "FalconX",
+   "usSoftware": 3,
+   "postings": 19
   },
   {
    "source": "greenhouse",
    "slug": "fanduel",
    "displayName": "FanDuel",
-   "usSoftware": 28,
-   "postings": 108
+   "usSoftware": 29,
+   "postings": 111
   },
   {
    "source": "greenhouse",
    "slug": "fender",
    "displayName": "Fender",
    "usSoftware": 1,
-   "postings": 25
+   "postings": 22
   },
   {
    "source": "greenhouse",
@@ -3090,108 +3545,129 @@
   },
   {
    "source": "greenhouse",
-   "slug": "fiskaly",
-   "displayName": "Fiskaly",
-   "usSoftware": 2,
-   "postings": 12
+   "slug": "figure",
+   "displayName": "Figure",
+   "usSoftware": 3,
+   "postings": 27
   },
   {
    "source": "greenhouse",
-   "slug": "flaconi",
-   "displayName": "Flaconi",
-   "usSoftware": 1,
-   "postings": 16
+   "slug": "fiskaly",
+   "displayName": "Fiskaly",
+   "usSoftware": 2,
+   "postings": 14
   },
   {
    "source": "greenhouse",
    "slug": "flex",
    "displayName": "Flex",
-   "usSoftware": 6,
-   "postings": 42
+   "usSoftware": 5,
+   "postings": 41
   },
   {
    "source": "greenhouse",
    "slug": "flix",
    "displayName": "Flix",
    "usSoftware": 2,
-   "postings": 168
+   "postings": 181
+  },
+  {
+   "source": "greenhouse",
+   "slug": "freestar",
+   "displayName": "Freestar",
+   "usSoftware": 1,
+   "postings": 7
   },
   {
    "source": "greenhouse",
    "slug": "gallup",
    "displayName": "Gallup",
    "usSoftware": 4,
-   "postings": 27
+   "postings": 22
   },
   {
    "source": "greenhouse",
    "slug": "geotab",
    "displayName": "Geotab",
-   "usSoftware": 3,
-   "postings": 57
+   "usSoftware": 1,
+   "postings": 47
   },
   {
    "source": "greenhouse",
    "slug": "godaddy",
    "displayName": "GoDaddy",
-   "usSoftware": 4,
-   "postings": 25
+   "usSoftware": 1,
+   "postings": 19
   },
   {
    "source": "greenhouse",
    "slug": "grvty",
    "displayName": "GRVTY",
-   "usSoftware": 67,
-   "postings": 225
+   "usSoftware": 70,
+   "postings": 223
   },
   {
    "source": "greenhouse",
    "slug": "halcyon",
    "displayName": "Halcyon",
    "usSoftware": 2,
-   "postings": 12
+   "postings": 13
   },
   {
    "source": "greenhouse",
    "slug": "hasbro",
    "displayName": "Hasbro",
-   "usSoftware": 6,
-   "postings": 89
+   "usSoftware": 2,
+   "postings": 91
   },
   {
    "source": "greenhouse",
    "slug": "hearst",
    "displayName": "Hearst",
-   "usSoftware": 7,
-   "postings": 400
+   "usSoftware": 8,
+   "postings": 423
   },
   {
    "source": "greenhouse",
    "slug": "hellofresh",
    "displayName": "HelloFresh",
-   "usSoftware": 2,
-   "postings": 356
+   "usSoftware": 1,
+   "postings": 359
   },
   {
    "source": "greenhouse",
    "slug": "helsing",
    "displayName": "Helsing",
-   "usSoftware": 18,
-   "postings": 173
+   "usSoftware": 21,
+   "postings": 165
+  },
+  {
+   "source": "greenhouse",
+   "slug": "hiddenlayer",
+   "displayName": "HiddenLayer",
+   "usSoftware": 1,
+   "postings": 20
+  },
+  {
+   "source": "greenhouse",
+   "slug": "ifit",
+   "displayName": "iFIT",
+   "usSoftware": 3,
+   "postings": 23
   },
   {
    "source": "greenhouse",
    "slug": "immoscout24",
    "displayName": "ImmoScout24",
-   "usSoftware": 2,
-   "postings": 19
+   "usSoftware": 3,
+   "postings": 21
   },
   {
    "source": "greenhouse",
    "slug": "infuse",
    "displayName": "INFUSE",
    "usSoftware": 1,
-   "postings": 281
+   "postings": 299
   },
   {
    "source": "greenhouse",
@@ -3202,10 +3678,38 @@
   },
   {
    "source": "greenhouse",
+   "slug": "inmobi",
+   "displayName": "InMobi",
+   "usSoftware": 4,
+   "postings": 68
+  },
+  {
+   "source": "greenhouse",
    "slug": "ionq",
    "displayName": "IonQ",
-   "usSoftware": 8,
-   "postings": 103
+   "usSoftware": 10,
+   "postings": 114
+  },
+  {
+   "source": "greenhouse",
+   "slug": "jamf",
+   "displayName": "Jamf",
+   "usSoftware": 1,
+   "postings": 28
+  },
+  {
+   "source": "greenhouse",
+   "slug": "justmarkets",
+   "displayName": "JustMarkets",
+   "usSoftware": 1,
+   "postings": 133
+  },
+  {
+   "source": "greenhouse",
+   "slug": "juvare",
+   "displayName": "Juvare",
+   "usSoftware": 1,
+   "postings": 4
   },
   {
    "source": "greenhouse",
@@ -3219,27 +3723,27 @@
    "slug": "ketch",
    "displayName": "Ketch",
    "usSoftware": 3,
-   "postings": 10
+   "postings": 13
   },
   {
    "source": "greenhouse",
    "slug": "ketryx",
    "displayName": "Ketryx",
-   "usSoftware": 1,
-   "postings": 25
+   "usSoftware": 3,
+   "postings": 27
   },
   {
    "source": "greenhouse",
    "slug": "kimchi",
    "displayName": "Kimchi",
    "usSoftware": 2,
-   "postings": 4
+   "postings": 6
   },
   {
    "source": "greenhouse",
    "slug": "kinexon",
    "displayName": "KINEXON",
-   "usSoftware": 9,
+   "usSoftware": 10,
    "postings": 31
   },
   {
@@ -3254,7 +3758,7 @@
    "slug": "lab37",
    "displayName": "Lab37",
    "usSoftware": 1,
-   "postings": 21
+   "postings": 19
   },
   {
    "source": "greenhouse",
@@ -3265,15 +3769,29 @@
   },
   {
    "source": "greenhouse",
-   "slug": "ledgy",
-   "displayName": "Ledgy",
-   "usSoftware": 1,
-   "postings": 7
+   "slug": "lawzero",
+   "displayName": "LawZero",
+   "usSoftware": 4,
+   "postings": 17
   },
   {
    "source": "greenhouse",
-   "slug": "logicgate",
-   "displayName": "LogicGate",
+   "slug": "ledgy",
+   "displayName": "Ledgy",
+   "usSoftware": 1,
+   "postings": 8
+  },
+  {
+   "source": "greenhouse",
+   "slug": "lendingtree",
+   "displayName": "LendingTree",
+   "usSoftware": 10,
+   "postings": 22
+  },
+  {
+   "source": "greenhouse",
+   "slug": "livefront",
+   "displayName": "Livefront",
    "usSoftware": 1,
    "postings": 13
   },
@@ -3288,15 +3806,15 @@
    "source": "greenhouse",
    "slug": "mark43",
    "displayName": "Mark43",
-   "usSoftware": 2,
-   "postings": 39
+   "usSoftware": 3,
+   "postings": 41
   },
   {
    "source": "greenhouse",
    "slug": "metropolis",
    "displayName": "Metropolis",
-   "usSoftware": 24,
-   "postings": 85
+   "usSoftware": 25,
+   "postings": 84
   },
   {
    "source": "greenhouse",
@@ -3310,63 +3828,70 @@
    "slug": "mobius",
    "displayName": "Mobius",
    "usSoftware": 1,
-   "postings": 20
+   "postings": 18
   },
   {
    "source": "greenhouse",
    "slug": "mozilla",
    "displayName": "Mozilla",
-   "usSoftware": 18,
-   "postings": 166
+   "usSoftware": 22,
+   "postings": 139
   },
   {
    "source": "greenhouse",
    "slug": "mthree",
    "displayName": "Mthree",
-   "usSoftware": 6,
-   "postings": 50
+   "usSoftware": 5,
+   "postings": 53
   },
   {
    "source": "greenhouse",
-   "slug": "n26",
-   "displayName": "N26",
+   "slug": "myriad360",
+   "displayName": "Myriad360",
    "usSoftware": 2,
-   "postings": 27
+   "postings": 39
   },
   {
    "source": "greenhouse",
    "slug": "navvis",
    "displayName": "NavVis",
-   "usSoftware": 11,
-   "postings": 24
+   "usSoftware": 12,
+   "postings": 27
   },
   {
    "source": "greenhouse",
    "slug": "nearform",
    "displayName": "Nearform",
-   "usSoftware": 3,
+   "usSoftware": 2,
    "postings": 24
   },
   {
    "source": "greenhouse",
    "slug": "nebius",
    "displayName": "Nebius",
-   "usSoftware": 35,
-   "postings": 340
+   "usSoftware": 32,
+   "postings": 333
+  },
+  {
+   "source": "greenhouse",
+   "slug": "netdocuments",
+   "displayName": "NetDocuments",
+   "usSoftware": 5,
+   "postings": 12
   },
   {
    "source": "greenhouse",
    "slug": "nice",
    "displayName": "Nice",
-   "usSoftware": 3,
-   "postings": 139
+   "usSoftware": 5,
+   "postings": 150
   },
   {
    "source": "greenhouse",
    "slug": "nlogic",
    "displayName": "nLogic",
    "usSoftware": 5,
-   "postings": 35
+   "postings": 36
   },
   {
    "source": "greenhouse",
@@ -3380,21 +3905,56 @@
    "slug": "nortal",
    "displayName": "Nortal",
    "usSoftware": 6,
-   "postings": 25
+   "postings": 26
+  },
+  {
+   "source": "greenhouse",
+   "slug": "northbeam",
+   "displayName": "Northbeam",
+   "usSoftware": 12,
+   "postings": 28
+  },
+  {
+   "source": "greenhouse",
+   "slug": "octus",
+   "displayName": "Octus",
+   "usSoftware": 3,
+   "postings": 31
   },
   {
    "source": "greenhouse",
    "slug": "oklo",
    "displayName": "Oklo",
-   "usSoftware": 2,
-   "postings": 51
+   "usSoftware": 3,
+   "postings": 49
   },
   {
    "source": "greenhouse",
    "slug": "okx",
    "displayName": "OKX",
    "usSoftware": 8,
-   "postings": 402
+   "postings": 405
+  },
+  {
+   "source": "greenhouse",
+   "slug": "openeye",
+   "displayName": "OpenEye",
+   "usSoftware": 4,
+   "postings": 14
+  },
+  {
+   "source": "greenhouse",
+   "slug": "openmined",
+   "displayName": "OpenMined",
+   "usSoftware": 3,
+   "postings": 16
+  },
+  {
+   "source": "greenhouse",
+   "slug": "opensesame",
+   "displayName": "OpenSesame",
+   "usSoftware": 3,
+   "postings": 27
   },
   {
    "source": "greenhouse",
@@ -3408,49 +3968,77 @@
    "slug": "opswat",
    "displayName": "OPSWAT",
    "usSoftware": 1,
-   "postings": 92
+   "postings": 97
+  },
+  {
+   "source": "greenhouse",
+   "slug": "otter",
+   "displayName": "Otter",
+   "usSoftware": 9,
+   "postings": 24
   },
   {
    "source": "greenhouse",
    "slug": "oura",
    "displayName": "Oura",
-   "usSoftware": 8,
-   "postings": 98
+   "usSoftware": 9,
+   "postings": 107
   },
   {
    "source": "greenhouse",
    "slug": "pallet",
    "displayName": "Pallet",
    "usSoftware": 6,
-   "postings": 23
+   "postings": 24
+  },
+  {
+   "source": "greenhouse",
+   "slug": "patientpoint",
+   "displayName": "PatientPoint",
+   "usSoftware": 1,
+   "postings": 25
   },
   {
    "source": "greenhouse",
    "slug": "pendo",
    "displayName": "Pendo",
-   "usSoftware": 6,
-   "postings": 19
+   "usSoftware": 7,
+   "postings": 21
   },
   {
    "source": "greenhouse",
    "slug": "plume",
    "displayName": "Plume",
    "usSoftware": 1,
-   "postings": 24
+   "postings": 25
   },
   {
    "source": "greenhouse",
    "slug": "privacy",
    "displayName": "Privacy",
    "usSoftware": 1,
-   "postings": 5
+   "postings": 6
   },
   {
    "source": "greenhouse",
    "slug": "prove",
    "displayName": "Prove",
    "usSoftware": 7,
-   "postings": 12
+   "postings": 13
+  },
+  {
+   "source": "greenhouse",
+   "slug": "rackner",
+   "displayName": "Rackner",
+   "usSoftware": 14,
+   "postings": 45
+  },
+  {
+   "source": "greenhouse",
+   "slug": "redapt",
+   "displayName": "Redapt",
+   "usSoftware": 2,
+   "postings": 15
   },
   {
    "source": "greenhouse",
@@ -3461,24 +4049,24 @@
   },
   {
    "source": "greenhouse",
+   "slug": "revolutional",
+   "displayName": "Revolutional, LLC",
+   "usSoftware": 6,
+   "postings": 24
+  },
+  {
+   "source": "greenhouse",
    "slug": "ridgeline",
    "displayName": "Ridgeline",
-   "usSoftware": 3,
-   "postings": 22
+   "usSoftware": 4,
+   "postings": 23
   },
   {
    "source": "greenhouse",
    "slug": "sagesure",
    "displayName": "SageSure",
-   "usSoftware": 6,
-   "postings": 23
-  },
-  {
-   "source": "greenhouse",
-   "slug": "scandit",
-   "displayName": "Scandit",
-   "usSoftware": 1,
-   "postings": 10
+   "usSoftware": 5,
+   "postings": 18
   },
   {
    "source": "greenhouse",
@@ -3491,43 +4079,71 @@
    "source": "greenhouse",
    "slug": "seekr",
    "displayName": "Seekr",
-   "usSoftware": 9,
-   "postings": 15
+   "usSoftware": 11,
+   "postings": 19
+  },
+  {
+   "source": "greenhouse",
+   "slug": "seyond",
+   "displayName": "Seyond",
+   "usSoftware": 2,
+   "postings": 11
   },
   {
    "source": "greenhouse",
    "slug": "sezzle",
    "displayName": "Sezzle",
-   "usSoftware": 10,
-   "postings": 202
+   "usSoftware": 1,
+   "postings": 159
   },
   {
    "source": "greenhouse",
    "slug": "singlestore-linkedin",
    "displayName": "SingleStore-LinkedIn",
    "usSoftware": 3,
-   "postings": 27
+   "postings": 26
   },
   {
    "source": "greenhouse",
    "slug": "solarwinds",
    "displayName": "SolarWinds",
    "usSoftware": 4,
-   "postings": 80
+   "postings": 86
   },
   {
    "source": "greenhouse",
    "slug": "spacex",
    "displayName": "SpaceX",
-   "usSoftware": 547,
-   "postings": 3360
+   "usSoftware": 546,
+   "postings": 3466
+  },
+  {
+   "source": "greenhouse",
+   "slug": "sparetech",
+   "displayName": "SPARETECH",
+   "usSoftware": 1,
+   "postings": 9
+  },
+  {
+   "source": "greenhouse",
+   "slug": "sparkland",
+   "displayName": "Sparkland",
+   "usSoftware": 1,
+   "postings": 2
   },
   {
    "source": "greenhouse",
    "slug": "spektrum",
    "displayName": "Spektrum",
    "usSoftware": 2,
-   "postings": 82
+   "postings": 86
+  },
+  {
+   "source": "greenhouse",
+   "slug": "stackadapt",
+   "displayName": "Stackadapt",
+   "usSoftware": 4,
+   "postings": 77
   },
   {
    "source": "greenhouse",
@@ -3535,6 +4151,13 @@
    "displayName": "Staffbase",
    "usSoftware": 4,
    "postings": 24
+  },
+  {
+   "source": "greenhouse",
+   "slug": "star-catcher",
+   "displayName": "Star Catcher",
+   "usSoftware": 2,
+   "postings": 39
   },
   {
    "source": "greenhouse",
@@ -3547,8 +4170,8 @@
    "source": "greenhouse",
    "slug": "sumup",
    "displayName": "SumUp",
-   "usSoftware": 15,
-   "postings": 356
+   "usSoftware": 13,
+   "postings": 345
   },
   {
    "source": "greenhouse",
@@ -3556,6 +4179,13 @@
    "displayName": "TabaPay",
    "usSoftware": 2,
    "postings": 12
+  },
+  {
+   "source": "greenhouse",
+   "slug": "taskrabbit",
+   "displayName": "Taskrabbit",
+   "usSoftware": 10,
+   "postings": 19
   },
   {
    "source": "greenhouse",
@@ -3569,14 +4199,7 @@
    "slug": "tensordyne",
    "displayName": "Tensordyne",
    "usSoftware": 6,
-   "postings": 27
-  },
-  {
-   "source": "greenhouse",
-   "slug": "testlio",
-   "displayName": "Testlio",
-   "usSoftware": 1,
-   "postings": 20
+   "postings": 28
   },
   {
    "source": "greenhouse",
@@ -3590,35 +4213,35 @@
    "slug": "thatch",
    "displayName": "Thatch",
    "usSoftware": 5,
-   "postings": 30
-  },
-  {
-   "source": "greenhouse",
-   "slug": "think-cell",
-   "displayName": "Think-Cell",
-   "usSoftware": 1,
-   "postings": 23
+   "postings": 32
   },
   {
    "source": "greenhouse",
    "slug": "topsort",
    "displayName": "Topsort",
    "usSoftware": 3,
-   "postings": 15
+   "postings": 18
   },
   {
    "source": "greenhouse",
    "slug": "trace3",
    "displayName": "Trace3",
    "usSoftware": 10,
-   "postings": 100
+   "postings": 96
   },
   {
    "source": "greenhouse",
    "slug": "trivago",
    "displayName": "Trivago",
-   "usSoftware": 5,
-   "postings": 18
+   "usSoftware": 4,
+   "postings": 17
+  },
+  {
+   "source": "greenhouse",
+   "slug": "truebill",
+   "displayName": "Truebill",
+   "usSoftware": 3,
+   "postings": 15
   },
   {
    "source": "greenhouse",
@@ -3629,9 +4252,23 @@
   },
   {
    "source": "greenhouse",
+   "slug": "udacity",
+   "displayName": "Udacity",
+   "usSoftware": 1,
+   "postings": 13
+  },
+  {
+   "source": "greenhouse",
+   "slug": "vantagescore",
+   "displayName": "VantageScore",
+   "usSoftware": 2,
+   "postings": 2
+  },
+  {
+   "source": "greenhouse",
    "slug": "vast",
    "displayName": "Vast",
-   "usSoftware": 13,
+   "usSoftware": 14,
    "postings": 201
   },
   {
@@ -3639,28 +4276,49 @@
    "slug": "veracyte",
    "displayName": "Veracyte",
    "usSoftware": 1,
-   "postings": 26
+   "postings": 35
+  },
+  {
+   "source": "greenhouse",
+   "slug": "vestwell",
+   "displayName": "Vestwell",
+   "usSoftware": 8,
+   "postings": 38
+  },
+  {
+   "source": "greenhouse",
+   "slug": "via",
+   "displayName": "Via",
+   "usSoftware": 9,
+   "postings": 178
+  },
+  {
+   "source": "greenhouse",
+   "slug": "vts",
+   "displayName": "VTS",
+   "usSoftware": 1,
+   "postings": 11
   },
   {
    "source": "greenhouse",
    "slug": "wikimedia",
    "displayName": "Wikimedia",
-   "usSoftware": 5,
-   "postings": 15
+   "usSoftware": 3,
+   "postings": 14
   },
   {
    "source": "greenhouse",
    "slug": "wing",
    "displayName": "Wing",
-   "usSoftware": 6,
-   "postings": 42
+   "usSoftware": 4,
+   "postings": 40
   },
   {
    "source": "greenhouse",
    "slug": "wolt",
    "displayName": "Wolt",
    "usSoftware": 2,
-   "postings": 202
+   "postings": 208
   },
   {
    "source": "greenhouse",
@@ -3674,21 +4332,14 @@
    "slug": "woolpert",
    "displayName": "Woolpert",
    "usSoftware": 3,
-   "postings": 102
+   "postings": 93
   },
   {
    "source": "greenhouse",
    "slug": "workato",
    "displayName": "Workato",
    "usSoftware": 2,
-   "postings": 50
-  },
-  {
-   "source": "greenhouse",
-   "slug": "wrike",
-   "displayName": "Wrike",
-   "usSoftware": 3,
-   "postings": 65
+   "postings": 52
   },
   {
    "source": "greenhouse",
@@ -3701,8 +4352,15 @@
    "source": "greenhouse",
    "slug": "xometry",
    "displayName": "Xometry",
-   "usSoftware": 53,
-   "postings": 270
+   "usSoftware": 49,
+   "postings": 265
+  },
+  {
+   "source": "greenhouse",
+   "slug": "yipitdata",
+   "displayName": "YipitData",
+   "usSoftware": 2,
+   "postings": 42
   },
   {
    "source": "greenhouse",
@@ -3713,24 +4371,38 @@
   },
   {
    "source": "greenhouse",
+   "slug": "ziosk",
+   "displayName": "Ziosk",
+   "usSoftware": 5,
+   "postings": 7
+  },
+  {
+   "source": "greenhouse",
    "slug": "zocdoc",
    "displayName": "Zocdoc",
-   "usSoftware": 17,
+   "usSoftware": 16,
    "postings": 65
+  },
+  {
+   "source": "greenhouse",
+   "slug": "zoro",
+   "displayName": "Zoro",
+   "usSoftware": 6,
+   "postings": 23
   },
   {
    "source": "lever",
    "slug": "15five",
    "displayName": "15Five",
    "usSoftware": 3,
-   "postings": 5
+   "postings": 6
   },
   {
    "source": "lever",
    "slug": "ableserve",
    "displayName": "Ableserve",
    "usSoftware": 1,
-   "postings": 69
+   "postings": 62
   },
   {
    "source": "lever",
@@ -3750,29 +4422,29 @@
    "source": "lever",
    "slug": "agile-defense",
    "displayName": "Agile Defense",
-   "usSoftware": 40,
-   "postings": 171
+   "usSoftware": 38,
+   "postings": 170
   },
   {
    "source": "lever",
    "slug": "agiloft",
    "displayName": "Agiloft",
    "usSoftware": 3,
-   "postings": 12
+   "postings": 14
   },
   {
    "source": "lever",
    "slug": "agtonomy",
    "displayName": "Agtonomy",
    "usSoftware": 2,
-   "postings": 6
+   "postings": 8
   },
   {
    "source": "lever",
    "slug": "aledade",
    "displayName": "Aledade",
-   "usSoftware": 6,
-   "postings": 53
+   "usSoftware": 7,
+   "postings": 55
   },
   {
    "source": "lever",
@@ -3786,14 +4458,21 @@
    "slug": "angellist",
    "displayName": "AngelList",
    "usSoftware": 6,
-   "postings": 35
+   "postings": 33
   },
   {
    "source": "lever",
    "slug": "arsiem",
    "displayName": "ARSIEM",
-   "usSoftware": 18,
-   "postings": 82
+   "usSoftware": 17,
+   "postings": 81
+  },
+  {
+   "source": "lever",
+   "slug": "bellese",
+   "displayName": "Bellese",
+   "usSoftware": 1,
+   "postings": 8
   },
   {
    "source": "lever",
@@ -3804,38 +4483,38 @@
   },
   {
    "source": "lever",
-   "slug": "bluelightconsulting",
-   "displayName": "Bluelightconsulting",
-   "usSoftware": 6,
-   "postings": 732
-  },
-  {
-   "source": "lever",
    "slug": "bluesight",
    "displayName": "Bluesight",
-   "usSoftware": 6,
-   "postings": 12
+   "usSoftware": 8,
+   "postings": 13
   },
   {
    "source": "lever",
    "slug": "bold-orange",
    "displayName": "Bold Orange",
    "usSoftware": 1,
-   "postings": 8
+   "postings": 7
   },
   {
    "source": "lever",
    "slug": "bounteous",
    "displayName": "Bounteous",
    "usSoftware": 4,
-   "postings": 45
+   "postings": 42
+  },
+  {
+   "source": "lever",
+   "slug": "centuria",
+   "displayName": "Centuria",
+   "usSoftware": 1,
+   "postings": 15
   },
   {
    "source": "lever",
    "slug": "cfgi",
    "displayName": "CFGI",
    "usSoftware": 1,
-   "postings": 74
+   "postings": 76
   },
   {
    "source": "lever",
@@ -3856,7 +4535,14 @@
    "slug": "concurrency",
    "displayName": "Concurrency",
    "usSoftware": 1,
-   "postings": 4
+   "postings": 5
+  },
+  {
+   "source": "lever",
+   "slug": "coupa",
+   "displayName": "Coupa",
+   "usSoftware": 1,
+   "postings": 34
   },
   {
    "source": "lever",
@@ -3870,28 +4556,28 @@
    "slug": "deltasands",
    "displayName": "Deltasands",
    "usSoftware": 2,
-   "postings": 30
+   "postings": 28
   },
   {
    "source": "lever",
    "slug": "disher",
    "displayName": "DISHER",
    "usSoftware": 1,
-   "postings": 95
+   "postings": 91
   },
   {
    "source": "lever",
-   "slug": "eleks",
-   "displayName": "Eleks",
-   "usSoftware": 1,
-   "postings": 18
+   "slug": "emburse",
+   "displayName": "Emburse",
+   "usSoftware": 2,
+   "postings": 41
   },
   {
    "source": "lever",
    "slug": "entrata",
    "displayName": "Entrata",
    "usSoftware": 1,
-   "postings": 33
+   "postings": 35
   },
   {
    "source": "lever",
@@ -3905,7 +4591,7 @@
    "slug": "erg",
    "displayName": "ERG",
    "usSoftware": 2,
-   "postings": 54
+   "postings": 59
   },
   {
    "source": "lever",
@@ -3919,28 +4605,28 @@
    "slug": "exowatt",
    "displayName": "Exowatt",
    "usSoftware": 1,
-   "postings": 12
+   "postings": 11
   },
   {
    "source": "lever",
    "slug": "fi",
    "displayName": "Fi",
    "usSoftware": 2,
-   "postings": 5
+   "postings": 4
   },
   {
    "source": "lever",
    "slug": "firemon",
    "displayName": "Firemon",
    "usSoftware": 2,
-   "postings": 18
+   "postings": 17
   },
   {
    "source": "lever",
    "slug": "floqast",
    "displayName": "FloQast",
    "usSoftware": 8,
-   "postings": 40
+   "postings": 38
   },
   {
    "source": "lever",
@@ -3954,20 +4640,20 @@
    "slug": "goodleap",
    "displayName": "GoodLeap",
    "usSoftware": 6,
-   "postings": 18
+   "postings": 15
   },
   {
    "source": "lever",
    "slug": "immuta",
    "displayName": "Immuta",
    "usSoftware": 3,
-   "postings": 8
+   "postings": 7
   },
   {
    "source": "lever",
    "slug": "innovativesol-2",
    "displayName": "Innovativesol-2",
-   "usSoftware": 5,
+   "usSoftware": 4,
    "postings": 11
   },
   {
@@ -3986,6 +4672,13 @@
   },
   {
    "source": "lever",
+   "slug": "ion",
+   "displayName": "Ion",
+   "usSoftware": 8,
+   "postings": 105
+  },
+  {
+   "source": "lever",
    "slug": "iru",
    "displayName": "Iru",
    "usSoftware": 2,
@@ -3996,49 +4689,49 @@
    "slug": "kpler",
    "displayName": "Kpler",
    "usSoftware": 2,
-   "postings": 97
+   "postings": 99
   },
   {
    "source": "lever",
    "slug": "loadsmart",
    "displayName": "Loadsmart",
    "usSoftware": 2,
-   "postings": 14
+   "postings": 19
   },
   {
    "source": "lever",
    "slug": "lumafield",
    "displayName": "Lumafield",
-   "usSoftware": 3,
-   "postings": 24
+   "usSoftware": 4,
+   "postings": 23
   },
   {
    "source": "lever",
    "slug": "lumotive",
    "displayName": "Lumotive",
    "usSoftware": 1,
-   "postings": 11
+   "postings": 14
   },
   {
    "source": "lever",
    "slug": "makpar",
    "displayName": "Makpar",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 10
   },
   {
    "source": "lever",
    "slug": "megaport",
    "displayName": "Megaport",
-   "usSoftware": 3,
-   "postings": 61
+   "usSoftware": 2,
+   "postings": 67
   },
   {
    "source": "lever",
    "slug": "mosaictherapy",
    "displayName": "Mosaictherapy",
    "usSoftware": 1,
-   "postings": 135
+   "postings": 134
   },
   {
    "source": "lever",
@@ -4052,49 +4745,49 @@
    "slug": "olo",
    "displayName": "Olo",
    "usSoftware": 1,
-   "postings": 14
+   "postings": 15
   },
   {
    "source": "lever",
    "slug": "pattern",
    "displayName": "Pattern",
-   "usSoftware": 2,
-   "postings": 88
+   "usSoftware": 3,
+   "postings": 85
   },
   {
    "source": "lever",
    "slug": "penumbrainc",
    "displayName": "Penumbrainc",
    "usSoftware": 3,
-   "postings": 79
+   "postings": 81
   },
   {
    "source": "lever",
    "slug": "perrknight",
    "displayName": "Perr&Knight",
    "usSoftware": 1,
-   "postings": 7
+   "postings": 9
   },
   {
    "source": "lever",
    "slug": "pingwind",
    "displayName": "PingWind",
    "usSoftware": 12,
-   "postings": 83
+   "postings": 80
   },
   {
    "source": "lever",
    "slug": "pointclickcare",
    "displayName": "PointClickCare",
-   "usSoftware": 8,
-   "postings": 82
+   "usSoftware": 7,
+   "postings": 81
   },
   {
    "source": "lever",
    "slug": "ppfa",
    "displayName": "PPfa",
    "usSoftware": 2,
-   "postings": 27
+   "postings": 26
   },
   {
    "source": "lever",
@@ -4108,7 +4801,7 @@
    "slug": "prolific-machines",
    "displayName": "Prolific Machines",
    "usSoftware": 1,
-   "postings": 16
+   "postings": 15
   },
   {
    "source": "lever",
@@ -4122,14 +4815,14 @@
    "slug": "protolabs",
    "displayName": "Protolabs",
    "usSoftware": 1,
-   "postings": 76
+   "postings": 75
   },
   {
    "source": "lever",
    "slug": "provectus",
    "displayName": "Provectus",
    "usSoftware": 15,
-   "postings": 49
+   "postings": 30
   },
   {
    "source": "lever",
@@ -4150,28 +4843,35 @@
    "slug": "rai",
    "displayName": "Rai",
    "usSoftware": 6,
-   "postings": 26
+   "postings": 25
   },
   {
    "source": "lever",
    "slug": "raya",
    "displayName": "Raya",
-   "usSoftware": 6,
-   "postings": 9
+   "usSoftware": 7,
+   "postings": 10
   },
   {
    "source": "lever",
    "slug": "reekon-tools",
    "displayName": "REEKON Tools",
    "usSoftware": 1,
-   "postings": 10
+   "postings": 11
+  },
+  {
+   "source": "lever",
+   "slug": "schmidt-entities",
+   "displayName": "Schmidt-Entities",
+   "usSoftware": 1,
+   "postings": 21
   },
   {
    "source": "lever",
    "slug": "steerbridge",
    "displayName": "SteerBridge",
-   "usSoftware": 14,
-   "postings": 47
+   "usSoftware": 15,
+   "postings": 48
   },
   {
    "source": "lever",
@@ -4199,21 +4899,21 @@
    "slug": "totalsystech",
    "displayName": "Totalsystech",
    "usSoftware": 1,
-   "postings": 8
+   "postings": 12
   },
   {
    "source": "lever",
    "slug": "trevipay",
    "displayName": "TreviPay",
    "usSoftware": 1,
-   "postings": 9
+   "postings": 10
   },
   {
    "source": "lever",
    "slug": "upscale-ai",
    "displayName": "Upscale AI",
-   "usSoftware": 2,
-   "postings": 42
+   "usSoftware": 1,
+   "postings": 43
   },
   {
    "source": "lever",
@@ -4238,45 +4938,52 @@
   },
   {
    "source": "lever",
-   "slug": "wpromote",
-   "displayName": "Wpromote",
-   "usSoftware": 1,
-   "postings": 48
-  },
-  {
-   "source": "lever",
    "slug": "xsolla",
    "displayName": "Xsolla",
    "usSoftware": 3,
-   "postings": 185
+   "postings": 181
   },
   {
    "source": "lever",
    "slug": "zimperium",
    "displayName": "Zimperium",
    "usSoftware": 2,
-   "postings": 21
+   "postings": 22
+  },
+  {
+   "source": "pinpoint",
+   "slug": "absci",
+   "displayName": "Absci",
+   "usSoftware": 1,
+   "postings": 3
+  },
+  {
+   "source": "pinpoint",
+   "slug": "akka",
+   "displayName": "Akka",
+   "usSoftware": 3,
+   "postings": 3
   },
   {
    "source": "pinpoint",
    "slug": "alcumus",
    "displayName": "Alcumus",
-   "usSoftware": 2,
-   "postings": 76
+   "usSoftware": 3,
+   "postings": 78
   },
   {
    "source": "pinpoint",
    "slug": "astrolab",
    "displayName": "Astrolab",
    "usSoftware": 1,
-   "postings": 48
+   "postings": 47
   },
   {
    "source": "pinpoint",
    "slug": "brivo",
    "displayName": "Brivo",
    "usSoftware": 5,
-   "postings": 82
+   "postings": 78
   },
   {
    "source": "pinpoint",
@@ -4290,28 +4997,35 @@
    "slug": "cfc",
    "displayName": "CFC",
    "usSoftware": 2,
-   "postings": 78
+   "postings": 84
   },
   {
    "source": "pinpoint",
    "slug": "coforma",
    "displayName": "Coforma",
    "usSoftware": 1,
-   "postings": 7
+   "postings": 6
+  },
+  {
+   "source": "pinpoint",
+   "slug": "dayshape",
+   "displayName": "Dayshape",
+   "usSoftware": 1,
+   "postings": 5
   },
   {
    "source": "pinpoint",
    "slug": "franklin-electric",
    "displayName": "Franklin Electric",
-   "usSoftware": 4,
-   "postings": 86
+   "usSoftware": 3,
+   "postings": 92
   },
   {
    "source": "pinpoint",
    "slug": "infor",
    "displayName": "Infor",
-   "usSoftware": 15,
-   "postings": 242
+   "usSoftware": 14,
+   "postings": 237
   },
   {
    "source": "pinpoint",
@@ -4325,14 +5039,49 @@
    "slug": "leighton",
    "displayName": "Leighton",
    "usSoftware": 2,
-   "postings": 6
+   "postings": 5
+  },
+  {
+   "source": "pinpoint",
+   "slug": "nhl",
+   "displayName": "NHL",
+   "usSoftware": 1,
+   "postings": 10
+  },
+  {
+   "source": "pinpoint",
+   "slug": "nothing",
+   "displayName": "Nothing",
+   "usSoftware": 1,
+   "postings": 4
+  },
+  {
+   "source": "pinpoint",
+   "slug": "osapiens",
+   "displayName": "Osapiens",
+   "usSoftware": 6,
+   "postings": 61
   },
   {
    "source": "pinpoint",
    "slug": "photonic",
    "displayName": "Photonic",
    "usSoftware": 1,
-   "postings": 18
+   "postings": 19
+  },
+  {
+   "source": "pinpoint",
+   "slug": "pion",
+   "displayName": "Pion",
+   "usSoftware": 1,
+   "postings": 5
+  },
+  {
+   "source": "pinpoint",
+   "slug": "pubnub",
+   "displayName": "PubNub",
+   "usSoftware": 1,
+   "postings": 5
   },
   {
    "source": "pinpoint",
@@ -4343,52 +5092,52 @@
   },
   {
    "source": "pinpoint",
-   "slug": "tabby",
-   "displayName": "Tabby",
-   "usSoftware": 1,
-   "postings": 51
-  },
-  {
-   "source": "pinpoint",
    "slug": "teaching-strategies",
    "displayName": "Teaching Strategies, LLC",
    "usSoftware": 3,
-   "postings": 9
+   "postings": 11
   },
   {
    "source": "pinpoint",
    "slug": "thecoteam",
    "displayName": "TheCoTeam",
    "usSoftware": 2,
-   "postings": 45
+   "postings": 43
   },
   {
    "source": "recruitee",
    "slug": "addepto",
    "displayName": "Addepto",
    "usSoftware": 5,
-   "postings": 8
+   "postings": 9
   },
   {
    "source": "recruitee",
    "slug": "arsipa",
    "displayName": "Arsipa",
    "usSoftware": 1,
-   "postings": 138
+   "postings": 137
   },
   {
    "source": "recruitee",
    "slug": "cbsconsulting",
    "displayName": "Cbsconsulting",
    "usSoftware": 4,
-   "postings": 201
+   "postings": 202
   },
   {
    "source": "recruitee",
    "slug": "deintraumjobwartet",
    "displayName": "Deintraumjobwartet",
    "usSoftware": 6,
-   "postings": 205
+   "postings": 207
+  },
+  {
+   "source": "recruitee",
+   "slug": "distribusion",
+   "displayName": "Distribusion",
+   "usSoftware": 1,
+   "postings": 25
   },
   {
    "source": "recruitee",
@@ -4401,43 +5150,29 @@
    "source": "recruitee",
    "slug": "finbyte",
    "displayName": "Finbyte",
-   "usSoftware": 4,
-   "postings": 4
+   "usSoftware": 5,
+   "postings": 5
   },
   {
    "source": "recruitee",
    "slug": "flextrade",
    "displayName": "Flextrade",
-   "usSoftware": 7,
+   "usSoftware": 6,
    "postings": 29
-  },
-  {
-   "source": "recruitee",
-   "slug": "goldmantax",
-   "displayName": "Goldmantax",
-   "usSoftware": 1,
-   "postings": 30
-  },
-  {
-   "source": "recruitee",
-   "slug": "guardify",
-   "displayName": "Guardify Inc.",
-   "usSoftware": 1,
-   "postings": 1
   },
   {
    "source": "recruitee",
    "slug": "hostaway",
    "displayName": "Hostaway",
    "usSoftware": 2,
-   "postings": 8
+   "postings": 7
   },
   {
    "source": "recruitee",
-   "slug": "luscii",
-   "displayName": "Luscii",
-   "usSoftware": 3,
-   "postings": 6
+   "slug": "lansweeper",
+   "displayName": "Lansweeper",
+   "usSoftware": 2,
+   "postings": 23
   },
   {
    "source": "recruitee",
@@ -4451,21 +5186,14 @@
    "slug": "natuvion",
    "displayName": "Natuvion",
    "usSoftware": 2,
-   "postings": 57
-  },
-  {
-   "source": "recruitee",
-   "slug": "netconomy",
-   "displayName": "Netconomy",
-   "usSoftware": 1,
-   "postings": 28
+   "postings": 55
   },
   {
    "source": "recruitee",
    "slug": "nterra",
    "displayName": "Nterra",
    "usSoftware": 1,
-   "postings": 2
+   "postings": 1
   },
   {
    "source": "recruitee",
@@ -4476,17 +5204,31 @@
   },
   {
    "source": "recruitee",
+   "slug": "scioteq",
+   "displayName": "Scioteq",
+   "usSoftware": 1,
+   "postings": 25
+  },
+  {
+   "source": "recruitee",
    "slug": "transperfect",
-   "displayName": "Transperfect",
+   "displayName": "TransPerfect",
    "usSoftware": 4,
-   "postings": 808
+   "postings": 798
   },
   {
    "source": "recruitee",
    "slug": "tytantechnologiesgmbh",
    "displayName": "Tytantechnologiesgmbh",
-   "usSoftware": 7,
-   "postings": 58
+   "usSoftware": 4,
+   "postings": 41
+  },
+  {
+   "source": "rippling",
+   "slug": "abcorp",
+   "displayName": "Abcorp",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "rippling",
@@ -4499,15 +5241,15 @@
    "source": "rippling",
    "slug": "ai2io",
    "displayName": "Ai2io",
-   "usSoftware": 3,
-   "postings": 3
+   "usSoftware": 2,
+   "postings": 2
   },
   {
    "source": "rippling",
    "slug": "anaconda",
    "displayName": "Anaconda",
-   "usSoftware": 5,
-   "postings": 6
+   "usSoftware": 3,
+   "postings": 3
   },
   {
    "source": "rippling",
@@ -4553,22 +5295,8 @@
   },
   {
    "source": "rippling",
-   "slug": "callrevu",
-   "displayName": "CallRevu",
-   "usSoftware": 1,
-   "postings": 1
-  },
-  {
-   "source": "rippling",
    "slug": "choice-digital",
    "displayName": "Choice Digital",
-   "usSoftware": 1,
-   "postings": 1
-  },
-  {
-   "source": "rippling",
-   "slug": "cintal",
-   "displayName": "Cintal",
    "usSoftware": 1,
    "postings": 1
   },
@@ -4592,13 +5320,6 @@
    "displayName": "Covalent",
    "usSoftware": 3,
    "postings": 3
-  },
-  {
-   "source": "rippling",
-   "slug": "crafty",
-   "displayName": "Crafty",
-   "usSoftware": 1,
-   "postings": 1
   },
   {
    "source": "rippling",
@@ -4627,13 +5348,6 @@
    "displayName": "EBizCharge",
    "usSoftware": 10,
    "postings": 15
-  },
-  {
-   "source": "rippling",
-   "slug": "empowerly",
-   "displayName": "Empowerly",
-   "usSoftware": 1,
-   "postings": 1
   },
   {
    "source": "rippling",
@@ -4672,6 +5386,20 @@
   },
   {
    "source": "rippling",
+   "slug": "imagineeer",
+   "displayName": "Imagineeer",
+   "usSoftware": 4,
+   "postings": 4
+  },
+  {
+   "source": "rippling",
+   "slug": "intelliguard",
+   "displayName": "Intelliguard",
+   "usSoftware": 2,
+   "postings": 2
+  },
+  {
+   "source": "rippling",
    "slug": "invita-healthcare-technologies",
    "displayName": "InVita Healthcare Technologies",
    "usSoftware": 1,
@@ -4693,10 +5421,24 @@
   },
   {
    "source": "rippling",
+   "slug": "lastwall",
+   "displayName": "Lastwall",
+   "usSoftware": 1,
+   "postings": 2
+  },
+  {
+   "source": "rippling",
    "slug": "limble-solutions",
    "displayName": "Limble-Solutions",
    "usSoftware": 2,
    "postings": 2
+  },
+  {
+   "source": "rippling",
+   "slug": "linxup",
+   "displayName": "Linxup",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "rippling",
@@ -4707,10 +5449,10 @@
   },
   {
    "source": "rippling",
-   "slug": "mytra",
-   "displayName": "Mytra",
-   "usSoftware": 5,
-   "postings": 5
+   "slug": "malwarebytes",
+   "displayName": "Malwarebytes",
+   "usSoftware": 24,
+   "postings": 33
   },
   {
    "source": "rippling",
@@ -4730,8 +5472,8 @@
    "source": "rippling",
    "slug": "nocd",
    "displayName": "NOCD",
-   "usSoftware": 3,
-   "postings": 3
+   "usSoftware": 2,
+   "postings": 2
   },
   {
    "source": "rippling",
@@ -4786,8 +5528,8 @@
    "source": "rippling",
    "slug": "rippling",
    "displayName": "Rippling",
-   "usSoftware": 132,
-   "postings": 171
+   "usSoftware": 139,
+   "postings": 179
   },
   {
    "source": "rippling",
@@ -4882,10 +5624,24 @@
   },
   {
    "source": "smartrecruiters",
+   "slug": "buzzclanllc",
+   "displayName": "BuzzClanLLC",
+   "usSoftware": 1,
+   "postings": 1
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "carecom1",
+   "displayName": "Carecom1",
+   "usSoftware": 2,
+   "postings": 2
+  },
+  {
+   "source": "smartrecruiters",
    "slug": "cbre-hv",
    "displayName": "Cbre Hv",
-   "usSoftware": 52,
-   "postings": 52
+   "usSoftware": 55,
+   "postings": 55
   },
   {
    "source": "smartrecruiters",
@@ -4898,15 +5654,22 @@
    "source": "smartrecruiters",
    "slug": "cricut",
    "displayName": "Cricut",
-   "usSoftware": 7,
-   "postings": 7
+   "usSoftware": 6,
+   "postings": 6
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "derextechnologiesinc",
+   "displayName": "DerexTechnologiesInc",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "smartrecruiters",
    "slug": "endava",
    "displayName": "Endava",
-   "usSoftware": 1,
-   "postings": 1
+   "usSoftware": 2,
+   "postings": 2
   },
   {
    "source": "smartrecruiters",
@@ -4919,15 +5682,15 @@
    "source": "smartrecruiters",
    "slug": "eurofins",
    "displayName": "Eurofins",
-   "usSoftware": 3,
-   "postings": 3
+   "usSoftware": 4,
+   "postings": 4
   },
   {
    "source": "smartrecruiters",
    "slug": "experian",
    "displayName": "Experian",
-   "usSoftware": 5,
-   "postings": 5
+   "usSoftware": 7,
+   "postings": 7
   },
   {
    "source": "smartrecruiters",
@@ -4938,8 +5701,22 @@
   },
   {
    "source": "smartrecruiters",
+   "slug": "grimco",
+   "displayName": "Grimco",
+   "usSoftware": 1,
+   "postings": 1
+  },
+  {
+   "source": "smartrecruiters",
    "slug": "homexpressmortgagecorp",
    "displayName": "Homexpressmortgagecorp",
+   "usSoftware": 1,
+   "postings": 1
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "interco",
+   "displayName": "Interco",
    "usSoftware": 1,
    "postings": 1
   },
@@ -4961,8 +5738,8 @@
    "source": "smartrecruiters",
    "slug": "llnl",
    "displayName": "LLNL",
-   "usSoftware": 4,
-   "postings": 4
+   "usSoftware": 7,
+   "postings": 7
   },
   {
    "source": "smartrecruiters",
@@ -4987,6 +5764,20 @@
   },
   {
    "source": "smartrecruiters",
+   "slug": "nexthink",
+   "displayName": "Nexthink",
+   "usSoftware": 1,
+   "postings": 1
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "optimizely",
+   "displayName": "Optimizely",
+   "usSoftware": 3,
+   "postings": 3
+  },
+  {
+   "source": "smartrecruiters",
    "slug": "resultant",
    "displayName": "Resultant",
    "usSoftware": 3,
@@ -5003,22 +5794,36 @@
    "source": "smartrecruiters",
    "slug": "sapitbusinesssysteme",
    "displayName": "SAPITBusinessSysteme",
-   "usSoftware": 28,
-   "postings": 28
+   "usSoftware": 30,
+   "postings": 30
   },
   {
    "source": "smartrecruiters",
    "slug": "sbtglobalinc",
    "displayName": "Sbtglobalinc",
-   "usSoftware": 8,
-   "postings": 8
+   "usSoftware": 7,
+   "postings": 7
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "sixt",
+   "displayName": "SIXT",
+   "usSoftware": 1,
+   "postings": 1
+  },
+  {
+   "source": "smartrecruiters",
+   "slug": "sportradar",
+   "displayName": "Sportradar",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "smartrecruiters",
    "slug": "talan",
    "displayName": "Talan",
-   "usSoftware": 8,
-   "postings": 8
+   "usSoftware": 9,
+   "postings": 9
   },
   {
    "source": "smartrecruiters",
@@ -5031,8 +5836,8 @@
    "source": "smartrecruiters",
    "slug": "tmsllc",
    "displayName": "TMSLLC",
-   "usSoftware": 2,
-   "postings": 2
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "smartrecruiters",
@@ -5045,15 +5850,15 @@
    "source": "smartrecruiters",
    "slug": "trupanion1",
    "displayName": "Trupanion1",
-   "usSoftware": 2,
-   "postings": 2
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "smartrecruiters",
    "slug": "vericast",
    "displayName": "Vericast",
-   "usSoftware": 3,
-   "postings": 3
+   "usSoftware": 2,
+   "postings": 2
   },
   {
    "source": "smartrecruiters",
@@ -5066,162 +5871,141 @@
    "source": "smartrecruiters",
    "slug": "wabtec",
    "displayName": "Wabtec",
-   "usSoftware": 16,
-   "postings": 16
+   "usSoftware": 18,
+   "postings": 18
   },
   {
    "source": "smartrecruiters",
    "slug": "winsupply1",
    "displayName": "Winsupply1",
-   "usSoftware": 3,
-   "postings": 3
+   "usSoftware": 2,
+   "postings": 2
   },
   {
    "source": "workable",
-   "slug": "aravo",
-   "displayName": "Aravo",
-   "usSoftware": 3,
-   "postings": 7
-  },
-  {
-   "source": "workable",
-   "slug": "cathexis",
-   "displayName": "CATHEXIS",
-   "usSoftware": 8,
-   "postings": 13
-  },
-  {
-   "source": "workable",
-   "slug": "celtic-bank",
-   "displayName": "Celtic-Bank",
+   "slug": "1kosmos",
+   "displayName": "1kosmos",
    "usSoftware": 1,
-   "postings": 13
+   "postings": 12
+  },
+  {
+   "source": "workable",
+   "slug": "aristotle",
+   "displayName": "Aristotle",
+   "usSoftware": 1,
+   "postings": 12
+  },
+  {
+   "source": "workable",
+   "slug": "clarkston-consulting",
+   "displayName": "Clarkston Consulting",
+   "usSoftware": 1,
+   "postings": 16
+  },
+  {
+   "source": "workable",
+   "slug": "consumeraffairs-1",
+   "displayName": "Consumeraffairs-1",
+   "usSoftware": 1,
+   "postings": 11
   },
   {
    "source": "workable",
    "slug": "continuum-resource-network",
    "displayName": "Continuum Resource Network",
    "usSoftware": 12,
-   "postings": 123
+   "postings": 126
   },
   {
    "source": "workable",
    "slug": "credence",
    "displayName": "Credence",
    "usSoftware": 25,
-   "postings": 119
+   "postings": 123
   },
   {
    "source": "workable",
-   "slug": "cubx",
-   "displayName": "CubX Inc.",
+   "slug": "ec-electric",
+   "displayName": "EC Electric",
    "usSoftware": 1,
-   "postings": 7
-  },
-  {
-   "source": "workable",
-   "slug": "d-ploy",
-   "displayName": "D-ploy",
-   "usSoftware": 1,
-   "postings": 117
-  },
-  {
-   "source": "workable",
-   "slug": "european-dynamics",
-   "displayName": "EUROPEAN DYNAMICS",
-   "usSoftware": 7,
-   "postings": 177
-  },
-  {
-   "source": "workable",
-   "slug": "gramian",
-   "displayName": "Gramian",
-   "usSoftware": 45,
-   "postings": 288
+   "postings": 68
   },
   {
    "source": "workable",
    "slug": "halo-industries",
    "displayName": "Halo Industries",
    "usSoftware": 6,
-   "postings": 30
+   "postings": 31
+  },
+  {
+   "source": "workable",
+   "slug": "hirehawk",
+   "displayName": "HireHawk",
+   "usSoftware": 4,
+   "postings": 295
   },
   {
    "source": "workable",
    "slug": "huzzle",
    "displayName": "Huzzle",
-   "usSoftware": 29,
-   "postings": 2076
-  },
-  {
-   "source": "workable",
-   "slug": "innovaccer-analytics",
-   "displayName": "Innovaccer-Analytics",
-   "usSoftware": 7,
-   "postings": 91
-  },
-  {
-   "source": "workable",
-   "slug": "interimage",
-   "displayName": "InterImage",
-   "usSoftware": 23,
-   "postings": 59
-  },
-  {
-   "source": "workable",
-   "slug": "jeffreym-consulting",
-   "displayName": "JeffreyM Consulting",
    "usSoftware": 10,
-   "postings": 16
+   "postings": 2186
+  },
+  {
+   "source": "workable",
+   "slug": "jcc-greater-boston",
+   "displayName": "JCC Greater Boston",
+   "usSoftware": 1,
+   "postings": 87
+  },
+  {
+   "source": "workable",
+   "slug": "katmai",
+   "displayName": "Katmai",
+   "usSoftware": 3,
+   "postings": 77
+  },
+  {
+   "source": "workable",
+   "slug": "kihomac",
+   "displayName": "KIHOMAC",
+   "usSoftware": 1,
+   "postings": 54
   },
   {
    "source": "workable",
    "slug": "leading-path-consulting",
    "displayName": "Leading Path Consulting",
    "usSoftware": 10,
-   "postings": 13
+   "postings": 17
   },
   {
    "source": "workable",
-   "slug": "libra-solutions",
-   "displayName": "Libra Solutions",
-   "usSoftware": 3,
-   "postings": 37
+   "slug": "lefferts-investments",
+   "displayName": "Lefferts Investments",
+   "usSoftware": 1,
+   "postings": 18
   },
   {
    "source": "workable",
    "slug": "monarch-quantum",
    "displayName": "Monarch Quantum",
-   "usSoftware": 7,
-   "postings": 60
-  },
-  {
-   "source": "workable",
-   "slug": "pacific-defense",
-   "displayName": "Pacific Defense",
-   "usSoftware": 3,
-   "postings": 5
+   "usSoftware": 8,
+   "postings": 70
   },
   {
    "source": "workable",
    "slug": "pavago",
    "displayName": "Pavago",
-   "usSoftware": 39,
-   "postings": 2618
-  },
-  {
-   "source": "workable",
-   "slug": "payabl",
-   "displayName": "Payabl",
-   "usSoftware": 14,
-   "postings": 60
+   "usSoftware": 10,
+   "postings": 2626
   },
   {
    "source": "workable",
    "slug": "pgtek",
    "displayName": "PGTEK",
    "usSoftware": 17,
-   "postings": 94
+   "postings": 89
   },
   {
    "source": "workable",
@@ -5234,92 +6018,113 @@
    "source": "workable",
    "slug": "prointegrate",
    "displayName": "Prointegrate",
-   "usSoftware": 4,
-   "postings": 115
+   "usSoftware": 2,
+   "postings": 65
   },
   {
    "source": "workable",
    "slug": "prominence-advisors",
    "displayName": "Prominence Advisors",
    "usSoftware": 3,
-   "postings": 19
+   "postings": 22
   },
   {
    "source": "workable",
    "slug": "prosync",
    "displayName": "Prosync",
    "usSoftware": 9,
-   "postings": 98
+   "postings": 101
   },
   {
    "source": "workable",
    "slug": "raydar",
    "displayName": "Raydar",
-   "usSoftware": 322,
-   "postings": 969
+   "usSoftware": 298,
+   "postings": 899
   },
   {
    "source": "workable",
-   "slug": "samsung-sds-america",
-   "displayName": "Samsung SDS America",
-   "usSoftware": 2,
-   "postings": 29
+   "slug": "rockstar-3",
+   "displayName": "Rockstar-3",
+   "usSoftware": 9,
+   "postings": 110
   },
   {
    "source": "workable",
-   "slug": "scitec",
-   "displayName": "SciTec",
-   "usSoftware": 29,
-   "postings": 62
+   "slug": "rocky-talkie",
+   "displayName": "Rocky Talkie",
+   "usSoftware": 1,
+   "postings": 1
   },
   {
    "source": "workable",
    "slug": "stradit",
    "displayName": "StradIT",
-   "usSoftware": 6,
-   "postings": 63
+   "usSoftware": 11,
+   "postings": 69
+  },
+  {
+   "source": "workable",
+   "slug": "symmetrio",
+   "displayName": "Symmetrio",
+   "usSoftware": 1,
+   "postings": 67
   },
   {
    "source": "workable",
    "slug": "talentpluto",
    "displayName": "Talentpluto",
-   "usSoftware": 10,
-   "postings": 78
+   "usSoftware": 9,
+   "postings": 76
+  },
+  {
+   "source": "workable",
+   "slug": "texas-sports-academy-main",
+   "displayName": "Texas Sports Academy Main",
+   "usSoftware": 1,
+   "postings": 8
+  },
+  {
+   "source": "workable",
+   "slug": "third-wave-systems",
+   "displayName": "Third Wave Systems",
+   "usSoftware": 1,
+   "postings": 5
+  },
+  {
+   "source": "workable",
+   "slug": "tiger-analytics",
+   "displayName": "Tiger-Analytics",
+   "usSoftware": 67,
+   "postings": 227
   },
   {
    "source": "workable",
    "slug": "tomorrow-hire",
    "displayName": "TOMORROW HIRE",
-   "usSoftware": 19,
-   "postings": 51
+   "usSoftware": 11,
+   "postings": 46
   },
   {
    "source": "workable",
    "slug": "toyota-tsusho-systems",
    "displayName": "Toyota Tsusho Systems",
-   "usSoftware": 5,
-   "postings": 25
+   "usSoftware": 4,
+   "postings": 24
   },
   {
    "source": "workable",
    "slug": "velsera",
    "displayName": "Velsera",
    "usSoftware": 2,
-   "postings": 7
+   "postings": 8
   },
   {
    "source": "workable",
    "slug": "weekday-1",
    "displayName": "Weekday-1",
-   "usSoftware": 37,
-   "postings": 1336
-  },
-  {
-   "source": "workable",
-   "slug": "workana-premium",
-   "displayName": "Workana Premium",
-   "usSoftware": 9,
-   "postings": 297
+   "usSoftware": 40,
+   "postings": 1422
   }
  ]
 }
