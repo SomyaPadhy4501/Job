@@ -159,6 +159,10 @@
     }
     return '';
   }
+  // A box that only follows another question ("Please specify", "If yes,
+  // please explain"): named with that question (collect).
+  const BARE_FOLLOW_UP =
+    /^(?:other|please specify|specify|please explain|explain|details|comments?|if (?:yes|other|so|applicable),? (?:please )?(?:specify|explain|describe|list|provide details)\.?)$/i;
   // One box of a date split in three ("MM" / "DD" / "YYYY"). Rippling labels
   // them only "month", "day" and "year", with the question above the group.
   function datePartOf(el) {
@@ -793,13 +797,25 @@
         if (dropzone && attr(dropzone, 'data-test') === 'apply-with-resume-container') continue;
         if (dropzone && attr(dropzone, 'data-test') === 'resume-upload') label = 'Resume';
         // A box labelled only "month" / "day" / "year": the question above the
-        // three boxes, plus which part this one is.
-        const datePart = ats === 'generic' && ['text', 'number'].includes(type) ? datePartOf(el) : '';
-        if (datePart && /^(?:month|day|year|mm|dd|yy|yyyy)$/i.test(F.clean(label))) {
+        // three boxes, plus which part this one is. On every system: Workday's
+        // date boxes say only "Month" too, under "Desired Start Date".
+        const BARE_PART = /^(?:month|day|year|mm|dd|yy|yyyy)$/i;
+        const datePart = ['text', 'number'].includes(type) ? datePartOf(el) : '';
+        // The question the field's box or fieldset shows, if it says more.
+        const groupQuestion = () =>
+          [text(legend), text(box?.querySelector('legend')), text(box?.querySelector('label'))].find(
+            (t) => t && t.length <= 300 && !BARE_PART.test(t) && !BARE_FOLLOW_UP.test(t) && t.toLowerCase() !== F.clean(label).toLowerCase()
+          ) || '';
+        if (datePart && BARE_PART.test(F.clean(label))) {
           // Stops at the first wrapper holding any other control, so it never
           // takes the next question's text.
-          const question = nearbyLabel(el, (c) => !!datePartOf(c), 10);
+          const question = groupQuestion() || nearbyLabel(el, (c) => !!datePartOf(c), 10);
           if (question) label = question + ' (' + datePart + ')';
+        } else if (BARE_FOLLOW_UP.test(F.clean(label))) {
+          // "Please specify", "If yes, please explain": with the question it
+          // follows, so it's clear on the Queue page what it asks.
+          const question = groupQuestion();
+          if (question) label = question + ' · ' + F.clean(label);
         }
         const meta = schema.get(name || id) || {};
         const d = {

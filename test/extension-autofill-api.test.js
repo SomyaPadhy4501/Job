@@ -756,3 +756,53 @@ test('a Workday button is pressed through its click_filter overlay, never the de
   assert.equal(pages.pressTarget(link, panel), link);
   assert.equal(pages.pressTarget(null, panel), null);
 });
+
+test('matching your saved answers: needs the connection, sends only clean questions, keeps only real choices', async () => {
+  let posted;
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/match-answers': (init) => {
+        posted = JSON.parse(init.body);
+        return json({
+          answers: [
+            { id: 'm0', value: 'No', how: 'saved', note: 'From your answer to “Do you need sponsorship?”: check it' },
+            { id: 'm1', value: 'Maybe', how: 'saved', note: 'x' },
+            { id: 'm9', value: 'Yes', how: 'saved', note: 'not asked' },
+          ],
+        })();
+      },
+    },
+  });
+  await api.send({ type: 'autofill:configure', token: 't' }, FROM_POPUP);
+  const { data } = await api.send({ type: 'autofill:getProfile' });
+  const ask = {
+    type: 'autofill:matchAnswers',
+    binding: data.binding,
+    company: '  Acme ',
+    questions: [
+      { id: 'm0', label: 'Will you require sponsorship?', options: ['Yes', 'No'] },
+      { id: 'm1', label: 'Are you open to travel?', options: ['Yes', 'No'] },
+      { id: 'bad', label: 'Dropped' },
+    ],
+  };
+  // Like every request for your data, it carries this connection's binding.
+  assert.match((await api.send({ ...ask, binding: undefined })).error, /Reopen Autofill/);
+  const r = await api.send(ask);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(posted.company, 'Acme');
+  assert.equal(posted.ai, true);
+  assert.deepEqual(posted.questions.map((q) => q.id), ['m0', 'm1']);
+  // Only questions asked, and a list's answer only one of its own choices.
+  assert.deepEqual(r.data.answers, [{ id: 'm0', value: 'No', how: 'saved', note: 'From your answer to “Do you need sponsorship?”: check it' }]);
+  // With AI drafts off, the board is told not to ask the AI.
+  await api.local.set({ aiDrafts: false });
+  await api.send(ask);
+  assert.equal(posted.ai, false);
+});
+
+test('the fill sends its connection with the matching request', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
+  assert.match(src, /api\('matchAnswers', \{ binding, /);
+  assert.match(src, /matchSaved\(records, active, data\.binding\)/);
+});

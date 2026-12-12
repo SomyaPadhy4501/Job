@@ -661,8 +661,9 @@
   // empty there, or worded so the profile's rule doesn't apply) are matched
   // too: only ever to your own saved answers or your profile's.
   const MATCHABLE = ['question', 'manual', 'profile', 'authorizedUS', 'sponsorship', 'visa', 'citizenship', 'usPerson', 'livesInUS'];
-  // Returns { asked, matched, error } for the agent's log.
-  async function matchSaved(records, active) {
+  // Returns { asked, matched, error } for the agent's log. `binding`: this
+  // connection's, as every request for your data carries (autofill-api.js).
+  async function matchSaved(records, active, binding) {
     const open = records
       .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && r.d.label && !isFile(r.d) && adapter.blank(r.d))
       .filter((r) => MATCHABLE.includes(F.classify(r.d).kind))
@@ -689,7 +690,7 @@
     if (!questions.length) return { asked: 0, matched: 0 };
     let found = [];
     try {
-      found = (await api('matchAnswers', { company: companyName(), questions }))?.answers || [];
+      found = (await api('matchAnswers', { binding, company: companyName(), questions }))?.answers || [];
     } catch (err) {
       console.debug('[Job autofill] matching answers', err);
       return { asked: questions.length, matched: 0, error: F.clean(err?.message || err).slice(0, 120) };
@@ -1439,7 +1440,7 @@
       }
       let matching = null;
       try {
-        if (active()) matching = await matchSaved(records, active);
+        if (active()) matching = await matchSaved(records, active, data.binding);
       } catch (err) {
         console.debug('[Job autofill] matching answers', err);
       }

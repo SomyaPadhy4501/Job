@@ -2333,3 +2333,28 @@ test("an attached file's name drawn in its upload component's own shadow root co
   assert.equal(adapter.holds(d, ['Devarshi-Resume.pdf']), true);
   assert.equal(adapter.read(d), 'Devarshi-Resume.pdf');
 });
+
+test('bare labels get the question they belong to: Workday date boxes and "Please specify" (Early Warning, live 2026-12-12)', () => {
+  const { adapter } = fixture(
+    'workday',
+    '<form data-automation-id="applicationForm">' +
+      '<div data-automation-id="formField-desiredStartDate"><label>Desired Start Date</label><div>' +
+      '<input id="m" type="text" aria-label="Month" data-automation-id="dateSectionMonth-input">' +
+      '<input id="d" type="text" aria-label="Day" data-automation-id="dateSectionDay-input">' +
+      '<input id="y" type="text" aria-label="Year" data-automation-id="dateSectionYear-input">' +
+      '</div></div>' +
+      '<fieldset><legend>How did you hear about us?</legend>' +
+      '<div data-automation-id="formField-other"><label for="o">Please specify</label><input id="o" type="text"></div></fieldset>' +
+      '</form>'
+  );
+  const by = Object.fromEntries(adapter.collect().map((d) => [d.id, d]));
+  assert.equal(by.m.label, 'Desired Start Date (month)');
+  assert.equal(by.d.label, 'Desired Start Date (day)');
+  assert.equal(by.y.label, 'Desired Start Date (year)');
+  assert.equal(by.m.datePart, 'month');
+  assert.equal(by.o.label, 'How did you hear about us? · Please specify');
+  // Your profile's earliest start date fills the parts.
+  const profile = { preferences: { earliestStart: '2027-01' } };
+  assert.deepEqual([...F.resolve(by.m, profile)], ['01']);
+  assert.deepEqual([...F.resolve(by.y, profile)], ['2027']);
+});
