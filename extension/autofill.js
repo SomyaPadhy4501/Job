@@ -657,13 +657,17 @@
   // don't offer your answer as worded: the job board matches them
   // (crates/api/src/answer_match.rs) and your own answer is typed, marked
   // with where it came from. The board's AI only matches, never writes.
-  const MATCHABLE = ['question', 'manual', 'profile'];
+  // Work authorization and sponsorship your profile doesn't settle (left
+  // empty there, or worded so the profile's rule doesn't apply) are matched
+  // too: only ever to your own saved answers or your profile's.
+  const MATCHABLE = ['question', 'manual', 'profile', 'authorizedUS', 'sponsorship', 'visa', 'citizenship', 'usPerson', 'livesInUS'];
+  // Returns { asked, matched, error } for the agent's log.
   async function matchSaved(records, active) {
     const open = records
       .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && r.d.label && !isFile(r.d) && adapter.blank(r.d))
       .filter((r) => MATCHABLE.includes(F.classify(r.d).kind))
       .slice(0, 20);
-    if (!open.length) return;
+    if (!open.length) return { asked: 0, matched: 0 };
     const questions = [];
     for (const [i, r] of open.entries()) {
       if (!active()) return;
@@ -682,26 +686,30 @@
       if (F.classify(r.d).kind === 'question' && !options.length) continue;
       questions.push({ id: 'm' + i, label: F.clean(r.d.label).slice(0, 400), options: options.slice(0, 40), ...(intended ? { intended } : {}) });
     }
-    if (!questions.length) return;
+    if (!questions.length) return { asked: 0, matched: 0 };
     let found = [];
     try {
       found = (await api('matchAnswers', { company: companyName(), questions }))?.answers || [];
     } catch (err) {
       console.debug('[Job autofill] matching answers', err);
-      return;
+      return { asked: questions.length, matched: 0, error: F.clean(err?.message || err).slice(0, 120) };
     }
+    let matched = 0;
     for (const m of found) {
-      if (!active()) return;
+      if (!active()) break;
       const r = open[Number(String(m.id).slice(1))];
       if (!r || !r.d.el?.isConnected || !adapter.blank(r.d)) continue;
       const values = F.answerValues(r.d, m.value);
       try {
-        if (await adapter.write(r.d, values, null, active, { own: true }))
+        if (await adapter.write(r.d, values, null, active, { own: true })) {
           Object.assign(r, { group: 'Filled', values, reason: F.clean(m.note || '') || 'From your saved answers: check it', action: null, matched: true, seen: undefined });
+          matched++;
+        }
       } catch (err) {
         console.debug('[Job autofill]', err);
       }
     }
+    return { asked: questions.length, matched, found: found.length };
   }
   // Still-empty one-line boxes no rule recognized: the AI names the profile
   // field each asks for (F.lookupCandidates), and it's filled from there.
@@ -1429,8 +1437,9 @@
           r.reason = 'The page cleared this after it was filled: check it';
         }
       }
+      let matching = null;
       try {
-        if (active()) await matchSaved(records, active);
+        if (active()) matching = await matchSaved(records, active);
       } catch (err) {
         console.debug('[Job autofill] matching answers', err);
       }
@@ -1522,7 +1531,7 @@
             drafting.resumeId
           ).catch((err) => console.debug('[Job autofill]', err));
         }
-        return { records, drafting: typing, data, resume };
+        return { records, drafting: typing, data, resume, matching };
       }
     } catch (err) {
       if (version === generation) status.textContent = explain(err);
@@ -1652,6 +1661,8 @@
       resumeId: tailoredFor(resumeId) ? '' : resumeId,
       status: F.clean(status.textContent),
       fields: outcome.records.map(agentRecord),
+      // The answer matcher on this page: questions asked, answers typed.
+      ...(outcome.matching ? { matching: outcome.matching } : {}),
     };
   }
   // The application as the Queue page shows it for your approval: every

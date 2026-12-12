@@ -81,10 +81,16 @@ pub async fn match_for(
         return Ok(Vec::new());
     }
     let profile = crate::profile::load(state, user_id).await?.profile;
-    let employers: Vec<String> = profile
+    // Each employer, and whether it's the current job.
+    let jobs: Vec<(String, bool)> = profile
         .experience
         .iter()
-        .map(|e| e.company.clone())
+        .map(|e| {
+            let end = e.end_date.trim().to_lowercase();
+            let now = e.current == Some(true)
+                || ["present", "current", "now", "today"].contains(&end.as_str());
+            (e.company.clone(), now)
+        })
         .collect();
     let mut out: Vec<Matched> = Vec::new();
     let mut left: Vec<Question> = Vec::new();
@@ -102,18 +108,32 @@ pub async fn match_for(
                 });
                 continue;
             }
-        } else if let Some((value, note)) = worked_there(&q.label, company, &employers) {
+        } else if let Some(w) = worked_there(&q.label, company, &jobs) {
             let value = if q.options.is_empty() {
-                Some(value)
+                Some(w.answer.clone())
             } else {
-                pick_option(&value, &q.options)
+                pick_option(&w.answer, &q.options)
             };
             if let Some(value) = value {
                 out.push(Matched {
                     id: q.id.clone(),
                     value,
                     how: "history",
-                    note,
+                    note: w.note,
+                });
+                continue;
+            }
+            // Several choices say it ("Yes, a current employee" / "Yes, a
+            // former employee"): the AI picks the one meaning the answer.
+            if !q.options.is_empty() {
+                let intended = match (w.answer.as_str(), w.current) {
+                    ("Yes", true) => "Yes, I am a current employee",
+                    ("Yes", false) => "Yes, I am a former employee",
+                    _ => "No, I have never worked there",
+                };
+                left.push(Question {
+                    intended: intended.to_owned(),
+                    ..q
                 });
                 continue;
             }
@@ -141,7 +161,10 @@ pub async fn match_for(
             answer: a.answer,
         })
         .collect();
-    let answered = candidates(&saved, &left);
+    // Your profile's work authorization first, then your saved answers.
+    let mut answered = answer_match::profile_facts(&profile.work_auth);
+    answered.extend(candidates(&saved, &left));
+    answered.truncate(answer_match::MAX_CANDIDATES);
     if answered.is_empty() && left.iter().all(|q| q.intended.is_empty()) {
         return Ok(out);
     }

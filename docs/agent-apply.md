@@ -86,11 +86,21 @@ Reused answers (owner's call, 2026-12-12; `crates/accounts/src/answer_match.rs`,
 go to the board, which matches each to a question the user already answered
 under other wording (Groq, then Gemini, shown the saved questions and
 answers; it names which one, never writes an answer), answers "Have you been
-employed by X?" "No" when X isn't in the profile's work history, and picks
+employed by X?" from the profile's work history ("Yes", as a current or a
+former employee, when X is in it; "No" when it isn't; "currently employed by"
+counts only the job held now; "us" / "this company" is the application's),
+as the extension's own `workedAt` rule does, and picks
 the choice meaning the user's answer when a list words it otherwise. The
 extension types the user's own answer, marked "From your answer to …" on
 the Queue page. Muse's `answer_fields` uses the same matching. Questions only
-the user can answer are matched too, but only ever to the user's own answer.
+the user can answer are matched too, but only ever to the user's own answer
+or to the work authorization in their profile (`profile_facts`: authorized
+in the US, sponsorship now / later, visa status), which the model sees as
+answered questions. A sponsorship question with its own definition (Verizon
+counting F-1 OPT as needing sponsorship) isn't matched to the profile's plain
+answer. The extension also uses an exactly matching saved answer for work
+authorization and sponsorship the profile leaves empty. Each fill logs
+`matching: asked N, matched M` in the agent's log.
 
 Stuck-page helper (owner's call, 2026-12-12; `crates/accounts/src/assist.rs`,
 `POST /api/agent/assist`, `agent/lib/assist.js`; config `assist`, on by

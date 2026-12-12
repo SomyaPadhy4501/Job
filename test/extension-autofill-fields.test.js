@@ -842,8 +842,12 @@ test("Flatiron Health's questions: sponsorship wording, follow-up, relocation, p
   assert.equal(answer('Are you willing to relocate to the preferred primary location of the position?', profile, ['Yes', 'No', 'Currently living in preferred primary location']), 'Yes');
   assert.equal(answer('Have you ever worked for Flatiron Health before?'), 'No');
   assert.equal(answer('Do you now or have you ever worked for Roche or a Roche subsidiary?'), 'No');
-  assert.equal(answer('Have you ever worked for Acme Corp?'), 'Yes');
-  assert.equal(answer('Are you a former employee of Acme?'), 'Yes');
+  // Yes, said the way the options say it ("Yes, I am a former employee"),
+  // else a plain Yes.
+  for (const q of ['Have you ever worked for Acme Corp?', 'Are you a former employee of Acme?']) {
+    const v = F.resolve(combo(q), profile);
+    assert.ok(v.includes('Yes') && /^Yes, I am a (?:former|current) employee$/.test(v[0]), q);
+  }
   assert.equal(answer('Does your current employer have any restrictions on your ability to work as a part time or full time employee at Flatiron Health?'), 'No');
   assert.equal(answer('Do you currently work for an oncology data provider, EMR company, BioPharma company, contract research organization (CRO), or OncoEMR customer?'), 'No');
   assert.equal(answer('Are you currently employed?'), 'No');

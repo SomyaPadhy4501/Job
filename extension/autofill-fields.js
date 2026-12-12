@@ -606,11 +606,16 @@
   // you ever worked for Roche or a Roche subsidiary?", "Are you a former
   // employee of Acme?": checked against the companies in your work history.
   const WORKED_AT = [
-    // Also "Have you ever been previously employed by Spotify?" (Lever).
-    /^(?:have|did) you (?:ever )?(?:previously )?(?:worked|been (?:previously )?employed|interned|been (?:previously )?an? (?:employee|intern|contractor)) (?:for|at|with|by) (.+)$/,
-    /^do you (?:now|currently),? or have you (?:ever )?(?:previously )?(?:worked|been employed|interned) (?:for|at|with|by) (.+)$/,
-    /^(?:are|were) you (?:a |an )?(?:current or former|former or current|former|previous|past) (?:employee|intern|contractor) (?:of|at|with) (.+)$/,
+    // Also "Have you ever been previously employed by Spotify?" (Lever), and
+    // "…been directly employed by UPS…", "…worked in this company before?".
+    /^(?:have|did) you (?:ever |previously |directly |formerly )*(?:worked|been (?:previously |directly |formerly )*employed|interned|been (?:previously )?an? (?:employee|intern|contractor)) (for|at|with|by|in) (.+)$/,
+    /^do you (?:now|currently),? or have you (?:ever )?(?:previously )?(?:worked|been employed|interned) (for|at|with|by|in) (.+)$/,
+    /^(?:are|were) you (?:a |an )?(?:current or former|former or current|former|previous|past) (?:employee|intern|contractor) (of|at|with|for) (.+)$/,
   ];
+  // "Are you currently employed by Acme?": a current job there.
+  const WORKING_AT = /^(?:are you|is the candidate) currently (?:employed|working) (by|at|for|with) (.+)$/;
+  // The company the application is for: "us", "this company", "here".
+  const THIS_COMPANY = new Set(['us', 'this', 'here', 'our', 'the', 'this company', 'the company', 'our company', 'this organization', 'this organisation', 'our organization', 'our organisation', 'this employer', 'this firm', 'our firm']);
   // "Does your current employer have any restrictions…", "Do you currently
   // work for a BioPharma company…": No when your work history has no current
   // job; with one, they stay yours. "Are you currently employed?" either way.
@@ -620,6 +625,8 @@
   const HISTORY_OTHER = /sponsor|visa|citizen|clearance|salary|compensation|\bpay\b|background|criminal|convict|relative|family|referr/;
   function companyNames(text) {
     const names = text
+      // "UPS or any of its subsidiaries": UPS.
+      .replace(/,?\s+(?:or|and) any of (?:its|their) (?:subsidiaries|affiliates|companies)(?: or affiliates)?\b.*$/, '')
       // "Robinhood as an employee, intern or contractor": the company alone.
       .replace(/\s+as an? (?:full[- ]time |part[- ]time )?(?:employee|intern|contractor|consultant|contingent worker)\b.*$/, '')
       .split(/,|\bor\b|\band\b|\//)
@@ -663,11 +670,18 @@
     // The question, without a note after it ("…contractor? Note that
     // providing false information…").
     const asked = label.split('?')[0].trim();
+    const working = WORKING_AT.exec(asked);
+    if (working) {
+      const names = companyNames(working[2]);
+      return names.length ? { kind: 'workedAt', names, current: true, ...(['with'].includes(working[1]) ? { loose: true } : {}) } : null;
+    }
     for (const re of WORKED_AT) {
       const m = re.exec(asked);
       if (m) {
-        const names = companyNames(m[1]);
-        return names.length ? { kind: 'workedAt', names } : null;
+        const names = companyNames(m[2]);
+        // "worked with" / "worked in" may name a skill ("Python"): only the
+        // company the application is for counts there (resolve checks).
+        return names.length ? { kind: 'workedAt', names, ...(['with', 'in'].includes(m[1]) ? { loose: true } : {}) } : null;
       }
     }
     if (EMPLOYED.test(label)) return { kind: 'currentEmployer', mode: 'employed' };
@@ -684,11 +698,18 @@
   const squashName = (s) => clean(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   // true when a company you worked for is named, false when none is, null
   // when your work history is empty (nothing to go on).
-  function workedAt(names, experience) {
-    const mine = (experience || []).map((j) => squashName(j?.company)).filter((c) => c.length >= 2);
-    if (!mine.length) return null;
+  // true / false from your work history (null when it's empty); with
+  // `current`, only a job you hold now counts. `.current` on the answer:
+  // whether a matching job is your current one.
+  function workedAt(names, experience, { current = false } = {}) {
+    const jobs = (experience || []).filter((j) => squashName(j?.company).length >= 2);
+    if (!jobs.length) return null;
     const wanted = names.map(squashName).filter((n) => n.length >= 2);
-    return mine.some((c) => wanted.some((w) => c === w || (Math.min(c.length, w.length) >= 4 && (c.includes(w) || w.includes(c)))));
+    const same = (c) => wanted.some((w) => c === w || (Math.min(c.length, w.length) >= 4 && (c.includes(w) || w.includes(c))));
+    const now = (j) => j.current === true || /^(?:present|current|now|today)$/i.test(clean(j.endDate));
+    const matching = jobs.filter((j) => same(squashName(j.company)));
+    if (current) return matching.some(now);
+    return matching.length ? { current: matching.some(now) } : false;
   }
   // true / false from your work history, null when it's empty.
   function currentlyEmployed(experience) {
@@ -2062,9 +2083,12 @@
         return eduValues(c.field, currentJob(profile.experience), d);
       case 'authorizedUS':
         value = profile.workAuth?.authorizedUS;
+        // Not in your profile: your own saved answer to this question.
+        if (value == null || value === '') value = savedAnswer(d.label, answers, company);
         break;
       case 'sponsorship':
         value = sponsorship(c.when, profile.workAuth || {});
+        if (value == null || value === '') value = savedAnswer(d.label, answers, company);
         break;
       case 'visa':
         return visaLabels[profile.workAuth?.visaStatus] || [];
@@ -2114,9 +2138,26 @@
         if (typeof w.requiresSponsorshipNow !== 'boolean' && typeof w.requiresSponsorshipFuture !== 'boolean') return [];
         return ['Yes'];
       }
-      case 'workedAt':
-        value = workedAt(c.names, profile.experience);
+      case 'workedAt': {
+        // "us", "this company": the company the application is for.
+        const names = c.names.flatMap((n) => (THIS_COMPANY.has(n) ? (clean(company) ? [clean(company).toLowerCase()] : []) : [n]));
+        if (!names.length) return [];
+        // "worked with X" / "worked in X": only when X is this company.
+        if (c.loose && !c.names.some((n) => THIS_COMPANY.has(n)) && !names.some((n) => squashName(n) === squashName(company))) return [];
+        value = workedAt(names, profile.experience, { current: !!c.current });
         if (value === null) return [];
+        // Yes: said the way the options say it ("Yes, I am a current
+        // employee" / "Yes, a former employee"), else a plain Yes.
+        if (value && typeof value === 'object') {
+          return tiered([
+            value.current
+              ? ['Yes, I am a current employee', 'Yes, current employee', 'Current employee', 'Yes, currently', 'I currently work here']
+              : ['Yes, I am a former employee', 'Yes, former employee', 'Former employee', 'Yes, previously', 'Yes, formerly', 'I have previously worked here'],
+            ['Yes'],
+          ]);
+        }
+        // Not working there now (maybe before): a plain No.
+        if (value === false && c.current) return ['No'];
         // Options that say it ("I have never worked at Robinhood"), when
         // none is a plain No.
         if (value === false) {
@@ -2127,6 +2168,7 @@
           ]);
         }
         break;
+      }
       case 'currentEmployer': {
         const employed = currentlyEmployed(profile.experience);
         if (employed === null || (c.mode === 'about' && employed)) return [];

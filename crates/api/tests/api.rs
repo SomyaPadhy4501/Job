@@ -7588,15 +7588,18 @@ async fn fills_reuse_answers_from_work_history_and_lists_without_ai() {
         String::from_utf8_lossy(&res.body)
     );
     let answers = res.json()["answers"].as_array().unwrap().clone();
-    // KPMG isn't in the history: No. Acme is: the user tells. The list's
-    // choice meaning "LinkedIn". Sponsorship: no saved answer, no AI here.
-    assert_eq!(answers.len(), 2, "{answers:?}");
+    // KPMG isn't in the history: No. Acme is, as the current job: Yes. The
+    // list's choice meaning "LinkedIn". Sponsorship: nothing saved, no AI here.
+    assert_eq!(answers.len(), 3, "{answers:?}");
     assert_eq!(answers[0]["id"], "m0");
     assert_eq!(answers[0]["value"], "No");
     assert_eq!(answers[0]["how"], "history");
     assert!(answers[0]["note"].as_str().unwrap().contains("KPMG"));
-    assert_eq!(answers[1]["id"], "m2");
-    assert_eq!(answers[1]["value"], "Social Media - LinkedIn");
+    assert_eq!(answers[1]["id"], "m1");
+    assert_eq!(answers[1]["value"], "Yes");
+    assert!(answers[1]["note"].as_str().unwrap().contains("current job"));
+    assert_eq!(answers[2]["id"], "m2");
+    assert_eq!(answers[2]["value"], "Social Media - LinkedIn");
     // Only the extension's token.
     assert_eq!(
         web.json(

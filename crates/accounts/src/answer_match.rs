@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::drafting::{reasons, tune};
+use crate::profile::{VisaStatus, WorkAuth};
 use crate::{clean_line, truncate_chars};
 
 /// Questions one request may match.
@@ -168,7 +169,7 @@ pub fn real_option(named: &str, options: &[String]) -> Option<String> {
 /// "Have you (ever) been employed by / worked for / worked at …".
 static EMPLOYED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:(?:been\s+)?(?:directly\s+)?employed\s+(?:by|at|with)|worked\s+(?:for|at)|been\s+an?\s+(?:employee|intern|contractor)\s+(?:of|at|for)|previously\s+(?:worked|been\s+employed))\b",
+        r"(?i)\b(?:(?:been\s+)?(?:directly\s+)?employed\s+(?:by|at|with)|worked\s+(?:for|at)|worked\s+in\s+(?:this|our)\s+(?:company|organi[sz]ation)|been\s+an?\s+(?:employee|intern|contractor)\s+(?:of|at|for)|(?:current|former|past|previous)\s+(?:or\s+former\s+)?(?:employee|intern|contractor)s?\s+(?:of|at|with|for)|currently\s+(?:employed|working)\s+(?:by|at|for)|previously\s+(?:worked|been\s+employed))\b",
     )
     .unwrap()
 });
@@ -184,13 +185,25 @@ static THIS_ONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:us|this (?:company|organi[sz]ation|employer|firm)|our (?:company|organi[sz]ation|firm))\b").unwrap()
 });
 
-/// "No" for "Have you ever been employed by X?" when the user's work
-/// history (the employers in their profile) doesn't include X; `company` is
-/// the employer the application is for ("us", "this company", or its name).
-/// None when the question isn't that, names no employer, or X is in the
-/// history (the user tells the details), or the history is empty.
-pub fn worked_there(label: &str, company: &str, employers: &[String]) -> Option<(String, String)> {
-    if employers.iter().all(|e| squash(e).is_empty()) || !EMPLOYED.is_match(label) {
+/// "Are you currently employed by X?": only a job held now counts.
+static CURRENTLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bcurrently\s+(?:employed|working)\b").unwrap());
+
+/// What the user's work history says to "Have you ever been employed by
+/// X?": "Yes" when X is one of the employers in their profile (with whether
+/// it's their current job), "No" when it isn't. `jobs`: each employer and
+/// whether it's the current job. `company` is the employer the application
+/// is for ("us", "this company", or its name). None when the question isn't
+/// that, names no employer, or the history is empty.
+pub struct WorkedThere {
+    pub answer: String,
+    pub note: String,
+    /// The matching job is the user's current one.
+    pub current: bool,
+}
+
+pub fn worked_there(label: &str, company: &str, jobs: &[(String, bool)]) -> Option<WorkedThere> {
+    if jobs.iter().all(|(e, _)| squash(e).is_empty()) || !EMPLOYED.is_match(label) {
         return None;
     }
     let after = &label[EMPLOYED.find(label)?.start()..];
@@ -215,21 +228,52 @@ pub fn worked_there(label: &str, company: &str, employers: &[String]) -> Option<
     if t.len() < 2 {
         return None;
     }
-    let worked = employers.iter().any(|e| {
+    let same = |e: &str| {
         let e = squash(e);
         !e.is_empty()
             && (e == t || (e.len() >= 3 && t.contains(&e)) || (t.len() >= 3 && e.contains(&t)))
-    });
-    if worked {
-        return None;
-    }
-    Some((
-        "No".to_owned(),
-        format!(
-            "Your work history doesn't list {}: check it",
-            truncate_chars(&target, 60)
-        ),
-    ))
+    };
+    let matching: Vec<bool> = jobs
+        .iter()
+        .filter(|(e, _)| same(e))
+        .map(|(_, now)| *now)
+        .collect();
+    let now = matching.iter().any(|n| *n);
+    let name = truncate_chars(&target, 60);
+    let only_now = CURRENTLY.is_match(label) && !label.to_lowercase().contains("or have you");
+    let (answer, note) = if only_now {
+        if now {
+            (
+                "Yes",
+                format!("Your work history lists {name} as your current job: check it"),
+            )
+        } else {
+            (
+                "No",
+                format!("Your work history doesn't list {name} as your current job: check it"),
+            )
+        }
+    } else if matching.is_empty() {
+        (
+            "No",
+            format!("Your work history doesn't list {name}: check it"),
+        )
+    } else if now {
+        (
+            "Yes",
+            format!("Your work history lists {name} as your current job: check it"),
+        )
+    } else {
+        (
+            "Yes",
+            format!("Your work history lists {name} as a past job: check it"),
+        )
+    };
+    Some(WorkedThere {
+        answer: answer.to_owned(),
+        note,
+        current: now,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -243,12 +287,70 @@ candidate's answer to it is a correct answer here too. The same fact means the s
 thing asked about the same person, time and place: \"now\" and \"in the future\" differ, \
 one country and another differ, one company and another differ, \"ever\" and \"in the \
 last 3 years\" differ. A question asking two things matches only one that asked both. \
+Extra notes (\"Verification will be required upon hire\"), examples or a longer wording \
+of the same question are still the same fact. But a definition that changes what \
+counts (a sponsorship question that says F-1 OPT counts as needing sponsorship, when \
+the answered one said nothing of it) makes it a different fact. The job is in the \
+United States unless the question names another country, so \"the country or \
+jurisdiction where the position is located\" means the United States. \
 Give 0 when none does or you are unsure.\n\
 - choice: when the new question lists choices, the choice that says the same as the \
 candidate's answer, copied exactly; empty when none does or there are no choices.\n\
 A question marked intended already has the candidate's answer: give n 0 and only the \
 choice that means it.\n\
 Reply with JSON only.";
+
+/// The work authorization in the user's profile, as answered questions the
+/// model may match (a site's own wording of "Are you authorized to work in
+/// the US?" that the extension's rules leave to the user).
+pub fn profile_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
+    let yn = |b: bool| if b { "Yes" } else { "No" }.to_owned();
+    let fact = |q: &str, a: String| SavedAnswer {
+        question: format!("Your profile's work authorization: {q}"),
+        answer: a,
+    };
+    let mut out = Vec::new();
+    if let Some(a) = w.authorized_us {
+        out.push(fact(
+            "Are you legally authorized to work in the United States?",
+            yn(a),
+        ));
+    }
+    if let Some(n) = w.requires_sponsorship_now {
+        out.push(fact(
+            "Do you now require visa sponsorship to work in the United States?",
+            yn(n),
+        ));
+    }
+    if let Some(f) = w.requires_sponsorship_future {
+        out.push(fact(
+            "Will you in the future require visa sponsorship to keep working in the United States?",
+            yn(f),
+        ));
+    }
+    if let (Some(n), Some(f)) = (w.requires_sponsorship_now, w.requires_sponsorship_future) {
+        out.push(fact(
+            "Will you now or in the future require visa sponsorship to work in the United States?",
+            yn(n || f),
+        ));
+    }
+    let visa = match w.visa_status {
+        Some(VisaStatus::Citizen) => Some("U.S. citizen"),
+        Some(VisaStatus::PermanentResident) => Some("U.S. permanent resident (green card)"),
+        Some(VisaStatus::H1b) => Some("H-1B"),
+        Some(VisaStatus::F1Opt) => Some("F-1 OPT"),
+        Some(VisaStatus::F1StemOpt) => Some("F-1 STEM OPT"),
+        Some(VisaStatus::F1Cpt) => Some("F-1 CPT"),
+        _ => None,
+    };
+    if let Some(v) = visa {
+        out.push(fact(
+            "What is your current work authorization or visa status?",
+            v.to_owned(),
+        ));
+    }
+    out
+}
 
 /// The saved answers worth showing: those sharing the most words with the
 /// questions asked first, at most [`MAX_CANDIDATES`].
@@ -510,32 +612,79 @@ mod tests {
     }
 
     #[test]
-    fn work_history_says_no_only_for_an_employer_it_lacks() {
-        let jobs = vec!["Acme Corp".to_string(), "Initech".to_string()];
-        let (v, note) = worked_there(
+    fn work_history_answers_whether_you_worked_there() {
+        let jobs = vec![
+            ("Acme Corp".to_string(), true),
+            ("Initech".to_string(), false),
+        ];
+        let a = |label: &str, company: &str| {
+            worked_there(label, company, &jobs).map(|w| (w.answer, w.current))
+        };
+        let kpmg = worked_there(
             "Were you a partner and/or have you ever been employed by KPMG LLP in the last three years?",
             "Citigroup",
             &jobs,
         )
         .unwrap();
-        assert_eq!(v, "No");
-        assert!(note.contains("KPMG LLP"), "{note}");
-        assert!(
-            worked_there(
+        assert_eq!(kpmg.answer, "No");
+        assert!(kpmg.note.contains("KPMG LLP"), "{}", kpmg.note);
+        assert_eq!(
+            a(
                 "Have you ever been directly employed by UPS or any of its subsidiaries?",
-                "Ups Logistics",
-                &jobs
+                "Ups Logistics"
             )
-            .is_some()
+            .unwrap()
+            .0,
+            "No"
         );
-        // In the history: the user tells the details.
-        assert!(worked_there("Have you previously worked for Initech?", "Globex", &jobs).is_none());
+        // In the history: Yes, current or past.
+        assert_eq!(
+            a("Have you previously worked for Initech?", "Globex"),
+            Some(("Yes".into(), false))
+        );
+        assert_eq!(
+            a("Are you a current or former employee of Acme?", "Globex"),
+            Some(("Yes".into(), true))
+        );
+        assert!(
+            worked_there("Have you previously worked for Initech?", "Globex", &jobs)
+                .unwrap()
+                .note
+                .contains("past job")
+        );
+        // "Currently": only the job held now.
+        assert_eq!(
+            a("Are you currently employed by Initech?", "Globex")
+                .unwrap()
+                .0,
+            "No"
+        );
+        assert_eq!(
+            a("Are you currently employed by Acme Corp?", "Globex")
+                .unwrap()
+                .0,
+            "Yes"
+        );
         // "This company" is the application's.
-        assert!(worked_there("Have you ever worked for us before?", "Globex", &jobs).is_some());
-        assert!(worked_there("Have you ever worked for us before?", "Acme", &jobs).is_none());
+        assert_eq!(
+            a("Have you ever worked for us before?", "Globex")
+                .unwrap()
+                .0,
+            "No"
+        );
+        assert_eq!(
+            a("Have you ever worked for us before?", "Acme").unwrap().0,
+            "Yes"
+        );
+        assert_eq!(
+            a("Have you worked in this company before?", "Initech")
+                .unwrap()
+                .0,
+            "Yes"
+        );
         // Not about an employer.
-        assert!(worked_there("Have you worked with Python?", "Globex", &jobs).is_none());
-        assert!(worked_there("Do you require sponsorship?", "Globex", &jobs).is_none());
+        assert!(a("Have you worked with Python?", "Globex").is_none());
+        assert!(a("Do you require sponsorship?", "Globex").is_none());
         // No history: nothing to go on.
         assert!(worked_there("Have you ever been employed by KPMG?", "Globex", &[]).is_none());
     }
@@ -587,6 +736,23 @@ mod tests {
         let raw = r#"{"matches":[{"id":"a","n":1,"choice":"Absolutely not"}]}"#;
         assert_eq!(parse(raw, &questions, &answered).unwrap()[0].value, "No");
         assert!(parse("not json", &questions, &answered).is_none());
+    }
+
+    #[test]
+    fn the_profiles_work_authorization_becomes_answers() {
+        let w = WorkAuth {
+            authorized_us: Some(true),
+            requires_sponsorship_now: Some(false),
+            requires_sponsorship_future: Some(true),
+            visa_status: Some(VisaStatus::F1StemOpt),
+            ..Default::default()
+        };
+        let facts = profile_facts(&w);
+        assert_eq!(facts.len(), 5);
+        assert_eq!(facts[0].answer, "Yes");
+        assert_eq!(facts[3].answer, "Yes", "now or in the future");
+        assert_eq!(facts[4].answer, "F-1 STEM OPT");
+        assert!(profile_facts(&WorkAuth::default()).is_empty());
     }
 
     #[test]
