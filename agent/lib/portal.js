@@ -99,6 +99,12 @@ export class Portal {
       body: { status, ...(note !== undefined ? { note } : {}), ...(questions?.length ? { questions } : {}) },
     });
   }
+  // The stuck-page helper (lib/assist.js): the page the agent is stuck on, a
+  // JPEG screenshot of it (base64) and its fields; the board's Gemini answers
+  // { step: { type: choose | click | give_up, ... }, model }.
+  assist(itemId, page, screenshot) {
+    return this.request('/api/agent/assist', { method: 'POST', auth: true, body: { itemId, screenshot, ...page } });
+  }
   // The whole application the agent filled, for your approval on the Queue
   // page (the extension wrote it). Answers with the item: `prepared`
   // ("Approval needed"), or `needs_you` when a required question is empty.

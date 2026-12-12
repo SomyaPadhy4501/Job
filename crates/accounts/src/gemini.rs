@@ -213,6 +213,95 @@ impl GeminiClient {
         })
     }
 
+    /// The Live API's WebSocket address for this client. The key goes in the
+    /// query (the Live API takes it no other way): never logged.
+    fn live_url(&self) -> String {
+        let base = self
+            .base
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        format!("{base}{LIVE_PATH}?key={}", self.key)
+    }
+
+    /// One short Live session (crate::assist): the setup with `tools`, one
+    /// JPEG frame and one text, then the arguments of the first call of
+    /// `function`. Live models answer in audio; their function calls come
+    /// back as JSON, which is what's wanted here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn live_function_call(
+        &self,
+        model: &str,
+        system: &str,
+        tools: &Value,
+        jpeg_b64: &str,
+        text: &str,
+        function: &str,
+        timeout: Duration,
+    ) -> Result<Value, GeminiError> {
+        let session = self.live_session(model, system, tools, jpeg_b64, text, function);
+        let out = tokio::time::timeout(timeout, session)
+            .await
+            .unwrap_or(Err(GeminiError::TimedOut));
+        match &out {
+            Ok(_) => eprintln!("gemini live: {model}: ok"),
+            Err(e) => eprintln!("gemini live: {model}: {e}"),
+        }
+        out
+    }
+
+    async fn live_session(
+        &self,
+        model: &str,
+        system: &str,
+        tools: &Value,
+        jpeg_b64: &str,
+        text: &str,
+        function: &str,
+    ) -> Result<Value, GeminiError> {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(self.live_url())
+            .await
+            .map_err(|e| live_error(&e))?;
+        let send = |v: Value| Message::Text(v.to_string().into());
+        ws.send(send(live_setup(model, system, tools)))
+            .await
+            .map_err(|e| live_error(&e))?;
+        let mut asked = false;
+        while let Some(msg) = ws.next().await {
+            let raw = match msg.map_err(|e| live_error(&e))? {
+                Message::Text(t) => t.to_string(),
+                Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
+                Message::Close(frame) => return Err(live_closed(frame.map(|f| u16::from(f.code)))),
+                _ => continue,
+            };
+            match live_event(&raw, function) {
+                LiveEvent::SetupComplete if !asked => {
+                    ws.send(send(live_frame(jpeg_b64)))
+                        .await
+                        .map_err(|e| live_error(&e))?;
+                    ws.send(send(live_text(text)))
+                        .await
+                        .map_err(|e| live_error(&e))?;
+                    asked = true;
+                }
+                LiveEvent::Call(args) => {
+                    let _ = ws.close(None).await;
+                    return Ok(args);
+                }
+                // It answered without calling the function.
+                LiveEvent::TurnComplete if asked => {
+                    let _ = ws.close(None).await;
+                    return Err(GeminiError::BadResponse);
+                }
+                LiveEvent::GoAway => return Err(GeminiError::Busy(503)),
+                _ => {}
+            }
+        }
+        Err(GeminiError::BadResponse)
+    }
+
     /// Sends one `generateContent` request to `model` and returns the
     /// answer's text.
     pub async fn generate(
@@ -417,6 +506,97 @@ fn short_code(s: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .take(40)
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The Live API (one short session per question; see live_function_call)
+
+pub const LIVE_PATH: &str =
+    "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+/// The first message: the model, audio answers (all Live models give), the
+/// rules and the tools.
+pub fn live_setup(model: &str, system: &str, tools: &Value) -> Value {
+    serde_json::json!({
+        "setup": {
+            "model": format!("models/{model}"),
+            "generationConfig": { "responseModalities": ["AUDIO"] },
+            "systemInstruction": { "parts": [{ "text": system }] },
+            "tools": tools,
+        }
+    })
+}
+
+/// One video frame: the screenshot.
+pub fn live_frame(jpeg_b64: &str) -> Value {
+    serde_json::json!({ "realtimeInput": { "video": { "data": jpeg_b64, "mimeType": "image/jpeg" } } })
+}
+
+pub fn live_text(text: &str) -> Value {
+    serde_json::json!({ "realtimeInput": { "text": text } })
+}
+
+#[derive(Debug, PartialEq)]
+pub enum LiveEvent {
+    SetupComplete,
+    /// The arguments of the function asked for.
+    Call(Value),
+    TurnComplete,
+    GoAway,
+    Other,
+}
+
+/// What one server message says.
+pub fn live_event(raw: &str, function: &str) -> LiveEvent {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return LiveEvent::Other;
+    };
+    if v.get("setupComplete").is_some() {
+        return LiveEvent::SetupComplete;
+    }
+    if let Some(calls) = v
+        .pointer("/toolCall/functionCalls")
+        .and_then(Value::as_array)
+        && let Some(call) = calls
+            .iter()
+            .find(|c| c.get("name").and_then(Value::as_str) == Some(function))
+    {
+        return LiveEvent::Call(call.get("args").cloned().unwrap_or(Value::Null));
+    }
+    if v.get("goAway").is_some() {
+        return LiveEvent::GoAway;
+    }
+    if v.pointer("/serverContent/turnComplete")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return LiveEvent::TurnComplete;
+    }
+    LiveEvent::Other
+}
+
+/// A connection error, without the address (it holds the key).
+fn live_error(e: &tokio_tungstenite::tungstenite::Error) -> GeminiError {
+    use tokio_tungstenite::tungstenite::Error;
+    match e {
+        Error::Http(res) => match res.status().as_u16() {
+            429 | 503 | 504 => GeminiError::Busy(res.status().as_u16()),
+            code => GeminiError::Refused(code),
+        },
+        Error::ConnectionClosed | Error::AlreadyClosed => GeminiError::BadResponse,
+        _ => GeminiError::Unavailable("the live connection failed".into()),
+    }
+}
+
+/// The server closed the session: 1011 is a quota or internal limit, 1008 a
+/// refused credential or policy, 1007 a message it didn't take.
+fn live_closed(code: Option<u16>) -> GeminiError {
+    match code {
+        Some(1011) => GeminiError::Busy(429),
+        Some(1008) => GeminiError::Refused(403),
+        Some(1007) => GeminiError::Refused(400),
+        _ => GeminiError::BadResponse,
+    }
 }
 
 #[cfg(test)]
@@ -707,6 +887,45 @@ mod tests {
             client.embed("emb", &[], 3, Duration::from_secs(2)).await,
             Ok(Vec::new())
         );
+    }
+
+    #[test]
+    fn live_messages_are_built_and_read() {
+        let c = GeminiClient::new(DEFAULT_BASE, "k1");
+        assert!(
+            c.live_url()
+                .starts_with("wss://generativelanguage.googleapis.com/ws/")
+        );
+        let s = live_setup("gemini-4-live", "rules", &serde_json::json!([]));
+        assert_eq!(s["setup"]["model"], "models/gemini-4-live");
+        assert_eq!(
+            live_frame("AAA")["realtimeInput"]["video"]["mimeType"],
+            "image/jpeg"
+        );
+        assert_eq!(
+            live_event(r#"{"setupComplete":{}}"#, "f"),
+            LiveEvent::SetupComplete
+        );
+        assert_eq!(
+            live_event(
+                r#"{"toolCall":{"functionCalls":[{"id":"1","name":"f","args":{"type":"give_up"}}]}}"#,
+                "f"
+            ),
+            LiveEvent::Call(serde_json::json!({"type":"give_up"}))
+        );
+        assert_eq!(
+            live_event(r#"{"toolCall":{"functionCalls":[{"name":"other"}]}}"#, "f"),
+            LiveEvent::Other
+        );
+        assert_eq!(
+            live_event(r#"{"serverContent":{"turnComplete":true}}"#, "f"),
+            LiveEvent::TurnComplete
+        );
+        assert_eq!(
+            live_event(r#"{"goAway":{"timeLeft":"1s"}}"#, "f"),
+            LiveEvent::GoAway
+        );
+        assert_eq!(live_closed(Some(1011)), GeminiError::Busy(429));
     }
 
     #[test]

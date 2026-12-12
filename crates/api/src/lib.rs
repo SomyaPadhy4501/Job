@@ -41,7 +41,9 @@ pub mod ai_scores;
 pub mod alerts;
 pub mod alexa;
 pub mod alexa_verify;
+pub mod answer_match;
 pub mod answers;
+pub mod assist;
 pub mod auth;
 pub mod autofill;
 pub mod board_check;
@@ -532,6 +534,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/autofill/answers", post(autofill::save_answers))
         .route("/api/autofill/draft", post(drafts::draft))
+        .route(
+            "/api/autofill/match-answers",
+            post(answer_match::match_answers),
+        )
         .route("/api/autofill/form-schema", get(form_schema::form_schema))
         .route("/api/capture/jobs", post(capture::share))
         .route("/api/autofill/queue", get(queue::for_extension))
@@ -566,6 +572,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/agent/jobs/{id}/match", get(matching::for_agent))
         .route("/api/agent/queue/{id}", post(queue::agent_set))
         .route("/api/agent/queue/{id}/claim", post(queue::agent_claim))
+        .route(
+            "/api/agent/assist",
+            post(assist::assist).layer(DefaultBodyLimit::max(assist::MAX_BODY)),
+        )
         .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
         // Muse (Meta's cloud agent): an MCP server, and its resume links.

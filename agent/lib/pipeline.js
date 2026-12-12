@@ -220,7 +220,10 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
 
     // AI drafts (config.drafts, on by default) answer open questions; you
     // read and edit them with everything else before it's sent.
-    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false });
+    // The stuck-page helper (config.assist, on by default): the board's
+    // Gemini looks at a page the agent is stuck on and names one step.
+    const assist = config.assist !== false ? (page, shot) => portal.assist(item.id, page, shot) : null;
+    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
     if (all.stop !== 'final') {
@@ -242,7 +245,10 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
             ? `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000)
             : (STOPS[all.stop] || (() => all.stop))(all);
       if (all.stop !== 'needs_you') lessons.problem(site, note);
-      return finish({ outcome: 'needs_you', note, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', note, questions);
+      // What the stuck-page helper made of it, when it gave up.
+      const said = all.helper ? ` The AI helper: ${clean(all.helper).slice(0, 200)}` : '';
+      const told = (note + said).slice(0, 1000);
+      return finish({ outcome: 'needs_you', note: told, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', told, questions);
     }
 
     // Every page filled, on the one with Submit: the whole application goes

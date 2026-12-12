@@ -4,7 +4,9 @@
 //! ranking, resume file storage, the user's own story documents, and
 //! drafting answers with Groq or Gemini.
 
+pub mod answer_match;
 pub mod answers;
+pub mod assist;
 pub mod board_check;
 pub mod cloudflare;
 pub mod crypto;

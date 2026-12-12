@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
 import { log, HOME } from './config.js';
 import { looksLikeCaptcha, atsOf } from './rules.js';
+import { TRIES, FORBIDDEN, worthAsking, stuckPage, stepText, usable } from './assist.js';
 
 const SUBMIT_TEXT = /^(submit( my)?( application)?|apply|send application|apply now|submit & apply)$/i;
 // A step forward inside a multi-page application (never its Submit).
@@ -291,14 +292,14 @@ export class Browser {
     return sw.evaluate((a) => (globalThis.agentPutTailored ? globalThis.agentPutTailored(a) : { ok: false, error: 'the extension is older than 1.30.0' }), { entry, base64 });
   }
 
-  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0 } = {}) {
+  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [] } = {}) {
     const page = this.current();
     const sw = await this.worker();
     // A form drawn after load (Ashby, Lever) needs a moment to appear.
     let report = null;
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
-      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step });
+      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step, assist });
       if (report?.ok || !['no_form', 'no_script', 'page_changed'].includes(report?.error)) break;
       // The page was still drawing itself (or moved on) under the fill: wait
       // for it to stop, then fill it again.
@@ -943,26 +944,161 @@ export class Browser {
 
   // Fills every page up to the one with Submit: fill, and when nothing
   // required is left open, Next. Stops at anything for you.
-  async fillAll({ resumeId = '', drafts = false, maxPages = 10 } = {}) {
+  // `assist`: the stuck-page helper (lib/assist.js), `(page, screenshot) =>
+  // the board's answer`; without it a stuck page comes to you as before.
+  async fillAll({ resumeId = '', drafts = false, maxPages = 10, assist = null } = {}) {
     const pages = [];
+    let helper = '';
     for (let n = 0; n < maxPages; n++) {
       // A later page may have nothing to fill (Workday's Review): then it is
       // only a step to move past, or the last one.
       const hasForm = n === 0 || !!(await this.probe(3000));
-      const report = hasForm
-        ? await this.fill({ resumeId, drafts, summary: true, page: n })
-        : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], items: [], status: 'Nothing to fill on this page.' };
+      // The helper's choices on this page (typed by the fill, marked "Picked
+      // by AI" on the Queue page) and the steps it tried.
+      const helped = [];
+      const tried = [];
+      const fillPage = () =>
+        hasForm
+          ? this.fill({ resumeId, drafts, summary: true, page: n, assist: helped })
+          : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], items: [], status: 'Nothing to fill on this page.' };
+      let report = await fillPage();
       if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+      if ((await this.pageState()) === 'applied') return { ok: true, pages: [...pages, report], stop: 'applied' };
+      const openOf = (r) => r.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
+      let open = openOf(report);
+      // Open fields whose answer you gave but the list words otherwise: the helper.
+      while (assist && open.length && tried.length < TRIES && worthAsking('needs_you', open)) {
+        const step = await this.askHelper(assist, { problem: 'needs_you', report, tried });
+        if (!step.type) {
+          helper = step.why || helper;
+          break;
+        }
+        tried.push(stepText(step));
+        if (step.type === 'choose') helped.push({ label: step.field, value: step.value });
+        else await this.pressButton(step.button);
+        report = await fillPage();
+        if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+        open = openOf(report);
+      }
       pages.push(report);
-      if ((await this.pageState()) === 'applied') return { ok: true, pages, stop: 'applied' };
-      const open = report.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
-      if (open.length) return { ok: true, pages, stop: 'needs_you', open };
-      const next = await this.nextButton();
+      if (open.length) return { ok: true, pages, stop: 'needs_you', open, helper };
+      let next = await this.nextButton();
       if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-      const moved = await this.advance(next);
-      if (moved.stop) return { ok: true, pages, ...moved };
+      let moved = await this.advance(next);
+      // Next didn't move it: the helper looks at what's in the way.
+      while (assist && moved.stop === 'stuck' && tried.length < TRIES) {
+        const step = await this.askHelper(assist, { problem: 'stuck', report, errors: moved.errors, fieldErrors: moved.fields, tried });
+        if (!step.type) {
+          helper = step.why || helper;
+          break;
+        }
+        tried.push(stepText(step));
+        const before = await this.signature();
+        if (step.type === 'choose') {
+          helped.push({ label: step.field, value: step.value });
+          report = await fillPage();
+          if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+          pages[pages.length - 1] = report;
+        } else {
+          await this.pressButton(step.button);
+          await this.settle(1200);
+          // The button itself moved the page on.
+          if ((await this.signature()) !== before && !(await this.fieldErrors()).length) {
+            moved = {};
+            break;
+          }
+        }
+        next = await this.nextButton();
+        if (!next || next.submit) return { ok: true, pages, stop: 'final' };
+        moved = await this.advance(next);
+      }
+      if (moved.stop) return { ok: true, pages, ...moved, helper };
     }
     return { ok: true, pages, stop: 'too_many_pages' };
+  }
+
+  // One step from the stuck-page helper, checked: { type: 'choose' | 'click',
+  // ... }, or { why } when it gave up, failed or named a step it may not take.
+  async askHelper(assist, { problem, report, errors = [], fieldErrors = [], tried }) {
+    const page = stuckPage({ problem, url: this.current().url(), report, errors, fieldErrors, buttons: await this.visibleButtons(), tried });
+    let shot = '';
+    try {
+      shot = await this.jpeg();
+    } catch (err) {
+      return { why: `no screenshot: ${String(err?.message || err).slice(0, 80)}` };
+    }
+    let answer;
+    try {
+      answer = await assist(page, shot);
+    } catch (err) {
+      log('assist failed', String(err?.message || err).slice(0, 200));
+      return { why: '' };
+    }
+    const step = answer?.step;
+    if (step?.type === 'give_up') return { why: String(step.why || '').slice(0, 300) };
+    const ok = usable(step, page);
+    log('assist', answer?.model || '?', ok ? stepText(ok) : 'refused');
+    return ok || { why: '' };
+  }
+
+  // The window as a JPEG (base64), under the board's 900 KB.
+  async jpeg() {
+    const page = this.current();
+    for (const quality of [60, 40, 25]) {
+      const buf = await page.screenshot({ type: 'jpeg', quality, fullPage: false, timeout: 10_000 });
+      if (buf.length < 880 * 1024) return buf.toString('base64');
+    }
+    throw new Error('the screenshot is too large');
+  }
+
+  // The buttons and button-like links the page shows, by their text.
+  async visibleButtons() {
+    const out = [];
+    for (const frame of this.current().frames()) {
+      const found = await frame
+        .evaluate(() => {
+          const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          const els = document.querySelectorAll('button, [role=button], input[type=submit], input[type=button], a[role=button]');
+          return [...els]
+            .filter(visible)
+            .map((el) => (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
+            .filter((t) => t && t.length <= 80);
+        })
+        .catch(() => []);
+      out.push(...found);
+    }
+    return [...new Set(out)].slice(0, 30);
+  }
+
+  // Presses the button the helper named (never a forbidden one): by its
+  // role and name, else its text; a normal click, else the mouse.
+  async pressButton(text) {
+    if (!text || FORBIDDEN.test(text)) return false;
+    for (const frame of this.current().frames()) {
+      for (const loc of [
+        frame.getByRole('button', { name: text, exact: true }),
+        frame.getByRole('link', { name: text, exact: true }),
+        frame.getByText(text, { exact: true }),
+      ]) {
+        const target = loc.filter({ visible: true }).first();
+        if (!(await target.count().catch(() => 0))) continue;
+        const ok = await target.click({ timeout: 6000 }).then(
+          () => true,
+          async () => {
+            const box = await target.boundingBox().catch(() => null);
+            if (!box) return false;
+            await this.current().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            return true;
+          }
+        );
+        if (ok) {
+          log('assist pressed', text);
+          await this.settle(800);
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // Presses Next (`next`, from nextButton) and waits for the next step.

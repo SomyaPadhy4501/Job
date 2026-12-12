@@ -651,6 +651,58 @@
       });
     return F.choiceCandidates(items).map((item) => item.record);
   }
+  // Still-empty questions your answer bank holds under other wording
+  // ("Will you require sponsorship?" vs a paragraph listing visa types),
+  // "Have you been employed by X?" (your work history says), and lists that
+  // don't offer your answer as worded: the job board matches them
+  // (crates/api/src/answer_match.rs) and your own answer is typed, marked
+  // with where it came from. The board's AI only matches, never writes.
+  const MATCHABLE = ['question', 'manual', 'profile'];
+  async function matchSaved(records, active) {
+    const open = records
+      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && r.d.label && !isFile(r.d) && adapter.blank(r.d))
+      .filter((r) => MATCHABLE.includes(F.classify(r.d).kind))
+      .slice(0, 20);
+    if (!open.length) return;
+    const questions = [];
+    for (const [i, r] of open.entries()) {
+      if (!active()) return;
+      const intended = /^Not in this list/.test(r.reason || '') && r.values?.length ? F.clean(r.values[0]) : '';
+      let options = (r.seen || r.values?.seen || []).map((o) => F.clean(o)).filter(Boolean);
+      const type = r.d.picker ? 'combo' : r.d.type;
+      if (!options.length && ['select', 'radio', 'combo'].includes(type)) {
+        try {
+          options = F.realOptions(await adapter.peekOptions(r.d, active), 250);
+        } catch {}
+      }
+      // A profile field (a school, how you heard) is matched only to say which choice means your answer.
+      if (F.classify(r.d).kind === 'profile' && !intended) continue;
+      // An open text question ("Why us?") isn't: a saved essay can name
+      // another employer. The AI drafts take those, with your saved answers.
+      if (F.classify(r.d).kind === 'question' && !options.length) continue;
+      questions.push({ id: 'm' + i, label: F.clean(r.d.label).slice(0, 400), options: options.slice(0, 40), ...(intended ? { intended } : {}) });
+    }
+    if (!questions.length) return;
+    let found = [];
+    try {
+      found = (await api('matchAnswers', { company: companyName(), questions }))?.answers || [];
+    } catch (err) {
+      console.debug('[Job autofill] matching answers', err);
+      return;
+    }
+    for (const m of found) {
+      if (!active()) return;
+      const r = open[Number(String(m.id).slice(1))];
+      if (!r || !r.d.el?.isConnected || !adapter.blank(r.d)) continue;
+      const values = F.answerValues(r.d, m.value);
+      try {
+        if (await adapter.write(r.d, values, null, active, { own: true }))
+          Object.assign(r, { group: 'Filled', values, reason: F.clean(m.note || '') || 'From your saved answers: check it', action: null, matched: true, seen: undefined });
+      } catch (err) {
+        console.debug('[Job autofill]', err);
+      }
+    }
+  }
   // Still-empty one-line boxes no rule recognized: the AI names the profile
   // field each asks for (F.lookupCandidates), and it's filled from there.
   function lookupRecords(records) {
@@ -1174,7 +1226,21 @@
       // edit, or a question an earlier fill couldn't answer) come first.
       const mine = opts.answers?.length ? answerFinder(opts.answers) : null;
       const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page: opts.page || 0 }))) : [];
+      // The apply agent's stuck-page helper: the choice its AI picked, in a
+      // field where your own answer wasn't worded as the list words it
+      // (agent/lib/assist.js). Marked on the Queue page for you to check.
+      const helpedBy = opts.assist?.length
+        ? new Map(opts.assist.map((a) => [F.clean(a.label).slice(0, 300).toLowerCase(), F.clean(a.value).slice(0, 200)]))
+        : null;
       async function fillOne(d, key) {
+        const helped = helpedBy?.get(F.clean(d.label || d.name || d.automationId || '').slice(0, 300).toLowerCase());
+        if (helped && d.el.isConnected && adapter.blank(d)) {
+          const helpedValues = F.answerValues(d, helped);
+          try {
+            if (await adapter.write(d, helpedValues, null, active, { own: true }))
+              return { d, group: 'Filled', reason: 'Picked by AI from what the page shows, to match your answer: check it', values: [helped], action: null };
+          } catch {}
+        }
         const own = mine?.(d, key);
         let ownSeen = null;
         if (own && d.el.isConnected && adapter.blank(d)) {
@@ -1363,6 +1429,12 @@
           r.reason = 'The page cleared this after it was filled: check it';
         }
       }
+      try {
+        if (active()) await matchSaved(records, active);
+      } catch (err) {
+        console.debug('[Job autofill] matching answers', err);
+      }
+      if (!active()) return;
       if (app) offerDrafts(records, app);
       // AI drafts for the open questions still empty (not with a tailored
       // application, whose answers come from Claude above). Asked now, typed
@@ -1500,11 +1572,14 @@
       group: r.group,
       reason: r.reason || '',
       value,
+      // Your own answer the list didn't offer as worded (the stuck-page
+      // helper may pick the choice meaning it).
+      intended: /^Not in this list/.test(r.reason || '') && r.values?.length ? F.clean(r.values[0]).slice(0, 200) : '',
       drafted: r.group === 'AI drafts',
       // A choice nothing settled: its options, for the agent's form for you.
       // A category's choices ("Job Board > LinkedIn") when your answer was
       // the category.
-      options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
+      options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && r.seen?.length ? r.seen : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
         .slice(0, 30)
         .map((o) => F.clean(o).slice(0, 80)),
       // What a search list showed when nothing in it was taken: offered as
@@ -1534,7 +1609,10 @@
       picker.value = opts.resumeId;
     }
     const resumeId = picker.value;
-    const outcome = await runFill({ drafts: !!opts.drafts });
+    const assist = (Array.isArray(opts.assist) ? opts.assist : [])
+      .filter((a) => typeof a?.label === 'string' && typeof a?.value === 'string')
+      .slice(0, 20);
+    const outcome = await runFill({ drafts: !!opts.drafts, assist });
     if (!outcome) return { ok: false, error: 'page_changed', message: F.clean(status.textContent) || 'The page changed during the fill.' };
     if (outcome.drafting && opts.drafts) {
       await Promise.race([outcome.drafting, pause(45_000)]);

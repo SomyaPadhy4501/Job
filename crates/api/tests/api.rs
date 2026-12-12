@@ -7545,6 +7545,100 @@ fn a_summary(missing: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn fills_reuse_answers_from_work_history_and_lists_without_ai() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let mut profile = web.get("/api/me/profile").await.json();
+    profile["profile"]["experience"] = json!([{
+        "company": "Acme Corp", "title": "Engineer", "location": "", "startDate": "2022-01",
+        "endDate": "", "current": true, "description": ""
+    }]);
+    let saved = web
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({ "profile": profile["profile"], "version": profile["version"] }),
+        )
+        .await;
+    assert_eq!(
+        saved.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/autofill/match-answers",
+            json!({
+                "company": "Citigroup",
+                "questions": [
+                    { "id": "m0", "label": "Have you ever been employed by KPMG LLP in the last three years?", "options": ["Yes", "No"] },
+                    { "id": "m1", "label": "Have you previously worked for Acme Corp?", "options": ["Yes", "No"] },
+                    { "id": "m2", "label": "How did you hear about us?", "options": ["Social Media - LinkedIn", "Referral"], "intended": "LinkedIn" },
+                    { "id": "m3", "label": "Will you require visa sponsorship?", "options": ["Yes", "No"] }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let answers = res.json()["answers"].as_array().unwrap().clone();
+    // KPMG isn't in the history: No. Acme is: the user tells. The list's
+    // choice meaning "LinkedIn". Sponsorship: no saved answer, no AI here.
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["id"], "m0");
+    assert_eq!(answers[0]["value"], "No");
+    assert_eq!(answers[0]["how"], "history");
+    assert!(answers[0]["note"].as_str().unwrap().contains("KPMG"));
+    assert_eq!(answers[1]["id"], "m2");
+    assert_eq!(answers[1]["value"], "Social Media - LinkedIn");
+    // Only the extension's token.
+    assert_eq!(
+        web.json(
+            Method::POST,
+            "/api/autofill/match-answers",
+            json!({ "questions": [] })
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_stuck_page_helper_needs_an_agent_token_and_gemini() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let job = insert_job(&app.pool, &unique("Acme"), "Engineer").await;
+    let res = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
+        .await;
+    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
+    let body = json!({ "itemId": item, "screenshot": "/9j/AAAA", "problem": "stuck", "fields": [], "buttons": ["Next"] });
+    assert_eq!(
+        ext.json(Method::POST, "/api/agent/assist", body.clone())
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+    // No Gemini key on this board: the page goes to the user.
+    assert_eq!(
+        agent
+            .json(Method::POST, "/api/agent/assist", body)
+            .await
+            .status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn add_to_queue_is_enough_for_auto_apply_on_a_ready_system() {
     let Some(app) = app_with(|c| c.auto_apply_per_day = 1) else {
         return;

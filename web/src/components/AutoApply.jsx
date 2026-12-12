@@ -225,6 +225,10 @@ const SENDER = {
   muse: { who: 'Muse', check: 'Muse is told to type exactly this and to stop if anything differs; the board can’t see its browser to check.' },
 };
 
+// Answers reused from elsewhere (crates/api/src/answer_match.rs, the agent's
+// stuck-page helper): where each came from, shown under it.
+const SOURCE = /^(?:From your answer to|The choice that means your answer|Your work history|Picked by AI)/;
+
 const GROUPS = [
   ['drafted', 'Written by AI', 'Read each one: it goes out as written. Change any with “Edit answers”.'],
   ['filled', 'Filled in', 'From your profile, resume and saved answers.'],
@@ -530,6 +534,7 @@ export function AutoSummary({ item }) {
                     ) : (
                       f.value || <span className="muted">empty</span>
                     )}
+                    {!editing && SOURCE.test(f.reason || '') && <span className="auto-source small muted">{f.reason}</span>}
                   </dd>
                 </div>
               ))}

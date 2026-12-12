@@ -28,7 +28,9 @@
   // required. `drafts: true` lets the AI answer open questions and waits for it.
   // `summary`: also return this step's items for the approval summary
   // (`page`: the step, from 0; `title`: its heading).
-  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '' } = {}) => {
+  // `assist`: the stuck-page helper's choices, [{ label, value }], typed where
+  // your own answer wasn't worded as the list words it (marked for you).
+  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '', assist = [] } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
     // An application's first step reads your profile and saved answers
@@ -43,6 +45,7 @@
         summary: !!summary,
         page: Number(page) || 0,
         title: String(title || ''),
+        assist: Array.isArray(assist) ? assist.slice(0, 20).map((a) => ({ label: String(a?.label || '').slice(0, 300), value: String(a?.value || '').slice(0, 200) })) : [],
       });
       return reply || { ok: false, error: 'no_form', message: 'No frame on this page holds an application form.' };
     } catch (err) {

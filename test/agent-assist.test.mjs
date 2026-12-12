@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FORBIDDEN, TRIES, stepText, stuckPage, usable, worthAsking } from '../agent/lib/assist.js';
+
+const report = {
+  fields: [
+    { label: 'How Did You Hear About Us?', type: 'select', required: true, group: 'Needs you', reason: 'Not in this list: choose one of its options', options: ['Social Media - LinkedIn', 'Referral'], intended: 'LinkedIn' },
+    { label: 'Do you require sponsorship?', type: 'radio', required: true, group: 'Needs you', reason: 'Complete personally', options: ['Yes', 'No'] },
+    { label: 'First name', type: 'text', required: true, group: 'Filled', value: 'Ada' },
+    { label: 'Nickname', type: 'text', required: false, group: 'Filled', value: '' },
+  ],
+};
+
+test('the helper is asked only when it can help', () => {
+  assert.equal(worthAsking('stuck', []), true);
+  assert.equal(worthAsking('needs_you', report.fields.filter((f) => f.group === 'Needs you')), true);
+  assert.equal(worthAsking('needs_you', [report.fields[1]]), false);
+  assert.equal(TRIES, 3);
+});
+
+test('the page sent: open and required fields, errors, buttons, steps tried', () => {
+  const page = stuckPage({
+    problem: 'stuck',
+    url: 'https://acme.wd5.myworkdayjobs.com/x',
+    report,
+    errors: ['Errors Found'],
+    fieldErrors: [{ label: 'Do you require sponsorship?', error: 'This field is required' }],
+    buttons: ['Save and Continue', 'Back', 'Back', ''],
+    tried: ['click: Close'],
+  });
+  assert.equal(page.fields.length, 3);
+  assert.equal(page.fields[1].reason, 'This field is required');
+  assert.deepEqual(page.buttons, ['Save and Continue', 'Back']);
+  assert.ok(page.errors.includes('Do you require sponsorship?: This field is required'));
+});
+
+test("the board's step is checked again", () => {
+  const page = stuckPage({ problem: 'needs_you', report, buttons: ['Save and Continue', 'Submit', 'Close'], tried: ['click: Close'] });
+  assert.deepEqual(usable({ type: 'click', button: 'save and continue', why: 'x' }, page), { type: 'click', button: 'save and continue', why: 'x' });
+  assert.equal(usable({ type: 'click', button: 'Submit' }, page), null);
+  assert.equal(usable({ type: 'click', button: 'Close' }, page), null, 'already tried');
+  assert.equal(usable({ type: 'click', button: 'Delete' }, page), null, 'not on the page');
+  assert.deepEqual(usable({ type: 'choose', field: 'how did you hear about us?', value: 'Social Media - LinkedIn' }, page), {
+    type: 'choose',
+    field: 'How Did You Hear About Us?',
+    value: 'Social Media - LinkedIn',
+    why: '',
+  });
+  assert.equal(usable({ type: 'choose', field: 'Do you require sponsorship?', value: 'No' }, page), null, 'never an answer you did not give');
+  assert.equal(usable({ type: 'give_up', why: 'x' }, page), null);
+  assert.equal(stepText({ type: 'choose', field: 'A', value: 'B' }), 'choose: A: B');
+  for (const b of ['Submit application', 'Apply now', 'Withdraw', 'Sign out', 'Cancel']) assert.ok(FORBIDDEN.test(b), b);
+  for (const b of ['Save and Continue', 'Next', 'Close', 'OK', 'Dismiss']) assert.ok(!FORBIDDEN.test(b), b);
+});

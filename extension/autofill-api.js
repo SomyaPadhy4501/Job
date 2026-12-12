@@ -495,6 +495,54 @@
         .map((s) => ({ id: s.id, reason: text(s.reason, 200) }));
       return { drafts, skipped };
     }
+    // Questions the fill couldn't answer, matched on the job board to your
+    // own saved answers worded another way, to your work history ("Have you
+    // been employed by X?"), or to the choice in a list that means your
+    // answer. The board's AI only matches: it never writes an answer. Only
+    // from an application page, never LinkedIn / Indeed / Glassdoor; with
+    // "Draft open questions with AI" off, only the rules run (no AI).
+    if (msg.type === 'autofill:matchAnswers') {
+      if (isPopup) throw new Error('Answers are only matched on application pages.');
+      const pageUrl = sender.url.slice(0, 2000);
+      if (JobApplicationPages.jobPage(pageUrl).sensitive) return { answers: [] };
+      const { aiDrafts } = await chrome.storage.local.get({ aiDrafts: true });
+      const text = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+      const questions = (Array.isArray(msg.questions) ? msg.questions.slice(0, 20) : [])
+        .map((q) => ({
+          id: typeof q?.id === 'string' && /^m\d{1,2}$/.test(q.id) ? q.id : '',
+          label: text(q?.label, 400),
+          options: Array.isArray(q?.options)
+            ? [...new Set(q.options.filter((o) => typeof o === 'string').map((o) => text(o, 200)).filter(Boolean))].slice(0, 40)
+            : [],
+          intended: text(q?.intended, 200),
+        }))
+        .filter((q) => q.id && q.label);
+      if (!questions.length) return { answers: [] };
+      const res = await request(
+        'match-answers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ company: text(msg.company, 200), questions, ai: aiDrafts !== false }),
+        },
+        true,
+        false,
+        28000
+      );
+      if (!res) return { answers: [] };
+      const data = await res.json();
+      // Only the questions sent, each once; a list's answer only one of its own choices.
+      const open = new Map(questions.map((q) => [q.id, q]));
+      const answers = (Array.isArray(data?.answers) ? data.answers : []).flatMap((a) => {
+        const q = typeof a?.id === 'string' ? open.get(a.id) : null;
+        const value = text(a?.value, 600);
+        if (!q || !value) return [];
+        open.delete(q.id);
+        if (q.options.length && !q.options.includes(value)) return [];
+        return [{ id: q.id, value, how: text(a.how, 20), note: text(a.note, 300) }];
+      });
+      return { answers };
+    }
     if (msg.type === 'autofill:saveAnswers') {
       if (!Array.isArray(msg.answers) || !msg.answers.length) throw new Error('Choose answers to save.');
       const answers = msg.answers.map(({ question, answer, company }) => {

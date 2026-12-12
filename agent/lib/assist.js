@@ -1,0 +1,80 @@
+// The stuck-page helper's agent half (crates/accounts/src/assist.rs is the
+// board's): when a page won't go on, or a list didn't take your answer as
+// worded, the agent sends a screenshot of the page with its fields, errors
+// and buttons to the board, whose Gemini names one step: choose the choice
+// that means your own answer, press a button that isn't Submit, or give up.
+// The agent does it and looks again, at most TRIES times on a page, never the
+// same step twice. Pure, tested in test/agent-assist.test.mjs.
+
+export const TRIES = 3;
+
+// Buttons the agent never presses for the helper, whatever it says (the
+// board refuses them too): sending, applying, leaving or undoing.
+export const FORBIDDEN = /\b(?:submit|send|apply|finish|complete|confirm and|withdraw|delete|remove|discard|cancel|sign ?out|log ?out|decline|reject|unsubscribe|close account)\b/i;
+
+const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+// A field the fill left open that the helper can do something with: one
+// where your own answer wasn't in the list (`intended`).
+export const helpable = (f) => !!clean(f?.intended);
+
+// Whether to ask: a page that won't move on, or open fields where your own
+// answer just wasn't worded as the list words it. Open questions only you
+// can answer go to you, not to the AI.
+export function worthAsking(problem, open = []) {
+  if (problem === 'stuck') return true;
+  return open.some(helpable);
+}
+
+// What the board is sent about the page (no screenshot here).
+export function stuckPage({ problem, url = '', report, errors = [], fieldErrors = [], buttons = [], tried = [] }) {
+  const flagged = new Map(fieldErrors.map((e) => [clean(e.label).toLowerCase(), clean(e.error)]));
+  const fields = (report?.fields || [])
+    .filter((f) => f.required || f.group === 'Needs you' || flagged.has(clean(f.label).toLowerCase()))
+    .slice(0, 40)
+    .map((f) => ({
+      label: clean(f.label).slice(0, 300),
+      type: clean(f.type).slice(0, 20),
+      options: (f.options || []).map(clean).filter(Boolean).slice(0, 40),
+      value: clean(f.value).slice(0, 200),
+      intended: clean(f.intended).slice(0, 200),
+      reason: clean(flagged.get(clean(f.label).toLowerCase()) || f.reason).slice(0, 200),
+      required: !!f.required,
+    }))
+    .filter((f) => f.label);
+  return {
+    problem: problem === 'needs_you' ? 'needs_you' : 'stuck',
+    url: clean(url).slice(0, 300),
+    errors: [...new Set([...errors, ...fieldErrors.map((e) => `${clean(e.label)}: ${clean(e.error)}`)].map(clean).filter(Boolean))].slice(0, 10),
+    fields,
+    buttons: [...new Set(buttons.map(clean).filter(Boolean))].slice(0, 30),
+    tried: tried.slice(0, 10),
+  };
+}
+
+// The step as the agent records it ("click: Close"), to never repeat it.
+export function stepText(step) {
+  if (step?.type === 'choose') return `choose: ${clean(step.field)}: ${clean(step.value)}`;
+  if (step?.type === 'click') return `click: ${clean(step.button)}`;
+  return 'give up';
+}
+
+// The board's step, checked again here: a button must be one the page
+// showed and never a forbidden one; a choice must name a field the page has
+// and come with a value; never a step already tried. Anything else: null.
+export function usable(step, page) {
+  if (!step || typeof step !== 'object') return null;
+  if (page.tried.includes(stepText(step))) return null;
+  if (step.type === 'click') {
+    const b = clean(step.button);
+    if (!b || FORBIDDEN.test(b) || !page.buttons.some((x) => x.toLowerCase() === b.toLowerCase())) return null;
+    return { type: 'click', button: b, why: clean(step.why).slice(0, 300) };
+  }
+  if (step.type === 'choose') {
+    const field = page.fields.find((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    const value = clean(step.value);
+    if (!field || !field.intended || !value) return null;
+    return { type: 'choose', field: field.label, value, why: clean(step.why).slice(0, 300) };
+  }
+  return null;
+}

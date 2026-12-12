@@ -468,6 +468,7 @@ details.qgroup[open] > summary h3::before { content: '▾'; }
 .auto-row { display: grid; grid-template-columns: minmax(140px, 1fr) 2fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); }
 .auto-row dt { font-size: 12.5px; color: var(--text-muted); }
 .auto-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.auto-row .auto-source { display: block; margin-top: 3px; font-size: 11.5px; }
 .auto-row dd.auto-long { white-space: pre-wrap; }
 .auto-row dd input, .auto-row dd select, .auto-row dd textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; white-space: normal; }
 .auto-row dd textarea { min-height: 96px; resize: vertical; }

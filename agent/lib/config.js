@@ -58,6 +58,13 @@ export const DEFAULTS = {
   // marked "Written by AI" in the application you approve, and you can
   // change each one there. false: open questions come to you empty.
   drafts: true,
+  // true: a page the agent is stuck on (Next doesn't move it, or a list
+  // doesn't word your answer the way you did) goes to the board's Gemini
+  // with a screenshot, which names one step: the choice meaning your own
+  // answer, or a button to press (never Submit), or giving up. At most 3
+  // tries a page; anything it picks is marked on the Queue page. false:
+  // those pages come to you.
+  assist: true,
   // Milliseconds between requests to a non-loopback portal (the live site's
   // firewall blocks bursts: keep 30 s).
   minIntervalMs: 30_000,

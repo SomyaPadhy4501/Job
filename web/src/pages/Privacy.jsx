@@ -53,6 +53,23 @@ export default function Privacy() {
           extension's settings, and delete "Your story" any time by emptying it on Profile.
         </li>
         <li>
+          <strong>Reused answers (Groq, then Google Gemini).</strong> When a fill leaves questions open, this site sends
+          those questions (with their choices) and your saved answers that share words with them to Groq and, if Groq
+          can't answer, Gemini, which only says which of your saved answers asks the same thing, or which choice means
+          your answer. Your own answer is then typed, marked "From your answer to …" for you to check. This includes
+          questions only you can answer, such as sponsorship, and your answers to them. "Have you been employed by …?" is
+          answered from the work history in your profile without any AI. Turn the AI part off with "Draft open questions
+          with AI" in the extension's settings.
+        </li>
+        <li>
+          <strong>Stuck-page helper (Google Gemini).</strong> When the apply agent on your computer is stuck on a page of
+          an application, it sends this site a screenshot of that page (which can show your name, email, address and
+          answers) with the page's fields and buttons, and this site sends it to Google's Gemini API, a Gemini Live
+          model first. Gemini names one step; the screenshot isn't stored here. While this site uses Gemini's free tier,
+          Google's terms let it use what is sent to improve its products. Turn it off with <code>"assist": false</code> in
+          the agent's config.json.
+        </li>
+        <li>
           <strong>AI resume match (Cloudflare Workers AI, Google Gemini, Groq).</strong> When you look at a job's match, this
           site sends Cloudflare's Workers AI (or, if this site isn't set up with Cloudflare, Google's Gemini API), from its
           own server, the job (title and description) and the text of your resumes with your email, phone, links, address

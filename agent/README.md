@@ -50,6 +50,7 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | Key | Default | Meaning |
 |---|---|---|
 | `accounts` | `false` | Lets the extension sign in and create accounts on job sites with your saved job-site login. Off: those jobs come back as `needs_you`. |
+| `assist` | `true` | When a page won't go on, or a list doesn't word your answer the way you did, a screenshot of it goes to the board's Gemini, which names one step: the choice meaning your own answer, or a button to press (never Submit), or giving up. At most 3 tries a page; anything it picks is marked "Picked by AI" in the application you approve. `false`: those pages come to you. |
 | `drafts` | `true` | The AI writes answers to open questions; they're marked "Written by AI" in the application you approve, and you can change each one there. Questions only you can answer (sponsorship, EEO, pay…) are never drafted. `false`: open questions come to you empty. |
 | `watchIntervalMs` | 120000 | How often the runner looks at the queue. |
 | `idleCloseMs` | 600000 | When it closes an idle browser. It never closes one that has a filled form waiting in a tab. |

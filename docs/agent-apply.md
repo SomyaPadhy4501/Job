@@ -81,6 +81,30 @@ questions only the user can answer (eligibility, sponsorship, EEO, pay,
 dates) are never drafted. Drafts are marked "Written by AI" in the summary,
 for the user to change before approving.
 
+Reused answers (owner's call, 2026-12-12; `crates/accounts/src/answer_match.rs`,
+`POST /api/autofill/match-answers`): after a fill, the questions still open
+go to the board, which matches each to a question the user already answered
+under other wording (Groq, then Gemini, shown the saved questions and
+answers; it names which one, never writes an answer), answers "Have you been
+employed by X?" "No" when X isn't in the profile's work history, and picks
+the choice meaning the user's answer when a list words it otherwise. The
+extension types the user's own answer, marked "From your answer to …" on
+the Queue page. Muse's `answer_fields` uses the same matching. Questions only
+the user can answer are matched too, but only ever to the user's own answer.
+
+Stuck-page helper (owner's call, 2026-12-12; `crates/accounts/src/assist.rs`,
+`POST /api/agent/assist`, `agent/lib/assist.js`; config `assist`, on by
+default): when Next doesn't move a page, or a list didn't take the user's
+answer as worded, the agent sends a JPEG screenshot with the page's fields,
+errors and buttons. A Gemini Live model (`GEMINI_LIVE_MODEL`, default
+`gemini-4-live`, asked through a function call since Live models answer in
+audio; `GEMINI_LIVE=false` skips it), else a normal Gemini request with the
+image, names one step: the choice meaning the user's own answer, a button
+the page shows that isn't Submit/Apply/Withdraw/…, or giving up. The board
+and the agent both check it; at most 3 tries a page, never the same step
+twice. Choices it picks are marked "Picked by AI" on the Queue page. The
+screenshot isn't stored.
+
 ## The queue
 
 `apply_queue` (migrations/007_alerts.sql) holds one row per job the user

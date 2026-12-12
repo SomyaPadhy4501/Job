@@ -868,7 +868,34 @@ async fn answer_fields(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult
             },
         })
         .collect();
-    let answers = answer_all(&profile, &saved, &row.company, &a.fields);
+    let mut answers = answer_all(&profile, &saved, &row.company, &a.fields);
+    // Required questions worded unlike the user's saved ones, and "Have you
+    // worked for X?" from their work history: matched as the extension's
+    // fill matches them (crate::answer_match), the user's own answer reused.
+    let open: Vec<accounts::answer_match::Question> = answers
+        .iter()
+        .zip(&a.fields)
+        .enumerate()
+        .filter(|(_, (x, f))| {
+            x.required && x.value.is_none() && x.source != "resume" && f.kind != "file"
+        })
+        .map(|(i, (_, f))| accounts::answer_match::Question {
+            id: i.to_string(),
+            label: f.label.clone(),
+            options: f.options.clone(),
+            intended: String::new(),
+        })
+        .collect();
+    if !open.is_empty() {
+        let open = accounts::answer_match::clean_questions(open);
+        for m in crate::answer_match::match_for(state, user_id, &row.company, open, true).await? {
+            if let Some(x) = m.id.parse::<usize>().ok().and_then(|i| answers.get_mut(i)) {
+                x.value = Some(m.value);
+                x.source = "matched";
+                x.why = m.note;
+            }
+        }
+    }
     let ask: Vec<&str> = answers
         .iter()
         .filter(|x| x.required && x.value.is_none() && x.source != "resume")
