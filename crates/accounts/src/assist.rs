@@ -171,8 +171,10 @@ from its choices or from the screenshot.\n\
 dismiss a notice, or move on when nothing is left to fill. Never a button that submits, \
 sends, applies, withdraws, deletes, cancels or signs out.\n\
 - give_up: when the page needs an answer only the candidate can give (a field with no \
-intended answer, an agreement, sponsorship, pay, dates), a CAPTCHA, a sign-in, or when \
-the steps already tried didn't help. Say what the candidate must do, in one sentence.\n\
+intended answer, an agreement, sponsorship, pay), a CAPTCHA, a sign-in, or when the \
+steps already tried didn't help. A field with an intended answer (a start date from the \
+candidate's profile, say) is not one of those: the agent types it. Say what the \
+candidate must do, in one sentence.\n\
 Never invent an answer. Never repeat a step that was already tried.";
 
 /// What the model reads with the screenshot.

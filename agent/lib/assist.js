@@ -26,6 +26,18 @@ export function worthAsking(problem, open = []) {
   return open.some(helpable);
 }
 
+// Typed boxes that didn't take the value the fill had for them (from your
+// profile or saved answers): "Not in this list" on a box you type into, such
+// as Workday's date boxes ("Desired Start Date (month)"), which take only
+// real keystrokes. The agent types those values itself (Browser.typeRefused).
+// Never a list, a choice or a box to tick.
+const TYPED = new Set(['text', 'number', 'tel', 'email', 'url', 'search', '']);
+export function refusedBoxes(report) {
+  return (report?.fields || []).filter(
+    (f) => f.id && clean(f.intended) && /^Not in this list/.test(f.reason || '') && (f.datePart || (TYPED.has(clean(f.type)) && !(f.options || []).length))
+  );
+}
+
 // What the board is sent about the page (no screenshot here).
 export function stuckPage({ problem, url = '', report, errors = [], fieldErrors = [], buttons = [], tried = [] }) {
   const flagged = new Map(fieldErrors.map((e) => [clean(e.label).toLowerCase(), clean(e.error)]));

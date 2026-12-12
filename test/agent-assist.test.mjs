@@ -52,3 +52,18 @@ test("the board's step is checked again", () => {
   for (const b of ['Submit application', 'Apply now', 'Withdraw', 'Sign out', 'Cancel']) assert.ok(FORBIDDEN.test(b), b);
   for (const b of ['Save and Continue', 'Next', 'Close', 'OK', 'Dismiss']) assert.ok(!FORBIDDEN.test(b), b);
 });
+
+test('boxes the agent types itself: typed boxes that refused a value it had, never lists or choices', async () => {
+  const { refusedBoxes } = await import('../agent/lib/assist.js');
+  const report = {
+    fields: [
+      { id: 'm', label: 'What is your desired start date? (month)', type: 'text', datePart: 'month', reason: 'Not in this list: choose one of its options', intended: '01' },
+      { id: 'p', label: 'Postal Code', type: 'text', reason: 'Not in this list: choose one of its options', intended: '02115' },
+      { id: 's', label: 'State', type: 'combo', reason: 'Not in this list: choose one of its options', intended: 'Massachusetts', options: ['Massachusetts'] },
+      { id: 'r', label: 'Relocate?', type: 'radio', reason: 'Not in this list: choose one of its options', intended: 'Yes' },
+      { id: 'q', label: 'Why us?', type: 'textarea', reason: 'New question: answer it', intended: '' },
+      { id: '', label: 'No id', type: 'text', reason: 'Not in this list: choose one of its options', intended: 'x' },
+    ],
+  };
+  assert.deepEqual(refusedBoxes(report).map((f) => f.id), ['m', 'p']);
+});

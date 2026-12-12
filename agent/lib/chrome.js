@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
 import { log, HOME } from './config.js';
 import { looksLikeCaptcha, atsOf } from './rules.js';
-import { TRIES, FORBIDDEN, worthAsking, stuckPage, stepText, usable } from './assist.js';
+import { TRIES, FORBIDDEN, worthAsking, stuckPage, stepText, usable, refusedBoxes } from './assist.js';
 
 const SUBMIT_TEXT = /^(submit( my)?( application)?|apply|send application|apply now|submit & apply)$/i;
 // A step forward inside a multi-page application (never its Submit).
@@ -967,7 +967,7 @@ export class Browser {
       let report = await fillPage();
       if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
       if ((await this.pageState()) === 'applied') return { ok: true, pages: [...pages, report], stop: 'applied' };
-      report = await this.typeDateParts(report, fillPage);
+      report = await this.typeRefused(report, fillPage);
       const openOf = (r) => r.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
       let open = openOf(report);
       // Open fields whose answer you gave but the list words otherwise: the helper.
@@ -1021,12 +1021,14 @@ export class Browser {
     return { ok: true, pages, stop: 'too_many_pages' };
   }
 
-  // Date boxes a page takes only from real keystrokes (Workday's "Desired
-  // Start Date" month / day / year): the value the fill had for each (your
-  // profile's start date) is typed by the agent, then the page is filled
-  // again so its report says what the boxes hold now.
-  async typeDateParts(report, fillPage) {
-    const parts = (report?.fields || []).filter((f) => f.datePart && f.intended && f.id && /^Not in this list/.test(f.reason || ''));
+  // Boxes a page takes only from real keystrokes (Workday's date boxes,
+  // its "Desired Start Date" month / day / year, and any other site's typed
+  // box that refused the value): the value the fill had for each, from your
+  // profile or saved answers, is typed by the agent, then the page is filled
+  // again so its report says what the boxes hold now. Only typed boxes, never
+  // a list, a choice or a box to tick (refusedBoxes in lib/assist.js).
+  async typeRefused(report, fillPage) {
+    const parts = refusedBoxes(report);
     if (!parts.length) return report;
     let typed = 0;
     for (const f of parts) {
@@ -1034,10 +1036,24 @@ export class Browser {
         const box = frame.locator(`[id="${String(f.id).replace(/["\\]/g, '\\$&')}"]`).first();
         if (!(await box.count().catch(() => 0))) continue;
         try {
-          await box.click({ timeout: 4000 });
-          await box.press('ControlOrMeta+A').catch(() => {});
-          await box.pressSequentially(String(f.intended), { delay: 60 });
-          await box.press('Tab');
+          // Workday lays a display over its date boxes that takes the click:
+          // a normal click, else the mouse where the box is (on whatever
+          // lies over it), then the box focused and the value typed on the
+          // keyboard, which goes to whatever has the focus.
+          const page = this.current();
+          const clicked = await box.click({ timeout: 3000 }).then(
+            () => true,
+            () => false
+          );
+          if (!clicked) {
+            await box.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+            const at = await box.boundingBox().catch(() => null);
+            if (at) await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+          }
+          await box.focus({ timeout: 3000 }).catch(() => {});
+          await page.keyboard.press('ControlOrMeta+A').catch(() => {});
+          await page.keyboard.type(String(f.intended), { delay: 60 });
+          await page.keyboard.press('Tab');
           typed++;
         } catch (err) {
           log('date part not typed', f.label, String(err?.message || err).split('\n')[0].slice(0, 80));
@@ -1046,7 +1062,7 @@ export class Browser {
       }
     }
     if (!typed) return report;
-    log('typed date parts', typed);
+    log('typed refused boxes', typed);
     await this.settle(600);
     const again = await fillPage();
     return again?.ok ? again : report;
