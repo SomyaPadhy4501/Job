@@ -263,8 +263,14 @@ makes it and the message to paste into Muse).
   per user.
 
 What Muse gets goes to Meta under Meta's terms (the Privacy page says so).
-Sign-ins use the job-site login the user saves in Muse itself; the
-extension's copy never leaves the computer. Not verified against the real
+Sign-ins (owner's call, 2026-12-11): `get_site_login` gives Muse the
+job-site login saved on the board (`workday_login`, the Autofill page) for
+the job it holds, and `get_email_code` the code or verification link that
+job's site emailed in the last 15 minutes, from the user's connected Gmail
+(`connectors::mail_for_application`, the extension's lookup by the job's
+address). Muse signs in, or creates the account with that login, without
+asking; each hand-out is a `login` / `email` event in the job's history.
+Never identity-provider sign-ins or CAPTCHAs. Not verified against the real
 Muse: its MCP client is written by Muse itself, so the server keeps to plain
 JSON-RPC over POST (`initialize`, `ping`, `tools/list`, `tools/call`; a
 notification gets 202; `GET` gets 405).

@@ -871,3 +871,118 @@ pub async fn ext_verify_link(
         None => json!({ "link": null, "messageId": null }),
     }))
 }
+
+// ---------------------------------------------------------------------------
+// Muse (crates/api/src/muse.rs): the same lookups, by the application's address
+
+/// What Muse asks the user's Gmail for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// A one-time code to type.
+    Code,
+    /// The link that verifies the new account, to open.
+    Link,
+}
+
+/// The base domain of a host (its last two labels), e.g. `ashbyhq.com` for
+/// `jobs.ashbyhq.com`.
+fn base_domain(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    labels[labels.len().saturating_sub(2)..].join(".")
+}
+
+/// The newest unused code (or verification link) from the last 15 minutes
+/// in the user's connected Gmail, sent by the site of `url` (a Workday
+/// company's own mail, a Greenhouse board's, else the site's own domain,
+/// naming `company` when that domain sends for many employers). `skip`:
+/// message ids already used. `Ok(None)`: nothing has arrived yet.
+pub async fn mail_for_application(
+    state: &AppState,
+    user_id: Uuid,
+    url: &str,
+    company: &str,
+    wanted: Wanted,
+    shape: CodeShape,
+    skip: &[String],
+) -> ApiResult<Option<(String, String)>> {
+    let skip = parse_skip(skip);
+    let company = parse_company(Some(company));
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .ok_or_else(|| ApiError::bad("That job's address isn't a web address."))?;
+    client(state)?;
+    count_read(state, user_id).await?;
+    if let Some(tenant) = gmail::workday_tenant(url) {
+        let mail_for = For {
+            tenant: &tenant,
+            company: "",
+            domains: &[],
+        };
+        return match wanted {
+            Wanted::Code => {
+                first(state, user_id, Site::Workday, mail_for, &skip, |m| {
+                    gmail::pick_code(&m.text, shape)
+                })
+                .await
+            }
+            Wanted::Link => {
+                first(state, user_id, Site::Workday, mail_for, &skip, |m| {
+                    gmail::verify_link(&m.hrefs, &tenant)
+                })
+                .await
+            }
+        };
+    }
+    if wanted == Wanted::Code && (host == "greenhouse.io" || host.ends_with(".greenhouse.io")) {
+        let board = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.path_segments()?.next().map(str::to_owned))
+            .unwrap_or_default();
+        let tenant = parse_tenant(Site::Greenhouse, Some(&board))?;
+        let mail_for = For {
+            tenant: &tenant,
+            company: &company,
+            domains: &[],
+        };
+        return first(state, user_id, Site::Greenhouse, mail_for, &skip, |m| {
+            gmail::pick_code(&m.text, shape)
+        })
+        .await;
+    }
+    let domains = parse_domains(&[base_domain(&host)]);
+    if domains.is_empty() {
+        return Err(ApiError::bad("Unknown job site."));
+    }
+    let mail_for = For {
+        tenant: "",
+        company: &company,
+        domains: &domains,
+    };
+    match wanted {
+        Wanted::Code => {
+            first(state, user_id, Site::Other, mail_for, &skip, |m| {
+                gmail::pick_code(&m.text, shape)
+            })
+            .await
+        }
+        Wanted::Link => {
+            first(state, user_id, Site::Other, mail_for, &skip, |m| {
+                gmail::verify_link_on(&m.hrefs, &domains)
+            })
+            .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod muse_mail_tests {
+    use super::base_domain;
+
+    #[test]
+    fn base_domains() {
+        assert_eq!(base_domain("jobs.ashbyhq.com"), "ashbyhq.com");
+        assert_eq!(base_domain("careers.acme.com"), "acme.com");
+        assert_eq!(base_domain("acme.com"), "acme.com");
+    }
+}

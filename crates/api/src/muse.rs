@@ -75,9 +75,18 @@ pub const INSTRUCTIONS: &str = "You fill job applications from the user's Job Bo
 queue, only while their own computer's apply agent is off.\n\
 1. Call get_next_job. If it returns no job, stop.\n\
 2. Open applicationUrl in your browser. If it shows the posting, press its Apply button.\n\
-3. If the site asks you to sign in or make an account, use the job-site email and password \
-the user saved with you for job sites. Never sign in with Google, Apple, Microsoft, LinkedIn, \
-Facebook, Indeed or GitHub. Never solve a CAPTCHA or a puzzle: report needs_you instead.\n\
+3. If the site asks you to sign in or make an account, call get_site_login for the user's \
+job-site email and password, and use them on that site only: sign in with them (by email, \
+never Google, Apple, Microsoft, LinkedIn, Facebook, Indeed or GitHub). If the site says there \
+is no account, or one sign-in fails, create the account with that same email and password, \
+ticking only the boxes the sign-up form requires; if creating says the account exists, sign \
+in. Try each at most twice on a site, so the account isn't locked. When the site asks for a \
+code sent by email, call get_email_code with kind code and type the code; when it asks you to \
+open a link from an email, call get_email_code with kind link and open that link in your \
+browser. Mail can take a minute: when it returns nothing, wait 20 seconds and call it again, \
+up to 6 times, passing the messageIds you already used in skip. Never write the password in \
+a note, a field label or anything you report. Never solve a CAPTCHA or a puzzle: report \
+needs_you instead.\n\
 4. On each page, send every field's label (with its type, its choices, and whether it is \
 required) to answer_fields. Type or pick exactly the values it returns. Leave every field it \
 returns no value for empty: never guess, never write an answer yourself. Upload the resume \
@@ -353,6 +362,30 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "get_site_login",
+            "description": "The user's job-site email and password, for signing in to (or \
+                creating an account on) the site of the job you hold. Type them only into that \
+                site's own sign-in or sign-up form.",
+            "inputSchema": item,
+        },
+        {
+            "name": "get_email_code",
+            "description": "From the user's Gmail: the newest code (kind code) or account \
+                verification link (kind link) the job's site emailed in the last 15 minutes. \
+                Null when none has arrived yet: wait 20 seconds and ask again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "itemId": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["code", "link"] },
+                    "length": { "type": "integer", "minimum": 4, "maximum": 10, "description": "The code's length, when the page says." },
+                    "digitsOnly": { "type": "boolean" },
+                    "skip": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "messageIds you already used." },
+                },
+                "required": ["itemId", "kind"],
+            },
+        },
+        {
             "name": "get_resume_link",
             "description": "A fresh download link (15 minutes) for the job's resume file.",
             "inputSchema": item,
@@ -458,6 +491,8 @@ async fn call(state: &AppState, user_id: Uuid, params: &Value) -> Value {
             "get_next_job" => next_job(state, user_id).await,
             "answer_fields" => answer_fields(state, user_id, args).await,
             "get_resume_link" => resume_link_tool(state, user_id, args).await,
+            "get_site_login" => site_login(state, user_id, args).await,
+            "get_email_code" => email_code(state, user_id, args).await,
             "report_result" => report(state, user_id, args).await,
             "report_submitted" => report_submitted(state, user_id, args).await,
             "release_job" => release(state, user_id, args).await,
@@ -881,6 +916,78 @@ async fn resume_link_tool(state: &AppState, user_id: Uuid, raw: Value) -> ApiRes
     }))
 }
 
+/// `get_site_login`: the job-site login saved on the board (Autofill page),
+/// for the job Muse holds. Logged, so the user sees it in the job's history.
+async fn site_login(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value> {
+    let a: ItemArgs = args(raw)?;
+    let row = held(state, user_id, &a.item_id).await?;
+    let Some((email, password)) = crate::workday_login::login_of(state, user_id).await? else {
+        return Err(ApiError::bad(
+            "The user hasn't saved a job-site login on the board. Report needs_you with the \
+             question: Save your job-site email and password on the Autofill page.",
+        ));
+    };
+    crate::queue::log(state, user_id, row.id, Actor::Muse, "login", None, None).await?;
+    Ok(json!({
+        "email": email,
+        "password": password,
+        "useOnlyOn": application_url(&row.apply_url),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailArgs {
+    #[serde(default)]
+    item_id: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    length: Option<usize>,
+    #[serde(default)]
+    digits_only: bool,
+    #[serde(default)]
+    skip: Vec<String>,
+}
+
+/// `get_email_code`: a code or verification link the job's site emailed the
+/// user, from their connected Gmail (the same lookup the extension uses).
+async fn email_code(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value> {
+    let a: MailArgs = args(raw)?;
+    let wanted = match a.kind.trim() {
+        "code" => crate::connectors::Wanted::Code,
+        "link" => crate::connectors::Wanted::Link,
+        _ => return Err(ApiError::bad("Ask for kind code or kind link.")),
+    };
+    let row = held(state, user_id, &a.item_id).await?;
+    let shape = accounts::gmail::CodeShape {
+        length: a.length.filter(|l| (4..=10).contains(l)),
+        digits_only: a.digits_only,
+    };
+    let found = crate::connectors::mail_for_application(
+        state,
+        user_id,
+        &application_url(&row.apply_url),
+        &row.company,
+        wanted,
+        shape,
+        &a.skip,
+    )
+    .await?;
+    let key = if wanted == crate::connectors::Wanted::Code {
+        "code"
+    } else {
+        "link"
+    };
+    Ok(match found {
+        Some((value, message_id)) => {
+            crate::queue::log(state, user_id, row.id, Actor::Muse, "email", None, None).await?;
+            json!({ key: value, "messageId": message_id })
+        }
+        None => json!({ key: null, "messageId": null, "tryAgainInSeconds": 20 }),
+    })
+}
+
 async fn report(state: &AppState, user_id: Uuid, raw: Value) -> ApiResult<Value> {
     let a: ReportArgs = args(raw)?;
     let status = a.status.trim();
@@ -1082,7 +1189,7 @@ mod tests {
     fn every_tool_has_a_name_a_description_and_an_object_schema() {
         let list = tools();
         let tools = list.as_array().expect("a list");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
         for t in tools {
             assert!(t["name"].as_str().is_some_and(|n| !n.is_empty()));
             assert!(t["description"].as_str().is_some_and(|d| d.len() > 20));

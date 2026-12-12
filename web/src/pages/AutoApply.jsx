@@ -136,7 +136,8 @@ function AgentToken({ onToken }) {
 
 // Muse (Meta's agent, which has a browser on a cloud computer of its own)
 // works the queue while this computer is off, through the board's MCP server
-// (/api/mcp, crates/api/src/muse.rs). It fills only; the user submits.
+// (/api/mcp, crates/api/src/muse.rs). It fills, the user approves on the
+// Queue page, then it sends exactly what was approved.
 function musePrompt(url, token) {
   return [
     'Connect this MCP server and save it as a skill named "Job Board apply queue":',
@@ -145,9 +146,12 @@ function musePrompt(url, token) {
     `- Header: Authorization: Bearer ${token || 'PASTE-YOUR-MUSE-TOKEN-HERE'}`,
     '',
     'Then check my apply queue with it every hour, and whenever I ask. Follow the instructions the server',
-    'gives when you connect and with each job. Fill applications only: never press the final Submit.',
-    'For job-site sign-ins use the job-site email and password I saved with you. Never sign in with',
-    'Google, Apple, Microsoft or LinkedIn, and never solve a CAPTCHA: report the job back to the board instead.',
+    'gives when you connect and with each job. Never press the final Submit until the board gives you',
+    'the job back as approved (task "submit"); then send exactly the approved values.',
+    'When a job site asks you to sign in or create an account, do it yourself without asking me: get my',
+    'job-site email and password with get_site_login, and emailed codes or verification links with',
+    'get_email_code. Never sign in with Google, Apple, Microsoft or LinkedIn, and never solve a CAPTCHA:',
+    'report the job back to the board instead.',
   ].join('\n');
 }
 
@@ -219,8 +223,10 @@ function MuseSetup() {
           fields only, from your profile and saved answers. What you haven't answered on the board stays empty.
         </li>
         <li>
-          <strong>Save your job-site email and password in Muse</strong> (it keeps logins in its own secure storage),
-          so it can sign in to job sites. The extension's copy stays on your computer.
+          <strong>It signs in by itself.</strong> When a job site asks, it uses the job-site email and password you
+          saved on the <Link to="/autofill">Autofill</Link> page to sign in, or to create the account, and gets the
+          emailed code or verification link from your connected Gmail. Never Google or LinkedIn sign-in, never a
+          CAPTCHA.
         </li>
       </ul>
       <WorkdayToMuse />

@@ -6858,7 +6858,7 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
             .json(Method::POST, "/api/mcp", rpc(2, "tools/list", json!({})))
             .await,
     );
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
     let unknown = ok_json(
         &muse
             .json(Method::POST, "/api/mcp", rpc(3, "nope", json!({})))
@@ -6897,6 +6897,53 @@ async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
     let got = &next["result"]["structuredContent"]["job"];
     assert_eq!(got["itemId"], item.as_str(), "{next}");
     assert_eq!(next["result"]["isError"], false);
+
+    // Signing in: none saved yet, then the one saved on the Autofill page.
+    let none = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                tool(41, "get_site_login", json!({ "itemId": item })),
+            )
+            .await,
+    );
+    assert_eq!(none["result"]["isError"], true, "{none}");
+    let saved = a
+        .json(
+            Method::PUT,
+            "/api/me/workday-login",
+            json!({"email": "ada-jobs@example.com", "password": "Ada-Secret-Pass-1"}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK);
+    let login = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                tool(42, "get_site_login", json!({ "itemId": item })),
+            )
+            .await,
+    );
+    let sc = &login["result"]["structuredContent"];
+    assert_eq!(sc["email"], "ada-jobs@example.com", "{login}");
+    assert_eq!(sc["password"], "Ada-Secret-Pass-1");
+    // Codes come from Gmail, which isn't connected here.
+    let code = ok_json(
+        &muse
+            .json(
+                Method::POST,
+                "/api/mcp",
+                tool(
+                    43,
+                    "get_email_code",
+                    json!({ "itemId": item, "kind": "code" }),
+                ),
+            )
+            .await,
+    );
+    assert_eq!(code["result"]["isError"], true, "{code}");
 
     // While Muse holds it, the computer can't start it.
     let claim = pc

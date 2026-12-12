@@ -102,6 +102,14 @@ async fn stored(state: &AppState, user_id: Uuid) -> ApiResult<Option<(Login, Off
     Ok(Some((login, row.updated_at)))
 }
 
+/// The saved `(email, password)`, for Muse's `get_site_login`
+/// (crates/api/src/muse.rs).
+pub async fn login_of(state: &AppState, user_id: Uuid) -> ApiResult<Option<(String, String)>> {
+    Ok(stored(state, user_id)
+        .await?
+        .map(|(login, _)| (login.email, login.password)))
+}
+
 /// What the website sees: never the password.
 fn web_view(saved: Option<(&str, OffsetDateTime)>) -> Value {
     match saved {

@@ -151,7 +151,10 @@ export default function Privacy() {
           site's MCP server it gets each queued job (company, title and link), the values for the form fields it asks
           about (only the ones you already answered in your profile or saved answers), and the resume file the match
           picks for that job, through a link that works for 15 minutes. That goes to Meta's servers, under Meta's terms.
-          It can't read your whole profile or answer bank. It reports every field it filled, which you read on the
+          It can't read your whole profile or answer bank. When a job site asks it to sign in or make an account, it
+          gets the job-site email and password you saved on the Autofill page, and the code or verification link that
+          site emailed you, read from your connected Gmail (only that site's mail from the last 15 minutes); those go
+          to Meta too. It reports every field it filled, which you read on the
           Queue page; only after you approve it does Muse get your approved values back to send that application. The
           board can't see Muse's browser, so typing exactly what you approved is up to Muse. Each step it takes is in
           the queue's history. Revoke the "Muse" token
