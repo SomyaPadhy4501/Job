@@ -967,6 +967,7 @@ export class Browser {
       let report = await fillPage();
       if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
       if ((await this.pageState()) === 'applied') return { ok: true, pages: [...pages, report], stop: 'applied' };
+      report = await this.typeDateParts(report, fillPage);
       const openOf = (r) => r.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
       let open = openOf(report);
       // Open fields whose answer you gave but the list words otherwise: the helper.
@@ -1018,6 +1019,37 @@ export class Browser {
       if (moved.stop) return { ok: true, pages, ...moved, helper };
     }
     return { ok: true, pages, stop: 'too_many_pages' };
+  }
+
+  // Date boxes a page takes only from real keystrokes (Workday's "Desired
+  // Start Date" month / day / year): the value the fill had for each (your
+  // profile's start date) is typed by the agent, then the page is filled
+  // again so its report says what the boxes hold now.
+  async typeDateParts(report, fillPage) {
+    const parts = (report?.fields || []).filter((f) => f.datePart && f.intended && f.id && /^Not in this list/.test(f.reason || ''));
+    if (!parts.length) return report;
+    let typed = 0;
+    for (const f of parts) {
+      for (const frame of this.current().frames()) {
+        const box = frame.locator(`[id="${String(f.id).replace(/["\\]/g, '\\$&')}"]`).first();
+        if (!(await box.count().catch(() => 0))) continue;
+        try {
+          await box.click({ timeout: 4000 });
+          await box.press('ControlOrMeta+A').catch(() => {});
+          await box.pressSequentially(String(f.intended), { delay: 60 });
+          await box.press('Tab');
+          typed++;
+        } catch (err) {
+          log('date part not typed', f.label, String(err?.message || err).split('\n')[0].slice(0, 80));
+        }
+        break;
+      }
+    }
+    if (!typed) return report;
+    log('typed date parts', typed);
+    await this.settle(600);
+    const again = await fillPage();
+    return again?.ok ? again : report;
   }
 
   // One step from the stuck-page helper, checked: { type: 'choose' | 'click',

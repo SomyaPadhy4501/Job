@@ -1585,6 +1585,9 @@
       // Your own answer the list didn't offer as worded (the stuck-page
       // helper may pick the choice meaning it).
       intended: /^Not in this list/.test(r.reason || '') && r.values?.length ? F.clean(r.values[0]).slice(0, 200) : '',
+      // One box of a date split in three ("month"): the agent types it with
+      // real keystrokes when the page didn't take the value (Workday).
+      datePart: d.datePart || '',
       drafted: r.group === 'AI drafts',
       // A choice nothing settled: its options, for the agent's form for you.
       // A category's choices ("Job Board > LinkedIn") when your answer was
