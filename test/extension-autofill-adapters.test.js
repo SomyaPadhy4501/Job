@@ -2358,3 +2358,27 @@ test('bare labels get the question they belong to: Workday date boxes and "Pleas
   assert.deepEqual([...F.resolve(by.m, profile)], ['01']);
   assert.deepEqual([...F.resolve(by.y, profile)], ['2027']);
 });
+
+test('Workday: a question asked with boxes to tick is ticked with your own answer, never without it', async () => {
+  const opts = ['Full time', 'Contract', 'Temporary', 'Part Time'];
+  const boxes = () => {
+    const { adapter, window } = fixture(
+      'workday',
+      '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-q1"><fieldset><legend><label><span>Are you interested in regular full-time or part time, contract or temporary employment?</span><abbr>*</abbr></label></legend><div>' +
+        opts.map((o, i) => `<div><input type="checkbox" id="c${i}" aria-required="true"><label for="c${i}">${o}</label></div>`).join('') +
+        '</div></fieldset></div></div>'
+    );
+    formPolyfill(window);
+    return { adapter, d: adapter.collect()[0] };
+  };
+  let { adapter, d } = boxes();
+  assert.deepEqual(d.options, opts);
+  assert.deepEqual(F.classify(d), { kind: 'protected', group: true });
+  assert.equal(await adapter.write(d, F.loosely(['Full time']), null, () => true), false, 'not an answer of the profile or the AI');
+  assert.equal(await adapter.write(d, F.loosely(['Full time']), null, () => true, { own: true }), true);
+  assert.equal(adapter.read(d), 'Full time');
+  // Several of them ("Full time; Contract").
+  ({ adapter, d } = boxes());
+  assert.equal(await adapter.write(d, F.loosely(['Full time; Contract']), null, () => true, { own: true }), true);
+  assert.equal(adapter.read(d), 'Full time; Contract');
+});

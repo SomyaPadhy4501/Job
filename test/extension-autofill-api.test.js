@@ -822,3 +822,13 @@ test('the matcher finds a box Workday drew again, and says why it skipped one', 
   const agent = require('node:fs').readFileSync(require('node:path').join(__dirname, '../agent/lib/chrome.js'), 'utf8');
   assert.match(agent, /report\?\.matching\?\.skipped\?\.length/);
 });
+
+test('a question with boxes to tick takes your saved answer and goes to the matcher', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
+  // Your saved answer ticks a question's boxes, never an agreement's.
+  assert.match(src, /\(d\.type !== 'checkbox' \|\| F\.classify\(d\)\.group === true\) &&\s*F\.savedAnswer\(/);
+  assert.doesNotMatch(src, /d\.type !== 'checkbox' && F\.savedAnswer/);
+  const body = src.slice(src.indexOf('async function matchSaved('), src.indexOf('function lookupRecords('));
+  assert.match(body, /!MATCHABLE\.includes\(F\.classify\(r\.d\)\.kind\) && !F\.classify\(r\.d\)\.group/);
+  assert.match(body, /\['select', 'radio', 'combo', 'checkbox'\]\.includes\(type\)/);
+});

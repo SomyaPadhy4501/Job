@@ -671,7 +671,8 @@
     const open = [];
     for (const r of records) {
       if (r.group !== 'Needs you' || r.action || r.values?.choices?.length || !r.d.label || isFile(r.d)) continue;
-      if (!MATCHABLE.includes(F.classify(r.d).kind)) continue;
+      // A question asked with boxes to tick (`group`) too, never an agreement.
+      if (!MATCHABLE.includes(F.classify(r.d).kind) && !F.classify(r.d).group) continue;
       // Workday draws a box again after a list closes: the same question,
       // found again on the page.
       const d = freshField(r);
@@ -687,7 +688,7 @@
       const intended = /^Not in this list/.test(r.reason || '') && r.values?.length ? F.clean(r.values[0]) : '';
       let options = (r.seen || r.values?.seen || []).map((o) => F.clean(o)).filter(Boolean);
       const type = r.d.picker ? 'combo' : r.d.type;
-      if (!options.length && ['select', 'radio', 'combo'].includes(type)) {
+      if (!options.length && ['select', 'radio', 'combo', 'checkbox'].includes(type)) {
         try {
           options = F.realOptions(await adapter.peekOptions(r.d, active), 250);
         } catch {}
@@ -1340,7 +1341,13 @@
               if (!text || !(await adapter.write(d, [text], null, () => true))) throw new Error('Paste it yourself');
             },
           };
-        } else if ((kind === 'protected' || kind === 'manual') && d.type !== 'checkbox' && F.savedAnswer(d.label, data.answers, companyName())) {
+        } else if (
+          (kind === 'protected' || kind === 'manual') &&
+          // A box to tick only when it's one of a question's boxes (`group`),
+          // never an agreement.
+          (d.type !== 'checkbox' || F.classify(d).group === true) &&
+          F.savedAnswer(d.label, data.answers, companyName())
+        ) {
           // A question only you answer ("Complete personally": a box you
           // sign by typing your name, work authorization or sponsorship
           // worded the site's own way, relatives at the company): only your

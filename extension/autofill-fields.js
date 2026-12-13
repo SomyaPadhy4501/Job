@@ -1628,12 +1628,15 @@
     // "Do you hold an AWS certification?" is a question, not an agreement.
     const qualification = qualificationQuestion(d, label, plain);
     if (qualification) return qualification;
-    if (
-      protectedText.test(context) ||
-      /\bshare (?:my|your) (?:resume|contact|personal)/i.test(context) ||
-      ['password', 'checkbox'].includes(d.type)
-    )
-      return { kind: 'protected' };
+    const consent = protectedText.test(context) || /\bshare (?:my|your) (?:resume|contact|personal)/i.test(context);
+    // Several boxes asking a question ("Are you interested in full-time,
+    // part-time, contract or temporary employment?": Full time / Contract /
+    // …): yours to answer, never the AI's, but your own answer to it (given
+    // once on the Queue page) ticks its boxes. `group` tells it from an
+    // agreement, which only you ever tick.
+    if (!consent && d.type === 'checkbox' && (d.members?.length || 0) > 1 && (d.options || []).length > 1)
+      return { kind: 'protected', group: true };
+    if (consent || ['password', 'checkbox'].includes(d.type)) return { kind: 'protected' };
     if (d.type === 'file' || d.type === 'drop') return { kind: attachmentKind(d, ids) };
     if (d.row) {
       const names = rows[d.row.section];

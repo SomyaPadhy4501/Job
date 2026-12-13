@@ -1364,3 +1364,16 @@ test('a field your profile leaves empty takes your saved answer to it (Address L
   assert.deepEqual([...hear], ['LinkedIn']);
   assert.equal(hear.loose, true);
 });
+
+test('a question asked with boxes to tick takes your own answer; an agreement never does', () => {
+  const boxes = (label, options) => ({ label, type: 'checkbox', members: options.map(() => ({})), options });
+  // Early Warning (Workday): one of a question's boxes, yours to answer once.
+  const kind = F.classify(boxes('Are you interested in regular full-time or part time, contract or temporary employment?', ['Full time', 'Contract', 'Temporary', 'Part Time']));
+  assert.deepEqual(kind, { kind: 'protected', group: true });
+  // An agreement worded as boxes, and a single box, stay yours alone.
+  assert.equal(F.classify(boxes('I certify that the information above is true', ['Yes', 'No'])).group, undefined);
+  assert.equal(F.classify(boxes('By checking, I agree to the terms of use', ['I agree', 'I do not agree'])).group, undefined);
+  assert.equal(F.classify({ label: 'Full time', type: 'checkbox', members: [{}], options: ['Full time'] }).group, undefined);
+  // How you heard, with boxes, is still answered from your profile.
+  assert.equal(F.classify(boxes('How did you hear about us?', ['LinkedIn', 'Indeed', 'Referral'])).kind, 'profile');
+});
