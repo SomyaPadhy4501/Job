@@ -664,11 +664,23 @@
   // Returns { asked, matched, error } for the agent's log. `binding`: this
   // connection's, as every request for your data carries (autofill-api.js).
   async function matchSaved(records, active, binding) {
-    const open = records
-      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && r.d.label && !isFile(r.d) && adapter.blank(r.d))
-      .filter((r) => MATCHABLE.includes(F.classify(r.d).kind))
-      .slice(0, 20);
-    if (!open.length) return { asked: 0, matched: 0 };
+    // Why a question waiting for you wasn't matched, for the agent's log
+    // ("How Did You Hear About Us?: its choices couldn't be read").
+    const skipped = [];
+    const skip = (r, why) => skipped.length < 10 && skipped.push(F.clean(r.d.label).slice(0, 80) + ': ' + why);
+    const open = [];
+    for (const r of records) {
+      if (r.group !== 'Needs you' || r.action || r.values?.choices?.length || !r.d.label || isFile(r.d)) continue;
+      if (!MATCHABLE.includes(F.classify(r.d).kind)) continue;
+      // Workday draws a box again after a list closes: the same question,
+      // found again on the page.
+      const d = freshField(r);
+      if (inRow(d)) continue;
+      if (!d.el?.isConnected) skip(r, 'no longer on the page');
+      else if (!adapter.blank(d)) skip(r, 'already holds “' + F.clean(adapter.read(d)).slice(0, 40) + '”');
+      else if (open.length < 20) open.push(r);
+    }
+    if (!open.length) return { asked: 0, matched: 0, skipped };
     const questions = [];
     for (const [i, r] of open.entries()) {
       if (!active()) return;
@@ -681,19 +693,33 @@
         } catch {}
       }
       // A profile field (a school, how you heard) is matched only to say which choice means your answer.
-      if (F.classify(r.d).kind === 'profile' && !intended) continue;
+      if (F.classify(r.d).kind === 'profile' && !intended) {
+        skip(r, 'no answer for it in your profile');
+        continue;
+      }
+      if (intended && !options.length) {
+        skip(r, 'its choices couldn’t be read');
+        continue;
+      }
       // An open text question ("Why us?") isn't: a saved essay can name
       // another employer. The AI drafts take those, with your saved answers.
       if (F.classify(r.d).kind === 'question' && !options.length) continue;
+      // The choices kept for a long list: the ones sharing a word with your
+      // answer first ("Social Media > LinkedIn" for "LinkedIn").
+      if (intended && options.length > 40) {
+        const words = new Set(F.clean(intended).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2));
+        const near = (o) => F.clean(o).toLowerCase().split(/[^a-z0-9]+/).some((w) => words.has(w));
+        options = [...options.filter(near), ...options.filter((o) => !near(o))];
+      }
       questions.push({ id: 'm' + i, label: F.clean(r.d.label).slice(0, 400), options: options.slice(0, 40), ...(intended ? { intended } : {}) });
     }
-    if (!questions.length) return { asked: 0, matched: 0 };
+    if (!questions.length) return { asked: 0, matched: 0, skipped };
     let found = [];
     try {
       found = (await api('matchAnswers', { binding, company: companyName(), questions }))?.answers || [];
     } catch (err) {
       console.debug('[Job autofill] matching answers', err);
-      return { asked: questions.length, matched: 0, error: F.clean(err?.message || err).slice(0, 120) };
+      return { asked: questions.length, matched: 0, skipped, error: F.clean(err?.message || err).slice(0, 120) };
     }
     let matched = 0;
     for (const m of found) {
@@ -710,7 +736,7 @@
         console.debug('[Job autofill]', err);
       }
     }
-    return { asked: questions.length, matched, found: found.length };
+    return { asked: questions.length, matched, found: found.length, skipped };
   }
   // Still-empty one-line boxes no rule recognized: the AI names the profile
   // field each asks for (F.lookupCandidates), and it's filled from there.
@@ -1343,7 +1369,18 @@
         } else if (mixed.has(d.rowElement)) reason = 'The page filled this row with an entry that isn’t in your profile: check the row';
         else if (values.length) {
           try {
-            if (await adapter.write(d, values, null, active)) {
+            let wrote = await adapter.write(d, values, null, active);
+            // Workday draws a box again (after a list closes, or while the
+            // step finishes drawing): the same question, found again on the
+            // page, is tried once more.
+            if (!wrote && !d.el.isConnected && active()) {
+              const again = freshField({ d }, true);
+              if (again !== d && again.el?.isConnected && adapter.blank(again)) {
+                d = again;
+                wrote = await adapter.write(d, values, null, active);
+              }
+            }
+            if (wrote) {
               group = 'Filled';
               // `values.note`: where a stand-in value came from (your
               // portfolio for "Website", your latest job for "Current company").

@@ -57,9 +57,13 @@ export default function Privacy() {
           those questions (with their choices) and your saved answers that share words with them to Groq and, if Groq
           can't answer, Gemini, which only says which of your saved answers asks the same thing, or which choice means
           your answer. Your own answer is then typed, marked "From your answer to …" for you to check. This includes
-          questions only you can answer, such as sponsorship, and your answers to them, and the work authorization in
-          your profile (whether you're authorized to work in the US, need sponsorship now or later, and your visa
-          status), so a site's own wording of those questions can be answered from it. "Have you been employed by …?" is
+          questions only you can answer, such as sponsorship, and your answers to them, and what your profile says:
+          your work authorization (whether you're authorized to work in the US, need sponsorship now or later, your
+          visa status and any security clearance), earliest start date, how you heard about jobs, relocation, work
+          mode, in-office and travel preferences, notice period, salary expectation, age (18 or over), driver's
+          license, languages, certifications, the city, state and country you live in, and your degrees, so a site's own
+          wording of those questions is answered from your profile instead of being asked again. Never your
+          self-identification answers, contact details or street address. "Have you been employed by …?" is
           answered from the work history in your profile without any AI. Turn the AI part off with "Draft open questions
           with AI" in the extension's settings.
         </li>

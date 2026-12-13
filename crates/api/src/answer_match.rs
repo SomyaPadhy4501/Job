@@ -161,10 +161,11 @@ pub async fn match_for(
             answer: a.answer,
         })
         .collect();
-    // Your profile's work authorization first, then your saved answers.
-    let mut answered = answer_match::profile_facts(&profile.work_auth);
+    // What your profile says first (every fact in it: a start date, how you
+    // heard, relocation, travel, work authorization…), then your saved
+    // answers, the most related first.
+    let mut answered = answer_match::profile_facts(&profile);
     answered.extend(candidates(&saved, &left));
-    answered.truncate(answer_match::MAX_CANDIDATES);
     if answered.is_empty() && left.iter().all(|q| q.intended.is_empty()) {
         return Ok(out);
     }

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::drafting::{reasons, tune};
-use crate::profile::{VisaStatus, WorkAuth};
+use crate::profile::{Profile, VisaStatus, WorkAuth, WorkMode};
 use crate::{clean_line, truncate_chars};
 
 /// Questions one request may match.
@@ -296,17 +296,187 @@ jurisdiction where the position is located\" means the United States. \
 Give 0 when none does or you are unsure.\n\
 - choice: when the new question lists choices, the choice that says the same as the \
 candidate's answer, copied exactly; empty when none does or there are no choices.\n\
+Answered questions starting \"Your profile\" are facts from the candidate's profile. \
+When the new question lists choices, such a fact also answers a question it settles \
+beyond doubt though worded otherwise: travel \"Up to 10%\" answers \"Can you travel \
+25% of the time?\" with No, a start date answers \"Desired start date\", a city and \
+state answer \"Which state do you live in?\". Give its n and the choice that follows \
+from it.\n\
 A question marked intended already has the candidate's answer: give n 0 and only the \
 choice that means it.\n\
 Reply with JSON only.";
 
+/// What the saved answers made from the profile start with.
+pub const FROM_PROFILE: &str = "Your profile";
+
+/// Everything in the user's profile that answers an application question,
+/// as answered questions the model may match: a site's own wording of "When
+/// can you start?", "How did you hear about us?", "Are you willing to
+/// relocate?" or "Are you authorized to work in the US?" that the
+/// extension's rules leave to the user (owner's call, 2026-12-12: what the
+/// profile holds is never asked again). Only what is filled in.
+pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
+    let yn = |b: bool| if b { "Yes" } else { "No" }.to_owned();
+    let fact = |q: &str, a: String| SavedAnswer {
+        question: format!("{FROM_PROFILE}: {q}"),
+        answer: truncate_chars(&clean_line(&a), MAX_ANSWER).to_owned(),
+    };
+    let mut out = work_auth_facts(&p.work_auth);
+    let pr = &p.preferences;
+    let start = pr.earliest_start.trim();
+    if !start.is_empty() {
+        out.push(fact(
+            "What is your earliest or desired start date (when can you start)?",
+            start.to_owned(),
+        ));
+    }
+    if let Some(r) = pr.relocate {
+        out.push(fact("Are you willing to relocate for this job?", yn(r)));
+    }
+    if let Some(m) = pr.work_mode {
+        let mode = match m {
+            WorkMode::Onsite => "On-site",
+            WorkMode::Hybrid => "Hybrid",
+            WorkMode::Remote => "Remote",
+            WorkMode::Any => "Any of on-site, hybrid or remote",
+        };
+        out.push(fact(
+            "Which work arrangement do you prefer: on-site, hybrid or remote?",
+            mode.to_owned(),
+        ));
+    }
+    if let Some(o) = pr.in_office {
+        out.push(fact(
+            "Are you willing to work in the office full-time (on-site every day)?",
+            yn(o),
+        ));
+    }
+    if let Some(t) = pr.travel {
+        out.push(fact(
+            "At most how much of the time are you willing to travel for work?",
+            if t == 0 {
+                "None (0%)".to_owned()
+            } else {
+                format!("Up to {t}%")
+            },
+        ));
+        out.push(fact("Are you willing to travel for work?", yn(t > 0)));
+    }
+    if let Some(w) = pr.notice_weeks {
+        out.push(fact(
+            "How much notice does your current employer need before you can start?",
+            match w {
+                0 => "None: available immediately".to_owned(),
+                1 => "1 week".to_owned(),
+                n => format!("{n} weeks"),
+            },
+        ));
+    }
+    if !pr.salary_expectation.trim().is_empty() {
+        out.push(fact(
+            "What are your salary expectations?",
+            pr.salary_expectation.clone(),
+        ));
+    }
+    if !p.misc.how_did_you_hear.trim().is_empty() {
+        out.push(fact(
+            "How did you hear about this job or company?",
+            p.misc.how_did_you_hear.clone(),
+        ));
+    }
+    if let Some(a) = p.misc.over18 {
+        out.push(fact("Are you at least 18 years old?", yn(a)));
+    }
+    if let Some(d) = p.misc.drivers_license {
+        out.push(fact("Do you hold a valid driver's license?", yn(d)));
+    }
+    let spoken: Vec<String> = p
+        .languages
+        .iter()
+        .filter(|l| !l.name.trim().is_empty())
+        .map(|l| {
+            let level = l.level.trim();
+            if level.is_empty() {
+                l.name.trim().to_owned()
+            } else {
+                format!("{} ({level})", l.name.trim())
+            }
+        })
+        .collect();
+    if !spoken.is_empty() {
+        out.push(fact(
+            "Which languages do you speak, and how well? (Every one: a language not listed is one you don't speak.)",
+            spoken.join(", "),
+        ));
+    }
+    if let Some(certs) = &p.certifications {
+        let held: Vec<&str> = certs
+            .iter()
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty())
+            .collect();
+        out.push(fact(
+            "Which professional licenses or certifications do you hold? (Every one.)",
+            if held.is_empty() {
+                "None".to_owned()
+            } else {
+                held.join(", ")
+            },
+        ));
+    }
+    let a = &p.address;
+    let place: Vec<&str> = [a.city.trim(), a.state.trim(), a.country.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !place.is_empty() {
+        out.push(fact(
+            "Where do you live now (city, state, country)?",
+            place.join(", "),
+        ));
+    }
+    let clearance = p.work_auth.clearance.trim();
+    if !clearance.is_empty() {
+        out.push(fact(
+            "Do you hold an active security clearance, and which?",
+            match clearance {
+                "none" => "No: none".to_owned(),
+                "ts_sci" => "Yes: TS/SCI".to_owned(),
+                "top_secret" => "Yes: Top Secret".to_owned(),
+                other => format!("Yes: {}", other.replace('_', " ")),
+            },
+        ));
+    }
+    for e in p.education.iter().take(3) {
+        let what = [e.degree.trim(), e.field.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" in ");
+        if what.is_empty() {
+            continue;
+        }
+        let school = e.school.trim();
+        let end = e.end_date.trim();
+        out.push(fact(
+            "A degree you hold or are studying for (school, when it ends)",
+            [what.as_str(), school, end]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+    }
+    out
+}
+
 /// The work authorization in the user's profile, as answered questions the
 /// model may match (a site's own wording of "Are you authorized to work in
 /// the US?" that the extension's rules leave to the user).
-pub fn profile_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
+pub fn work_auth_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
     let yn = |b: bool| if b { "Yes" } else { "No" }.to_owned();
     let fact = |q: &str, a: String| SavedAnswer {
-        question: format!("Your profile's work authorization: {q}"),
+        question: format!("{FROM_PROFILE}'s work authorization: {q}"),
         answer: a,
     };
     let mut out = Vec::new();
@@ -545,14 +715,19 @@ pub fn parse(raw: &str, questions: &[Question], answered: &[SavedAnswer]) -> Opt
             real_option(named, &q.options).or_else(|| pick_option(&saved.answer, &q.options))
         };
         if let Some(value) = value {
+            let note = if saved.question.starts_with(FROM_PROFILE) {
+                "From your profile: check it".to_owned()
+            } else {
+                format!(
+                    "From your answer to “{}”: check it",
+                    truncate_chars(&saved.question, 120)
+                )
+            };
             out.push(Matched {
                 id: q.id.clone(),
                 value,
                 how: "saved",
-                note: format!(
-                    "From your answer to “{}”: check it",
-                    truncate_chars(&saved.question, 120)
-                ),
+                note,
             });
         }
     }
@@ -747,12 +922,72 @@ mod tests {
             visa_status: Some(VisaStatus::F1StemOpt),
             ..Default::default()
         };
-        let facts = profile_facts(&w);
+        let facts = work_auth_facts(&w);
         assert_eq!(facts.len(), 5);
         assert_eq!(facts[0].answer, "Yes");
         assert_eq!(facts[3].answer, "Yes", "now or in the future");
         assert_eq!(facts[4].answer, "F-1 STEM OPT");
-        assert!(profile_facts(&WorkAuth::default()).is_empty());
+        assert!(work_auth_facts(&WorkAuth::default()).is_empty());
+    }
+
+    #[test]
+    fn everything_the_profile_holds_becomes_answers() {
+        use crate::profile::{Language, Preferences};
+        let mut p = Profile {
+            preferences: Preferences {
+                earliest_start: "2026-06-01".into(),
+                relocate: Some(true),
+                work_mode: Some(WorkMode::Hybrid),
+                travel: Some(10),
+                notice_weeks: Some(2),
+                ..Default::default()
+            },
+            languages: vec![Language {
+                name: "English".into(),
+                level: "native".into(),
+            }],
+            certifications: Some(vec![]),
+            ..Default::default()
+        };
+        p.misc.how_did_you_hear = "LinkedIn".into();
+        p.address.city = "Boston".into();
+        p.address.state = "MA".into();
+        p.work_auth.authorized_us = Some(true);
+        let facts = profile_facts(&p);
+        let says = |q: &str| {
+            facts
+                .iter()
+                .find(|f| f.question.contains(q))
+                .map(|f| f.answer.clone())
+                .unwrap_or_else(|| panic!("no fact for {q}"))
+        };
+        assert_eq!(says("start date"), "2026-06-01");
+        assert_eq!(says("hear about"), "LinkedIn");
+        assert_eq!(says("relocate"), "Yes");
+        assert_eq!(says("work arrangement"), "Hybrid");
+        assert_eq!(says("how much of the time"), "Up to 10%");
+        assert_eq!(says("Are you willing to travel"), "Yes");
+        assert_eq!(says("notice"), "2 weeks");
+        assert_eq!(says("languages"), "English (native)");
+        assert_eq!(says("certifications"), "None");
+        assert_eq!(says("live now"), "Boston, MA");
+        assert_eq!(says("authorized"), "Yes");
+        assert!(facts.iter().all(|f| f.question.starts_with(FROM_PROFILE)));
+        // Nothing filled in: nothing said.
+        assert!(profile_facts(&Profile::default()).is_empty());
+        // A match to one of them says it came from the profile.
+        let questions = vec![q("a", "Desired Start Date", &[])];
+        let raw = format!(
+            r#"{{"matches":[{{"id":"a","n":{},"choice":""}}]}}"#,
+            facts
+                .iter()
+                .position(|f| f.question.contains("start date"))
+                .unwrap()
+                + 1
+        );
+        let got = parse(&raw, &questions, &facts).unwrap();
+        assert_eq!(got[0].value, "2026-06-01");
+        assert_eq!(got[0].note, "From your profile: check it");
     }
 
     #[test]

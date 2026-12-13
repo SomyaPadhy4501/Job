@@ -806,3 +806,19 @@ test('the fill sends its connection with the matching request', () => {
   assert.match(src, /api\('matchAnswers', \{ binding, /);
   assert.match(src, /matchSaved\(records, active, data\.binding\)/);
 });
+
+test('the matcher finds a box Workday drew again, and says why it skipped one', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
+  const body = src.slice(src.indexOf('async function matchSaved('), src.indexOf('function lookupRecords('));
+  // The same question found again on the page, not dropped as gone.
+  assert.match(body, /const d = freshField\(r\);/);
+  assert.doesNotMatch(body, /r\.d\.el\?\.isConnected && !inRow/);
+  // Each skip has its reason, for the agent's log.
+  for (const why of ['no longer on the page', 'already holds', 'no answer for it in your profile', 'its choices couldn’t be read'])
+    assert.ok(body.includes(why), why);
+  assert.match(body, /return \{ asked: questions\.length, matched, found: found\.length, skipped \}/);
+  // A list's box the fill couldn't write because Workday drew it again is found and tried once more.
+  assert.match(src, /const again = freshField\(\{ d \}, true\);/);
+  const agent = require('node:fs').readFileSync(require('node:path').join(__dirname, '../agent/lib/chrome.js'), 'utf8');
+  assert.match(agent, /report\?\.matching\?\.skipped\?\.length/);
+});

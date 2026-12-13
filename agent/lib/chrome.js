@@ -309,6 +309,8 @@ export class Browser {
     // What the answer matcher did on this page (crates/api/src/answer_match.rs).
     if (report?.matching?.asked)
       log('matching', `asked ${report.matching.asked}, matched ${report.matching.matched}${report.matching.error ? `, failed: ${report.matching.error}` : ''}`);
+    // The questions waiting for you that it couldn't take, and why.
+    if (report?.matching?.skipped?.length) log('matching', `skipped ${report.matching.skipped.join('; ')}`);
     // The report must come from this page (or a frame inside it).
     if (report?.ok) {
       const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
