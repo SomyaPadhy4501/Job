@@ -832,3 +832,12 @@ test('a question with boxes to tick takes your saved answer and goes to the matc
   assert.match(body, /!MATCHABLE\.includes\(F\.classify\(r\.d\)\.kind\) && !F\.classify\(r\.d\)\.group/);
   assert.match(body, /\['select', 'radio', 'combo', 'checkbox'\]\.includes\(type\)/);
 });
+
+test('the send check reads a question drawn as boxes apart as the choices ticked', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
+  assert.match(src, /const now = d \? choiceValue\(d, f, here\) : '';/);
+  const fn = src.slice(src.indexOf('function choiceValue('), src.indexOf('async function checkApprovedStep('));
+  assert.match(fn, /x\.options\?\.\[0\]/);
+  // Its other boxes, unticked, aren't new required questions.
+  assert.match(src, /knownBoxes\.has\(key\.replace\(/);
+});

@@ -2401,3 +2401,26 @@ test('a group of boxes the page drew again after a tick is found again by its id
   assert.equal(adapter.holds(d, values), true, 'the new boxes hold it');
   assert.equal(adapter.read(d), opts[1]);
 });
+
+test('Workday disability form: the other boxes disabled once one is ticked still belong to the question', async () => {
+  const opts = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+  const page = (ticked, allOff = false) =>
+    '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-disability"><fieldset><legend><label>Please check one of the boxes below:<abbr>*</abbr></label></legend>' +
+    opts
+      .map((o, i) => `<div><input type="checkbox" id="d${i}"${i === ticked ? ' checked' : ''}${allOff || (ticked >= 0 && i !== ticked) ? ' disabled' : ''}><label for="d${i}">${o}</label></div>`)
+      .join('') +
+    '</fieldset></div></div>';
+  // As a send finds it: your box ticked, the others disabled.
+  let { adapter, window } = fixture('workday', page(1));
+  formPolyfill(window);
+  let fields = adapter.collect();
+  assert.equal(fields.length, 1);
+  assert.equal(fields[0].members.length, 3);
+  assert.deepEqual(fields[0].options, opts);
+  assert.equal(adapter.read(fields[0]), opts[1], 'your choice, not "Checked"');
+  assert.equal(adapter.holds(fields[0], F.resolve(fields[0], { eeo: { disability: 'No' } })), true);
+  // A question whose boxes are all disabled is nothing to answer.
+  ({ adapter, window } = fixture('workday', page(-1, true)));
+  formPolyfill(window);
+  assert.equal(adapter.collect().length, 0);
+});

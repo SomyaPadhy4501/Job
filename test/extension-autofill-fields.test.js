@@ -1413,3 +1413,9 @@ test('Workday self-identification: its own wording, the disability boxes and the
   assert.notEqual(F.classify({ label: 'Date', type: 'text' }).kind, 'today');
   assert.notEqual(F.classify({ label: 'Date of birth (month)', type: 'text', datePart: 'month' }).kind, 'today');
 });
+
+test('a required mark is no part of a question when your approval is checked', () => {
+  assert.equal(F.entryKey({ label: 'Date* (month)', type: 'text', page: 4 }), F.entryKey({ label: 'Date (month)', type: 'text', page: 4 }));
+  assert.equal(F.entryKey({ label: 'Name*', type: 'text' }), F.entryKey({ label: 'Name', type: 'text' }));
+  assert.notEqual(F.entryKey({ label: 'Name', type: 'text' }), F.entryKey({ label: 'Name', type: 'select' }));
+});

@@ -2963,7 +2963,9 @@ ZW|Zimbabwe|ZWE|263`;
     return yes.length === 1 ? yes[0] : '';
   }
   const SUMMARY_GROUPS = { Filled: 'filled', 'AI drafts': 'drafted', 'Needs you': 'needs', Skipped: 'skipped' };
-  const summaryKey = (label, type) => clean(label).slice(0, 400).toLowerCase() + '|' + type;
+  // A required mark ("Name*", "Date* (month)") is no part of the question:
+  // Workday draws it on one visit and not the next.
+  const summaryKey = (label, type) => clean(clean(label).replace(/\s*[*✱]+/g, '')).slice(0, 400).toLowerCase() + '|' + type;
   function autoSummary(items, info = {}) {
     const fields = [],
       agreements = [],

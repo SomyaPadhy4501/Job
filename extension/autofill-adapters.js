@@ -678,13 +678,12 @@
         // (aria-hidden) input: the drawn choice is what's on screen.
         const choice = type === 'radio' ? el.closest('[role="radio"]') : null;
         if (choice && !visible(anchor) && visible(choice)) anchor = choice;
-        if (
-          !visible(anchor) ||
-          el.disabled ||
-          (el.readOnly && type !== 'combo') ||
-          attr(el, 'aria-disabled') === 'true'
-        )
-          continue;
+        // A choice that is disabled still belongs to its question: Workday's
+        // disability form disables the other boxes once one is ticked, and
+        // the question is all of them (a question whose choices are all
+        // disabled is dropped below).
+        const off = el.disabled || attr(el, 'aria-disabled') === 'true';
+        if (!visible(anchor) || (off && type !== 'radio' && type !== 'checkbox') || (el.readOnly && type !== 'combo')) continue;
         const name = attr(el, 'name'),
           id = el.id || attr(box, 'data-field-path');
         const legend = el.closest('fieldset')?.querySelector('legend');
@@ -1039,6 +1038,12 @@
         // format for Phone Number."): never a "+".
         d.phoneSplit = !!(d.iti || codeField || ats === 'workday');
         if (ats === 'workday' && !d.pattern) d.pattern = WORKDAY_PHONE;
+      }
+      // Boxes and choices that are all disabled: nothing to answer.
+      const off = (m) => m.disabled || attr(m, 'aria-disabled') === 'true';
+      for (let i = fields.length - 1; i >= 0; i--) {
+        const d = fields[i];
+        if ((d.type === 'radio' || d.type === 'checkbox') && (d.members || [d.el]).every(off)) fields.splice(i, 1);
       }
       for (const d of fields) {
         if (d.type === 'select') d.members = all(d.el, 'option');

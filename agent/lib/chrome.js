@@ -1285,6 +1285,8 @@ export class Browser {
     }
     if (r?.error === 'page_changed')
       return { ...r, message: 'the page kept changing while your approved answers were typed in (it never settled).' };
+    // The page that didn't match your approval, for a fix (savePage).
+    if (r && !r.ok) await this.savePage();
     return r || { ok: false, message: 'The extension did not answer.' };
   }
 

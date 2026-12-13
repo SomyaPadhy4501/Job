@@ -77,4 +77,6 @@ test('the page it stopped on is saved without your answers', async () => {
   assert.match(body, /script,style,svg,noscript,iframe/);
   assert.match(body, /join\(HOME, 'pages'\)/);
   assert.match(src, /if \(open\.length\) \{\s*await this\.savePage\(\);/);
+  // …and the page a send found unlike your approval.
+  assert.match(src, /if \(r && !r\.ok\) await this\.savePage\(\);/);
 });

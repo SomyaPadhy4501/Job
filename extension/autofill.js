@@ -2486,6 +2486,22 @@
   // agreements you read ticked. Throws `stopped(...)` with the problems.
   // Returns whether this is the last step. Used by auto-apply's submit and
   // by the apply agent's (agentCheck).
+  // What a field holds now, for the check against your approval. A choice
+  // you approved among boxes ("No, I do not have a disability…") that the
+  // page now draws as boxes apart, each its own field under the question:
+  // the choices ticked among all of them.
+  function choiceValue(d, f, here) {
+    const approved = F.clean(f.value);
+    if (d.type !== 'checkbox' || (d.members?.length || 1) > 1 || !approved || /^checked$/i.test(approved)) return shownValue(d);
+    const label = F.summaryKeys([{ label: itemLabel(d), type: d.type }])[0].replace(/\|\d+$/, '');
+    const apart = here.filter(([x]) => x.type === 'checkbox' && (x.members?.length || 1) === 1 && F.summaryKeys([{ label: itemLabel(x), type: x.type }])[0].replace(/\|\d+$/, '') === label);
+    if (apart.length < 2) return shownValue(d);
+    return apart
+      .filter(([x]) => /^checked$/i.test(shownValue(x)))
+      .map(([x]) => F.clean(x.options?.[0] || ''))
+      .filter(Boolean)
+      .join('; ');
+  }
   async function checkApprovedStep(summary, page, final, title) {
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
@@ -2530,7 +2546,7 @@
           continue;
         }
         const d = byKey.get(F.entryKey({ ...f, page }));
-        const now = d ? shownValue(d) : '';
+        const now = d ? choiceValue(d, f, here) : '';
         if (d ? now !== F.clean(f.value) : f.value || f.required)
           differs.push(
             problemOf(
@@ -2542,8 +2558,11 @@
       }
       // A required question that wasn't there when you approved.
       const known = new Set([...fields, ...(summary.agreements || []).filter(onPage)].map((e) => F.entryKey({ ...e, page })));
+      // (Not another box of a question you approved, drawn apart: those
+      // left unticked are its other choices.)
+      const knownBoxes = new Set([...known].filter((k) => /\|checkbox\|\d+$/.test(k)).map((k) => k.replace(/\|\d+$/, '')));
       for (const [d, key] of here)
-        if (!known.has(key) && d.required && !isFile(d) && adapter.blank(d))
+        if (!known.has(key) && !(d.type === 'checkbox' && knownBoxes.has(key.replace(/\|\d+$/, ''))) && d.required && !isFile(d) && adapter.blank(d))
           differs.push(problemOf({ label: itemLabel(d), type: d.type, n: nOf(key), page }, 'A new required question', ''));
       if (!differs.length) break;
     }
