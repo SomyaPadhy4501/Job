@@ -1377,3 +1377,39 @@ test('a question asked with boxes to tick takes your own answer; an agreement ne
   // How you heard, with boxes, is still answered from your profile.
   assert.equal(F.classify(boxes('How did you hear about us?', ['LinkedIn', 'Indeed', 'Referral'])).kind, 'profile');
 });
+
+test('Workday self-identification: its own wording, the disability boxes and the signing date come from your profile', () => {
+  const profile = { eeo: { race: 'Asian', hispanicLatino: 'No', veteran: 'I am a protected veteran', disability: 'No' } };
+  const list = (label, options) => ({ label, type: 'select', options, members: options.map(() => ({})) });
+  // "Please select the ethnicity which most accurately describes how you identify yourself."
+  const races = ['American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)', 'Asian (Not Hispanic or Latino) (United States of America)', 'Hispanic or Latino (United States of America)'];
+  const ethnicity = list('Please select the ethnicity which most accurately describes how you identify yourself.', races);
+  assert.deepEqual(F.classify(ethnicity), { kind: 'eeo', field: 'race' });
+  assert.equal(races[F.pick(races, F.resolve(ethnicity, profile))], races[1]);
+  const vets = ['I identify as one or more of the classifications of protected Veterans', 'I identify as a Veteran, just not a protected Veteran', 'I am not a Veteran', 'I do not wish to self-identify'];
+  const veteran = list('Please select the veteran status which most accurately describes your status.', vets);
+  assert.deepEqual(F.classify(veteran), { kind: 'eeo', field: 'veteran' });
+  assert.equal(vets[F.pick(vets, F.resolve(veteran, profile))], vets[0]);
+  // "Please check one of the boxes below:" as one group of boxes.
+  const dis = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+  const boxes = { label: 'Please check one of the boxes below:*', type: 'checkbox', members: dis.map(() => ({})), options: dis };
+  assert.deepEqual(F.classify(boxes), { kind: 'eeo', field: 'disability' });
+  assert.equal(dis[F.pick(dis, F.resolve(boxes, profile))], dis[1]);
+  assert.equal(dis[F.pick(dis, F.resolve(boxes, { eeo: { disability: 'decline' } }))], dis[2]);
+  // …or drawn as boxes apart, each its own choice: only yours is ticked.
+  const box = (label) => ({ label, type: 'checkbox', members: [{}], options: [label] });
+  assert.deepEqual(F.classify(box(dis[0])), { kind: 'eeo', field: 'disability', box: true });
+  assert.deepEqual([...F.resolve(box(dis[0]), profile)], []);
+  assert.deepEqual([...F.resolve(box(dis[1]), profile)], ['Checked']);
+  assert.deepEqual([...F.resolve(box(dis[1]), {})], [], 'nothing in your profile: yours to tick');
+  // The form's "Date": today's, split in Workday's month / day / year.
+  const t = new Date();
+  const month = F.resolve({ label: 'Date* (month)', type: 'text', datePart: 'month' }, {});
+  assert.deepEqual(F.classify({ label: 'Date* (month)', type: 'text', datePart: 'month' }), { kind: 'today' });
+  assert.equal(month[0], String(t.getMonth() + 1).padStart(2, '0'));
+  assert.match(month.note, /Today’s date/);
+  assert.equal(F.resolve({ label: 'Date (year)', type: 'text', datePart: 'year' }, {})[0], String(t.getFullYear()));
+  // Not a box that only says "Date" with no date in it, nor another date.
+  assert.notEqual(F.classify({ label: 'Date', type: 'text' }).kind, 'today');
+  assert.notEqual(F.classify({ label: 'Date of birth (month)', type: 'text', datePart: 'month' }).kind, 'today');
+});

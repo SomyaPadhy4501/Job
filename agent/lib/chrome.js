@@ -987,7 +987,10 @@ export class Browser {
         open = openOf(report);
       }
       pages.push(report);
-      if (open.length) return { ok: true, pages, stop: 'needs_you', open, helper };
+      if (open.length) {
+        await this.savePage();
+        return { ok: true, pages, stop: 'needs_you', open, helper };
+      }
       let next = await this.nextButton();
       if (!next || next.submit) return { ok: true, pages, stop: 'final' };
       let moved = await this.advance(next);
@@ -1018,9 +1021,44 @@ export class Browser {
         if (!next || next.submit) return { ok: true, pages, stop: 'final' };
         moved = await this.advance(next);
       }
-      if (moved.stop) return { ok: true, pages, ...moved, helper };
+      if (moved.stop) {
+        if (moved.stop === 'stuck') await this.savePage();
+        return { ok: true, pages, ...moved, helper };
+      }
     }
     return { ok: true, pages, stop: 'too_many_pages' };
+  }
+
+  // The page it stopped on, as the site drew it (~/.jobboard-agent/pages/
+  // <site>.html, one per site, kept on this computer only): what a fix for
+  // that site's form is made from. Your answers aren't in it (every box's
+  // value, typed text and script is taken out).
+  async savePage() {
+    try {
+      const page = this.current();
+      const site = (new URL(page.url()).hostname || 'page').replace(/[^a-z0-9.-]/gi, '_');
+      const html = await page.evaluate(() => {
+        const root = document.querySelector('[data-automation-id="applyFlowPage"]') || document.querySelector('main') || document.querySelector('form') || document.body;
+        const copy = root.cloneNode(true);
+        for (const n of copy.querySelectorAll('script,style,svg,noscript,iframe')) n.remove();
+        for (const n of copy.querySelectorAll('input,textarea,select,option')) {
+          n.removeAttribute('value');
+          if (n.localName === 'textarea') n.textContent = '';
+        }
+        // A choice made shows as ticked or chosen, not as its text.
+        for (const [i, n] of [...root.querySelectorAll('input')].entries()) {
+          const c = copy.querySelectorAll('input')[i];
+          if (c && (n.type === 'checkbox' || n.type === 'radio') && n.checked) c.setAttribute('data-was-checked', 'true');
+          if (c && !['checkbox', 'radio', 'hidden', 'submit', 'button'].includes(n.type) && n.value) c.setAttribute('data-had-value', 'true');
+        }
+        return copy.outerHTML.slice(0, 600000);
+      });
+      const dir = join(HOME, 'pages');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${site}.html`), `<!-- ${page.url().split('?')[0]} -->\n${html}`);
+    } catch (err) {
+      log('page not saved', String(err?.message || err).split('\n')[0].slice(0, 80));
+    }
   }
 
   // Boxes a page takes only from real keystrokes (Workday's date boxes,

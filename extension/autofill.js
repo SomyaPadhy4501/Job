@@ -1421,6 +1421,10 @@
             console.debug('[Job autofill]', err);
             reason = country ? 'Choose ' + country : 'Could not fill this control';
           }
+        } else if (kind === 'eeo' && F.classify(d).box && profile.eeo?.disability) {
+          // One box of the disability form drawn apart, not your answer.
+          group = 'Skipped';
+          reason = 'Left unticked: your profile’s answer is another of these boxes';
         } else if (kind === 'row' && F.classify(d).field === 'current' && profile[d.row?.section]?.[d.row.index]) {
           // A job your profile doesn't mark as current: the box stays unticked.
           group = 'Skipped';

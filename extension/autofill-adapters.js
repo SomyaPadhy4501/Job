@@ -1236,8 +1236,23 @@
     // A field the page drew again (choosing a country redraws the fields
     // under it: HPE's State and Phone Device Type): the same field by its
     // id, in place, a dropdown with its new options.
+    // A group of boxes or choices the page drew again (Workday, after a box
+    // is ticked): the same ones found again by their ids, else null.
+    function regroup(d) {
+      const old = d.members;
+      if (!old?.length || old.every((m) => m.isConnected) || !old.every((m) => m.id)) return null;
+      const found = old.map((m) => doc.getElementById(m.id));
+      if (found.some((m, i) => !m || m.localName !== old[i].localName)) return null;
+      const el = found[old.indexOf(d.el)] || found[0];
+      return { members: found, el, anchor: found.find(visible) || el, box: el.closest(wrapper) || d.box };
+    }
     function refresh(d) {
-      if (!d?.el || d.el.isConnected || !d.el.id || ['file', 'drop', 'radio', 'checkbox'].includes(d.type)) return d;
+      if (['radio', 'checkbox'].includes(d?.type)) {
+        const drawn = regroup(d);
+        if (drawn) Object.assign(d, drawn);
+        return d;
+      }
+      if (!d?.el || d.el.isConnected || !d.el.id || ['file', 'drop'].includes(d.type)) return d;
       const el = doc.getElementById(d.el.id);
       if (!el || el.localName !== d.el.localName) return d;
       Object.assign(d, { el, anchor: el, box: el.closest(wrapper) || d.box });
@@ -1248,6 +1263,10 @@
       return d;
     }
     function again(d) {
+      if (['radio', 'checkbox'].includes(d.type)) {
+        const drawn = regroup(d);
+        return drawn ? { ...d, ...drawn } : d;
+      }
       if (d.el.isConnected || !d.el.id || d.members || ['file', 'drop'].includes(d.type)) return d;
       const el = doc.getElementById(d.el.id);
       if (!el || el.localName !== d.el.localName) return d;

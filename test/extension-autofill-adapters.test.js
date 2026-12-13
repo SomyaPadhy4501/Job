@@ -2382,3 +2382,22 @@ test('Workday: a question asked with boxes to tick is ticked with your own answe
   assert.equal(await adapter.write(d, F.loosely(['Full time; Contract']), null, () => true, { own: true }), true);
   assert.equal(adapter.read(d), 'Full time; Contract');
 });
+
+test('a group of boxes the page drew again after a tick is found again by its ids', async () => {
+  const opts = ['Yes, I have a disability, or have had one in the past', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+  const html = (ticked) =>
+    '<fieldset><legend><label>Please check one of the boxes below:<abbr>*</abbr></label></legend>' +
+    opts.map((o, i) => `<div><input type="checkbox" id="d${i}"${i === ticked ? ' checked' : ''}><label for="d${i}">${o}</label></div>`).join('') +
+    '</fieldset>';
+  const { adapter, document, window } = fixture('workday', '<div data-automation-id="applyFlowPage"><div data-automation-id="formField-disability">' + html(-1) + '</div></div>');
+  formPolyfill(window);
+  const [d] = adapter.collect();
+  assert.deepEqual(F.classify(d), { kind: 'eeo', field: 'disability' });
+  const values = F.resolve(d, { eeo: { disability: 'No' } });
+  assert.equal(await adapter.write(d, values), true);
+  // Workday draws the boxes anew, the one ticked still ticked.
+  document.querySelector('[data-automation-id="formField-disability"]').innerHTML = html(1);
+  assert.equal(d.members[0].isConnected, false);
+  assert.equal(adapter.holds(d, values), true, 'the new boxes hold it');
+  assert.equal(adapter.read(d), opts[1]);
+});

@@ -336,6 +336,11 @@
   // the same facts (never for a clearance).
   const QUAL_OTHER = /sponsor|visa|relocat|salary|compensation|\bpay\b|reimburs|expense|interview|onboarding|orientation|background|drug|criminal|polygraph/;
   const CHOICE_TYPES = ['radio', 'select', 'combo', 'yesno'];
+  // The disability form's choices (the federal form's own wording).
+  const DISABILITY_YES = /^yes,? i have a disability\b/i;
+  const DISABILITY_NO = /^no,? i (?:do not|don['’]t) have a disability\b/i;
+  // A form's signing date.
+  const SIGNED_DATE = /^(?:date|today'?s date|todays date|current date|date signed|signed date|signature date|date of signature|date of signing)$/;
   // Spoken languages forms ask about (a programming language is never one).
   const LANGUAGE_NAMES = [
     'english', 'spanish', 'french', 'german', 'italian', 'portuguese', 'dutch', 'russian', 'ukrainian', 'polish', 'czech',
@@ -854,6 +859,8 @@
   const words_ = (list) => new Set(list.split(' '));
   const ASK = 'a an the to for in at of on do does did will would are is be you your yours i am have has with by as please this that any';
   const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state';
+  // "…which most accurately describes your status" (Workday's own wording).
+  const DESCRIBE = 'which that most accurately best describes describe how yourself status';
   const INTENTS = [
     {
       need: ['sponsor', 'need'],
@@ -886,25 +893,33 @@
       allow: words_(ASK + ' how where hear first about us role position job opportunity opening posting listing ad advertisement company our'),
       result: () => ({ kind: 'profile', path: 'misc.howDidYouHear' }),
     },
-    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
+    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
     {
       need: ['hispanic'],
-      allow: words_(ASK + ' ' + PICK + ' hispanic origin descent heritage ethnicity race or and'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic origin descent heritage ethnicity race or and'),
       result: () => ({ kind: 'eeo', field: 'hispanicLatino' }),
     },
     {
       need: ['race'],
-      allow: words_(ASK + ' ' + PICK + ' race background origin group category and or'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' race background origin group category and or ethnicity'),
+      result: () => ({ kind: 'eeo', field: 'race' }),
+    },
+    // Workday's own: "Please select the ethnicity which most accurately
+    // describes how you identify yourself." (its choices are the races, with
+    // "Hispanic or Latino" among them).
+    {
+      need: ['ethnicity'],
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' ethnicity ethnic background origin group category'),
       result: () => ({ kind: 'eeo', field: 'race' }),
     },
     {
       need: ['veteran'],
-      allow: words_(ASK + ' ' + PICK + ' veteran protected status military us'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' veteran protected status military us'),
       result: () => ({ kind: 'eeo', field: 'veteran' }),
     },
     {
       need: ['disability'],
-      allow: words_(ASK + ' ' + PICK + ' disability status person or history had past'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' disability status person or history had past'),
       result: () => ({ kind: 'eeo', field: 'disability' }),
     },
   ];
@@ -1619,6 +1634,19 @@
     // "Have you ever been previously employed by Spotify?" No / Yes - Intern /
     // Yes - Full Time (Lever), how you heard of the job (Notion on Ashby).
     // Any other group of boxes stays yours.
+    // The disability form (Workday's self-identification: "Please check one
+    // of the boxes below:" over "Yes, I have a disability…" / "No, I do not
+    // have a disability…" / "I do not want to answer"): your profile's
+    // answer. Asked as one group of boxes, or drawn as boxes apart, each
+    // labelled with its own choice (`box`: ticked only when it's yours).
+    if (['checkbox', ...CHOICE_TYPES].includes(d.type) && (d.options || []).some((o) => DISABILITY_YES.test(o)) && (d.options || []).some((o) => DISABILITY_NO.test(o)))
+      return { kind: 'eeo', field: 'disability' };
+    if (d.type === 'checkbox' && (d.members?.length || 1) === 1 && !d.row && (DISABILITY_YES.test(clean(d.label)) || DISABILITY_NO.test(clean(d.label))))
+      return { kind: 'eeo', field: 'disability', box: true };
+    // The date you sign a form on (that page's "Date", "Today's date",
+    // "Date signed"): today's.
+    if (!d.row && (d.datePart || d.datePicker || d.type === 'date') && SIGNED_DATE.test(plain.replace(/\s*\((?:month|day|year)\)$/, '').replace(/[\s✱*?:.]+$/, '')))
+      return { kind: 'today' };
     if (d.type === 'checkbox' && (d.members?.length || 0) > 2 && (d.options || []).filter((o) => RACE_CHOICE.test(o)).length >= 3)
       return { kind: 'eeo', field: 'race' };
     if (d.type === 'checkbox' && (d.members?.length || 0) > 1 && !protectedText.test(context)) {
@@ -1969,6 +1997,8 @@
       // Rippling.
       'I identify as one or more of the classifications of a protected veteran',
       'I identify as a protected veteran',
+      // Workday.
+      'I identify as one or more of the classifications of protected Veterans',
     ],
   };
   function profileValue(profile, path) {
@@ -2095,8 +2125,22 @@
         break;
       case 'visa':
         return visaLabels[profile.workAuth?.visaStatus] || [];
+      case 'today': {
+        // Today's date, the way the box wants it.
+        const t = new Date();
+        const iso = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+        const note = 'Today’s date, the date you sign this form';
+        const out = d.datePart || d.datePicker || d.type === 'date' ? datePart(iso, d) : [dateAsShown(iso, d.placeholder) || iso];
+        return out.length ? Object.assign(out, { note }) : out;
+      }
       case 'eeo':
         value = profile.eeo?.[c.field];
+        // One box of the disability form drawn apart: ticked only when its
+        // choice is your answer.
+        if (c.box) {
+          const yours = value === 'decline' ? decline : disabilityLabels[value] || [];
+          return yours.length && pick([clean(d.label)], yours) === 0 ? ['Checked'] : [];
+        }
         if (value === 'decline') return decline;
         if (c.field === 'veteran' && veteranLabels[value]) {
           // A Yes/No question ("Are you a protected veteran?"): Yes for a

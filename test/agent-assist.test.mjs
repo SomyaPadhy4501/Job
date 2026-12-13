@@ -67,3 +67,14 @@ test('boxes the agent types itself: typed boxes that refused a value it had, nev
   };
   assert.deepEqual(refusedBoxes(report).map((f) => f.id), ['m', 'p']);
 });
+
+test('the page it stopped on is saved without your answers', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../agent/lib/chrome.js', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('async savePage()'), src.indexOf('async savePage()') + 2500);
+  assert.match(body, /removeAttribute\('value'\)/);
+  assert.match(body, /textContent = ''/);
+  assert.match(body, /script,style,svg,noscript,iframe/);
+  assert.match(body, /join\(HOME, 'pages'\)/);
+  assert.match(src, /if \(open\.length\) \{\s*await this\.savePage\(\);/);
+});
