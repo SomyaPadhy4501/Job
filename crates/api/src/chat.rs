@@ -830,7 +830,16 @@ async fn save_answer(
     // Global, like the extension's own saves: the extension finds it by the
     // question's text on any application.
     let entry = AnswerEntry {
-        question: q.label.clone(),
+        // The answer bank matches the prompt, without the queue's menu.
+        question: q
+            .label
+            .split(" [options: ")
+            .next()
+            .unwrap_or(&q.label)
+            .split(" [suggestions: ")
+            .next()
+            .unwrap_or(&q.label)
+            .to_owned(),
         answer: text.to_owned(),
         company: String::new(),
     };

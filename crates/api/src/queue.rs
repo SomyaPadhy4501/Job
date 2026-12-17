@@ -159,7 +159,8 @@ pub const AGENT_TARGETS: &[&str] = &["prepared", "needs_you"];
 pub const AGENT_OPEN: &[&str] = &["queued", "prepared", "needs_you"];
 /// Questions an agent may leave on one item, and their length.
 pub const MAX_QUESTIONS: usize = 10;
-pub const MAX_QUESTION_CHARS: usize = 300;
+// Up to 500 characters of question plus the agent's choices or suggestions.
+pub const MAX_QUESTION_CHARS: usize = 800;
 /// Messages an agent may send the user's chat a day (`/api/agent/notify`).
 pub const AGENT_NOTES_PER_DAY: i64 = 20;
 pub const MAX_AGENT_NOTE_CHARS: usize = 600;

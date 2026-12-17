@@ -2,6 +2,10 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-17 (extension 1.31.12, agent 1.5.11)
+- Restore direct employment answers from the original 300-character prompt, preserve longer questions and choices, and keep queue edits keyed to their question across refreshes.
+- Retry transient AI failures, require evidence for experience, and match city/state when a US menu omits the country. All 292 extension and agent tests and the web build passed. Verified both prompt lengths on an isolated Workday radio group without submitting.
+
 ### Done 2026-12-17 (extension 1.31.11, agent 1.5.10)
 - Verify replaced upload controls, keep files out of text questions, match factual prompts and choices, and remember eligible human answers.
 - Numbered work and education rows retain their parent prompts in review and on retry. All 289 extension and agent tests passed. A mock Chromium application confirmed three separate rows through approval review without submitting.

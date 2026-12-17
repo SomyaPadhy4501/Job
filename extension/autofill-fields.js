@@ -2166,7 +2166,9 @@
           return raceLabels(value, profile.eeo?.hispanicLatino);
         break;
       case 'question':
-        value = savedAnswer(d.label, answers, company);
+        value = savedAnswer(d.label, otherRole(d.label)
+          ? answers.filter((a) => questionKey(a.question) === questionKey(d.label))
+          : answers, company);
         break;
       case 'livesInUS': {
         const home = homeCountry(profile);
@@ -2198,6 +2200,14 @@
         return ['Yes'];
       }
       case 'workedAt': {
+        // A direct reply to this employer question outranks an inference
+        // from work history. Older agents sent only the first 300 characters.
+        const full = questionKey(d.label);
+        const legacy = questionKey(clean(d.label).slice(0, 300));
+        const direct = (answers || []).filter((a) => questionKey(a.question) === full);
+        const reply = savedAnswer(d.label, direct.length ? direct :
+          (answers || []).filter((a) => questionKey(a.question) === legacy), company);
+        if (reply) return [reply];
         // "us", "this company": the company the application is for.
         const names = c.names.flatMap((n) => (THIS_COMPANY.has(n) ? (clean(company) ? [clean(company).toLowerCase()] : []) : [n]));
         if (!names.length) return [];
@@ -2764,7 +2774,9 @@ ZW|Zimbabwe|ZWE|263`;
       .replace(/^us$/, 'united states');
     return Object.hasOwn(usStates, k) ? usStates[k] : k;
   };
-  const placeParts = (value) => clean(value).split(',').map(placePart).filter(Boolean);
+  const placeParts = (value) => clean(value)
+    .replace(/,\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?(?=,|$)/i, ', $1')
+    .split(',').map(placePart).filter(Boolean);
   function placeQuery(value) {
     return placeParts(value).length ? clean(value).split(',')[0].trim() : '';
   }
@@ -2774,7 +2786,17 @@ ZW|Zimbabwe|ZWE|263`;
     const matches = options
       .map((option, i) => {
         const have = placeParts(option);
-        return have[0] === want[0] && want.slice(1).every((w) => have.slice(1).includes(w)) ? i : -1;
+        if (have[0] !== want[0]) return -1;
+        const state = want[1];
+        // US city menus often omit the country. Require a matching state,
+        // and never accept an explicitly different country or state.
+        if (Object.values(usStates).includes(state) &&
+            (want.length === 2 || (want.length === 3 && want[2] === 'united states'))) {
+          const parts = have.slice(1).filter((p) => !p.endsWith(' county'));
+          return parts[0] === state && (parts.length === 1 ||
+            (parts.length === 2 && parts[1] === 'united states')) ? i : -1;
+        }
+        return want.slice(1).every((w) => have.slice(1).includes(w)) ? i : -1;
       })
       .filter((i) => i >= 0);
     return matches.length === 1 ? matches[0] : -1;
@@ -2843,6 +2865,12 @@ ZW|Zimbabwe|ZWE|263`;
   const OPEN_QUESTION =
     /\b(?:why|describe|description of|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates)|in (?:one|a single|1|two|2) sentences?|single sentence)\b/i;
   const MAX_DRAFTS = 8;
+  // Interest in applying for one role does not imply opting in to another.
+  function otherRole(label) {
+    return /\b(?:also|other|another|additional|alternative|future|different)\b/i.test(label) &&
+      /\b(?:consider(?:ed|ation)?|interested|apply|contacted)\b/i.test(label) &&
+      /\b(?:jobs?|openings?|roles?|positions?|opportunit(?:y|ies))\b/i.test(label);
+  }
   // Only short factual prompts can reuse a differently worded free-text
   // answer. Essays and company-specific prompts need their own context.
   function factualPrompt(label) {
@@ -2855,7 +2883,7 @@ ZW|Zimbabwe|ZWE|263`;
         !['text', 'textarea', 'number', 'radio', 'select', 'combo', 'yesno', 'checkbox'].includes(d.type) ||
         (d.type === 'checkbox' && d.single !== false) ||
         /\b(?:password|passcode|verification code|one.time code|secret|ssn|social security|signature|bank account|passport number|date of birth)\b/i.test(d.label)) return '';
-    return factualPrompt(d.label) && !/\b(?:employer|company|previously worked|referr\w*|applied|this job|this role|this position|us|our)\b/i.test(d.label)
+    return !otherRole(d.label) && factualPrompt(d.label) && !/\b(?:employer|company|previously worked|referr\w*|applied|this job|this role|this position|us|our)\b/i.test(d.label)
       ? 'global' : 'company';
   }
   function draftable(label) {
@@ -2901,7 +2929,7 @@ ZW|Zimbabwe|ZWE|263`;
   // `retry`: a rule knew the question, but no option is your answer's spelling.
   function choosable(label, retry = false) {
     const text = clean(label);
-    return !!text && !CHOICE_BLOCKED.test(text) && (retry || !reworded(text)) && !eeoText.test(key(text));
+    return !!text && !otherRole(text) && !CHOICE_BLOCKED.test(text) && (retry || !reworded(text)) && !eeoText.test(key(text));
   }
   // `items`: { label, type, kind, retry } per still-empty choice field; at
   // most MAX_CHOICES go with the form's one request. `retry`: your profile
@@ -3146,6 +3174,7 @@ ZW|Zimbabwe|ZWE|263`;
     choiceCandidates,
     lookupCandidates,
     factualPrompt,
+    otherRole,
     reuseScope,
     lookupValues,
     loosely,

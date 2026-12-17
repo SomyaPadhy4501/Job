@@ -55,12 +55,40 @@ export function formFor(item) {
 export default function NeedsForm({ item }) {
   const form = formFor(item);
   if (form.nothing) return null;
-  return <NeedsFormBody item={item} form={form} />;
+  return <NeedsFormBody key={item.id} item={item} form={form} />;
+}
+
+// The queue refreshes while the user types. A question can move, appear
+// or disappear, so never use its position as the identity of an answer.
+export function savedForQuestion(question, entries, company) {
+  const key = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/[\s*✱?]+$/, '');
+  const employer = key(company);
+  const same = entries.filter((entry) => entry.answer &&
+    (!entry.company || (employer && key(entry.company) === employer)));
+  const full = key(question.label);
+  const legacy = key(question.label.slice(0, 300));
+  for (const label of new Set([full, legacy])) {
+    const matches = same.filter((entry) => key(entry.question) === label);
+    const scoped = matches.filter((entry) => entry.company);
+    const eligible = scoped.length ? scoped : matches;
+    if (eligible.length) return eligible.length === 1 ? eligible[0] : null;
+  }
+  return null;
+}
+
+export function currentAnswer(question, values, saved) {
+  const answer = values.get(question.label) ?? saved?.answer ?? '';
+  if (question.options.length < 2) return answer;
+  return question.options.find((o) => o.toLowerCase() === answer.trim().toLowerCase()) || '';
 }
 
 function NeedsFormBody({ item, form }) {
   const qc = useQueryClient();
-  const [answers, setAnswers] = useState(() => form.questions.map(() => ''));
+  const [values, setValues] = useState(() => new Map());
+  const bank = usePrivateQuery(['answers'], '/api/me/answers', { enabled: !!form.questions.length });
+  const saved = form.questions.map((q) => savedForQuestion(q, bank.data?.answers || [], item.company));
+  const answers = form.questions.map((q, i) => currentAnswer(q, values, saved[i]));
+  const change = (label, value) => setValues((old) => new Map(old).set(label, value));
   const [companyOnly, setCompanyOnly] = useState(false);
   const [signin, setSignin] = useState('');
   const [password, setPassword] = useState('');
@@ -73,10 +101,12 @@ function NeedsFormBody({ item, form }) {
       // Saved answers first: the agent's next fill reads them.
       for (const [i, q] of form.questions.entries()) {
         const answer = answers[i].trim();
-        if (!answer) continue;
+        if (!answer || (!values.has(q.label) && saved[i])) continue;
+        const scoped = !!item.company && (companyOnly || !!saved[i]?.company ||
+          /\b(?:considered for|interested in)\b.*\b(?:role|position|opportunity)\b/i.test(q.label));
         await api('/api/me/answers', {
           method: 'PUT',
-          body: { question: q.label, answer, scope: companyOnly ? 'company' : 'global', company: companyOnly ? item.company : '' },
+          body: { question: q.label, answer, scope: scoped ? 'company' : 'global', company: scoped ? item.company : '' },
         });
       }
       if (form.signIn && signin === 'retry' && password) {
@@ -84,7 +114,7 @@ function NeedsFormBody({ item, form }) {
       }
       const said = [];
       const answered = answers.filter((a) => a.trim()).length;
-      if (answered) said.push(`${answered} answer${answered === 1 ? '' : 's'} saved`);
+      if (answered) said.push(`${answered} answer${answered === 1 ? '' : 's'} ready`);
       if (signin === 'self') said.push('you’ll sign in yourself in the agent’s window');
       if (signin === 'retry') said.push(password ? 'new job-site password saved; try it' : 'try the saved login again');
       said.push('it comes back here for your approval when it’s filled');
@@ -104,6 +134,8 @@ function NeedsFormBody({ item, form }) {
   const onSubmit = (e) => {
     e.preventDefault();
     setProblem(null);
+    if (form.questions.some((q, i) => q.required && !answers[i].trim()))
+      return setProblem('Please answer each required question before sending.');
     if (form.signIn && !signin) return setProblem('Pick how to get past the sign-in.');
     if (signin === 'retry' && (password || confirm)) {
       const why = passwordProblem(password) || (password !== confirm ? "The passwords don't match." : null);
@@ -130,16 +162,17 @@ function NeedsFormBody({ item, form }) {
           <legend>Questions on the application</legend>
           <div className="form-grid">
             {form.questions.map((q, i) => (
-              <label key={i} className="field field-wide">
+              <label key={q.label} className="field field-wide">
                 <span>
                   {q.label}
-                  {q.required ? ' *' : ''}
+                  {q.required && !/[*✱]\s*$/.test(q.label) ? ' *' : ''}
+                  {!values.has(q.label) && saved[i] && answers[i] && <small className="muted"> · Saved answer</small>}
                 </span>
                 {q.options.length >= 2 ? (
                   <select
                     required={q.required}
                     value={answers[i]}
-                    onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                    onChange={(e) => change(q.label, e.target.value)}
                   >
                     <option value="">Choose…</option>
                     {q.options.map((o) => (
@@ -156,7 +189,7 @@ function NeedsFormBody({ item, form }) {
                       maxLength={300}
                       placeholder="Pick one of the site's options, or type it"
                       value={answers[i]}
-                      onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                      onChange={(e) => change(q.label, e.target.value)}
                     />
                     <datalist id={`needs-${item.id}-${i}`}>
                       {q.suggestions.map((o) => (
@@ -171,7 +204,7 @@ function NeedsFormBody({ item, form }) {
                     maxLength={4000}
                     required={q.required}
                     value={answers[i]}
-                    onChange={(e) => setAnswers(answers.map((a, j) => (j === i ? e.target.value : a)))}
+                    onChange={(e) => change(q.label, e.target.value)}
                   />
                 )}
               </label>

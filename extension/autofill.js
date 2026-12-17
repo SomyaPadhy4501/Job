@@ -649,6 +649,7 @@
         // `ask`: a question your profile answers (a language, a license,
         // travel) that it didn't settle this time: the AI may, with the same facts.
         const c = F.classify(r.d);
+        if (['location', 'fullLocation', 'address.city'].includes(c.path)) return null;
         const retry = c.kind === 'profile' && (!!r.values?.length || c.ask === true);
         return { label: r.d.label, type: r.d.picker ? 'combo' : r.d.type, kind: c.kind, retry, record: r };
       });
@@ -674,6 +675,7 @@
     const open = [];
     for (const r of records) {
       if (r.group !== 'Needs you' || r.action || r.values?.choices?.length || !r.d.label || isFile(r.d)) continue;
+      if (F.otherRole(r.d.label) || ['location', 'fullLocation', 'address.city'].includes(F.classify(r.d).path)) continue;
       // A question asked with boxes to tick (`group`) too, never an agreement.
       if (!MATCHABLE.includes(F.classify(r.d).kind) && !F.classify(r.d).group) continue;
       // Workday draws a box again after a list closes: the same question,
@@ -951,8 +953,10 @@
     if (!live() || busy) return;
     // Gemini's free tier is sometimes busy or slow (the same request took
     // 6 s once and 35 s the next): one more try before giving up.
-    if (result.error && /busy|took too long/i.test(String(result.error?.message || ''))) {
-      status.textContent = 'The AI is slow right now. Trying once more… Review the rest meanwhile.';
+    if (result.error && /busy|took too long|could not reach the job board|HTTP (?:502|503|504)/i.test(String(result.error?.message || ''))) {
+      status.textContent = 'Trying the unanswered questions again. You can review the rest meanwhile.';
+      await pause(2000);
+      if (!live() || busy) return;
       result = await askDrafts(list, binding, resumeId).then(
         (drafts) => ({ drafts }),
         (error) => ({ error })
@@ -1251,8 +1255,8 @@
       const mixed = new Set([...rowEntries].filter(([, index]) => index < 0).map(([row]) => row));
       // A generic "Location" or "Title" must never answer every job.
       const rowAnswer = (d) => {
-        const prompt = F.fieldPrompt(d, 300);
-        const same = (data.answers || []).filter((a) => F.clean(a.question).toLowerCase() === prompt.toLowerCase());
+        const prompt = F.fieldPrompt(d, 500);
+        const same = (data.answers || []).filter((a) => [prompt, F.fieldPrompt(d, 300)].some((s) => F.clean(a.question).toLowerCase() === s.toLowerCase()));
         return F.savedAnswer(prompt, same, employer);
       };
       // Auto-apply: answers you gave for this job on the Queue page (an
@@ -1438,7 +1442,7 @@
           // New custom questions: you answer them, and after you submit the
           // extension offers to save them (offerHeld below).
           reason =
-            kind === 'question'
+            F.otherRole(d.label) ? 'Your choice about a different role is needed' : kind === 'question'
               ? 'No matching answer found. Answer this one on the form.'
               : kind === 'manual'
                 ? 'Complete personally'
@@ -1660,7 +1664,7 @@
       kind = F.classify(d).kind || '';
     } catch {}
     return {
-      label: F.fieldPrompt(d, 300),
+      label: F.fieldPrompt(d, 500),
       name: d.el?.name || '',
       id: d.el?.id || '',
       type: d.type || '',
@@ -1716,7 +1720,8 @@
     const outcome = await runFill({ drafts: !!opts.drafts, assist });
     if (!outcome) return { ok: false, error: 'page_changed', message: F.clean(status.textContent) || 'The page changed during the fill.' };
     if (outcome.drafting && opts.drafts) {
-      await Promise.race([outcome.drafting, pause(45_000)]);
+      // Allow both bounded draft attempts to finish before reporting blanks.
+      await Promise.race([outcome.drafting, pause(90_000)]);
     }
     // Dropdowns still open whose options show only once opened (Workday's
     // "Select One"): read, nothing chosen, so the question put to you on

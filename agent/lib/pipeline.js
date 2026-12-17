@@ -84,9 +84,9 @@ function openQuestions(fields) {
     seen.add(bare.toLowerCase());
     const options = [...new Set((f.options || []).map(clean).filter(Boolean))];
     const searched = [...new Set((f.searched || []).map(clean).filter(Boolean))];
-    // As many as fit in the label's 300 characters.
+    // Reserve space for the choices even for a full answer-bank question.
     const fit = (list, word) => {
-      const room = 300 - bare.length - ` [${word}: ]`.length;
+      const room = 800 - bare.length - ` [${word}: ]`.length;
       const kept = [];
       for (const o of list) if ([...kept, o].join(' | ').length <= room) kept.push(o);
       return kept;
@@ -97,7 +97,7 @@ function openQuestions(fields) {
       const kept = fit(searched, 'suggestions');
       if (kept.length) tail = ` [suggestions: ${kept.join(' | ')}]`;
     }
-    const label = tail && bare.length + tail.length <= 300 ? bare + tail : bare.slice(0, 300);
+    const label = bare.slice(0, 500) + tail;
     out.push({ label, required: !!f.required });
     if (out.length >= 10) break;
   }

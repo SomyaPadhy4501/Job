@@ -2027,11 +2027,17 @@
               }
             }
             const options = results();
-            const index = match(options.map((o) => o.label));
+            const labels = options.map((o) => o.label);
+            if (!how.match && labels.length) values.seen = labels.slice(0, 40);
+            const index = match(labels);
             if (index >= 0) {
               press(options[index].el);
-              await pause(50);
-              picked = holding((label) => match([label]) === 0);
+              // React may commit a selected city after the menu closes.
+              for (let i = 0; i < (how.match ? 1 : 16) && active(); i++) {
+                await pause(50);
+                picked = holding((label) => match([label]) === 0);
+                if (picked) break;
+              }
               return picked;
             }
             // No result is your own answer: the closest (F.listPick), once
@@ -2126,7 +2132,12 @@
         await pause(0);
         return d.el.checked;
       }
-      if (placeSearch(d)) return search(d, values, active);
+      if (placeSearch(d)) {
+        const place = values.place || values[0];
+        const city = F.placeQuery(place);
+        const region = F.clean(place).split(',').slice(0, 2).join(',');
+        return search(d, values, active, { queries: [city, region] });
+      }
       // School and major lists are too long to open: type the name up to the
       // first comma or dash and take the one option that is the same name.
       if (values.match === 'name' && d.el.localName === 'input' && d.el.matches(searchBoxes))

@@ -1431,3 +1431,31 @@ test('answer reuse distinguishes personal preferences, employer prompts and excl
   assert.equal(F.factualPrompt('Describe your ideal project'), false);
   assert.equal(F.factualPrompt('What is your preferred work schedule?'), true);
 });
+test('a previous-employment reply survives the old queue limit and outranks employer inference', () => {
+  const label = 'Have you previously been employed with ' + 'Example Company, '.repeat(19) + 'or any affiliated company?';
+  const d = { type: 'radio', label, options: ['Yes', 'No'] };
+  assert.equal(F.classify(d).kind, 'workedAt');
+  const old = { question: label.slice(0, 300), answer: 'No', company: 'Example' };
+  assert.deepEqual(F.resolve(d, {}, [old], 'Example'), ['No']);
+  assert.deepEqual(F.resolve(d, {}, [old], 'Elsewhere'), []);
+  assert.deepEqual(F.resolve(d, {}, [old, { question: label, answer: 'Yes' }], 'Example'), ['Yes']);
+});
+
+test('a city picker may omit the country, but cannot change the state or country', () => {
+  const home = 'Portland, Maine, USA';
+  assert.equal(F.pickPlace(['Portland, OR', 'Portland, ME'], home), 1);
+  assert.equal(F.pickPlace(['Portland, Cumberland County, Maine, United States'], home), 0);
+  assert.equal(F.pickPlace(['Portland, ME, Canada'], home), -1);
+  assert.equal(F.pickPlace(['Portland, OR'], home), -1);
+  assert.equal(F.pickPlace(['Portland, ME', 'Portland, Maine'], home), -1);
+});
+
+test('AI can review factual experience but interest in another role needs a matching preference', () => {
+  const items = ['Do you have Kubernetes experience in a professional production environment?',
+    'Do you have any previous experience working in the trading industry/financial markets?',
+    'Would you also like to be considered for our Python Post Trade role?']
+    .map((label) => ({ label, type: 'radio', kind: 'question', options: ['Yes', 'No'] }));
+  assert.deepEqual(F.choiceCandidates(items), items.slice(0, 2));
+  assert.deepEqual(F.resolve(items[2], {}, [{question: items[2].label, answer: 'Yes', company: 'Acme'}], 'Acme'), ['Yes']);
+  assert.deepEqual(F.resolve(items[2], {}, [{question: items[2].label, answer: 'Yes', company: 'Acme'}], 'Another'), []);
+});
