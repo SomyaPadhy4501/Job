@@ -292,8 +292,8 @@ function AutoApplyPage() {
         <p className="muted">
           Put jobs in your <Link to="/queue">apply queue</Link>, here or with the <strong>Queue</strong> button in
           Telegram. The apply agent on your computer picks them up by itself, fills each application with the autofill
-          extension in a browser window of its own, and submits the ones that are a full match with nothing for you to
-          check. It tells you on Telegram what it submitted, what's waiting for your Submit, and which questions need
+          extension in a browser window of its own, and waits for you to review it and press Submit on the Queue page.
+          It tells you on Telegram what it submitted, what's waiting for your Submit, and which questions need
           you. Answer them right there and it carries on.
         </p>
       </div>

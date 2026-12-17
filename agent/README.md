@@ -27,7 +27,7 @@ It sends nothing you haven't approved on the Queue page (owner's call, 2026-12-1
 
 It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`, the macOS-only tailoring bridge.
 
-**While your computer is off**, Muse (Meta's cloud agent) can take over the queue through the board's MCP server. It only fills, and never takes a job this runner holds: the runner claims each job before it starts (`POST /api/agent/queue/{id}/claim`) and skips one Muse is filling. Set it up on the Auto-apply page; see `docs/agent-apply.md`.
+**Muse and Workday.** When enabled, Muse can pick up jobs after the PC agent has been idle for eight minutes. If you route Workday to Muse on the Auto-apply page, only Muse takes new Workday jobs, even while your PC is active. Only one worker can claim a job at a time. Muse also needs your approval on the Queue page before sending an application.
 
 ## Set up (once)
 
@@ -42,6 +42,8 @@ Most people should follow the board's **Auto-apply** page (`/auto-apply`). It ha
 5. **Optional:**
    - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.
    - In Claude Code: `claude mcp add --scope user jobboard-agent -- node "<this folder>\mcp.js"`.
+
+**Updating to agent 1.5.7.** Download extension 1.31.8 or later alongside this agent. Replace the unpacked extension used by the agent, then restart the runner. The extension checks each page against your approved answers, including fields that appear after ticking agreements. It accepts phone formatting changes and unambiguous date formats. If a new answer appears, review the application again on Queue.
 
 The extension is found in `../extension` (the repo) or `../job-board-extension` (the downloads), including the nested folder that Windows "Extract All" makes. Set `extensionDir` to use another folder.
 

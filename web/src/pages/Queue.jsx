@@ -223,8 +223,8 @@ function AgentCard() {
       <h3>The apply agent, for every other site</h3>
       <p className="muted small">
         Auto-apply in this browser takes the jobs on Greenhouse, Lever, Ashby and the other systems it&rsquo;s ready for. Every
-        other job in this queue is the apply agent&rsquo;s: it runs on your computer (or Muse, while your computer is off),
-        fills the form, and submits only full matches with nothing for you to check. Everything else is left ready for you.
+        other job waits for the agent on your computer or Muse if enabled. You review the filled application
+        and press Submit here before any of them can send it.
       </p>
       <Link className="btn btn-small" to="/auto-apply">
         Set up the apply agent
@@ -331,6 +331,20 @@ function AutoApplyHint() {
   );
 }
 
+function WaitingForAgent({ item }) {
+  const workday = item.autoSystem === 'Workday';
+  const setting = usePrivateQuery(['workday-muse'], '/api/me/workday-muse', { enabled: workday });
+  const museOnly = workday && setting.data?.on;
+  return (
+    <p className="qcard-note">
+      {museOnly
+        ? 'Waiting for Muse. Your Workday setting keeps the PC agent from picking up this job.'
+        : 'Waiting for the apply agent or Muse. No one has claimed this job yet.'}{' '}
+      <Link to="/auto-apply">{museOnly ? 'Check Muse setup' : 'Check agent setup'}</Link>
+    </p>
+  );
+}
+
 // One job: a card whose edge colour says what it needs from you, the
 // company and title as its heading, and its main action first.
 function Item({ item, state }) {
@@ -429,6 +443,7 @@ function Item({ item, state }) {
         {autoItem && !done && <ResumeChoice item={item} editable={!working} />}
       </div>
 
+      {item.status === 'queued' && !autoItem && !item.forAutoApply && !filling(item) && <WaitingForAgent item={item} />}
       {working && (
         <p className="qcard-status">
           <span className="qcard-dot" aria-hidden="true" />
@@ -437,11 +452,11 @@ function Item({ item, state }) {
             : item.status === 'queued'
             ? 'Waiting for your browser to open it.'
             : item.status === 'filling'
-              ? 'Your browser is filling it in a background window. Nothing is sent until you approve it here.'
+              ? 'Your browser is filling it in a separate window. Nothing is sent until you approve it here.'
               : autoItem
                 ? 'Your browser is sending the application you approved.'
                 : item.status === 'approved'
-                  ? 'Approved. Whoever filled it (the apply agent or Muse) sends it on its next look, within a few minutes.'
+                  ? 'Approved. Waiting for the apply agent or Muse to send your reviewed answers.'
                   : 'Being sent: filled again with exactly what you approved, checked, then submitted.'}
         </p>
       )}

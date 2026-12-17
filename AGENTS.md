@@ -1,0 +1,29 @@
+# AGENTS.md — start here (Codex / Claude / any agent)
+
+Start with the relevant sections of CODEX.md. For application work, check
+docs/agent-apply.md. Consult CURSOR.md for style and the newest relevant
+HANDOFF.md entries for history when needed.
+
+Non-negotiables in 20 seconds:
+
+1. **Nothing submits without the user's approval of the exact summary — by any
+   filler** (extension auto-apply, apply agent on their PC, Muse in the cloud).
+   Never guess sponsorship/qualification/EEO/clearance/pay answers, never solve
+   CAPTCHAs, never submit in tests. Auto-apply owns Greenhouse/Lever/Ashby/Gem/
+   Workable/Rippling/Pinpoint/Recruitee/BambooHR jobs; agent+Muse take the rest
+   and never both claim one job (PC first).
+2. Never LinkedIn/Indeed/Glassdoor (or wellfound/startup.jobs/iCIMS/
+   workatastartup); check robots.txt before adding any source.
+3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB.
+   Collectors in GitHub Actions only; Playwright never on Vercel.
+4. Secrets only in Vercel env — never in GitHub Actions, never in git. Losing
+   `DATA_KEYS` loses all encrypted user data. Tailored resumes live on users'
+   devices only, never the server.
+5. Migrations additive + idempotent, applied **before** deploying code that
+   reads them (head: 026; two `021_` files). Push `main` first, then branch.
+   Stage named files only; check `git status` — uncommitted work is the owner's.
+6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
+   Level from posting text, no per-employer exceptions.
+
+Full rules, architecture, per-file index (470 files), recipes, run/test
+commands: **`CODEX.md`**. Human-readable version: **`CODEX-RULES.html`**.

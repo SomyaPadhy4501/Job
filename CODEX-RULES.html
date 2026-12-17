@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Rules — Job Board Codebase Rulebook (2026-12-17)</title>
+<meta name="description" content="Every important rule for agents working on the Job Board codebase (US+DE job board, Rust API, Chrome extension, apply agent, Muse, Alexa). Mirror of CODEX.md §2.">
+<style>
+:root{
+  --paper:#faf7f1; --card:#fffdf8; --ink:#1c2420; --muted:#5c6a62;
+  --green:#177245; --green-dark:#0f3d27; --rail:#12241a;
+  --red:#b42318; --red-bg:#fef3f2; --amber:#b54708; --amber-bg:#fffaeb;
+  --line:#e5ded0; --chip:#eef3ee;
+  --serif:"Newsreader",Georgia,"Times New Roman",serif;
+  --sans:"Public Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font-family:var(--sans);background:var(--paper);color:var(--ink);line-height:1.55}
+a{color:var(--green)}
+code{font-family:var(--mono);font-size:.86em;background:#f0ead9;padding:.1em .35em;border-radius:4px}
+.layout{display:grid;grid-template-columns:290px 1fr;min-height:100vh}
+aside{background:var(--rail);color:#dce8df;position:sticky;top:0;height:100vh;overflow:auto;padding:26px 22px 40px}
+aside .brand{font-family:var(--serif);font-size:1.65rem;line-height:1.15;color:#fff;margin:0 0 6px}
+aside .sub{font-size:.82rem;color:#9db8a7;margin:0 0 20px}
+aside nav a{display:flex;justify-content:space-between;align-items:center;color:#cfe0d4;text-decoration:none;padding:8px 10px;border-radius:8px;font-size:.92rem}
+aside nav a:hover{background:#1d3a2a;color:#fff}
+aside nav a .n{background:#224634;color:#bfe3cd;font-family:var(--mono);font-size:.72rem;padding:1px 8px;border-radius:99px}
+aside h3{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:#7fa28d;margin:22px 0 6px}
+aside .foot{font-size:.78rem;color:#8fae9c;margin-top:26px;border-top:1px solid #224634;padding-top:16px}
+aside .foot code{background:#1d3a2a;color:#cfe8d8}
+main{padding:38px 48px 80px;max-width:1080px}
+.hero h1{font-family:var(--serif);font-size:2.7rem;line-height:1.08;margin:0 0 10px;font-weight:600}
+.hero p{color:var(--muted);max-width:68ch;margin:0 0 18px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 26px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-width:130px}
+.stat b{display:block;font-family:var(--serif);font-size:1.5rem;color:var(--green-dark)}
+.stat span{font-size:.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.toolbar{position:sticky;top:0;background:var(--paper);padding:14px 0 12px;z-index:5;border-bottom:1px solid var(--line)}
+.toolbar input[type=search]{width:100%;padding:12px 16px;font-size:1rem;border:1px solid var(--line);border-radius:12px;background:#fff;font-family:var(--sans)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:99px;padding:6px 14px;font-size:.85rem;cursor:pointer;font-family:var(--sans)}
+.chip[aria-pressed=true]{background:var(--green-dark);color:#fff;border-color:var(--green-dark)}
+.count{font-size:.85rem;color:var(--muted);margin-top:8px}
+section{margin-top:44px;scroll-margin-top:160px}
+section>h2{font-family:var(--serif);font-size:1.9rem;margin:0 0 4px}
+section>.lede{color:var(--muted);margin:0 0 18px;max-width:72ch}
+.rule{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--green);border-radius:10px;padding:14px 18px;margin:0 0 12px}
+.rule.red{border-left-color:var(--red);background:linear-gradient(var(--red-bg),var(--card) 55%)}
+.rule.amber{border-left-color:var(--amber)}
+.rule .head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:5px}
+.rid{font-family:var(--mono);font-weight:700;font-size:.82rem;background:var(--green-dark);color:#fff;padding:2px 9px;border-radius:6px}
+.rule.red .rid{background:var(--red)} .rule.amber .rid{background:var(--amber)}
+.tag{font-size:.68rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.tag.red{color:var(--red);border-color:#f3c6c0;background:#fff}
+.rule p{margin:0;color:#2b3831}
+.sysgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.sys{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.sys h3{margin:0 0 6px;font-size:1.02rem}.sys p{margin:0 0 8px;color:var(--muted);font-size:.92rem}
+.sys .files{font-family:var(--mono);font-size:.76rem;color:var(--green-dark);word-break:break-word}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:top;font-size:.93rem}
+th{background:#f3efe2;font-size:.78rem;text-transform:uppercase;letter-spacing:.06em}
+pre{background:var(--rail);color:#d7ecdd;padding:18px 20px;border-radius:12px;overflow:auto;font-family:var(--mono);font-size:.84rem;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0}
+.flow .box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 13px;font-size:.88rem;font-weight:600;text-align:center}
+.flow .box.hot{border-color:var(--green);background:#eaf5ee}
+.flow .arr{color:var(--green);font-weight:700}
+.empty{display:none;background:var(--amber-bg);border:1px solid #f0d48a;border-radius:12px;padding:18px;color:#7a4a00}
+.alert{background:var(--amber-bg);border:1px solid #f0d48a;border-radius:12px;padding:16px 20px;margin:0 0 8px}
+.alert p{margin:0;color:#6b3f00}
+footer{margin-top:60px;border-top:1px solid var(--line);padding-top:18px;color:var(--muted);font-size:.88rem}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:12px}
+summary{cursor:pointer;font-weight:700}
+details p{color:#2b3831}
+@media (max-width:900px){.layout{grid-template-columns:1fr}aside{position:static;height:auto}main{padding:26px 20px 60px}.hero h1{font-size:2.1rem}}
+@media print{aside,.toolbar,.chips{display:none!important}.layout{grid-template-columns:1fr}main{padding:0;max-width:none}.rule{break-inside:avoid;border:1px solid #999}body{background:#fff}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside>
+  <p class="brand">Codex Rules</p>
+  <p class="sub">Job Board — US + Germany jobs, accounts, resumes, voice, and three approval-gated ways to apply. Re-indexed 2026-12-17 on <code>main</code>.</p>
+  <h3>Rulebook</h3>
+  <nav>
+    <a href="#A">A · Approval &amp; automation <span class="n">9</span></a>
+    <a href="#B">B · Legal / ToS sources <span class="n">6</span></a>
+    <a href="#C">C · Product scope <span class="n">10</span></a>
+    <a href="#D">D · Money &amp; hosting ($0) <span class="n">4</span></a>
+    <a href="#E">E · Security &amp; secrets <span class="n">10</span></a>
+    <a href="#F">F · Data &amp; code integrity <span class="n">10</span></a>
+    <a href="#G">G · Git, deploy, packaging <span class="n">8</span></a>
+    <a href="#H">H · Testing &amp; verification <span class="n">4</span></a>
+    <a href="#I">I · Extension mechanics <span class="n">7</span></a>
+    <a href="#J">J · Agent · Muse · voice · tailor <span class="n">10</span></a>
+    <a href="#K">K · Style reference <span class="n">4</span></a>
+  </nav>
+  <h3>Codebase map</h3>
+  <nav>
+    <a href="#systems">The 6 systems</a>
+    <a href="#flow">Who fills, who approves</a>
+    <a href="#index">File index</a>
+    <a href="#recipes">Recipes</a>
+    <a href="#run">Run &amp; verify locally</a>
+  </nav>
+  <p class="foot">Mirror of <code>CODEX.md §2</code> — rule IDs match exactly.<br>Full index: <code>CODEX.md</code> · History: <code>HANDOFF.md</code> · Apply law: <code>docs/agent-apply.md</code> · Style: <code>CURSOR.md §6</code></p>
+</aside>
+
+<main>
+  <div class="hero">
+    <h1>Every rule that keeps this codebase safe, legal &amp; $0</h1>
+    <p><strong>82 numbered rules</strong> (was 65 — the apply agent, Muse, voice/Alexa, resume tailoring and AI matching all landed since the last index). Red = never-break red lines. Search or filter, or print it.</p>
+    <div class="stats">
+      <div class="stat"><b>82</b><span>Rules and notes R-A1…R-K4</span></div>
+      <div class="stat"><b>6</b><span>Systems + bridge</span></div>
+      <div class="stat"><b>470</b><span>Files indexed</span></div>
+      <div class="stat"><b>1.31.8</b><span>Extension</span></div>
+      <div class="stat"><b>1.5.7</b><span>Apply agent</span></div>
+      <div class="stat"><b>026</b><span>Latest migration</span></div>
+    </div>
+  </div>
+
+
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Search rules… try “Muse”, “tailor”, “claim”, “Alexa”, “DATA_KEYS”" aria-label="Search rules">
+    <div class="chips" role="group" aria-label="Filter rules">
+      <button class="chip" data-f="all" aria-pressed="true">All rules</button>
+      <button class="chip" data-f="red" aria-pressed="false">🚫 Red lines only</button>
+      <button class="chip" data-f="A" aria-pressed="false">A Approval</button>
+      <button class="chip" data-f="B" aria-pressed="false">B Legal</button>
+      <button class="chip" data-f="C" aria-pressed="false">C Product</button>
+      <button class="chip" data-f="D" aria-pressed="false">D $0</button>
+      <button class="chip" data-f="E" aria-pressed="false">E Security</button>
+      <button class="chip" data-f="F" aria-pressed="false">F Data/code</button>
+      <button class="chip" data-f="G" aria-pressed="false">G Git/deploy</button>
+      <button class="chip" data-f="H" aria-pressed="false">H Testing</button>
+      <button class="chip" data-f="I" aria-pressed="false">I Extension</button>
+      <button class="chip" data-f="J" aria-pressed="false">J Agent/Muse/AI</button>
+      <button class="chip" data-f="K" aria-pressed="false">K Style</button>
+    </div>
+    <p class="count" id="count"></p>
+  </div>
+  <div class="empty" id="empty">No rules match that search. Clear the search or pick “All rules”.</div>
+
+  <section id="A" data-sec="A"><h2>A · Approval, automation &amp; honesty</h2><p class="lede">One human click sits between every filler and every submission. Everything else is plumbing to enforce that.</p>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-A1</span><span class="tag red">Red line</span></div><p><strong>Nothing submits an application the user didn't approve, exactly as approved — by <em>any</em> filler.</strong> Owner's call 2026-12-10: extension auto-apply, the apply agent (runner <em>and</em> Claude Code tools) and Muse all fill → stop before final Submit → send a full summary (<code>filledBy: extension|agent|muse</code>) → user reads/edits/approves on the Queue page (<code>POST /approve {summarySha, edits}</code>) → filler re-fills, checks every field equals the approved values, then submits. Server takes <code>submitted</code> only when <code>approved_sha == summary_sha</code>. The agent's old self-submit (<code>mode:"submit"</code>, <code>minScore</code>) is <strong>gone</strong>; <code>submitted_by_agent</code> is legacy-only.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-A2</span><span class="tag red">Red line</span></div><p>If two answers are plausible, leave the field blank. <strong>Never guess</strong> sponsorship/visa, qualifications, EEO, clearance, pay or identity answers. Not answered by profile/user ⇒ <code>needs_you</code> with the question listed, or ask on Queue/Telegram. (Exact saved answers and the user's own work-auth facts are usable — R-A8.)</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-A3</span><span class="tag red">Red line</span></div><p><strong>Never solve CAPTCHAs</strong> or bypass bot checks. Stop = <code>needs_you</code>, window stays open, Telegram notifies.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-A4</span><span class="tag red">Red line</span></div><p><strong>Never submit a real application in testing.</strong> Harnesses (<code>agent/checks/e2e.mjs</code>, <code>scripts/live-form/</code>) block POSTs with the made-up applicant and submit only to fake pages.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-A5</span></div><p><strong>Status authority is strict.</strong> Extension: only <code>EXTENSION_MOVES</code>. Agent: summary → <code>prepared</code>/<code>needs_you</code>; moves → <code>needs_you</code>, <code>submitting</code> (only from <code>approved</code>), <code>submitted</code> (only from <code>submitting</code> + approved summary); plus claim/notify. Muse: <code>report_result</code> prepared (fields required)/needs_you, <code>report_submitted</code> (approved only). <strong>Only the user</strong> sets <code>approved</code>, <code>submitted_by_you</code>, <code>skipped</code>.</p></article>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-A6</span><span class="tag">Must</span></div><p><strong>A possibly-sent application is never “Retry”.</strong> Wait 2 min for confirmation; none ⇒ “may have gone through — check window/email, mark it yourself”. A retry can create a duplicate application.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-A7</span></div><p><strong>Honeypot/hidden/disabled/password/trap fields are never filled</strong> — even <code>own: true</code> (Queue answers, approved values) refuses those kinds.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-A8</span></div><p><strong>AI sends the minimum, redacted, and never invents the facts that matter.</strong> Contact details stripped (<code>drafting::redact</code>); lookups send field <em>names</em>; answer-matching may only <em>name</em> which saved Q&amp;A fits — the typed value is the user's own; sponsorship questions with their own definition are never matched to the plain profile answer. Stuck-page screenshots are never stored. Validate every AI reply.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-A9</span></div><p><strong>Approval is the user's click, never Claude's/chat's.</strong> Runner and Claude Code tools cannot approve for the user; a chat answer is fine only because it lands in the summary they approve.</p></article>
+  </section>
+
+  <section id="B" data-sec="B"><h2>B · Legal / ToS — sources you must not build</h2><p class="lede">Each was investigated and rejected for a specific blocker. Don't re-investigate.</p>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-B1</span><span class="tag red">Red line</span></div><p><strong>Never LinkedIn, Indeed, Glassdoor.</strong> Auto-apply also blocks ZipRecruiter, Monster. Edit <code>blocked-sites.json</code> and run <code>node scripts/sync-blocked-sites.mjs</code>.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-B2</span><span class="tag red">Red line</span></div><p><strong>Never</strong> wellfound.com, startup.jobs, iCIMS (robots <code>Disallow: /</code>), workatastartup.com, Handshake (SSO), Dover (robots).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-B3</span></div><p><strong>Check robots.txt before adding any source</strong> (Intuit goes via <code>jsonld</code> sitemap because its search API is disallowed).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-B4</span></div><p><strong>No stealth/CAPTCHA-bypass arms race.</strong> Headless-blocked (Tesla/Akamai) ⇒ clean API/sitemap route or skip.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-B5</span></div><p><strong>The auto-apply blocked list is a product rule, not a bug</strong> — refused even for user-pasted links.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-B6</span><span class="tag red">Red line</span></div><p><strong>Identity-provider sign-ins are never used by agent/Muse</strong> (Apple/Google/Microsoft/LinkedIn/Amazon/Indeed/GitHub…). Job-site login only, and only when allowed.</p></article>
+  </section>
+
+  <section id="C" data-sec="C"><h2>C · Product scope — owner's calls, don't re-litigate</h2><p class="lede">Ranked owner priorities. Changing these needs the owner.</p>
+    <article class="rule"><div class="head"><span class="rid">R-C1</span></div><p><strong>Countries: US and Germany only, hard.</strong> Null country (incl. no location) dropped at collect. Plus geo cleaner-board rules (R-J8).</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-C2</span><span class="tag red">Red line</span></div><p><strong>Interns/co-ops rejected globally; managers/directors/VPs/chiefs rejected.</strong> Owner explicitly rejected internships.</p></article>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-C3</span><span class="tag">Must · current</span></div><p><strong>All levels kept; seniority is a flag (2026-12-05).</strong> <code>levelVerdict()</code> sets <code>is_senior</code>; board default hides senior rows. Older “drop senior titles” HANDOFF text is superseded.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C4</span></div><p><strong>Level from posting text, never title alone, no per-employer exceptions.</strong> <code>II</code> = mid-level.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C5</span></div><p><strong>Roles:</strong> SWE/SDE, MLE, AI, DS, DE, DevOps/SRE, Security, Mobile. <code>FILTER_SOFTWARE</code> drops <code>OTHER</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C6</span></div><p><strong>Sponsorship:</strong> source override wins; US rule classifier (NO beats YES) + H-1B; DE separate classifier; optional AI tagging. Board AI-check may hide only with a quoted excerpt (R-J8).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C7</span></div><p><strong>Restriction:</strong> visa-ineligible rows hidden by default; Netflix/xAI/Capgemini excluded via list — add employers there, don't delete rows. Rule changes ⇒ <code>backfill-derived</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C8</span></div><p><strong>Window: 30 days shown, 45 kept.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C9</span></div><p><strong>Newest first, always.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-C10</span></div><p><strong>Don't add unasked features.</strong> Ask before expanding surface.</p></article>
+  </section>
+
+  <section id="D" data-sec="D"><h2>D · Money &amp; hosting — $0, hard constraints</h2><p class="lede">No credit card on any service, ever. Several odd tech choices exist because of this rule.</p>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-D1</span><span class="tag red">Red line</span></div><p><strong>$0 only, no card anywhere.</strong> Hence Backblaze B2 not R2, Photon not Google Places, pgvector <em>inside</em> Neon (no new service), Cloudflare Workers AI free neurons shared by embeddings+reviews, Groq free per-model quotas, Argos Translate.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-D2</span></div><p><strong>No orchestrator, no 24/7 VM, no second DB.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-D3</span></div><p><strong>Collectors in GitHub Actions only; Playwright never on Vercel.</strong></p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-D4</span><span class="tag red">Red line</span></div><p><strong><code>run-all.sh</code> + local SQLite are non-negotiable.</strong></p></article>
+  </section>
+
+  <section id="E" data-sec="E"><h2>E · Security, secrets &amp; privacy</h2><p class="lede">Profiles/resumes/answers are encrypted at rest. Breaking a rule here can expose — or permanently lose — them.</p>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-E1</span><span class="tag red">Red line</span></div><p><strong>Never commit secrets.</strong> <code>DATA_KEYS</code>/storage keys: Vercel env (Sensitive) only — <strong>never GitHub Actions</strong>. Previews get own Neon branch/keys/bucket.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-E2</span><span class="tag red">Red line</span></div><p><strong>Losing <code>DATA_KEYS</code> loses all encrypted data.</strong> Rotate <code>1:&lt;old&gt;,2:&lt;new&gt;</code>. Local test key never in prod.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-E3</span><span class="tag red">Red line</span></div><p><strong>Nothing under <code>/api/*</code> is ever cached</strong> (<code>private, no-store</code> enforced in Rust).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-E4</span></div><p><strong>AES-256-GCM bound to table+column+owner+version.</strong> Every query user-scoped. Resume embeddings encrypted; job embeddings plaintext (public data).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-E5</span></div><p><strong>Auth:</strong> Google+nonce, <code>__Host-jb_sid</code> (30 d/90 d), re-auth for tokens/export/delete, CSRF triple-check. Token scopes strict: session ≠ <code>autofill</code> ≠ <code>agent</code> ≠ <code>muse</code> ≠ <code>alexa</code> ≠ voice. Token creation needs sign-in &lt;10 min, shown once.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-E6</span><span class="tag red">Red line</span></div><p><strong>Never <code>NODE_TLS_REJECT_UNAUTHORIZED=0</code> globally.</strong> Hostname-scoped only.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-E7</span></div><p><strong>CSP in <code>vercel.json</code>;</strong> only latex/siglum relaxed; no inline scripts. Fix code, don't loosen CSP.</p></article>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-E8</span><span class="tag">Known gap</span></div><p><strong>Sign-in wall is front-end only</strong> — Node <code>/jobs</code> still public. Don't claim otherwise.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-E9</span></div><p><strong>Gmail:</strong> separate GCP project, consent Testing (≤100 users) pending verification+CASA. <strong>Read-only only — never a write scope.</strong> ≤5 accounts/user (R-J10), addresses encrypted.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-E10</span></div><p><strong>Job-site passwords</strong> reach only the site's own form in the run's tab (ledgered; Muse: held job only, hand-outs logged). Never log them.</p></article>
+  </section>
+
+  <section id="F" data-sec="F"><h2>F · Data &amp; code integrity</h2><p class="lede">How rows survive 1,000+ boards, two DB backends and collector drift.</p>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-F1</span><span class="tag red">Red line</span></div><p><strong>Migrations additive + idempotent; apply before deploying code that reads them.</strong> Merge renumbered 015→023, 016→024; <strong>two <code>021_</code> files</strong> exist — both must apply. Head: <strong>026</strong>. <code>tailored_resumes</code> (018) now only holds pre-move server copies (R-J6).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F2</span></div><p><strong>Clear <code>jobsCache</code> after every write.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F3</span></div><p><strong>Dedupe:</strong> <code>apply_url</code> before <code>dedupe_key</code>, both backends in sync; distinct openings keep separate rows.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F4</span></div><p><strong>First-seen date stamped once, never overwritten.</strong></p></article>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-F5</span><span class="tag">Must</span></div><p><strong>Never auto-paste probe output into <code>src/config.js</code></strong> — verify first (real slug collisions caught).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F6</span></div><p><strong>Board entries verified live, not guessed</strong> (Workday tenant/wd/site confirmed). 422 = blocked: stop.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F7</span></div><p><strong>Structured location beats string heuristics;</strong> geo rules in <code>src/services/geo.js</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F8</span></div><p><strong>Unescape entities before stripping tags.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F9</span></div><p><strong>Never delete <code>scraper/src/debug-urls.js</code></strong> — first tool for any broken target.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-F10</span></div><p><strong>Cron offsets/slots intentional</strong> (local :00/:30; prod fixed 3-h UTC slots via <code>due.sh</code>).</p></article>
+  </section>
+
+  <section id="G" data-sec="G"><h2>G · Git, deploy &amp; packaging</h2><p class="lede">Vercel + Actions quirks that have bitten deploys before.</p>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-G1</span><span class="tag">Must</span></div><p><strong>Push <code>main</code> first, then the branch.</strong> Straight to main, no PRs. Env changes need redeploy (~10–13 min).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G2</span></div><p><strong>Stage named files only</strong> (<code>git add &lt;file&gt;…</code>, never <code>-A</code>); only task-named files change; atomic conventional commits with <code>Co-Authored-By:</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G3</span></div><p><strong>Bump versions:</strong> extension manifest (1.31.8) and agent package (1.5.7) on every related change; build packs both zips. <strong>Never change manifest <code>"key"</code></strong> (stable ID).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G4</span></div><p><strong>Node 22 in workflows.</strong> Local Node 26 breaks <code>better-sqlite3</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G5</span></div><p><strong>Outside scheduler:</strong> cron-job.org gated dispatches + <code>due.sh</code> slots. 401 ⇒ token expired or <code>CRON_SECRET</code> mismatch.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G6</span></div><p><strong>Workday runs apart, paced, rotated</strong> — don't refold into main collect.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-G7</span><span class="tag red">Red line</span></div><p><strong>Never force-push/rewrite history/delete branches. Never loop the live site faster than 1 hit/30 s.</strong> Never install global tools.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-G8</span></div><p><strong>Add a dated “Done” HANDOFF entry</strong> for finished work; report truthfully what was/wasn't verified.</p></article>
+  </section>
+
+  <section id="H" data-sec="H"><h2>H · Testing &amp; verification</h2><p class="lede">Fixtures prove logic; only live forms prove a fix. Neither may submit anything real (R-A4).</p>
+    <article class="rule amber" data-sev="must"><div class="head"><span class="rid">R-H1</span><span class="tag">Must</span></div><p>Run existing extension and agent suites, regression tests and the checks for affected components. See CODEX.md for commands.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-H2</span></div><p><strong>Fixtures ≠ live proof</strong> for sign-ins, codes, Muse, Alexa, tailoring — verify live where possible, submissions blocked, state what's unverified (real Muse/Alexa still are).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-H3</span></div><p><strong>Pacing is load-bearing</strong> (IP throttles; Vercel 403 challenges on bursts).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-H4</span></div><p><strong>Rule changes ⇒ backfill</strong> so stored rows get new verdicts.</p></article>
+  </section>
+
+  <section id="I" data-sec="I"><h2>I · Extension reference (1.27.x–1.31.x)</h2><p class="lede">Each was a real production bug; the file comments tell the same stories.</p>
+    <article class="rule"><div class="head"><span class="rid">R-I1</span></div><p><strong>Manifest load order matters:</strong> <code>application-pages.js</code> before fields/adapters/flows/bridge/helpers.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-I2</span><span class="tag red">Red line</span></div><p><strong>Leave boxes as a person does:</strong> real blur/<code>focusout</code>, never bare <code>blur</code>, <strong>never Enter/Tab</strong> (Enter submits).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-I3</span></div><p><strong>Isolated world ≠ page world:</strong> press where a click lands, <code>composed</code> events through shadow DOM.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-I4</span></div><p><strong>Workday:</strong> press <code>click_filter</code> overlay, read <code>inputAlert</code> errors, split phone (no <code>+</code>).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-I5</span></div><p>Hidden pickers may fail. Optional foreground mode opens new windows with focus. A hidden search can retry once with focus.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-I6</span></div><p><strong>Reload mid-run must not strand jobs</strong> (run in <code>chrome.storage.local</code>); helpers act only under run/approval flags.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-I7</span></div><p><strong>Answer priority:</strong> Queue answers → exact saved → profile/bank → reworded-match (user's words only) → kept drafts → fresh draft → field lookup → <code>needs_you</code>. Ambiguous ⇒ pick nothing.</p></article>
+  </section>
+
+  <section id="J" data-sec="J"><h2>J · Agent, Muse, voice, tailor &amp; AI match <span style="font-size:1rem;color:var(--green)">NEW</span></h2><p class="lede">Everything added in the 99 commits since the last index. Normative doc: <code>docs/agent-apply.md</code>.</p>
+    <article class="rule"><div class="head"><span class="rid">R-J1</span></div><p><strong>Routing is reserved territory.</strong> Auto-apply (extension) owns jobs on <code>AUTO_APPLY_READY</code> systems (Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee, BambooHR) and any <code>auto_apply</code> job — adopted automatically when queued. Agent/Muse: never listed it, claim refused (409), moves refused (403). Everything else is agent/Muse territory. Over the daily cap, a ready job waits till tomorrow.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J2</span></div><p><strong>One claim at a time; PC first by default.</strong> Runner claims 20 min; Muse 30 min (renewed per call) after 8 minutes of PC inactivity or for Workday when explicitly routed to Muse. Any agent move releases. Routing lives in <code>queue.rs</code> <em>and</em> <code>db/claims.rs</code> — change both together.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J3</span></div><p><strong>Agent/Muse fill rules:</strong> fill to final Submit, never press it pre-approval; summaries carry <code>filledBy</code> (Muse needs <code>fields</code>). <code>accounts</code> off ⇒ no sign-in; <code>drafts</code> never answers user-only questions. <strong>Lessons:</strong> a failed sign-in is never retried the same way on that site until the user answers its form. Stuck-page helper: ≤3 tries/page, never Submit-type buttons, screenshot never stored, picks marked “Picked by AI”.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J4</span></div><p><strong>Muse boundaries:</strong> scope-<code>muse</code> token, plain JSON-RPC MCP only, ≤800 calls/day. Resume via 15-min signed link; <code>get_site_login</code>/<code>get_email_code</code> only for its held job (hand-outs logged). <code>answer_fields</code> = profile/bank values only; agreements/essays/years empty unless exact saved answer. Server can't see its browser — stated on Queue page. Data-to-Meta disclosed on Privacy.</p></article>
+    <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-J5</span><span class="tag red">Red line</span></div><p><strong>Tailoring never invents:</strong> bullet/skills text only; truth-check refuses changed skeleton, new tech/numbers/claims/names, added bullets. Aggressive mirrors JD terms for work already present (+evidence-backed skills only). Multi-role company ⇒ forced Honest. Reserved GPT-OSS-120B model is tailoring-only.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J6</span></div><p><strong>Tailored resumes live on the user's device only</strong> (folder/IndexedDB/agent folder). Server upload+agent file routes removed; old server copies exist only for “Move to this computer”. Accepted gaps: no sync, Muse can't use them.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J7</span></div><p><strong>Semantic match honesty:</strong> Cloudflare bge-m3 1024-dim (Gemini fallback), pgvector in Neon. Resume text redacted, vectors encrypted, opt-out <code>profile.ai.resumeMatch</code>. AI review gives no number — fit is computed in code; quotes must be verbatim or downgraded; knockouts cap at 39. Review chain Gemini→Groq→Cloudflare, labelled.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J8</span></div><p><strong>Cleaner US board:</strong> <code>geo.js</code> rules (prefix codes, foreign cities, remote-abroad) + AI board-check on <strong>excerpts only</strong> (≤1,100 chars). <strong>A hiding verdict must quote its excerpt</strong> or nothing is hidden. Migration 022 gates <code>/jobs</code>.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J9</span></div><p><strong>Voice &amp; Alexa:</strong> every Alexa request signature-verified (<code>ALEXA_VERIFY_REQUESTS=0</code> = debug only); Link Account codes 5-min/once → 24 h token + hashed refresh; <strong>secret never on board, never in repo</strong> (setup in <code>docs/alexa.md</code>); answers cut at 7 s (8 s Alexa budget).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-J10</span></div><p><strong>Gmail multi-account:</strong> ≤5/user, lookup searches all (newest wins, failures skipped), counts once. Reconnect by id; 6th revoked at Google. Export list; delete-account revokes all.</p></article>
+  </section>
+
+  <section id="K" data-sec="K"><h2>K · Style reference (CURSOR.md §6)</h2><p class="lede">Match the surrounding code exactly — smallest change that does the job, no “while I'm here” fixes.</p>
+    <article class="rule"><div class="head"><span class="rid">R-K1</span></div><p>Comments explain <strong>why</strong> (1–2 lines), never what. User text short/plain, curly apostrophes (<code>isn’t</code>).</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-K2</span></div><p>JS: <code>'use strict';</code> + why/where-runs header; worker IIFEs exposing one global; double-load guards; errors are user sentences; trusted clicks only; secrets in <code>session</code>, prefs in <code>local</code>, <strong>never <code>sync</code> for personal data</strong>; 2-space/single-quote/≤~120 cols. <strong>Extension: no deps, no bundler, no TS.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-K3</span></div><p>Tests: <code>node:test</code>, fake <code>chrome</code>/<code>fetch</code>, never real Google/sites; <strong>bug fix = failing test first</strong>; Rust endpoints get integration tests.</p></article>
+    <article class="rule"><div class="head"><span class="rid">R-K4</span></div><p>Web: hooks + TanStack Query, CSS tokens (**no new hex**) <code>card section</code> pattern. Rust: fmt clean, zero clippy, <code>ApiError</code>, parse→load→validate→encrypt→store→JSON.</p></article>
+  </section>
+
+  <section id="systems"><h2>The 6 systems (+ legacy bridge)</h2><p class="lede">Separate failure domains; routing between fillers is enforced server-side. Full map: <code>CODEX.md §3–4</code>.</p>
+    <div class="sysgrid">
+      <div class="sys"><h3>1 · Node collectors + API</h3><p>~35 sources → geo/level/sponsorship normalize → dedupe → upsert. <code>/jobs /companies /stats</code>.</p><p class="files">src/config.js · src/services/normalize.js · geo.js · src/collectors/*.js</p></div>
+      <div class="sys"><h3>2 · Playwright scraper</h3><p>Meta/Google/Deloitte/Phenom… → <code>/admin/ingest</code>.</p><p class="files">scraper/src/targets/*.js · debug-urls.js ★</p></div>
+      <div class="sys"><h3>3 · Rust API</h3><p>All <code>/api/*</code>: auth, encrypted data, AI match/drafts/tailor, queue+claims, Gmail, Telegram, voice/Alexa, Muse MCP, crons.</p><p class="files">crates/api/src/lib.rs · queue.rs · muse.rs · alexa.rs · semantic.rs · tailor.rs</p></div>
+      <div class="sys"><h3>4 · Web</h3><p>Board, Queue approval, Profile, Resumes+LaTeX+Tailor, Auto-apply setup, Siri/Alexa pages.</p><p class="files">web/src/App.jsx · pages/*.jsx · latex/tailor.js · tailored-local.js</p></div>
+      <div class="sys"><h3>5 · Extension 1.31.8</h3><p>Capture, autofill, auto-apply (ready ATS), Gmail codes, agent bridge, device tailored resumes.</p><p class="files">extension/manifest.json · autofill-fields.js · autoapply.js · agent-bridge.js</p></div>
+      <div class="sys"><h3>6 · Apply agent 1.5.7 + Muse</h3><p>PC runner/MCP (user's machine) + Meta Muse (cloud, computer-off). Fill → summary → your approval → they send.</p><p class="files">agent/run.js · agent/lib/pipeline.js · crates/api/src/muse.rs</p></div>
+    </div>
+    <p style="color:var(--muted)">Legacy: <code>bridge/</code> — Mac-only native-messaging tailor bridge, separate from <code>agent/</code>.</p>
+  </section>
+
+  <section id="flow"><h2>Who fills, who approves (R-A1 + R-J1/J2)</h2><p class="lede">Routing decides the filler; approval decides the send. Full tables: <code>docs/agent-apply.md</code>.</p>
+    <div class="flow">
+      <span class="box">Add to queue<br>(board · link · Telegram · voice)</span><span class="arr">→</span>
+      <span class="box hot">Ready ATS?<br>Gem/Lever/Ashby/… → extension auto-apply</span><span class="arr">→</span>
+      <span class="box">Other site?<br>PC first unless Workday goes to Muse</span><span class="arr">→</span>
+      <span class="box">Filler fills to Submit<br>(never presses it)</span><span class="arr">→</span>
+      <span class="box hot">prepared “Approval needed”<br>USER edits + approves</span><span class="arr">→</span>
+      <span class="box">approved → filler re-fills<br>+ checks == approved → Submit</span><span class="arr">→</span>
+      <span class="box hot">submitted ✓</span>
+    </div>
+    <p>Stuck/CAPTCHA/changed form ⇒ <code>needs_you</code> with questions (Queue form / Telegram Answer buttons). Agent and Muse are excluded from ready-ATS jobs (409/403) — server-side, always.</p>
+  </section>
+
+  <section id="index"><h2>File index (condensed — full in CODEX.md Appendix A)</h2><p class="lede">470 hand-written files. Generated bulk (<code>web/dist/</code>, pdf.js assets, <code>src/data/*.json</code>) summarised once there — never hand-edit.</p>
+    <table>
+      <tr><th>Area</th><th>Load-bearing files</th><th>What lives there</th></tr>
+      <tr><td><code>src/</code></td><td><code>config.js</code> · <code>services/normalize.js</code> · <code>geo.js</code> · <code>api/server.js</code></td><td>Collectors, geo/level/sponsorship pipeline, public API</td></tr>
+      <tr><td><code>crates/api/</code></td><td><code>lib.rs</code> · <code>queue.rs</code> (~2300) · <code>muse.rs</code> · <code>alexa.rs</code> · <code>semantic.rs</code> · <code>tailor.rs</code> · <code>voice.rs</code></td><td>All <code>/api/*</code> incl. agent/Muse/voice surfaces</td></tr>
+      <tr><td><code>crates/accounts/</code></td><td><code>crypto.rs</code> · <code>drafting.rs</code> · <code>answer_match.rs</code> · <code>match_review.rs</code> · <code>cloudflare.rs</code> · <code>board_check/</code></td><td>Crypto, matching, AI clients, truth checks</td></tr>
+      <tr><td><code>agent/</code></td><td><code>run.js</code> · <code>mcp.js</code> · <code>lib/{chrome,pipeline,tailor,lessons,assist}.js</code></td><td>PC runner + Claude Code MCP, own Chromium</td></tr>
+      <tr><td><code>web/src/</code></td><td><code>App.jsx</code> · <code>pages/{Queue,AutoApply,Siri,Alexa}.jsx</code> · <code>components/TailorPanel.jsx</code> · <code>latex/tailor.js</code></td><td>SPA + tailor engine + device-only storage</td></tr>
+      <tr><td><code>extension/</code></td><td><code>autofill-fields.js</code> (~3060) · <code>autofill.js</code> · <code>apply-flows.js</code> · <code>agent-bridge.js</code> · <code>tailored-local.js</code></td><td>Autofill brain, adapters, auto-apply, agent bridge</td></tr>
+      <tr><td><code>docs/ scripts/ test/ .github/ migrations/</code></td><td><code>agent-apply.md</code> · <code>live-form/</code> · 17 workflows · <code>001–026</code></td><td>Normative docs, harnesses, CI/cron (embed, board-check), schema</td></tr>
+    </table>
+    <details><summary>Intentionally NOT implemented — don't re-investigate</summary><p>LinkedIn/Indeed/Glassdoor · wellfound · startup.jobs · iCIMS direct · workatastartup · Handshake · Dover · 422-blocked Workday tenants · Tesla direct · Bayer Eightfold (rejected) · Consider.com (deferred) · savings drafts to DB (browser-only per CURSOR) · <strong>Rust port of Node collectors — dropped 2026-11-24, don't propose.</strong> Known gaps: Apple target 0 rows · Microsoft descriptions empty · sign-in wall front-end-only · real Muse/Alexa unverified · CURSOR §0 stale (see top) · two AI match numbers coexist on job pane.</p></details>
+  </section>
+
+  <section id="recipes"><h2>Recipes (safe extension paths)</h2>
+    <table>
+      <tr><th>Task</th><th>Recipe</th></tr>
+      <tr><td>Add company/ATS/tenant</td><td>Verified <code>COMPANIES</code> line (422 ⇒ stop); new ATS = collector+registry+entries; scraper fix = <code>debug-urls.js</code> ★ first.</td></tr>
+      <tr><td>Discover boards</td><td>Probe → verify → review → merge (R-F5); monthly discover workflows own <code>src/data/*-discovered.json</code>.</td></tr>
+      <tr><td>New Rust endpoint</td><td>Handler + layers + route + integration test (R-K4); safe-default env; missing config ⇒ 503, never crash board.</td></tr>
+      <tr><td>New migration</td><td>Next number (mind twin 021), idempotent, apply <strong>before</strong> deploy (R-F1).</td></tr>
+      <tr><td>Change apply routing</td><td><code>queue.rs</code> + <code>db/claims.rs</code> together; update <code>docs/agent-apply.md</code> same commit (R-J2).</td></tr>
+      <tr><td>Extension/agent fix</td><td>Live-form/e2e with submits blocked → general rule layer → test-first → version bump → HANDOFF entry.</td></tr>
+    </table>
+  </section>
+
+  <section id="run"><h2>Run &amp; verify locally</h2>
+    <pre><code>./run-all.sh                    # Node + scraper + web (RUN_SCRAPER=false skips)
+npm start / npm run collect     # Node only / one-shot
+docker compose run --rm cargo test --workspace
+docker compose up -d api        # dev Rust API :4100 (pgvector Postgres :5433)
+cd web &amp;&amp; npm run dev           # Vite :5173
+npm test                        # Node 22 for collector tests
+cd agent &amp;&amp; npm install &amp;&amp; npm run setup &amp;&amp; npm run watch
+node agent/checks/e2e.mjs       # agent e2e on fake pages</code></pre>
+    <p>Deploy green = <code>/api/health</code> (incl. <code>aiMatch, reviewProviders, alexa</code>) <strong>and</strong> Node <code>/health</code>. Secrets: Vercel env only (R-E1); full env tables in HANDOFF + CODEX.md §7.</p>
+  </section>
+
+  <footer>
+    <p><strong>Source of truth order:</strong> code → HANDOFF newest entry / <code>docs/</code> → <code>CODEX.md</code> → this page. Companions: <code>CODEX.md</code> · <code>AGENTS.md</code> · <code>HANDOFF.md</code> · <code>docs/agent-apply.md</code> · <code>docs/alexa.md</code> · <code>docs/resume-tailoring.md</code>.</p>
+    <p>Live: <a href="https://job-two-xi.vercel.app">job-two-xi.vercel.app</a> · Single file, offline-capable, Ctrl/Cmd+P to print.</p>
+  </footer>
+</main>
+</div>
+<script>
+(function(){
+  var rules=[].slice.call(document.querySelectorAll('.rule'));
+  var secs=[].slice.call(document.querySelectorAll('section[data-sec]'));
+  var q=document.getElementById('q'), count=document.getElementById('count'), empty=document.getElementById('empty');
+  var filter='all';
+  function apply(){
+    var needle=q.value.trim().toLowerCase(), shown=0;
+    rules.forEach(function(r){
+      var sec=r.closest('section'), secId=sec?sec.getAttribute('data-sec'):'';
+      var okF = filter==='all' || (filter==='red' ? r.getAttribute('data-sev')==='red' : secId===filter);
+      var okQ = !needle || r.textContent.toLowerCase().indexOf(needle)>-1;
+      var vis = okF && okQ;
+      r.style.display = vis?'':'none';
+      if(vis) shown++;
+    });
+    secs.forEach(function(s){
+      var any=[].some.call(s.querySelectorAll('.rule'),function(r){return r.style.display!=='none';});
+      s.style.display = any?'':'none';
+    });
+    count.textContent = 'Showing '+shown+' of '+rules.length+' rules'+(filter!=='all'?' · filter: '+filter:'')+(needle?' · search: “'+q.value.trim()+'”':'');
+    empty.style.display = shown===0?'block':'none';
+  }
+  q.addEventListener('input',apply);
+  document.querySelectorAll('.chip').forEach(function(c){
+    c.addEventListener('click',function(){
+      document.querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed','false');});
+      c.setAttribute('aria-pressed','true');
+      filter=c.getAttribute('data-f'); apply();
+      var t=document.querySelector((filter==='all'||filter==='red')?'#A':'#'+filter);
+      if(t) t.scrollIntoView({behavior:'smooth',block:'start'});
+    });
+  });
+  apply();
+})();
+</script>
+</body>
+</html>

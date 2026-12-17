@@ -3042,6 +3042,34 @@ ZW|Zimbabwe|ZWE|263`;
       return key + '|' + n;
     });
   }
+  // A leading year fixes the order. For year-last dates never guess which
+  // of two possible months the site meant. Reject invalid calendar dates.
+  function approvalDate(value) {
+    const iso = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})$/.exec(value);
+    const local = /^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})$/.exec(value);
+    if (!iso && !local) return null;
+    const year = Number(iso ? iso[1] : local[4]);
+    let month = Number(iso ? iso[3] : local[1]);
+    let day = Number(iso ? iso[4] : local[3]);
+    if (local && month <= 12 && day <= 12 && day !== month) return null;
+    if (local && month > 12) [day, month] = [month, day];
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+      ? date.getTime() : null;
+  }
+
+  function approvedValueMatches(d, approved, actual) {
+    const a = clean(approved), b = clean(actual);
+    if (a === b) return true;
+    if (d.type === 'date' || (d.type === 'text' && /\bdate\b/i.test(d.label) && !d.picker)) {
+      const date = approvalDate(a);
+      return date !== null && date === approvalDate(b);
+    }
+    if (!['text', 'tel'].includes(d.type) || d.picker || classify(d).path !== 'contact.phone') return false;
+    const digits = (s) => s.replace(/[ ().-]/g, '');
+    return /^\+?\d{7,15}$/.test(digits(a)) && digits(a) === digits(b) && a.startsWith('+') === b.startsWith('+');
+  }
+
   const entryKey = (e) => (Number(e.page) || 0) + '|' + summaryKey(e.label, e.type) + '|' + (e.n || 0);
   // The one final Submit button's wording on Greenhouse, Lever and Ashby.
   const SUBMIT_WORDS = /^(?:submit|submit (?:my |your )?application|send (?:my |your )?application|apply|apply now)$/i;
@@ -3088,6 +3116,7 @@ ZW|Zimbabwe|ZWE|263`;
     autoSummary,
     summaryKeys,
     entryKey,
+    approvedValueMatches,
     SUBMIT_WORDS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

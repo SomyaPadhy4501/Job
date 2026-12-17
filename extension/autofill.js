@@ -1749,7 +1749,7 @@
     } catch (err) {
       // `page_changed`: the step was still drawing itself (Workday adds its
       // fields a few at a time); the agent waits for it and checks again.
-      return { ok: false, error: err?.code || 'differs', message: explain(err), problems: err?.problems || [] };
+      return { ok: false, error: err?.code || 'differs', message: 'Step ' + (page + 1) + ' (' + document.visibilityState + '). ' + explain(err), problems: err?.problems || [] };
     }
   }
   // ─── After you submit: offer to save the new answers ─────────────────────
@@ -2017,8 +2017,7 @@
     }
   };
   // The page's controls, each with its summary key (`page`: the step).
-  function keyed(page = 0) {
-    const fields = appFields();
+  function keyed(page = 0, fields = appFields()) {
     const keys = F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page })));
     return fields.map((d, i) => [d, keys[i]]);
   }
@@ -2490,17 +2489,21 @@
   // you approved among boxes ("No, I do not have a disability…") that the
   // page now draws as boxes apart, each its own field under the question:
   // the choices ticked among all of them.
-  function choiceValue(d, f, here) {
+  function choiceValue(d, f, here, grouped) {
     const approved = F.clean(f.value);
-    if (d.type !== 'checkbox' || (d.members?.length || 1) > 1 || !approved || /^checked$/i.test(approved)) return shownValue(d);
+    if (d.type !== 'checkbox' || (d.members?.length || 1) > 1 || !approved || /^checked$/i.test(approved)) return F.clean(adapter.read(d));
     const label = F.summaryKeys([{ label: itemLabel(d), type: d.type }])[0].replace(/\|\d+$/, '');
     const apart = here.filter(([x]) => x.type === 'checkbox' && (x.members?.length || 1) === 1 && F.summaryKeys([{ label: itemLabel(x), type: x.type }])[0].replace(/\|\d+$/, '') === label);
-    if (apart.length < 2) return shownValue(d);
-    return apart
-      .filter(([x]) => /^checked$/i.test(shownValue(x)))
-      .map(([x]) => F.clean(x.options?.[0] || ''))
-      .filter(Boolean)
-      .join('; ');
+    if (apart.length < 2) return F.clean(adapter.read(d));
+    const picked = [];
+    for (const [box, key] of apart) {
+      const value = F.clean(adapter.read(box));
+      const option = F.clean(box.options?.[0]);
+      if (value && (!option || !/^checked$/i.test(value))) return '';
+      if (value) picked.push(option);
+      grouped.add(key);
+    }
+    return picked.join('; ');
   }
   async function checkApprovedStep(summary, page, final, title) {
     const onPage = (e) => (Number(e.page) || 0) === page;
@@ -2523,18 +2526,20 @@
     const wanted = new Map(approved.map((f) => [F.entryKey(f), f]));
     for (const [d, key] of keyed(page)) {
       const f = wanted.get(key);
-      if (!f || shownValue(d) === F.clean(f.value) || !adapter.blank(d)) continue;
+      if (!f || F.approvedValueMatches(d, f.value, shownValue(d)) || !adapter.blank(d)) continue;
       try {
         await adapter.write(d, [f.value], null, () => true, { own: true });
       } catch {}
     }
     // Every field as you approved it (uploads can take a moment to show).
-    let differs = [];
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await pause(attempt ? 1200 : 600);
-      const here = keyed(page);
+    const required = (summary.agreements || []).filter((a) => onPage(a) && a.required && a.answer);
+    const known = new Set([...fields, ...required].map((e) => F.entryKey({ ...e, page })));
+    function differences() {
+      const differs = [];
+      // Fail closed if collection or reading throws. A failed read is not an empty answer.
+      const here = keyed(page, adapter.collect());
+      const grouped = new Set();
       const byKey = new Map(here.map(([d, key]) => [key, d]));
-      differs = [];
       for (const f of fields) {
         if (isFile(f)) {
           // From this run's own fill, whose check knows Greenhouse swaps the
@@ -2546,43 +2551,45 @@
           continue;
         }
         const d = byKey.get(F.entryKey({ ...f, page }));
-        const now = d ? choiceValue(d, f, here) : '';
-        if (d ? now !== F.clean(f.value) : f.value || f.required)
+        const now = d ? choiceValue(d, f, here, grouped) : '';
+        if (d ? !F.approvedValueMatches(d, f.value, now) : f.value || f.required)
           differs.push(
             problemOf(
               { ...f, page },
-              !d ? 'It’s gone from the form' : now ? 'The form now holds “' + now.slice(0, 80) + '”' : 'The form left it empty',
+              !d ? 'It’s gone from the form' : now ? 'The answer changed' : 'The form left it empty',
               now
             )
           );
       }
-      // A required question that wasn't there when you approved.
-      const known = new Set([...fields, ...(summary.agreements || []).filter(onPage)].map((e) => F.entryKey({ ...e, page })));
-      // (Not another box of a question you approved, drawn apart: those
-      // left unticked are its other choices.)
-      const knownBoxes = new Set([...known].filter((k) => /\|checkbox\|\d+$/.test(k)).map((k) => k.replace(/\|\d+$/, '')));
-      for (const [d, key] of here)
-        if (!known.has(key) && !(d.type === 'checkbox' && knownBoxes.has(key.replace(/\|\d+$/, ''))) && d.required && !isFile(d) && adapter.blank(d))
-          differs.push(problemOf({ label: itemLabel(d), type: d.type, n: nOf(key), page }, 'A new required question', ''));
+      // Only exempt boxes whose selected options were actually compared
+      // above. A same-label checkbox can be a new consent question.
+      for (const [d, key] of here) {
+        if (known.has(key) || grouped.has(key)) continue;
+        const now = F.clean(adapter.read(d));
+        if (now || d.required)
+          differs.push(problemOf({ label: itemLabel(d), type: d.type, n: nOf(key), page },
+            now ? 'This answer was not approved' : 'A new required question', now));
+      }
+      return differs;
+    }
+    function requireMatch(problems) {
+      if (!problems.length) return;
+      const labels = problems.slice(0, 3).map((p) => p.label.slice(0, 60)).join(', ');
+      throw stopped('The form changed since approval. ' + problems[0].error + ' (' + labels + ').',
+        { problems, retry: true });
+    }
+    let differs;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await pause(attempt ? 1200 : 600);
+      differs = differences();
       if (!differs.length) break;
     }
-    // Nothing was sent: a fresh window may do better (the worker tries once).
-    if (differs.length)
-      throw stopped(
-        'The form isn’t what you approved any more (' +
-          differs
-            .slice(0, 3)
-            .map((p) => '“' + p.label.slice(0, 80) + '”')
-            .join(', ') +
-          ').',
-        { problems: differs, retry: true }
-      );
-    // The agreements you read on the job board, ticked now.
-    await tickAgreements(
-      (summary.agreements || []).filter((a) => onPage(a) && a.required && a.answer),
-      page,
-      null
-    );
+    requireMatch(differs);
+    if (required.length) {
+      await tickAgreements(required, page, null);
+      // Agreeing can reveal questions or reset earlier answers.
+      requireMatch(differences());
+    }
     return final;
   }
 
@@ -2709,7 +2716,7 @@
       if (r?.shown) await pause(1500);
       return !!r?.shown;
     };
-    reply({ accepted: true });
+    reply({ accepted: true, visibility: document.visibilityState });
     if (msg.type === 'autoapply:prefill') {
       autoPrefill(msg.answers, msg.resumeId).catch((err) => (status.textContent = explain(err)));
       return;
@@ -2717,7 +2724,7 @@
     walk(msg).catch((err) => {
       const reason = explain(err);
       status.textContent = reason;
-      report({ id: msg.id, stage: 'failed', reason, problems: err?.problems || [], retry: err?.retry === true }).catch(() => {});
+      report({ id: msg.id, stage: 'failed', visibility: document.visibilityState, reason, problems: err?.problems || [], retry: err?.retry === true }).catch(() => {});
     });
   });
 

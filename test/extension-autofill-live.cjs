@@ -191,7 +191,8 @@ async function live() {
         await click('section button.pill');
         for (
           let i = 0;
-          i < 120 &&
+          // A long form can take more than 12 seconds to finish its pickers.
+          i < 600 &&
           !(await inPanel(function () {
             return this.querySelector('section strong')?.textContent;
           }));

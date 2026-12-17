@@ -221,3 +221,9 @@ test("SmartRecruiters' Next sits in <main>'s <footer> with no form, and a web co
   A.press(next);
   assert.deepEqual(pressed, ['inner']);
 });
+
+test('extension blocks every domain in the API and web policy, including subdomains', () => {
+  const sites = require('../blocked-sites.json');
+  assert.deepEqual(A.BLOCKED, sites);
+  for (const site of sites) assert.equal(A.blocked('https://jobs.' + site + '/apply'), true);
+});

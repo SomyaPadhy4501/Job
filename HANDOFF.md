@@ -1,7 +1,16 @@
 # Handoff — Job Aggregator
 
-Read this first if you're a new agent (Claude, Codex, or human) picking up
-this codebase. It exists so you don't have to re-derive context.
+Use the newest relevant entry for history. See CODEX.md for the current implementation.
+
+### Done 2026-12-17 (extension 1.31.8, agent 1.5.7, shared PC approval check)
+- Replay blocks new populated fields and rechecks after agreements. Phone formatting and unambiguous date formats are accepted. Workday split checkboxes are compared as a group.
+- Optional foreground windows, step and visibility diagnostics, unclaimed Queue guidance and a shared blocked-sites.json. Run node scripts/sync-blocked-sites.mjs after policy edits.
+- Passed 286 extension/agent tests, 16 agent browser scenarios on fake pages, live autofill smoke checks, web build, 101 API unit tests (one ignored) and 19 routing/approval integration tests. No real submission or real Muse run.
+
+### Done 2026-12-13 (Dec 11-13 catch-up through 7450293)
+- Migration 026 adds optional Workday routing to Muse. Existing approvals still belong to the worker that prepared them. Muse can use authorized job-site credentials.
+- The PC agent gained typing fallbacks and help for stuck forms. Workday fixes cover date entry, redrawn controls, self-identification, checkbox groups, disabled controls and required marks.
+- Saved answers and work history can answer reworded questions. These entries summarize commit history, not a live Muse verification.
 
 ---
 

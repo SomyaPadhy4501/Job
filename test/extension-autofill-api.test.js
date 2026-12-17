@@ -835,9 +835,20 @@ test('a question with boxes to tick takes your saved answer and goes to the matc
 
 test('the send check reads a question drawn as boxes apart as the choices ticked', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
-  assert.match(src, /const now = d \? choiceValue\(d, f, here\) : '';/);
   const fn = src.slice(src.indexOf('function choiceValue('), src.indexOf('async function checkApprovedStep('));
-  assert.match(fn, /x\.options\?\.\[0\]/);
-  // Its other boxes, unticked, aren't new required questions.
-  assert.match(src, /knownBoxes\.has\(key\.replace\(/);
+  const F = require('../extension/autofill-fields');
+  const choiceValue = require('node:vm').runInNewContext(fn + 'choiceValue', {
+    F, itemLabel: (d) => d.label, adapter: { read: (d) => d.value },
+  });
+  const boxes = ['A', 'B', 'C'].map((option) => ({
+    label: 'Choose all', type: 'checkbox', options: [option], value: option === 'B' ? '' : 'Checked',
+  }));
+  const here = boxes.map((d, i) => [d, i]);
+  const grouped = new Set();
+  assert.equal(choiceValue(boxes[0], { value: 'A; C' }, here, grouped), 'A; C');
+  // The unticked box is part of this question. A different question stays separate.
+  here.push([{ ...boxes[0], label: 'Consent' }, 3]);
+  grouped.clear();
+  assert.equal(choiceValue(boxes[0], { value: 'A; C' }, here, grouped), 'A; C');
+  assert.deepEqual([...grouped], [0, 1, 2]);
 });

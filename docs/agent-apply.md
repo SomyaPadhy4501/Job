@@ -1,7 +1,6 @@
 # The apply agent
 
-Status: built. Two things apply for the user, each on its own jobs
-(owner's call, 2026-12-10):
+Three workers can fill applications. The server assigns each job to one worker at a time.
 
 - **Auto-apply in the extension** (`extension/autoapply.js`,
   migrations/023_auto_apply.sql) is first. It takes the jobs on the
@@ -12,10 +11,13 @@ Status: built. Two things apply for the user, each on its own jobs
   Auto-apply button any more). It submits only what the user approved on the
   Queue page.
 - **The apply agent** (`agent/`: a background runner, `npm run watch`, no
-  Claude, no tokens, and an optional MCP server for Claude Code, both
+  Claude required, and an optional MCP server for Claude Code, both
   driving one Chromium window with the Job Board extension; see
-  agent/README.md) and **Muse** (muse.rs, while the computer is off) take
-  every other job.
+  agent/README.md) takes other jobs by default.
+- **Muse** can pick up those jobs when enabled and the PC agent has been idle
+  for eight minutes. With the Workday option on, only Muse takes new Workday
+  jobs, even while the PC agent is active. A job already prepared stays with
+  its original worker for submission after approval.
 
 Whoever fills it, the user reads the whole application on the Queue page,
 changes any answer, and approves it before anything is sent (see The rule).
@@ -26,6 +28,21 @@ listed to the agent, claimed by the agent or Muse, or moved by either (409 /
 403). Starting auto-apply on an item clears any agent claim. This note says
 what each actor may do, through which interface, and where the human steps
 sit.
+
+## Troubleshooting a queued application
+
+A waiting job has no active claim. Check the worker named on Queue under
+Auto-apply. Start the PC runner with npm run watch in the agent folder if
+that route is selected. For the extension, enable "Open auto-apply windows
+in front" to open new runs and retries with focus. The setting defaults off.
+Timeout messages describe visibility at startup, while form failures report
+visibility when the error occurred.
+
+The extension and PC agent use the same approval check. Phone punctuation
+and unambiguous calendar dates can change format. Different digits, new
+answers, ambiguous dates and altered choices stop the run. Agreements can
+reveal additional fields, so the form is checked again after ticking them.
+Muse runs separately and cannot be checked by the extension.
 
 ## The rule
 

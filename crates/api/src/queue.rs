@@ -110,13 +110,7 @@ pub const EXTENSION_MOVES: &[(&str, &str)] = &[
 ];
 /// Job boards auto-apply never applies through: their own rules forbid
 /// automated applying (the extension refuses them too: apply-flows.js).
-pub const AUTO_APPLY_BLOCKED: &[&str] = &[
-    "linkedin.com",
-    "indeed.com",
-    "glassdoor.com",
-    "ziprecruiter.com",
-    "monster.com",
-];
+pub const AUTO_APPLY_BLOCKED: &[&str] = &include!("../../../blocked-sites.json");
 pub const AUTO_APPLY_REFUSED: &str = "Auto-apply can't apply through LinkedIn, Indeed, Glassdoor, ZipRecruiter or Monster. Use the employer's own application link.";
 /// Application systems the extension knows precisely (apply-flows.js),
 /// by host, with the name the Queue page shows. Any other site is auto-

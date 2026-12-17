@@ -1,3 +1,4 @@
+import BLOCKED from '../../../blocked-sites.json';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
@@ -10,10 +11,6 @@ import { scoresById, useAiScores } from './AiScores.jsx';
 // all of it on the Queue page; only your Submit sends it, exactly as shown.
 
 export const AUTO_APPLY_VERSION = '1.27.28';
-// Job boards whose own rules forbid automated applying (the extension and
-// the server refuse them too).
-const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
-
 // The application systems auto-apply takes jobs from for now: the ones whose
 // live forms fill completely (the server checks the same list,
 // AUTO_APPLY_READY in crates/api/src/queue.rs). Workday, Oracle and every

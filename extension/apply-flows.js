@@ -27,7 +27,8 @@
 
   // Job boards that aren't the employer's application: their own rules
   // forbid automated applying, and the job board never sends you there.
-  const BLOCKED = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com'];
+  // Generated from blocked-sites.json by scripts/sync-blocked-sites.mjs.
+  const BLOCKED = ["linkedin.com","indeed.com","glassdoor.com","ziprecruiter.com","monster.com"];
   const blocked = (url) => {
     const h = hostOf(url);
     return !h || BLOCKED.some((d) => within(h, d));

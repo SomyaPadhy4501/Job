@@ -146,6 +146,11 @@
   }
   chrome.runtime.onInstalled?.addListener(() => reattach().catch(() => {}));
   chrome.runtime.onStartup?.addListener(() => tick({ wake: true }).catch(() => {}));
+  function stepContext(run, visibility, initial = false) {
+    const state = ['visible', 'hidden'].includes(visibility) ? visibility + (initial ? ' at start' : '') : 'visibility unknown';
+    return 'Step ' + ((run.page || 0) + 1) + ' (' + state + '). ';
+  }
+
   // A job that ran too long (the window was left, the worker restarted
   // mid-run): ended, so the next one can start.
   async function expire(run) {
@@ -156,7 +161,7 @@
       return;
     }
     if (now - run.started > WORK_MINUTES * 60_000)
-      await finish(run, 'needs_you', 'Auto-apply took too long on this page. Press Retry to try again.');
+      await finish(run, 'needs_you', stepContext(run, run.initialVisibility, true) + 'Auto-apply took too long on this page. Press Retry to try again.');
   }
 
   // The run as a page gets it: the task, where it is (`page`: the step,
@@ -180,7 +185,7 @@
       const r = await chrome.tabs.sendMessage(now.tabId, await taskFor(now), { frameId: 0 }).catch(() => null);
       if (r?.accepted) {
         // Unless the page already reported back (a quick stop).
-        if ((await current())?.stage === 'opening') await save({ ...now, stage: 'working' });
+        if ((await current())?.stage === 'opening') await save({ ...now, stage: 'working', initialVisibility: r.visibility });
         return true;
       }
     }
@@ -229,7 +234,8 @@
       await AutofillAutoApply.result(item.id, 'needs_you', 'Auto-apply can’t open this page. Use Open to apply yourself.');
       return;
     }
-    const win = await chrome.windows.create({ url, focused: false, state: 'normal' });
+    const { autoApplyForeground } = await chrome.storage.local.get({ autoApplyForeground: false });
+    const win = await chrome.windows.create({ url, focused: autoApplyForeground === true, state: 'normal' });
     const tabId = win.tabs?.[0]?.id;
     const run = {
       id: item.id,
@@ -298,7 +304,7 @@
         start({ ...run.item, summary: run.summary }, { retried: true }).catch(() => {});
         return {};
       }
-      const reason = String(msg.reason || 'Auto-apply stopped on this page.').slice(0, 300);
+      const reason = (stepContext(run, msg.visibility) + String(msg.reason || 'Auto-apply stopped on this page.')).slice(0, 275);
       await finish(run, 'needs_you', run.retried ? reason + ' (It tried twice.)' : reason, false, cleanProblems(msg.problems));
       return {};
     }

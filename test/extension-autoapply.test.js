@@ -173,7 +173,7 @@ function area(initial = {}) {
     },
   };
 }
-function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true, statusOf = () => 'filling' } = {}) {
+function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoApply = true, autoApplyForeground = false, statusOf = () => 'filling' } = {}) {
   const calls = { opened: [], closed: [], sent: [], results: [], summaries: [], notes: [], tabs: [], injected: [], updated: [] };
   const listeners = { message: null, removed: null, alarm: null, updated: null };
   let nextWindow = 10;
@@ -185,7 +185,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       onStartup: { addListener() {} },
     },
     scripting: { executeScript: async ({ target, files }) => calls.injected.push({ tabId: target.tabId, files }) },
-    storage: { local: area({ portalUrl: 'https://board.example', autoApply }), session: area() },
+    storage: { local: area({ portalUrl: 'https://board.example', autoApply, autoApplyForeground }), session: area() },
     windows: {
       create: async ({ url, focused }) => {
         const id = nextWindow++;
@@ -658,4 +658,85 @@ test('worker: a job stopped on the job board closes its window, and the next one
   assert.deepEqual(w.calls.closed, [10]);
   assert.equal(await w.run(), undefined);
   assert.equal(w.calls.results.length, 0, 'nothing reported for a job you stopped');
+});
+
+test('worker: foreground is opt-in and failures show step and observed visibility', async () => {
+  const w = worker({ autoApplyForeground: true, items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }] });
+  await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+  await w.settle();
+  assert.equal(w.calls.opened[0].focused, true);
+  await w.message({ type: 'autoapply:report', id: ID, stage: 'failed', visibility: 'hidden', reason: 'City picker empty' },
+    { id: 'ext', tab: { id: 100 }, frameId: 0 });
+  assert.equal(w.calls.results[0].reason, 'Step 1 (hidden). City picker empty');
+});
+
+test('approval preserves phone digits, prefixes and non-phone answers', () => {
+  const phone = { type: 'tel', label: 'Phone number' };
+  assert.ok(F.approvedValueMatches(phone, '+1 (555) 123-4567', '+15551234567'));
+  assert.ok(F.approvedValueMatches({ ...phone, type: 'text' }, '0555.123.4567', '05551234567'));
+  for (const changed of ['15551234567', '+15551234568', '+015551234567', '+15551234567 x12', '5551234567'])
+    assert.equal(F.approvedValueMatches(phone, '+15551234567', changed), false);
+  for (const d of [{ type: 'text', label: 'Salary' }, { ...phone, type: 'select' }, { ...phone, label: 'Phone extension' }])
+    assert.equal(F.approvedValueMatches(d, '555-123-4567', '5551234567'), false);
+});
+
+test('approval normalizes only unambiguous calendar dates', () => {
+  const d = { type: 'date' };
+  for (const formatted of ['12/17/2026', '17.12.2026', '2026/12/17'])
+    assert.ok(F.approvedValueMatches(d, '2026-12-17', formatted));
+  assert.equal(F.approvedValueMatches(d, '2026-02-03', '02/03/2026'), false);
+  assert.equal(F.approvedValueMatches(d, '2026-02-29', '29.02.2026'), false);
+  assert.equal(F.approvedValueMatches({ type: 'textarea' }, '2026-12-17', '12/17/2026'), false);
+});
+
+// Run only the shared pre-submit check. No browser, network or Submit button.
+function replay(controls, fields = [], agreements = [], tickAgreements = async () => {}) {
+  const source = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
+  const step = source.slice(source.indexOf('function choiceValue('), source.indexOf('async function submitStep('));
+  const check = vm.runInNewContext(step + 'checkApprovedStep', {
+    F, status: {}, ready: async () => '', APPROVED_GONE: '', runFill: async () => ({ records: [] }),
+    pause: async () => {}, isFile: (d) => d.type === 'file', itemLabel: (d) => d.label, nOf: () => 0,
+    keyed: () => F.summaryKeys(controls).map((key, i) => [controls[i], key]), shownValue: (d) => d.value,
+    adapter: { collect: () => controls, read: (d) => d.value, blank: (d) => !d.value },
+    stopped: (msg, extra) => Object.assign(new Error(msg), extra),
+    problemOf: (d, error) => ({ ...d, error }), tickAgreements,
+  });
+  return check({ fields, agreements }, 0, true, 'Review');
+}
+
+test('replay blocks new answers, files and optional agreements but allows empty optional controls', async () => {
+  const extra = { label: 'Other', type: 'text', value: 'Yes' };
+  for (const d of [extra, { ...extra, required: true }, { ...extra, type: 'file', value: 'extra.pdf' }])
+    await assert.rejects(replay([d]), /not approved/);
+  await assert.rejects(replay([extra], [], [{ ...extra, required: false, answer: '' }]), /not approved/);
+  await assert.rejects(replay([{ ...extra, required: true, value: '' }]), /new required question/);
+  assert.equal(await replay([{ ...extra, value: '' }]), true);
+  await assert.rejects(replay([], [extra]), /gone from the form/);
+});
+
+test('replay rechecks conditional answers after ticking required agreements', async () => {
+  const terms = { label: 'Terms', type: 'checkbox', required: true, answer: 'Checked' };
+  const controls = [{ ...terms, value: '' }];
+  await assert.rejects(replay(controls, [], [terms], async () => {
+    controls[0].value = 'Checked';
+    controls.push({ label: 'Consent', type: 'radio', value: 'Yes' });
+  }), /not approved.*Consent/);
+});
+
+test('replay keeps Workday split choices and required marks but detects extra selections', async () => {
+  const box = { type: 'checkbox', label: 'Question *', required: true };
+  const controls = [{ ...box, options: ['Yes'], value: '' }, { ...box, options: ['No'], value: 'Checked' }];
+  const fields = [{ ...box, label: 'Question', value: 'No' }];
+  assert.equal(await replay(controls, fields), true);
+  controls[0].value = 'Checked';
+  await assert.rejects(replay(controls, fields), /answer changed/);
+  await assert.rejects(replay(controls, [{ ...box, value: 'Checked' }]), /not approved/);
+});
+
+test('replay accepts phone formatting but blocks changed digits and unreadable blanks', async () => {
+  const phone = { label: 'Phone', type: 'tel', value: '(555) 123-4567' };
+  assert.equal(await replay([{ ...phone, value: '5551234567' }], [phone]), true);
+  await assert.rejects(replay([{ ...phone, value: '5551234568' }], [phone]), /answer changed/);
+  const unreadable = { label: 'Additional details', type: 'text', get value() { throw new Error('read failed'); } };
+  await assert.rejects(replay([unreadable], [{ label: unreadable.label, type: 'text', value: '' }]), /read failed/);
 });

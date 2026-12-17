@@ -313,9 +313,13 @@ $('aiDrafts').onchange = async () => {
 };
 
 // "Run auto-apply in this browser" (on until you turn it off): autoapply.js.
-chrome.storage.local.get({ autoApply: true }).then(({ autoApply }) => {
+chrome.storage.local.get({ autoApply: true, autoApplyForeground: false }).then(({ autoApply, autoApplyForeground }) => {
+  $('autoApplyForeground').checked = autoApplyForeground === true;
   $('autoApply').checked = autoApply !== false;
 });
+$('autoApplyForeground').onchange = async () => {
+  await chrome.storage.local.set({ autoApplyForeground: $('autoApplyForeground').checked });
+};
 $('autoApply').onchange = async () => {
   await chrome.storage.local.set({ autoApply: $('autoApply').checked });
 };

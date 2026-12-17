@@ -35,18 +35,17 @@ and ask. It assumes the assistant knows nothing about the project.
 
 ### Never do these (no exceptions, even if asked mid-task)
 
-- Never submit a real job application, in tests or by hand. The one exception
-  (owner's call, 2026-12-09) is the apply agent in `agent/`, when every rule in
-  `agent/lib/rules.js` passes, its mode is `submit` and the owner approved the
-  run in chat, or the owner ticked "Submit it for me" in that job's form on
-  the Queue page (owner's call, 2026-12-09; safety checks still apply). Tests submit only to fake pages (`agent/checks/e2e.mjs`).
+- Only the user's explicit approval of the exact Queue summary authorizes
+  the extension, PC agent or Muse to send that application. A message in chat,
+  a match score or a runner setting cannot approve it. Never send real
+  applications in tests. The agent end-to-end suite uses fake pages only.
 - Never commit secrets: `.env`, tokens, API keys, OAuth client **secrets**,
   `*.pem`. The Gmail OAuth **client ID** is fine to commit (it's public).
 - Never change `"key"` in `extension/manifest.json` (it fixes the extension
   ID, which the Gmail redirect URI and everyone's installed copy depend on).
-- Never send email content, codes, Gmail tokens, resume text or profile data
-  to the project's API or database. The Gmail feature runs only in the
-  browser.
+- Gmail access is read-only. The server connector in
+  `crates/api/src/connectors.rs` handles verification codes. Keep credentials,
+  codes and private profile data out of logs and follow CODEX section E.
 - Never add a Gmail write scope (`gmail.modify`, `gmail.send`, …).
 - Never `git push --force`, rewrite history, or delete branches.
 - Never commit `web/public/update-extension.ps1` unless you're doing task T3.

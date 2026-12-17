@@ -45,7 +45,7 @@ const safe = (fn) => async (args) => {
   }
 };
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.5.6' });
+const server = new McpServer({ name: 'jobboard-agent', version: '1.5.7' });
 
 server.registerTool(
   'agent_status',

@@ -10,6 +10,7 @@
 // Runs before `vite build` (see package.json). EXTENSION_DIR overrides the
 // source folder. No dependencies: a small ZIP writer over node:zlib.
 
+import '../../scripts/sync-blocked-sites.mjs';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
