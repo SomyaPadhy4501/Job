@@ -519,20 +519,36 @@
         !el.closest('[data-automation-id*="signIn" i],form:has(input[type="password"])')
       );
     }
+    const rowTitles = {
+      experience: /^(?:work experience|employment(?: history)?|work history|experience|previous employer|job)\s*(?:#|no\.?|:|-)?\s*(\d+)\s*[:*]?$/i,
+      education: /^(?:education(?: history)?|school)\s*(?:#|no\.?|:|-)?\s*(\d+)\s*[:*]?$/i,
+    };
+    const headingsInForm = 'h1,h2,h3,h4,h5,h6,legend,[role="heading"]';
+    function addRowButton(b, section) {
+      const name = F.clean(text(b) || attr(b, 'aria-label')).replace(/^\+\s*/, '');
+      return section === 'experience'
+        ? /^add(?: another| new)?(?: work experience| employment(?: history)?| experience| job| employer| position)?$/i.test(name)
+        : /^add(?: another| new)?(?: education| school| degree)?$/i.test(name);
+    }
     function sectionFor(section) {
       const explicit = all(doc, sections[section]).filter(visible);
       if (explicit.length) return explicit.length === 1 ? explicit[0] : null;
       const heading =
         section === 'education'
           ? /^education(?: history)?$/i
-          : /^(?:work experience|employment history|experience)$/i;
-      const headings = all(doc, 'h2,h3,h4,legend').filter((el) => heading.test(text(el)) && visible(el));
+          : /^(?:work experience|employment history|work history|experience|employment)$/i;
+      const headings = all(doc, headingsInForm).filter((el) => heading.test(text(el)) && visible(el));
+      if (!headings.length) {
+        const named = all(doc, 'button').filter((b) => inScope(b) && visible(b) &&
+          addRowButton(b, section) && !addRowButton(b, section === 'experience' ? 'education' : 'experience'));
+        return named.length === 1 ? named[0].parentElement : null;
+      }
       if (headings.length !== 1) return null;
       // The box under the heading with the section's one Add button: an
       // empty section has no fields yet, and a box with two Add buttons
       // holds other sections too.
       for (let p = headings[0].parentElement; p && !p.matches('body,main,form'); p = p.parentElement) {
-        const adds = all(p, 'button').filter((b) => /^add(?: another)?$/i.test(text(b)));
+        const adds = all(p, 'button').filter((b) => visible(b) && addRowButton(b, section));
         if (adds.length > 1) return null;
         if (adds.length === 1) return p;
       }
@@ -560,6 +576,23 @@
         const shown = boxes.filter((el) => el && visible(el));
         if (shown.length) return shown;
       }
+      // Many company forms only identify rows by a heading or legend.
+      // Never let a shared container turn several jobs into a single row.
+      const numbered = all(doc, headingsInForm + ',[role="group"][aria-label]').filter(
+        (h) => visible(h) && rowTitles[section].test(attr(h, 'aria-label') || text(h))
+      );
+      const containers = new Set();
+      for (const h of numbered) {
+        let p = h.matches('[role="group"]') ? h : h.parentElement;
+        for (; p && !p.matches('form,main,body'); p = p.parentElement) {
+          if (numbered.some((x) => x !== h && p.contains(x))) break;
+          if (all(p, controls).some((el) => inScope(el) && fillable(el))) {
+            containers.add(p);
+            break;
+          }
+        }
+      }
+      if (containers.size) return [...containers];
       const area = sectionFor(section);
       if (!area) return [];
       // Where row IDs are opaque, recognize record groups by a school or
@@ -583,18 +616,78 @@
     function attachment(d, upload) {
       const heading = sectionHeading(d.el);
       d.upload = upload || null;
+      // Greenhouse can replace the entire Attach button and its hidden input.
+      // Keep the enclosing single-field containers before React removes them.
+      d.uploadParents = [];
+      if (d.type === 'file') {
+        for (let p = d.el.parentElement; p && !p.matches('form,body,html'); p = p.parentElement) {
+          if (all(p, 'input:not([type="hidden"]),textarea,select').some((el) => el !== d.el)) break;
+          d.uploadParents.push(p);
+          if (p === d.box || d.uploadParents.length === 6) break;
+        }
+      }
       d.section = heading.text;
       d.area = heading.area;
       d.shown = visible(d.anchor) && sized(d.anchor);
     }
+    // Read the question tree from the inside out. A choice's text is
+    // never a heading. Stop before reaching another employment record.
+    function contextualize(d, previous) {
+      if (['file', 'drop'].includes(d.type) || !d.label) return;
+      const leaf = F.clean(d.label);
+      const follow = BARE_FOLLOW_UP.test(leaf.replace(/\s*[*:]+$/, '')) ||
+        /^(?:if (?:yes|no|so|other|applicable)\b|please (?:specify|explain|provide details)\b)/i.test(leaf);
+      const parts = [leaf];
+      const norm = (s) => F.clean(s).toLowerCase().replace(/[?:*\s]+$/, '');
+      const add = (s) => {
+        if (!s || !norm(s) || parts.some((p) => norm(p).includes(norm(s)))) return;
+        if (rowTitles.experience.test(s) || rowTitles.education.test(s)) return;
+        parts.unshift(s);
+      };
+      for (let p = d.el.parentElement; p && p !== d.rowElement && !p.matches('form,main,body'); p = p.parentElement) {
+        const group = p.matches('fieldset,[role="group"],[role="radiogroup"],[data-question],.application-question,.field-wrapper,.ashby-application-form-field-entry');
+        const heading = [...p.children].find((c) =>
+          !c.contains(d.el) && c.matches('legend,h2,h3,h4,h5,h6,[role="heading"],.application-label,.ashby-application-form-question-title,[data-question-title]'));
+        const title = (group && (attr(p, 'aria-label') || F.clean(attr(p, 'aria-labelledby').split(/\s+/).map((id) => text(byId(p, id))).join(' ')))) || text(heading);
+        if (!title || title.length > 2000 || /^(?:personal information|education|work experience|application questions|additional information|contact information)$/i.test(title)) continue;
+        if ((group && (follow || /\?|^(?:if|please|provide|describe|list|select|enter|tell us|reference|emergency contact|supervisor|manager)\b/i.test(title))) ||
+            (heading && /\?/.test(title) && (heading.compareDocumentPosition(d.el) & 4) && all(p, headingsInForm).length === 1))
+          add(title);
+      }
+      // A conditional field is sometimes a sibling of the Yes/No field.
+      if (follow && parts.length === 1 && previous && previous.rowElement === d.rowElement &&
+          previous.el.closest('form') === d.el.closest('form') &&
+          ['radio', 'yesno', 'select', 'combo', 'checkbox'].includes(previous.type) &&
+          (/\?/.test(previous.label) || previous.options?.some((o) => /^(yes|no|other)$/i.test(o))))
+        add(previous.label);
+      if (parts.length === 1) return;
+      if (d.row) d.parentQuestion = parts.slice(0, -1).join(' · ');
+      else {
+        d.label = parts.join(' · ');
+        d.labelLead = '';
+      }
+    }
     function collect() {
+      if (ats === 'generic') generic = genericRoot(doc);
       const fields = [],
         choiceSets = new Map();
-      if (ats === 'generic') generic = genericRoot(doc);
       const labels = new Map(all(doc, 'label[for]').map((label) => [attr(label, 'for'), label]));
       const rowMap = new Map();
-      for (const section of Object.keys(rowSelectors))
-        rows(section).forEach((el, index) => rowMap.set(el, { section, index }));
+      for (const section of Object.keys(rowSelectors)) {
+        const entries = rows(section);
+        const numbers = entries.map((el) => {
+          const group = el.closest('[role="group"],fieldset');
+          const titles = [attr(el, 'aria-label'), text(el.querySelector(headingsInForm)),
+            attr(group, 'aria-label'), text(group?.querySelector(headingsInForm))];
+          return Number(titles.map((s) => rowTitles[section].exec(s)).find(Boolean)?.[1]);
+        });
+        const numbered = numbers.every((n) => n > 0) && new Set(numbers).size === entries.length;
+        entries.forEach((el, index) => {
+          const number = numbered ? numbers[index] : index + 1;
+          const name = (section === 'experience' ? 'Work Experience ' : 'Education ') + number;
+          rowMap.set(el, { section, index, name, number });
+        });
+      }
       const shadows = openRoots(doc);
       const shadowFiles = shadows.flatMap((r) => all(r, 'input[type="file" i]'));
       // Web-component forms (SmartRecruiters) keep every field in a shadow root.
@@ -810,11 +903,6 @@
           // takes the next question's text.
           const question = groupQuestion() || nearbyLabel(el, (c) => !!datePartOf(c), 10);
           if (question) label = question + ' (' + datePart + ')';
-        } else if (BARE_FOLLOW_UP.test(F.clean(label))) {
-          // "Please specify", "If yes, please explain": with the question it
-          // follows, so it's clear on the Queue page what it asks.
-          const question = groupQuestion();
-          if (question) label = question + ' · ' + F.clean(label);
         }
         const meta = schema.get(name || id) || {};
         const d = {
@@ -853,6 +941,13 @@
           ),
         };
         if (groupTitle && text(groupTitle) && text(groupTitle) !== d.label) d.question = text(groupTitle).slice(0, 2000);
+        // Workday puts the statement above the control, outside its label.
+        // Include it in review so a generic tick-box prompt has context.
+        if (ats === 'workday' && d.type === 'checkbox' && F.continueBox(d.label)) {
+          const terms = el.closest('[data-automation-id="formField-acceptTermsAndAgreements"]');
+          const statement = terms?.previousElementSibling?.querySelector('[data-automation-id="instructionalText"]');
+          if (statement) d.question = text(statement).replace(/\u200b/g, '').trim().slice(-2000);
+        }
         if (/captcha|turnstile/i.test([d.label, d.safetyText, d.automationId].join(' '))) continue;
         if (ats === 'lever' && boxLabel?.classList.contains('application-label')) d.label = text(boxLabel);
         if (['smsConsent', 'whatsAppConsent'].includes(name))
@@ -894,7 +989,7 @@
           const previous =
             set &&
             list.find(
-              (f) => f.type === type && f.el.form === el.form && f.box === box && f.label === d.label
+              (f) => f.type === type && f.el.form === el.form && f.box === box && f.rowElement === d.rowElement && f.label === d.label
             );
           if (previous) {
             previous.members.push(el);
@@ -1055,6 +1150,7 @@
               : text(m) || attr(m, 'label') || attr(m, 'aria-label')
           );
       }
+      fields.forEach((d, i) => contextualize(d, fields[i - 1]));
       return fields;
     }
 
@@ -1077,7 +1173,7 @@
       refresh(d);
       const el = d.el;
       if (d.type === 'file' || d.type === 'drop') {
-        if (d.type === 'file' && (el.files?.[0]?.name || el.value)) return el.files?.[0]?.name || el.value;
+        if (d.type === 'file' && el.isConnected && (el.files?.[0]?.name || el.value)) return el.files?.[0]?.name || el.value;
         return attachedName(d);
       }
       if (d.type === 'radio') {
@@ -1129,7 +1225,7 @@
       return false;
     }
     function widgets(d) {
-      return [d.box, d.upload, d.type === 'drop' ? d.el : null].filter(
+      return [d.box, d.upload, ...(d.uploadParents || []), d.type === 'drop' ? d.el : null].filter(
         (n, i, list) => n?.isConnected && list.indexOf(n) === i
       );
     }
@@ -1166,7 +1262,7 @@
     // The answer the user gave, for the answer bank: only an option of this
     // control itself (never the "Already selected" stand-in), never a file.
     function answer(d) {
-      if (d.type === 'file' || d.type === 'drop' || d.type === 'checkbox') return '';
+      if (d.type === 'file' || d.type === 'drop' || (d.type === 'checkbox' && !boxGroup(d))) return '';
       if (d.type === 'radio') return d.options[d.members.findIndex((m) => m.checked)] || '';
       return F.clean(read(d));
     }
@@ -1174,10 +1270,13 @@
     // next render, so a field counts as filled only if it still holds it.
     function holds(d, values) {
       if (d.type === 'file' || d.type === 'drop') {
-        if (d.el.isConnected && read(d)) return true;
+        const boxes = widgets(d);
+        if (boxes.some((box) => box.querySelector('[role="progressbar"]:not([aria-valuenow="100"])'))) return false;
+        if (d.type === 'file' && d.el.isConnected && d.el.files?.length)
+          return values.includes(d.el.files[0].name);
         // Greenhouse swaps the input for an upload widget, then a file chip.
-        const named = (scope) => values.some((v) => v && text(scope).includes(v));
-        if (widgets(d).some((box) => !!box.querySelector('[role="progressbar"]') || named(box))) return true;
+        const named = (scope) => values.some((v) => v && text(scope).includes(F.clean(v)));
+        if (boxes.some(named)) return true;
         // Drawn in its upload component's own shadow root (SmartRecruiters).
         const host = fileHost(d);
         if (host && values.some((v) => v && F.clean(deepText(host)).includes(v))) return true;
@@ -2146,6 +2245,7 @@
       return false;
     }
     async function expand(profile, active = () => true) {
+      if (ats === 'generic') generic = genericRoot(doc);
       for (const section of Object.keys(sections)) {
         const target = Math.min(profile[section]?.length || 0, 30);
         for (let n = rows(section).length; n < target; n++) {
@@ -2155,11 +2255,11 @@
             (b) =>
               visible(b) &&
               safeButton(b) &&
-              /^add(?: another)?(?: education| work experience| experience)?$/i.test(text(b))
+              addRowButton(b, section)
           );
           if (buttons.length !== 1 || !(inScope(buttons[0]) || all(area, controls).some(inScope))) break;
           buttons[0].click();
-          for (let attempt = 0; rows(section).length === n && attempt < 10; attempt++) await pause(40);
+          for (let attempt = 0; active() && rows(section).length === n && attempt < 30; attempt++) await pause(50);
           if (rows(section).length !== n + 1) break;
         }
       }

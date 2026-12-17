@@ -151,9 +151,7 @@ pub async fn match_for(
         .filter(|a| {
             a.scope != Scope::Company || {
                 let theirs = squash(&a.company);
-                !theirs.is_empty()
-                    && !here.is_empty()
-                    && (theirs == here || theirs.contains(&here) || here.contains(&theirs))
+                !theirs.is_empty() && theirs == here
             }
         })
         .map(|a| SavedAnswer {

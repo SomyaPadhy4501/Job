@@ -305,9 +305,11 @@ async function showSites() {
 showSites();
 
 // "Draft open questions with AI" (on until you turn it off).
-chrome.storage.local.get({ aiDrafts: true }).then(({ aiDrafts }) => {
+chrome.storage.local.get({ aiDrafts: true, learnAnswers: true }).then(({ aiDrafts, learnAnswers }) => {
   $('aiDrafts').checked = aiDrafts !== false;
+  $('learnAnswers').checked = learnAnswers !== false;
 });
+$('learnAnswers').onchange = () => chrome.storage.local.set({ learnAnswers: $('learnAnswers').checked });
 $('aiDrafts').onchange = async () => {
   await chrome.storage.local.set({ aiDrafts: $('aiDrafts').checked });
 };

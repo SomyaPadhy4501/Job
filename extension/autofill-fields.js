@@ -1478,7 +1478,8 @@
         .map((d) => ({ d, shown: clean(read(d)), c: classify(d) }))
         .filter((f) => f.shown && f.c.kind === 'row' && f.c.field !== 'current');
       if (!filled.length) {
-        blank.push([row, g.section]);
+        const { number, index } = g.fields[0].row;
+        blank.push([row, g.section, number ? number - 1 : index]);
         continue;
       }
       let best = -1,
@@ -1503,9 +1504,11 @@
       out.set(row, best);
     }
     const next = { education: 0, experience: 0 };
-    for (const [row, section] of blank) {
+    for (const [row, section, position] of blank) {
       while (taken[section].has(next[section])) next[section]++;
-      out.set(row, next[section]++);
+      const index = position < (profile[section]?.length || 0) && !taken[section].has(position) ? position : next[section];
+      taken[section].add(index);
+      out.set(row, index);
     }
     return out;
   }
@@ -1888,13 +1891,22 @@
   function sameQuestion(k, saved) {
     return k === saved || (saved.length >= 150 && k.startsWith(saved));
   }
+  // Keep the displayed row number independent of the profile index chosen
+  // by matchRows. Preserve the subquestion when a channel limits the label.
+  function fieldPrompt(d, limit = 400) {
+    const label = [d.row?.name, d.parentQuestion, d.label || d.name || d.automationId].map(clean).filter(Boolean).join(' · ');
+    if (label.length <= limit || !label.includes(' · ')) return label.slice(0, limit);
+    const end = Math.min(Math.floor(limit / 2), label.length - label.lastIndexOf(' · '));
+    return label.slice(0, limit - end - 1) + '…' + label.slice(-end);
+  }
   function savedAnswer(question, answers, company = '') {
     const k = questionKey(question);
     if (!k) return null;
-    const here = clean(company).toLowerCase();
+    const companyKey = (name) => clean(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const here = companyKey(company);
     const usable = (answers || []).filter((a) => {
       const only = clean(a.company).toLowerCase();
-      return clean(a.answer) && (!only || (here && only === here));
+      return clean(a.answer) && (!only || (here && companyKey(only) === here));
     });
     // An answer saved for this company outranks a general one.
     const ranked = [...usable].sort((a, b) => Number(!!clean(b.company)) - Number(!!clean(a.company)));
@@ -2831,6 +2843,21 @@ ZW|Zimbabwe|ZWE|263`;
   const OPEN_QUESTION =
     /\b(?:why|describe|description of|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates)|in (?:one|a single|1|two|2) sentences?|single sentence)\b/i;
   const MAX_DRAFTS = 8;
+  // Only short factual prompts can reuse a differently worded free-text
+  // answer. Essays and company-specific prompts need their own context.
+  function factualPrompt(label) {
+    const s = clean(label);
+    return lookupable(s) && !OPEN_QUESTION.test(s) &&
+      !/\b(?:this (?:role|job|position|company|opportunity)|our (?:company|team)|here|yourself|motivation|cover letter|additional information|comments?|password|passcode|verification code|one.time code)\b/i.test(s);
+  }
+  function reuseScope(d) {
+    if ((d.kind !== 'question' && !d.groupQuestion) || !d.label || d.row || d.attachment ||
+        !['text', 'textarea', 'number', 'radio', 'select', 'combo', 'yesno', 'checkbox'].includes(d.type) ||
+        (d.type === 'checkbox' && d.single !== false) ||
+        /\b(?:password|passcode|verification code|one.time code|secret|ssn|social security|signature|bank account|passport number|date of birth)\b/i.test(d.label)) return '';
+    return factualPrompt(d.label) && !/\b(?:employer|company|previously worked|referr\w*|applied|this job|this role|this position|us|our)\b/i.test(d.label)
+      ? 'global' : 'company';
+  }
   function draftable(label) {
     const text = clean(label);
     return !!text && !NOT_DRAFTED.test(text) && !YES_NO.test(text) && !reworded(text);
@@ -2954,7 +2981,13 @@ ZW|Zimbabwe|ZWE|263`;
   // The answer that agrees: a single checkbox ticked, or the one option of a
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
   // asks you to agree. '' otherwise (such a question is yours to answer).
+  const continueBox = (label) => /^please select the tick box to continue\.?(?:\s*[*?])*$/i.test(clean(label));
   function agreementAnswer(item) {
+    if (continueBox(item.label)) {
+      const readNotice = /ticking this box indicates your confirmation that you have read the above statement and the candidate privacy notice\.?$/i;
+      return item.required && item.type === 'checkbox' && item.single === true && readNotice.test(clean(item.question))
+        ? 'Checked' : '';
+    }
     const label = clean([item.question, item.label].filter(Boolean).join(' '));
     if (!AGREE_LABEL.test(label) || NOT_AN_AGREEMENT.test(label)) return '';
     if (item.type === 'checkbox') return item.single === false ? '' : 'Checked';
@@ -3006,6 +3039,8 @@ ZW|Zimbabwe|ZWE|263`;
       }
       const group = value && it.group === 'Needs you' ? 'filled' : SUMMARY_GROUPS[it.group] || 'needs';
       const entry = { label, type: it.type, n, value, group, required, ...where };
+      const scope = reuseScope(it);
+      if (scope) entry.reuseScope = scope;
       if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
       if (it.attachment) entry.attachment = it.attachment;
       // A choice question's options, so you can answer or change it on the
@@ -3089,6 +3124,7 @@ ZW|Zimbabwe|ZWE|263`;
     digitsOf,
     usDate,
     savedAnswer,
+    fieldPrompt,
     similar,
     labelKey,
     rankResumes,
@@ -3109,10 +3145,13 @@ ZW|Zimbabwe|ZWE|263`;
     choosable,
     choiceCandidates,
     lookupCandidates,
+    factualPrompt,
+    reuseScope,
     lookupValues,
     loosely,
     realOptions,
     agreementAnswer,
+    continueBox,
     autoSummary,
     summaryKeys,
     entryKey,

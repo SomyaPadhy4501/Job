@@ -740,3 +740,14 @@ test('replay accepts phone formatting but blocks changed digits and unreadable b
   const unreadable = { label: 'Additional details', type: 'text', get value() { throw new Error('read failed'); } };
   await assert.rejects(replay([unreadable], [{ label: unreadable.label, type: 'text', value: '' }]), /read failed/);
 });
+
+test('only a single required continuation box with the privacy acknowledgement is ticked', () => {
+  const box = {
+    label: 'Please select the tick box to continue.* *', type: 'checkbox', single: true, required: true,
+    kind: 'protected', value: '', question: 'Ticking this box indicates your confirmation that you have read the above statement and the Candidate Privacy Notice.',
+  };
+  assert.equal(F.autoSummary([box]).agreements[0].answer, 'Checked');
+  for (const change of [{ required: false }, { single: false }, { type: 'radio' }, { question: '' },
+    { question: 'By checking this box I consent to optional marketing.' }])
+    assert.equal(F.agreementAnswer({ ...box, ...change }), '');
+});

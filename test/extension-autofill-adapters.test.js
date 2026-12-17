@@ -315,11 +315,29 @@ test('an attachment counts as kept when the ATS replaced the input with an uploa
   const box = document.querySelector('.field-wrapper');
   box.innerHTML = '<div role="progressbar" aria-valuenow="40"></div>';
   assert.equal(resume.el.isConnected, false);
-  assert.ok(adapter.holds(resume, ['cv.pdf']));
+  assert.equal(adapter.holds(resume, ['cv.pdf']), false, 'progress alone is not a completed upload');
   box.innerHTML = '<span>cv.pdf</span><button type="button">Remove</button>';
   assert.ok(adapter.holds(resume, ['cv.pdf']));
   box.innerHTML = '<button type="button">Attach</button>';
   assert.equal(adapter.holds(resume, ['cv.pdf']), false);
+});
+
+test('an embedded resume upload survives replacement of the entire picker, without reading another file', () => {
+  const { adapter, document } = fixture('greenhouse',
+    '<form id="application-form"><div id="resume-field"><div class="file-upload"><input id="resume" type="file" required></div></div>' +
+    '<div><input type="file" id="cover_letter"><span>cv.pdf</span></div></form>');
+  const [resume] = adapter.collect();
+  const field = document.querySelector('#resume-field');
+  Object.defineProperty(resume.el, 'files', { value: [{ name: 'cv.pdf' }] });
+  assert.ok(adapter.holds(resume, ['cv.pdf']));
+  assert.equal(adapter.holds(resume, ['other.pdf']), false);
+  field.innerHTML = '<span>Upload failed</span>';
+  assert.equal(adapter.holds(resume, ['cv.pdf']), false);
+  assert.ok(adapter.blank(resume));
+  field.innerHTML = '<span class="file-upload__filename">My CV.pdf</span>';
+  assert.ok(adapter.holds(resume, ['My CV.pdf']));
+  assert.equal(adapter.read(resume), 'My CV.pdf');
+  assert.equal(adapter.blank(resume), false);
 });
 
 // Company-built forms (Tesla, Amazon, career sites): no known container.
@@ -2423,4 +2441,45 @@ test('Workday disability form: the other boxes disabled once one is ticked still
   ({ adapter, window } = fixture('workday', page(-1, true)));
   formPolyfill(window);
   assert.equal(adapter.collect().length, 0);
+});
+test('numbered work history expands to three records and keeps the displayed number when profile order differs', async () => {
+  const job = (n) => '<fieldset><legend>Work Experience #' + n + '</legend>' +
+    '<label for="co' + n + '">Company</label><input id="co' + n + '">' +
+    '<label for="job' + n + '">Job Title</label><input id="job' + n + '">' +
+    '<fieldset><legend>Did you supervise others?</legend><label for="team' + n + '">If yes, how many?</label><input id="team' + n + '"></fieldset></fieldset>';
+  const { adapter, document, window } = fixture('generic', '<form id="application"><section><h2>Work History</h2>' +
+    job(1) + '<button type="button">+ Add Another Job</button></section></form>');
+  formPolyfill(window);
+  const add = document.querySelector('button');
+  let count = 1;
+  add.onclick = () => add.insertAdjacentHTML('beforebegin', job(++count));
+  const profile = { experience: [{ company: 'First', title: 'Engineer' }, { company: 'Second', title: 'Analyst' }, { company: 'Third', title: 'Intern' }] };
+  await adapter.expand(profile);
+  await adapter.expand(profile);
+  assert.equal(count, 3);
+  document.querySelector('#co1').value = 'Second';
+  const fields = adapter.collect();
+  const mapping = F.matchRows(fields, profile, adapter.read);
+  for (const d of fields) {
+    d.row = { ...d.row, index: mapping.get(d.rowElement) };
+    const values = F.resolve(d, profile);
+    if (values.length && adapter.blank(d)) await adapter.write(d, values);
+  }
+  assert.deepEqual([1, 2, 3].map((n) => document.querySelector('#job' + n).value), ['Analyst', 'Engineer', 'Intern']);
+  assert.equal(F.fieldPrompt(fields.find((d) => d.id === 'team2')), 'Work Experience 2 · Did you supervise others? · If yes, how many?');
+  assert.equal(F.fieldPrompt(fields.find((d) => d.id === 'job1')), 'Work Experience 1 · Job Title');
+});
+
+test('nested and adjacent follow-ups carry their own parent questions and options', () => {
+  const { adapter } = fixture('greenhouse', '<form id="application-form">' +
+    '<fieldset><legend>Do you have a professional license?</legend><div role="group" aria-label="If yes, provide details">' +
+    '<label for="where">Issuing authority</label><input id="where"></div></fieldset>' +
+    '<div><label for="source">How did you find this job?</label><select id="source"><option>Other</option><option>School</option></select></div>' +
+    '<div><label for="more">Please specify</label><input id="more"></div>' +
+    '<label for="email">Email</label><input id="email"></form>');
+  const [authority, source, more, email] = adapter.collect();
+  assert.equal(authority.label, 'Do you have a professional license? · If yes, provide details · Issuing authority');
+  assert.deepEqual(source.options, ['Other', 'School']);
+  assert.equal(more.label, 'How did you find this job? · Please specify');
+  assert.equal(email.label, 'Email');
 });

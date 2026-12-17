@@ -1419,3 +1419,15 @@ test('a required mark is no part of a question when your approval is checked', (
   assert.equal(F.entryKey({ label: 'Name*', type: 'text' }), F.entryKey({ label: 'Name', type: 'text' }));
   assert.notEqual(F.entryKey({ label: 'Name', type: 'text' }), F.entryKey({ label: 'Name', type: 'select' }));
 });
+test('answer reuse distinguishes personal preferences, employer prompts and excluded controls', () => {
+  const field = { type: 'select', kind: 'question', label: 'Which coding language do you prefer?', options: ['Python', 'Go'] };
+  const summary = F.autoSummary([field, { ...field, label: 'Why this role?', type: 'textarea' },
+    { ...field, label: 'Password' }, { ...field, row: true }, { ...field, kind: 'profile' },
+    { ...field, kind: 'protected', type: 'checkbox', groupQuestion: true, single: false }]);
+  assert.deepEqual(summary.fields.map((f) => f.reuseScope), ['global', 'company', undefined, undefined, undefined, 'global']);
+  const bank = [{ question: field.label, answer: 'Python', company: 'Acme Labs' }];
+  assert.deepEqual(F.resolve(field, {}, bank, 'acmelabs'), ['Python']);
+  assert.deepEqual(F.resolve(field, {}, bank, 'Acme'), []);
+  assert.equal(F.factualPrompt('Describe your ideal project'), false);
+  assert.equal(F.factualPrompt('What is your preferred work schedule?'), true);
+});

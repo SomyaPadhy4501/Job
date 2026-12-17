@@ -21,10 +21,14 @@ const SIGN_IN = /^sign-in needed:|sign-in step didn't finish|signing in or creat
 const VERIFY = /email verification/i;
 // Nothing for you to tell the agent: the job is closed or already done.
 const NOTHING = /posting looks closed|already applied/i;
+// Older agents stored failed resume uploads as free-text questions.
+const OLD_RESUME = /^1 questions? need you: (?:resume(?:\s*\/\s*cv)?|cv)\s*\*?\s*\(The form did not keep the filled value, check it\)$/i;
+const UPLOAD_ONLY = /^Check the attachment and try again\./i;
 
 // The note without the form's tag, for display.
 export function noteText(note) {
-  return String(note || '').replace(TAG, ' ').trim();
+  const text = String(note || '').replace(TAG, ' ').trim();
+  return OLD_RESUME.test(text) ? 'The agent couldn’t verify your resume upload. Check your resume and try again.' : text;
 }
 
 // "Label [options: Yes | No]" → { label, options }; "Label [suggestions:
@@ -44,7 +48,7 @@ export function formFor(item) {
     questions: (item.questions || []).map((q) => ({ ...q, ...splitQuestion(q.label) })),
     signIn: SIGN_IN.test(note),
     verify: VERIFY.test(note),
-    nothing: NOTHING.test(note),
+    nothing: NOTHING.test(note) || OLD_RESUME.test(item.note) || (UPLOAD_ONLY.test(note) && !item.questions?.length),
   };
 }
 

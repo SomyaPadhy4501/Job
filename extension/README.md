@@ -178,9 +178,10 @@ loopback today; add a custom domain there if the portal moves).
 4. On Workday, move to the next step yourself and click **Fill this step**
    again; the panel notices the new step and never carries a fill over.
 5. Custom questions with no saved answer are listed under **Needs you**.
-   Answer them on the form. After you submit, a small card lists the new
-   answers (ticked by default) and asks whether to save them; only the ones
-   you keep are sent (`POST /api/autofill/answers`). The next form asking the
+   After the site confirms submission, **Remember my answers for future
+   applications** saves eligible answers you entered to your account. Switch
+   it off to review answers before saving. AI drafts always need your review.
+   You can edit or delete answers in Settings. The next form asking the
    same question fills it from your answer bank, in the same wording or another
    ("Why are you interested in this role?" also answers "…this position?"), as
    long as every number, negation, technology and employer named is the same.
@@ -189,8 +190,11 @@ loopback today; add a custom domain there if the portal moves).
 Employer-specific widgets, conditional legal names and location searches
 without an exact selection can still need manual entry.
 
-**Reworded questions (1.24.0).** Questions are recognized by meaning, not
-exact wording, with no AI and nothing sent anywhere. Each label is reduced to
+**Reworded questions.** Autofill first checks your profile and saved answers
+locally. For unresolved questions, the portal can match the prompt and its
+available choices to existing facts. The matcher can return a saved value
+or a listed option. Open-ended essays use a separate drafting step.
+The local rules reduce each label to
 concepts (need/require → need, sponsor/sponsorship → sponsor, U.S./United
 States → us, moving/relocating → relocate), and a question counts as
 sponsorship, work authorization, relocation, age, "how did you hear" or an EEO
@@ -275,7 +279,7 @@ found again by its question before the draft is typed.
 - With a tailored application picked, Draft with Claude (above) is used
   instead. A Fill never submits. After you submit, drafted answers are
   offered for saving "only for" that company.
-- Off with **Draft open questions with AI** in Settings. The portal caps
+- Off with **Match questions and draft answers with AI** in Settings. The portal caps
   drafts per person per day (`DRAFTS_PER_USER_PER_DAY`, default 40) and for
   everyone (`DRAFTS_PER_DAY`, default 200, kept under the key's own Gemini
   limit).

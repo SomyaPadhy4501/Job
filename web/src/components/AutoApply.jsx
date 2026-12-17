@@ -109,7 +109,8 @@ export function useStartAutoApply() {
     // ask the AI again instead of reusing the last fill's drafts.
     // `link`: a job's { url, title, company }, for a pasted link or a board
     // job this deploy's database doesn't have.
-    mutationFn: ({ jobId, id, answers, resumeId, redraft, link }) => {
+    mutationFn: async ({ jobId, id, answers, resumeId, redraft, link, learned }) => {
+      await saveLearned(learned, qc);
       const body = {
         ...(answers?.length ? { answers } : {}),
         ...(resumeId !== undefined ? { resumeId } : {}),
@@ -238,10 +239,40 @@ const useSummary = (item) =>
 
 // The required questions the fill couldn't answer: answered here, kept with
 // this job, and typed in by the next fill (and by "Open and fill").
+// Only fields explicitly marked reusable by the filler and changed by the
+// user enter the answer bank. Repeated labels can mean different rows.
+export function learnedAnswers(fields, changed, valueOf, company) {
+  const key = (f) => String(f.label || '').trim().toLowerCase();
+  return changed.flatMap((f) => {
+    const scope = f.reuseScope;
+    const answer = String(valueOf(f) || '').trim();
+    if (!['global', 'company'].includes(scope) || (scope === 'company' && !company) ||
+        !answer || !key(f) || answer === String(f.value || '').trim() ||
+        fields.filter((other) => key(other) === key(f)).length !== 1) return [];
+    return [{ question: f.label, answer, scope, company: scope === 'company' ? company : '' }];
+  });
+}
+
+async function saveLearned(entries, qc) {
+  for (const body of entries || []) await api('/api/me/answers', { method: 'PUT', body });
+  if (entries?.length) qc.invalidateQueries({ queryKey: ['answers'] });
+}
+
+function RememberAnswers({ entries, checked, onChange }) {
+  if (!entries.length) return null;
+  return (
+    <label className="small">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /> Save my answers for future applications
+      {entries.some((a) => a.scope === 'company') && ' (company-specific answers stay with this employer)'}
+    </label>
+  );
+}
+
 export function MissingAnswers({ item }) {
   const { data } = useSummary(item);
   const start = useStartAutoApply();
   const [values, setValues] = useState({});
+  const [remember, setRemember] = useState(true);
   const s = data?.summary || {};
   const fields = Array.isArray(s.fields) ? s.fields : [];
   const place = (q) => `${q.page || 0}|${q.label}|${q.type || ''}|${q.n || 0}`;
@@ -289,6 +320,7 @@ export function MissingAnswers({ item }) {
   };
   const set = (q, v) => setValues((old) => ({ ...old, [place(q)]: v }));
   const ready = questions.every((q) => String(valueOf(q)).trim());
+  const learned = learnedAnswers(fields, questions.filter((q) => values[place(q)] !== undefined), valueOf, item.company);
   return (
     <form
       className="auto-answers"
@@ -296,6 +328,7 @@ export function MissingAnswers({ item }) {
         e.preventDefault();
         start.mutate({
           id: item.id,
+          learned: remember ? learned : [],
           answers: questions.map((q) => ({
             label: q.label,
             ...(q.exact ? { type: q.type, n: q.n || 0, page: q.page || 0 } : {}),
@@ -308,7 +341,7 @@ export function MissingAnswers({ item }) {
       <p className="small muted">
         {problems.length
           ? 'The application wasn’t sent. Fix the answers below (the site’s own message is under each), and your browser fills it again with them; it comes back for your approval.'
-          : 'Kept with this job only. Your browser fills the application again with your answers, and it comes back for your approval.'}
+          : 'Your browser fills the application again with your answers, and it comes back for your approval.'}
       </p>
       {stuck.length > 0 && (
         <p className="small error">
@@ -338,6 +371,7 @@ export function MissingAnswers({ item }) {
           )}
         </label>
       ))}
+      <RememberAnswers entries={learned} checked={remember} onChange={setRemember} />
       {start.error && <p className="error">{start.error.message}</p>}
       <button className="btn btn-primary btn-small" disabled={!ready || start.isPending}>
         Save and fill again
@@ -404,13 +438,16 @@ export function AutoSummary({ item }) {
   // with them and comes back here first.
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState({});
+  const [remember, setRemember] = useState(true);
   const refill = useStartAutoApply();
   const approve = useMutation({
-    mutationFn: (changes) =>
-      api(`/api/me/queue/${item.id}/approve`, {
+    mutationFn: async (changes) => {
+      if (remember) await saveLearned(learned, qc);
+      return api(`/api/me/queue/${item.id}/approve`, {
         method: 'POST',
         body: { summarySha: data.summarySha, ...(changes?.length ? { edits: changes } : {}) },
-      }),
+      });
+    },
     onSuccess: () => {
       setEditing(false);
       setEdits({});
@@ -432,6 +469,7 @@ export function AutoSummary({ item }) {
   const stepName = (p) => s.steps?.[p] || fields.find((f) => (f.page || 0) === p && f.step)?.step || `Step ${p + 1}`;
   const valueOf = (f) => edits[fieldKey(f)] ?? f.value ?? '';
   const changed = fields.filter((f) => editable(f) && edits[fieldKey(f)] !== undefined && edits[fieldKey(f)].trim() !== (f.value || ''));
+  const learned = learnedAnswers(fields, changed, valueOf, item.company);
   const changes = changed.map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page: f.page || 0, value: valueOf(f).trim() }));
   // Who fills it again and sends it (the server stamps the summary).
   const by = SENDER[s.filledBy] || SENDER.extension;
@@ -442,7 +480,7 @@ export function AutoSummary({ item }) {
   const canEdit = approvable || (isAuto(item) && item.status === 'needs_you');
   const saveEdits = () =>
     refill.mutate(
-      { id: item.id, answers: changes },
+      { id: item.id, answers: changes, learned: remember ? learned : [] },
       {
         onSuccess: () => {
           setEditing(false);
@@ -586,6 +624,7 @@ export function AutoSummary({ item }) {
           )}
         </div>
       )}
+      <RememberAnswers entries={learned} checked={remember} onChange={setRemember} />
       {editing && !approvable && (
         <div className="auto-approve">
           {refill.error && <p className="error">{refill.error.message}</p>}

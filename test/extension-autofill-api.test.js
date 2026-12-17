@@ -801,6 +801,76 @@ test('matching your saved answers: needs the connection, sends only clean questi
   assert.equal(posted.ai, false);
 });
 
+test('automatic learning requires the same answer the user actually entered', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
+  const el = { value: 'Python', matches: () => true };
+  const d = { type: 'text', label: 'Which coding language do you prefer?', el };
+  const drafted = new Set();
+  const capture = vm.runInNewContext(src.slice(src.indexOf('const entered = new WeakMap()'), src.indexOf('function hold(submitted)')) +
+    '\n({ rememberInput, typedAnswers })', {
+    F: require('../extension/autofill-fields'), adapter: { collect: () => [d], answer: () => el.value },
+    inRow: () => false, drafted,
+  });
+  capture.rememberInput({ target: el, isTrusted: false });
+  assert.equal(capture.typedAnswers()[0].scope, undefined);
+  capture.rememberInput({ target: el, isTrusted: true });
+  assert.equal(capture.typedAnswers()[0].scope, 'global');
+  el.value = 'Go';
+  assert.equal(capture.typedAnswers()[0].scope, undefined);
+  capture.rememberInput({ target: el, isTrusted: true });
+  drafted.add(d.label);
+  assert.equal(capture.typedAnswers()[0].scope, undefined);
+});
+
+test('only human answers retain automatic reuse scope and pending answers stay with the account', async () => {
+  const api = load();
+  const connect = (token) => api.send({ type: 'autofill:configure', token }, FROM_POPUP);
+  await connect('first');
+  const hold = () => api.send({ type: 'autofill:holdAnswers', company: 'Example', submitted: true, answers: [
+    { question: 'Preferred shift?', answer: 'Day', scope: 'global' },
+    { question: 'Why us?', answer: 'An AI draft', drafted: true, scope: 'global' },
+  ] });
+  const take = async () => (await api.send({ type: 'autofill:takeAnswers' })).data;
+  await hold();
+  const held = await take();
+  assert.ok(held.binding);
+  assert.equal(held.answers[0].scope, 'global');
+  assert.equal(held.answers[1].scope, undefined);
+  assert.equal(await take(), null);
+  await hold();
+  await connect('second');
+  assert.equal(await take(), null);
+});
+
+test('matching reads the available choices and factual prompts, skips essays and preserves manual input', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
+  const F = require('../extension/autofill-fields');
+  const records = [
+    ['textarea', 'Why this role?'], ['yesno', 'Are you open to weekends?'],
+    ['text', 'Which coding language do you prefer?'], ['combo', 'Preferred shift?'],
+    ['text', 'What is your preferred work schedule?'],
+  ].map(([type, label]) => ({ group: 'Needs you', d: { type, label, el: { isConnected: true, matches: () => false } } }));
+  const filled = [];
+  const context = {
+    F, isFile: () => false, freshField: (r) => r.d, inRow: () => false, jobCompany: () => 'Example',
+    adapter: {
+      blank: (d) => !d.entered,
+      peekOptions: (d) => d.type === 'yesno' ? ['Yes', 'No'] : ['Select...', 'Day', 'Night'],
+      write: (d, values) => { filled.push(values[0]); return true; },
+    },
+    api: async (_, { questions }) => {
+      assert.deepEqual(JSON.parse(JSON.stringify(questions.map((q) => q.options))), [['Yes', 'No'], [], ['Day', 'Night'], []]);
+      assert.equal(questions[1].label, records[2].d.label);
+      records[4].d.entered = true;
+      return { answers: questions.map(({ id }, i) => ({ id, value: ['Yes', 'Python', 'Day', 'Late'][i] })) };
+    },
+  };
+  const match = vm.runInNewContext(src.slice(src.indexOf('const MATCHABLE ='), src.indexOf('function lookupRecords(')) + '\nmatchSaved', context);
+  const result = await match(records, () => true, 'binding');
+  assert.equal(result.matched, 3);
+  assert.deepEqual(filled, ['Yes', 'Python', 'Day']);
+});
+
 test('the fill sends its connection with the matching request', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
   assert.match(src, /api\('matchAnswers', \{ binding, /);
@@ -826,11 +896,11 @@ test('the matcher finds a box Workday drew again, and says why it skipped one', 
 test('a question with boxes to tick takes your saved answer and goes to the matcher', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
   // Your saved answer ticks a question's boxes, never an agreement's.
-  assert.match(src, /\(d\.type !== 'checkbox' \|\| F\.classify\(d\)\.group === true\) &&\s*F\.savedAnswer\(/);
+  assert.match(src, /\(d\.type !== 'checkbox' \|\| F\.classify\(d\)\.group === true\) &&\s*\(d\.row \? rowAnswer\(d\) : F\.savedAnswer\(/);
   assert.doesNotMatch(src, /d\.type !== 'checkbox' && F\.savedAnswer/);
   const body = src.slice(src.indexOf('async function matchSaved('), src.indexOf('function lookupRecords('));
   assert.match(body, /!MATCHABLE\.includes\(F\.classify\(r\.d\)\.kind\) && !F\.classify\(r\.d\)\.group/);
-  assert.match(body, /\['select', 'radio', 'combo', 'checkbox'\]\.includes\(type\)/);
+  assert.match(body, /\['select', 'radio', 'combo', 'checkbox', 'yesno'\]\.includes\(type\)/);
 });
 
 test('the send check reads a question drawn as boxes apart as the choices ticked', () => {

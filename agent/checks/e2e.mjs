@@ -227,6 +227,16 @@ if (location.pathname.includes('/new/')) {
     if (!app.querySelector('[data-automation-id=inputAlert]'))
       app.querySelector('[data-automation-id=signInContent]').insertAdjacentHTML('beforeend', '<p data-automation-id="inputAlert">Your account is locked. Try again later.</p>');
   });
+} else if (location.pathname.includes('/continue-draft/')) {
+  PAGES[2] += '<div><div data-automation-id="instructionalText">Ticking this box indicates your confirmation that you have read the above statement and the Candidate Privacy Notice.</div></div>' +
+    '<div data-automation-id="formField-acceptTermsAndAgreements"><label for="terms">Please select the tick box to continue.<abbr>*</abbr></label>' +
+    '<input type="checkbox" id="terms" name="acceptTermsAndAgreements" aria-required="true"></div>';
+  app.innerHTML = '<h1>Machine Learning Engineer</h1><button>Continue Application</button>';
+  app.querySelector('button').onclick = () => {
+    render(2);
+    app.insertAdjacentHTML('afterbegin', '<div data-automation-id="progressBarCompletedStep">My Information</div><button data-automation-id="pageFooterBackButton">Back</button>');
+    app.querySelector('button').onclick = () => render(1);
+  };
 } else signIn();
 </script></body></html>`;
 
@@ -334,6 +344,18 @@ try {
   await popup.locator('#account', { hasText: 'pat@example.invalid' }).waitFor({ timeout: 20_000 });
   await popup.close();
   assert.equal((await browser.status()).connected, true, 'agentStatus says connected');
+
+  // A Workday draft can open on step two. Collect the earlier step, then
+  // include the required privacy acknowledgement for the user's review.
+  const draftUrl = 'https://fixture16.wd5.myworkdayjobs.com/en-US/site/job/continue-draft/Software-Engineer_R16';
+  const draft = await run(item('i16', draftUrl), { accounts: true });
+  assert.equal(draft.outcome, 'awaiting_approval', JSON.stringify(draft));
+  const draftSummary = summaries.get('i16');
+  assert.equal(draftSummary.pages, 3);
+  assert.ok(draftSummary.fields.some((f) => /First Name/.test(f.label) && f.value === 'Pat'));
+  assert.ok(draftSummary.agreements.some((a) => a.continued && a.answer === 'Checked' && /Candidate Privacy Notice/.test(a.question)));
+  assert.ok(!events.includes('submitted'));
+  console.log('ok 16 - Continue Application includes prior steps and the required notice for approval');
 
   // 1. Complete Greenhouse form: filled for approval, then sent as approved.
   const gh = 'https://job-boards.greenhouse.io/fixture/jobs/1';
@@ -455,15 +477,25 @@ try {
   assert.equal(r13a.outcome, 'needs_you', JSON.stringify(r13a));
   const askedAck = r13a.questions?.find((q) => /acknowledge/.test(q.label));
   assert.ok(askedAck && askedAck.label.length <= 300, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
+  const doc13 = await browser.current().evaluate(() => performance.timeOrigin);
+  const before13 = events.filter((e) => e === 'signed-in').length;
+  const repeat = await run(item('i13', ack), { accounts: true });
+  assert.equal(repeat.outcome, 'needs_you');
+  assert.equal(repeat.pages, 2);
   profile.answers.push({ question: askedAck.label, answer: 'Pat Example' });
   const r13 = await run(item('i13', ack), { accounts: true });
   assert.equal(r13.outcome, 'awaiting_approval', JSON.stringify(r13));
+  assert.equal(await browser.current().evaluate(() => performance.timeOrigin), doc13, 'same document');
+  assert.equal(events.filter((e) => e === 'signed-in').length, before13, 'no second login');
+  assert.equal(summaries.get('i13').pages, 3);
+  assert.equal(summaries.get('i13').fields.filter((f) => /First Name/.test(f.label) && f.value === 'Pat').length, 1);
+  assert.equal(summaries.get('i13').fields.find((f) => /acknowledge/.test(f.label)).page, 1);
   assert.ok(
     summaries.get('i13').fields.some((f) => /acknowledge/.test(f.label) && f.value === 'Pat Example'),
     'your answer is in the application: ' + JSON.stringify(summaries.get('i13').fields.filter((f) => /acknowledge/.test(f.label)))
   );
   profile.answers.length = 0;
-  console.log('ok 13 - a long acknowledgement: asked once, your answer typed on the next run and kept');
+  console.log('ok 13 - a page-two answer resumes in place after repeated pauses, preserving the whole review');
 
   // 14. Questions your profile doesn't answer, answered once on the Queue
   // page (saved answers, as the form saves them): used on the next run, an
@@ -487,6 +519,8 @@ try {
     { question: bare(hearQ.label), answer: 'Company Career Site' },
     { question: bare(authQ.label), answer: 'Yes' }
   );
+  // Reloading invalidates the old step even if the URL stays the same.
+  await browser.current().reload({ waitUntil: 'domcontentloaded' });
   const r14 = await run(item('i14', hear), { accounts: true });
   assert.equal(r14.outcome, 'awaiting_approval', JSON.stringify(r14));
   const f14 = summaries.get('i14').fields;

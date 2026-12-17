@@ -2,6 +2,20 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-17 (extension 1.31.11, agent 1.5.10)
+- Verify replaced upload controls, keep files out of text questions, match factual prompts and choices, and remember eligible human answers.
+- Numbered work and education rows retain their parent prompts in review and on retry. All 289 extension and agent tests passed. A mock Chromium application confirmed three separate rows through approval review without submitting.
+- Web build passed. Local Rust compilation lacked Windows SDK libraries.
+
+### Done 2026-12-17 (agent 1.5.8, extension 1.31.9, Workday drafts)
+- Follow the exact Continue Application action outside forms. A reopened server draft without earlier step reports goes back through the Workday footer to collect the full review.
+- The required single continuation box with the Candidate Privacy Notice acknowledgement is ticked and shown for approval. A changed statement stops replay.
+- Verified with a simulated saved draft and a separate isolated run using the saved GSK notice and checkbox markup. No live submission.
+
+### Done 2026-12-17 (Windows agent 1.5.8, resume question stops)
+- The PC agent keeps completed steps in memory with the live tab and refreshes saved answers on return. Changed documents, expired sessions and closed tabs use the normal fill. Approved submission still checks the full application.
+- Passed 25 agent tests and the Chromium fixture suite. A separate Workday check passed repeated pauses on page two and a reload fallback. No real submission tested.
+
 ### Done 2026-12-17 (extension 1.31.8, agent 1.5.7, shared PC approval check)
 - Replay blocks new populated fields and rechecks after agreements. Phone formatting and unambiguous date formats are accepted. Workday split checkboxes are compared as a group.
 - Optional foreground windows, step and visibility diagnostics, unclaimed Queue guidance and a shared blocked-sites.json. Run node scripts/sync-blocked-sites.mjs after policy edits.

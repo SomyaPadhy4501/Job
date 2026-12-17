@@ -141,6 +141,7 @@ export class Browser {
     this.owner = owner;
     this.context = null;
     this.page = null;
+    this.pauses = new WeakMap(); // completed steps live only as long as the paused tab
     this.tabs = new Map(); // queue item id -> its tab, kept open for you
     this.key = '';
     this.lastUsed = 0;
@@ -219,7 +220,9 @@ export class Browser {
       this.tabs.delete(key);
       this.tabs.set(key, page);
       while (this.tabs.size > 12) {
-        const [oldKey, old] = this.tabs.entries().next().value;
+        // Prefer closing finished tabs to losing a live question step.
+        const older = [...this.tabs].slice(0, -1);
+        const [oldKey, old] = older.find(([, tab]) => !this.pauses.has(tab)) || older[0];
         this.tabs.delete(oldKey);
         await old.close().catch(() => {});
       }
@@ -788,6 +791,15 @@ export class Browser {
       }
       return true;
     };
+    // A saved draft replaces Apply on a Workday posting. Prefer it to
+    // starting a second application. Never press a form's submit control.
+    if (atsOf(page.url()) === 'workday' && !(await page.locator('[data-automation-id="applyFlowPage"]:visible').count())) {
+      for (const role of ['button', 'link']) {
+        const draft = page.getByRole(role, { name: /^continue application$/i }).filter({ visible: true }).first();
+        if (await draft.count() && await draft.evaluate((el) => !el.form && !el.closest('form') && !el.hasAttribute('form')))
+          return tryClick(draft);
+      }
+    }
     const wdApply = page.locator('[data-automation-id="adventureButton"]').filter({ visible: true });
     if (await wdApply.count().catch(() => 0)) {
       await tryClick(wdApply.first());
@@ -812,6 +824,24 @@ export class Browser {
     return false;
   }
 
+  // A server-side draft can reopen midway through the form. Without our
+  // in-memory reports those earlier steps must be included in review too.
+  async firstDraftStep() {
+    const page = this.current();
+    for (let i = 0; i < 10; i++) {
+      const completed = page.locator('[data-automation-id="progressBarCompletedStep"]');
+      const before = await completed.count();
+      if (!before) return true;
+      const back = page.locator('button[data-automation-id="pageFooterBackButton"]:visible');
+      if (await back.count() !== 1 || !/^back$/i.test((await back.innerText()).trim())) return false;
+      await back.click({ timeout: 5000 });
+      await completed.nth(before - 1).waitFor({ state: 'detached', timeout: 10000 });
+      await this.steady();
+      if (await completed.count() >= before) return false;
+    }
+    return false;
+  }
+
   // From the opened link to the application form: decline cookies, through
   // any sign-in step, click Apply where the link was a posting. A direct
   // link that shows nothing falls back to the posting.
@@ -828,6 +858,10 @@ export class Browser {
         signedIn = { host: new URL(firstUrl).hostname, by: a.by || 'extension' };
         continue;
       }
+      if (atsOf(this.current().url()) === 'workday' &&
+          await this.current().locator('[data-automation-id="applyFlowPage"]:visible').count() &&
+          !(await this.firstDraftStep().catch(() => false)))
+        return { ok: false, stop: 'draft_steps' };
       const probe = await this.probe(hop === 0 ? 8000 : 5000);
       if (probe) return { ok: true, probe, fellBack, signedIn };
       const state = await this.pageState();
@@ -843,8 +877,44 @@ export class Browser {
     return { ok: false, stop: 'no_form', url: this.current().url() };
   }
 
-  // What identifies the step on screen: address, Workday's step and heading,
-  // and the visible field labels.
+  // A URL alone cannot distinguish Workday steps or a new login session.
+  async rememberQuestions(item, pages, resumeId) {
+    const page = this.current();
+    const last = pages.at(-1);
+    if (!last || this.tabs.get(item.id) !== page) return;
+    const frame = page.frames().find((f) => f.url() === last.url);
+    if (!frame) return;
+    const signature = await this.signature();
+    const documentId = await frame.evaluate(() => performance.timeOrigin);
+    this.pauses.set(page, {
+      id: item.id, jobId: item.jobId, url: item.applyUrl, signature, frame, documentId,
+      previous: pages.slice(0, -1), interrupted: last, resumeId: last.resumeId || resumeId,
+    });
+  }
+
+  async takeQuestions(item) {
+    const page = this.tabs.get(item.id);
+    const saved = this.pauses.get(page);
+    if (!saved) return null;
+    this.pauses.delete(page);
+    if (!['queued', 'needs_you'].includes(item.status) || page.isClosed() || item.id !== saved.id ||
+        item.jobId !== saved.jobId || item.applyUrl !== saved.url) return null;
+    this.use(item.id);
+    await this.ensureVisible();
+    if (saved.frame.isDetached() || saved.frame.url() !== saved.interrupted.url ||
+        await saved.frame.evaluate(() => performance.timeOrigin) !== saved.documentId ||
+        await this.signature() !== saved.signature || Browser.isGate(await this.gate()) ||
+        await this.pageState()) return null;
+    // The extension normally refreshes saved answers only on step zero.
+    const sw = await this.worker();
+    await sw.evaluate(() => chrome.storage.session.remove('autofillProfile'));
+    this.tabs.delete(item.id);
+    this.tabs.set(item.id, page);
+    this.lastUsed = Date.now();
+    return saved;
+  }
+
+  // The address, Workday's step and heading, and visible field labels.
   async signature() {
     const page = this.current();
     const parts = [page.url()];
@@ -881,7 +951,7 @@ export class Browser {
   // says: Workday's message under a field (`inputAlert`, the "Errors Found"
   // box's entries), or any box marked aria-invalid with its error text. A
   // page that won't move on usually says why here, not in a banner.
-  async fieldErrors() {
+  async fieldErrors(reported = []) {
     const out = [];
     for (const frame of this.current().frames()) {
       const found = await frame
@@ -902,14 +972,15 @@ export class Browser {
             const box = alert.closest('[data-automation-id^="formField"]');
             const input = box?.querySelector('input,textarea,select,button,[role=combobox]');
             const byId = alert.id && document.querySelector(`[aria-describedby~="${CSS.escape(alert.id)}"]`);
-            list.push({ label: labelOf(byId || input || box || alert), error: bare(alert.innerText) });
+            const field = byId || input || box || alert;
+            list.push({ id: field.id, label: labelOf(field), error: bare(alert.innerText) });
           }
           // Anything else marked invalid, with the text it points to.
           for (const el of document.querySelectorAll('[aria-invalid="true"]')) {
             if (!visible(el)) continue;
             const ids = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
             const said = ids.map((id) => document.getElementById(id)?.innerText).filter(Boolean).join(' ');
-            list.push({ label: labelOf(el), error: bare(said) || 'The page marked it as wrong.' });
+            list.push({ id: el.id, label: labelOf(el), error: bare(said) || 'The page marked it as wrong.' });
           }
           return list;
         })
@@ -918,9 +989,18 @@ export class Browser {
     }
     const seen = new Set();
     return out
+      .map((e) => {
+        // Two rows can both be marked "Company". Attach the full prompt
+        // and choices before deduplication, using the actual invalid control.
+        const matches = e.id ? reported.filter((f) => f.id === e.id) : [];
+        const field = matches.length === 1 ? matches[0] : null;
+        const error = (e.error || '').slice(0, 200);
+        if (!field?.label) return { label: e.label.slice(0, 300), error };
+        const { label, type, kind, options, searched } = field;
+        return { label, type, kind, options, searched, error };
+      })
       .filter((e) => e.label && !seen.has(e.label.toLowerCase()) && seen.add(e.label.toLowerCase()))
-      .slice(0, 10)
-      .map((e) => ({ label: e.label.slice(0, 200), error: (e.error || '').slice(0, 200) }));
+      .slice(0, 10);
   }
 
   // The button that moves a multi-page application on (Workday's footer
@@ -951,13 +1031,13 @@ export class Browser {
   // required is left open, Next. Stops at anything for you.
   // `assist`: the stuck-page helper (lib/assist.js), `(page, screenshot) =>
   // the board's answer`; without it a stuck page comes to you as before.
-  async fillAll({ resumeId = '', drafts = false, maxPages = 10, assist = null } = {}) {
-    const pages = [];
+  async fillAll({ resumeId = '', drafts = false, maxPages = 10, assist = null, paused = null } = {}) {
+    const pages = paused ? [...paused.previous] : [];
     let helper = '';
-    for (let n = 0; n < maxPages; n++) {
+    for (let n = pages.length; n < maxPages; n++) {
       // A later page may have nothing to fill (Workday's Review): then it is
       // only a step to move past, or the last one.
-      const hasForm = n === 0 || !!(await this.probe(3000));
+      const hasForm = n === 0 || n === paused?.previous.length || !!(await this.probe(3000));
       // The helper's choices on this page (typed by the fill, marked "Picked
       // by AI" on the Queue page) and the steps it tried.
       const helped = [];
@@ -986,6 +1066,18 @@ export class Browser {
         if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
         open = openOf(report);
       }
+      // A draft can now look like an existing answer. Keep its review label.
+      if (n === paused?.previous.length) {
+        const prior = paused.interrupted.items || [];
+        for (const [i, field] of (report.items || []).entries()) {
+          const old = prior[i];
+          if (!old || old.label !== field.label || old.type !== field.type) continue;
+          if (old.ticked && field.value === 'Checked' && old.question === field.question)
+            report.items[i] = old;
+          else if (old.value && field.value === old.value && field.group === 'Skipped')
+            Object.assign(field, { group: old.group, reason: old.reason });
+        }
+      }
       pages.push(report);
       if (open.length) {
         await this.savePage();
@@ -993,7 +1085,7 @@ export class Browser {
       }
       let next = await this.nextButton();
       if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-      let moved = await this.advance(next);
+      let moved = await this.advance(next, report.fields);
       // Next didn't move it: the helper looks at what's in the way.
       while (assist && moved.stop === 'stuck' && tried.length < TRIES) {
         const step = await this.askHelper(assist, { problem: 'stuck', report, errors: moved.errors, fieldErrors: moved.fields, tried });
@@ -1019,7 +1111,7 @@ export class Browser {
         }
         next = await this.nextButton();
         if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-        moved = await this.advance(next);
+        moved = await this.advance(next, report.fields);
       }
       if (moved.stop) {
         if (moved.stop === 'stuck') await this.savePage();
@@ -1199,7 +1291,7 @@ export class Browser {
   // deliver fails quietly: so it's pressed three ways, each given time to
   // move the page: a normal click, a mouse press where the button is (on
   // whatever lies over it), and the button's own click() in the page.
-  async advance(next) {
+  async advance(next, reported = []) {
     const page = this.current();
     const before = await this.signature();
     const movedWithin = async (ms) => {
@@ -1240,7 +1332,7 @@ export class Browser {
     if (!moved) {
       log('next did not move', next.text, tried.join('; '));
       // Why it stayed: the fields the page marked, with their messages.
-      const fields = await this.fieldErrors();
+      const fields = await this.fieldErrors(reported);
       const errors = [...new Set([...fields.map((f) => `${f.label}: ${f.error}`), ...(await this.errors())])].slice(0, 8);
       // A picture of it, on this computer only, to see what the page showed.
       let shot = '';

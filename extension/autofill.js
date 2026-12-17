@@ -429,6 +429,9 @@
     new MutationObserver(mount).observe(document.documentElement, { childList: true, subtree: true });
     window.addEventListener('submit', onSubmitLike, true);
     document.addEventListener('click', onSubmitLike, true);
+    document.addEventListener('input', rememberInput, true);
+    document.addEventListener('change', rememberInput, true);
+    document.addEventListener('click', rememberChoice, true);
     // A page that follows a submit (Greenhouse's confirmation page) offers too.
     if (window === window.top) setTimeout(offerHeld, 1500);
     globalThis.__jobPage?.update(); // the side panel shows "form on this page"
@@ -679,32 +682,38 @@
       if (inRow(d)) continue;
       if (!d.el?.isConnected) skip(r, 'no longer on the page');
       else if (!adapter.blank(d)) skip(r, 'already holds “' + F.clean(adapter.read(d)).slice(0, 40) + '”');
-      else if (open.length < 20) open.push(r);
+      else open.push(r);
     }
     if (!open.length) return { asked: 0, matched: 0, skipped };
     const questions = [];
-    for (const [i, r] of open.entries()) {
+    const asked = new Map();
+    for (const r of open) {
       if (!active()) return;
+      if (questions.length >= 20) break;
       const intended = /^Not in this list/.test(r.reason || '') && r.values?.length ? F.clean(r.values[0]) : '';
       let options = (r.seen || r.values?.seen || []).map((o) => F.clean(o)).filter(Boolean);
       const type = r.d.picker ? 'combo' : r.d.type;
-      if (!options.length && ['select', 'radio', 'combo', 'checkbox'].includes(type)) {
+      const choice = ['select', 'radio', 'combo', 'checkbox', 'yesno'].includes(type);
+      if (choice) {
         try {
-          options = F.realOptions(await adapter.peekOptions(r.d, active), 250);
+          const listed = F.realOptions(await adapter.peekOptions(r.d, active), 250);
+          if (listed.length) options = listed;
         } catch {}
+        if (options.length) r.options = options;
       }
       // A profile field (a school, how you heard) is matched only to say which choice means your answer.
       if (F.classify(r.d).kind === 'profile' && !intended) {
         skip(r, 'no answer for it in your profile');
         continue;
       }
-      if (intended && !options.length) {
+      if ((choice || intended) && !options.length) {
         skip(r, 'its choices couldn’t be read');
         continue;
       }
       // An open text question ("Why us?") isn't: a saved essay can name
       // another employer. The AI drafts take those, with your saved answers.
-      if (F.classify(r.d).kind === 'question' && !options.length) continue;
+      if (F.classify(r.d).kind === 'question' && !options.length &&
+          (!['text', 'number', 'search', 'textarea'].includes(type) || !F.factualPrompt(r.d.label))) continue;
       // The choices kept for a long list: the ones sharing a word with your
       // answer first ("Social Media > LinkedIn" for "LinkedIn").
       if (intended && options.length > 40) {
@@ -712,12 +721,14 @@
         const near = (o) => F.clean(o).toLowerCase().split(/[^a-z0-9]+/).some((w) => words.has(w));
         options = [...options.filter(near), ...options.filter((o) => !near(o))];
       }
-      questions.push({ id: 'm' + i, label: F.clean(r.d.label).slice(0, 400), options: options.slice(0, 40), ...(intended ? { intended } : {}) });
+      const id = 'm' + questions.length;
+      asked.set(id, r);
+      questions.push({ id, label: F.clean(r.d.label).slice(0, 400), options: options.slice(0, 40), ...(intended ? { intended } : {}) });
     }
     if (!questions.length) return { asked: 0, matched: 0, skipped };
     let found = [];
     try {
-      found = (await api('matchAnswers', { binding, company: companyName(), questions }))?.answers || [];
+      found = (await api('matchAnswers', { binding, company: jobCompany(), questions }))?.answers || [];
     } catch (err) {
       console.debug('[Job autofill] matching answers', err);
       return { asked: questions.length, matched: 0, skipped, error: F.clean(err?.message || err).slice(0, 120) };
@@ -725,8 +736,11 @@
     let matched = 0;
     for (const m of found) {
       if (!active()) break;
-      const r = open[Number(String(m.id).slice(1))];
-      if (!r || !r.d.el?.isConnected || !adapter.blank(r.d)) continue;
+      const r = asked.get(m.id);
+      if (!r) continue;
+      const d = freshField(r);
+      if (!d.el?.isConnected || !adapter.blank(d) || d.el.matches(':focus') ||
+          (d.el.maxLength > 0 && m.value.length > d.el.maxLength)) continue;
       const values = F.answerValues(r.d, m.value);
       try {
         if (await adapter.write(r.d, values, null, active, { own: true })) {
@@ -858,9 +872,10 @@
   function freshField(r, force = false) {
     if (!force && r.d.el?.isConnected) return r.d;
     // By its id first: every education row has a "School or University".
-    const byId = r.d.el?.id && adapter.collect().find((x) => x.el.id === r.d.el.id);
+    const candidates = adapter.collect().filter((x) => x.type === r.d.type && x.row?.name === r.d.row?.name);
+    const byId = r.d.el?.id && candidates.find((x) => x.el.id === r.d.el.id);
     if (byId) return (r.d = byId);
-    const same = adapter.collect().filter((x) => x.label === r.d.label && x.type === r.d.type);
+    const same = candidates.filter((x) => F.fieldPrompt(x) === F.fieldPrompt(r.d));
     const now = same.find((x) => adapter.available(x)) || same[0];
     if (now) r.d = now;
     return r.d;
@@ -1078,8 +1093,7 @@
       for (const { d, reason, action } of rows) {
         const item = element('li');
         item.className = kind;
-        const description = d.label || d.name || d.automationId || 'Unlabelled field';
-        item.textContent = description.length > 180 ? description.slice(0, 177) + '…' : description;
+        item.textContent = F.fieldPrompt(d, 2000) || 'Unlabelled field';
         if (reason) {
           const why = element('span', reason);
           why.className = 'why';
@@ -1140,7 +1154,8 @@
     status.textContent = 'Filling available fields…';
     try {
       // Recheck the account binding and refresh answers after a previous save.
-      const data = await api('getProfile', { binding: current.binding });
+      const data = await api('getProfile', { binding: current.binding, refreshAnswers: true });
+      const employer = jobCompany();
       if (!active()) return;
       const app = opts.auto ? null : tailoredFor(picker.value);
       const local = app ? null : localFor(opts.resumeId ?? picker.value);
@@ -1234,34 +1249,17 @@
         if (d.row && index >= 0 && index !== d.row.index) d.row = { ...d.row, index };
       }
       const mixed = new Set([...rowEntries].filter(([, index]) => index < 0).map(([row]) => row));
-      // Each row as the page numbers it ("Education 2"), so a question about
-      // one of them says which.
-      const rowNames = new Map();
-      {
-        const count = {};
-        const NAMES = { education: 'Education', experience: 'Work Experience' };
-        for (const d of fields) {
-          if (!d.row || !d.rowElement || rowNames.has(d.rowElement)) continue;
-          const s = d.row.section;
-          count[s] = (count[s] || 0) + 1;
-          rowNames.set(d.rowElement, (NAMES[s] || s.charAt(0).toUpperCase() + s.slice(1)) + ' ' + count[s]);
-        }
-      }
-      // Your saved answer to one row's question ("Education 2 · Field of
-      // Study"), else to the question in general (never another row's).
+      // A generic "Location" or "Title" must never answer every job.
       const rowAnswer = (d) => {
-        const name = rowNames.get(d.rowElement) || '';
-        const tagged = (a) => /^(?:education|work experience|[a-z]+) \d+ · /i.test(F.clean(a.question));
-        const mineOnly = name ? (data.answers || []).filter((a) => F.clean(a.question).toLowerCase().startsWith(name.toLowerCase() + ' · ')) : [];
-        return (
-          (mineOnly.length && F.savedAnswer(name + ' · ' + d.label, mineOnly, companyName())) ||
-          F.savedAnswer(d.label, (data.answers || []).filter((a) => !tagged(a)), companyName())
-        );
+        const prompt = F.fieldPrompt(d, 300);
+        const same = (data.answers || []).filter((a) => F.clean(a.question).toLowerCase() === prompt.toLowerCase());
+        return F.savedAnswer(prompt, same, employer);
       };
       // Auto-apply: answers you gave for this job on the Queue page (an
       // edit, or a question an earlier fill couldn't answer) come first.
       const mine = opts.answers?.length ? answerFinder(opts.answers) : null;
-      const fieldKeys = mine ? F.summaryKeys(fields.map((d) => ({ label: itemLabel(d), type: d.type, page: opts.page || 0 }))) : [];
+      const keysOf = (list) => F.summaryKeys(list.map((d) => ({ label: itemLabel(d), type: d.type, page: opts.page || 0 })));
+      const fieldKeys = keysOf(fields);
       // The apply agent's stuck-page helper: the choice its AI picked, in a
       // field where your own answer wasn't worded as the list words it
       // (agent/lib/assist.js). Marked on the Queue page for you to check.
@@ -1269,7 +1267,7 @@
         ? new Map(opts.assist.map((a) => [F.clean(a.label).slice(0, 300).toLowerCase(), F.clean(a.value).slice(0, 200)]))
         : null;
       async function fillOne(d, key) {
-        const helped = helpedBy?.get(F.clean(d.label || d.name || d.automationId || '').slice(0, 300).toLowerCase());
+        const helped = helpedBy?.get(F.fieldPrompt(d, 300).toLowerCase());
         if (helped && d.el.isConnected && adapter.blank(d)) {
           const helpedValues = F.answerValues(d, helped);
           try {
@@ -1290,7 +1288,11 @@
           ownSeen = mineValues.seen || null;
         }
         const kind = F.classify(d).kind;
-        let values = F.resolve(d, profile, data.answers, companyName());
+        let values = F.resolve(d, profile, data.answers, employer);
+        if (d.row && kind === 'row' && !values.length && !mixed.has(d.rowElement)) {
+          const answer = rowAnswer(d);
+          if (answer) values = F.answerValues(d, answer);
+        }
         // A question your tailored form answers cover, when your answer bank
         // has nothing for it. Shown as "check it", like everything filled.
         let fromTailored = false;
@@ -1346,7 +1348,7 @@
           // A box to tick only when it's one of a question's boxes (`group`),
           // never an agreement.
           (d.type !== 'checkbox' || F.classify(d).group === true) &&
-          F.savedAnswer(d.label, data.answers, companyName())
+          (d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, employer))
         ) {
           // A question only you answer ("Complete personally": a box you
           // sign by typing your name, work authorization or sponsorship
@@ -1355,7 +1357,7 @@
           // the Queue page when it was asked), never your profile's, and
           // it's listed for you to read before anything is sent. A box to
           // tick (an agreement) never takes one.
-          const own = F.savedAnswer(d.label, data.answers, companyName());
+          const own = d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, employer);
           const mine = ['text', 'textarea'].includes(d.type) ? [own] : F.loosely([own]);
           if (await adapter.write(d, mine, null, active, { own: true })) {
             // What the final check looks for in the box: this answer.
@@ -1437,7 +1439,7 @@
           // extension offers to save them (offerHeld below).
           reason =
             kind === 'question'
-              ? 'New question: answer it, then save it after you submit'
+              ? 'No matching answer found. Answer this one on the form.'
               : kind === 'manual'
                 ? 'Complete personally'
                 : kind === 'skills'
@@ -1457,21 +1459,48 @@
           ...(group !== 'Filled' && values.seen?.length ? { seen: values.seen } : {}),
         };
       }
-      for (const [i, d] of fields.entries()) {
-        if (!active()) return;
+      async function fillRecord(d, key) {
         try {
-          const record = await fillOne(d, fieldKeys[i]);
-          if (d.row && rowNames.has(d.rowElement)) record.rowName = rowNames.get(d.rowElement);
+          const record = await fillOne(d, key);
           records.push(record);
         } catch (err) {
           console.debug('[Job autofill]', err);
           records.push({ d, group: 'Needs you', reason: 'Could not fill this control', values: [] });
         }
       }
+      for (const [i, d] of fields.entries()) {
+        if (!active()) return;
+        await fillRecord(d, fieldKeys[i]);
+      }
+      // A selection can reveal a subquestion. Keep the original profile
+      // assignment even if React replaces the entire row while revealing it.
+      const knownKeys = new Set(fieldKeys);
+      const knownRows = new Map(fields.filter((d) => d.row).map((d) => [d.row.name, d]));
+      async function fillFollowUps() {
+        const visible = adapter.collect().filter((d) => !isUpload(d));
+        const keys = keysOf(visible);
+        let added = 0;
+        for (const [i, d] of visible.entries()) {
+          if (!active()) break;
+          if (knownKeys.has(keys[i])) continue;
+          if (d.row) {
+            const prior = knownRows.get(d.row.name);
+            if (!prior) continue;
+            d.row = prior.row;
+            if (mixed.has(prior.rowElement)) mixed.add(d.rowElement);
+          }
+          knownKeys.add(keys[i]);
+          await fillRecord(d, keys[i]);
+          added++;
+        }
+        return added;
+      }
       // What the page cleared again after it was filled (a postal code that
       // looks up the address resets State; a country redraws the fields
       // under it): filled once more, else it's yours.
       await pause(600);
+      if (!active()) return;
+      await fillFollowUps();
       for (const r of records) {
         if (!active()) return;
         if (!r.values?.length || !r.d.el || !adapter.blank(r.d)) continue;
@@ -1489,6 +1518,10 @@
       let matching = null;
       try {
         if (active()) matching = await matchSaved(records, active, data.binding);
+        if (matching?.matched && active()) {
+          await pause(300);
+          if (active()) await fillFollowUps();
+        }
       } catch (err) {
         console.debug('[Job autofill] matching answers', err);
       }
@@ -1515,7 +1548,7 @@
           if (kept(r)) continue;
           let options = [];
           try {
-            options = F.realOptions(await adapter.peekOptions(r.d, active), 250);
+            options = F.realOptions(r.options?.length ? r.options : await adapter.peekOptions(r.d, active), 250);
           } catch {}
           if (options.length >= 2) {
             r.options = options;
@@ -1555,10 +1588,16 @@
           return false;
         }
       };
+      // Uploads may still be processing after the rest of the form settles.
+      const uploads = records.filter((r) => r.group === 'Filled' && isFile(r.d));
+      for (let i = 0; i < 24 && uploads.some((r) => !kept(r)); i++) {
+        await pause(250);
+        if (!active()) return;
+      }
       for (const r of records) {
         if (r.group === 'Filled' && !kept(r)) {
           r.group = 'Needs you';
-          r.reason = 'The form did not keep the filled value, check it';
+          r.reason = isFile(r.d) ? 'Could not verify the uploaded file' : 'The form did not keep the filled value, check it';
         }
       }
       if (active()) {
@@ -1621,7 +1660,7 @@
       kind = F.classify(d).kind || '';
     } catch {}
     return {
-      label: F.clean(d.label || d.name || d.automationId || '').slice(0, 300),
+      label: F.fieldPrompt(d, 300),
       name: d.el?.name || '',
       id: d.el?.id || '',
       type: d.type || '',
@@ -1646,10 +1685,11 @@
       // What a search list showed when nothing in it was taken: offered as
       // suggestions (you may still type your own).
       // The row it's in, as the page numbers it ("Education 2").
-      row: r.rowName || '',
+      row: d.row?.name || '',
       searched: Array.isArray(r.seen) ? r.seen.slice(0, 20).map((o) => F.clean(o).slice(0, 80)) : [],
       blank: (() => {
         try {
+          if (isFile(d) && r.group === 'Filled') return !adapter.holds(d, r.values);
           return !!adapter.blank(d);
         } catch {
           return false;
@@ -1755,10 +1795,8 @@
   // ─── After you submit: offer to save the new answers ─────────────────────
   // Watches passively (never blocks or delays anything). When you submit an
   // application yourself, the custom questions you answered (on every step of
-  // a multi-step form) are held for a few minutes, so the offer survives a
-  // page change. Once the submission is confirmed, the ones not already in
-  // your answer bank are shown in a small card. Nothing is sent until you
-  // click Save.
+  // a multi-step form) are held across navigation. Only confirmed, directly
+  // entered answers can be saved automatically. Other answers get a prompt.
   function companyName() {
     const parts = location.pathname.split('/').filter(Boolean);
     if (ats === 'ashby' || ats === 'lever') return parts[0] || '';
@@ -1769,24 +1807,50 @@
     if (ats === 'smartrecruiters') return (parts[0] === 'oneclick-ui' ? parts[parts.indexOf('company') + 1] : parts[0]) || '';
     return location.hostname.replace(/^(?:www|careers|jobs|apply)\./, '').split('.')[0];
   }
-  // Custom questions answered on this page (or step). Compared with the answer
-  // bank only when offering, so this works without the panel ever opening.
+  const entered = new WeakMap();
+  function rememberChoice(e) {
+    if (!e.isTrusted) return;
+    if (e.target?.matches?.('input[type="radio"],input[type="checkbox"]')) {
+      const el = e.target;
+      entered.set(el, { value: el.value, checked: el.checked });
+    }
+    const button = e.target?.closest?.('.ashby-application-form-input-yesno button[data-option]');
+    if (button) entered.set(button.parentElement, button);
+  }
+  function rememberInput(e) {
+    const el = e.target;
+    if (!e.isTrusted || !el?.matches?.('textarea, select, input:is([type="text"], [type="number"], :not([type]))')) return;
+    entered.set(el, { value: el.value, checked: el.checked, index: el.selectedIndex });
+  }
+  function enteredByUser(d) {
+    if (d.type === 'yesno') return d.members.some((m) => entered.get(m.parentElement) === m && m.getAttribute('aria-pressed') === 'true');
+    const controls = ['radio', 'checkbox'].includes(d.type) ? d.members || [d.el] : [d.el];
+    const selected = controls.filter((el) => !['radio', 'checkbox'].includes(d.type) || el.checked);
+    return selected.length && selected.every((el) => {
+      const last = entered.get(el);
+      return last && last.value === el.value && last.checked === el.checked && last.index === el.selectedIndex;
+    });
+  }
   function typedAnswers() {
     const seen = new Set();
-    return adapter
-      .collect()
-      .filter((d) => F.classify(d).kind === 'question' && d.label)
+    const fields = adapter.collect();
+    return fields
+      .filter((d) => d.label && (F.classify(d).kind === 'question' || F.classify(d).group))
       .map((d) => {
         const question = F.clean(d.label).slice(0, 500);
-        const answer = F.clean(adapter.answer(d) || '').slice(0, 4000);
-        return drafted.has(question) ? { question, answer, drafted: true } : { question, answer };
+        const answer = F.clean(adapter.answer(d) || '');
+        if (drafted.has(question)) return { question, answer, drafted: true };
+        const scope = F.reuseScope({ ...d, kind: 'question', single: (d.members?.length || 1) === 1 });
+        const direct = scope && !inRow(d) && !d.picker && enteredByUser(d) &&
+          fields.filter((other) => F.clean(other.label) === question).length === 1;
+        return { question, answer, ...(direct ? { scope } : {}) };
       })
-      .filter((a) => a.answer && !seen.has(a.question) && seen.add(a.question));
+      .filter((a) => a.answer && a.answer.length <= 4000 && !seen.has(a.question) && seen.add(a.question));
   }
   function hold(submitted) {
     const answers = typedAnswers();
     if (!answers.length && !submitted) return;
-    send({ type: 'autofill:holdAnswers', answers, company: companyName(), submitted }).catch(() => {});
+    send({ type: 'autofill:holdAnswers', answers, company: jobCompany(), submitted }).catch(() => {});
   }
   // Final submission, on any ATS's wording: "Submit application", "Send",
   // "Apply", "Finish", "Complete application". A step button ("Next", "Save
@@ -1883,6 +1947,26 @@
     pending.answers = pending.answers.filter((a) => F.savedAnswer(a.question, bank.answers || [], pending.company || '') !== a.answer);
     if (!pending.answers.length || offered) return;
     offered = true;
+    const { learnAnswers } = await chrome.storage.local.get({ learnAnswers: true });
+    if (learnAnswers && pending.binding === bank.binding && confirmation.test(document.body?.innerText || '')) {
+      const direct = pending.answers.filter((a) => !a.drafted && (a.scope === 'global' || (a.scope === 'company' && pending.company)));
+      if (direct.length) {
+        try {
+          const answers = direct.map(({ question, answer, scope }) => ({ question, answer, ...(scope === 'company' ? { company: pending.company } : {}) }));
+          const { saved } = await api('saveAnswers', { answers, binding: bank.binding });
+          if (saved === answers.length) {
+            pending.answers = pending.answers.filter((a) => !direct.includes(a));
+            const notice = element('div');
+            notice.className = 'card';
+            notice.setAttribute('role', 'status');
+            notice.textContent = 'Saved ' + saved + (saved === 1 ? ' answer' : ' answers') + ' for future applications. You can edit them in Settings.';
+            shadow.append(notice);
+            setTimeout(() => notice.remove(), 7000);
+          }
+        } catch {} // Keep the manual save card available on a failed save.
+      }
+    }
+    if (!pending.answers.length) return;
     const card = element('div');
     card.className = 'card';
     card.setAttribute('role', 'dialog');
@@ -1907,7 +1991,7 @@
     scopeBox.type = 'checkbox';
     // An AI draft is about this company ("Why Stripe?"): kept for it alone
     // unless you untick this.
-    scopeBox.checked = pending.answers.some((a) => a.drafted);
+    scopeBox.checked = pending.answers.some((a) => a.drafted || a.scope === 'company');
     scope.append(scopeBox, pending.company ? 'Use only for ' + pending.company : 'Use only for this company');
     const msg = element('p', 'Next time a form asks the same question, it fills in by itself.');
     const keep = element('button', 'Save');
@@ -1987,7 +2071,7 @@
   const isFile = (d) => d.type === 'file' || d.type === 'drop';
   // What the summary calls a control, and what it holds as the page shows it.
   function itemLabel(d) {
-    return ['resume', 'coverLetter'].includes(F.classify(d).kind) ? F.attachmentLabel(d) : d.label || d.name || d.automationId || '';
+    return ['resume', 'coverLetter'].includes(F.classify(d).kind) ? F.attachmentLabel(d) : F.fieldPrompt(d);
   }
   function shownValue(d) {
     try {
@@ -2002,6 +2086,8 @@
       type: d.type,
       required: !!d.required,
       kind: F.classify(d).kind,
+      ...(inRow(d) ? { row: true } : {}),
+      ...(F.classify(d).group ? { groupQuestion: true } : {}),
       options: d.options || [],
       ...(d.picker ? { picker: true } : {}),
       single: (d.members?.length || 1) === 1,
@@ -2217,7 +2303,9 @@
       let item = d ? summaryItem(d) : null;
       if (item && !item.options.length && (d.type === 'combo' || d.picker) && shownValue(d) !== F.clean(a.answer))
         item = { ...item, options: F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected).catch(() => []), 250) };
-      if (!d || (shownValue(d) !== F.clean(a.answer) && F.agreementAnswer(item) !== a.answer))
+      const noticeChanged = F.continueBox(a.label) &&
+        (!item || F.clean(item.question) !== F.clean(a.question) || F.agreementAnswer(item) !== a.answer);
+      if (!d || noticeChanged || (shownValue(d) !== F.clean(a.answer) && F.agreementAnswer(item) !== a.answer))
         throw stopped('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”.', {
           problems: [problemOf({ ...a, page }, 'This agreement changed on the form', '')],
           retry: true,

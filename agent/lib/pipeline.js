@@ -1,8 +1,7 @@
 // One queue item from start to finish, with no Claude in the loop: the
 // server's resume match, the application opened in its own tab, through any
-// sign-in (the extension, with your saved job-site login, when accounts are
-// allowed), every page filled up to the one with Submit, the rules, then
-// Submit (mode "submit" and every rule passing) or the queue status with a
+// sign-in and each page of the form. Only a separate approved run may
+// press Submit after checking every step. Otherwise return the status with a
 // note and the open questions. The server sends the Telegram message for
 // each status (crates/api: agent notifications).
 //
@@ -70,11 +69,16 @@ function combine(pages, stop) {
 // extension looks up.
 // A field's question as you're asked it: in a row, the row first
 // ("Education 2 · Field of Study*"), since every row asks the same.
-const questionOf = (f) => clean(`${f.row ? `${f.row} · ` : ''}${f.label || f.name || ''}`);
+const questionOf = (f) => {
+  const label = clean(f.label || f.name || '');
+  return f.row && !label.startsWith(f.row + ' · ') ? f.row + ' · ' + label : label;
+};
+const isUpload = (f) => ['file', 'drop'].includes(f.type) || ['resume', 'coverLetter'].includes(f.kind);
 function openQuestions(fields) {
   const seen = new Set();
   const out = [];
   for (const f of fields || []) {
+    if (isUpload(f)) continue;
     const bare = questionOf(f);
     if (!bare || seen.has(bare.toLowerCase())) continue;
     seen.add(bare.toLowerCase());
@@ -109,6 +113,7 @@ const STOPS = {
     `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or sign in yourself.`,
   failed: (a) =>
     `Sign-in needed: the sign-in step didn't finish on ${a?.host || host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
+  draft_steps: () => 'A draft opened midway through. I could not verify the earlier steps. Open it to review them yourself.',
   no_form: () => 'No application form opened from this link. Open it and apply yourself.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
@@ -158,10 +163,17 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     return result;
   };
 
+  // Only a question stop can resume automatically. Approved sends
+  // still start afresh and check the entire application.
+  const paused = await browser.takeQuestions(item).catch(() => null);
+  if (paused) {
+    resume = true;
+    log('continuing', item.id, 'step', paused.previous.length + 1);
+  }
   // The server's fit (precomputed there; nothing for Claude to read).
   let match = null;
   try {
-    match = await portal.match(item.jobId);
+    if (!paused) match = await portal.match(item.jobId);
   } catch (err) {
     log('match failed', item.id, err.message);
   }
@@ -171,12 +183,12 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   // config.tailor asks for it; else the match's pick. A send uses the resume
   // the approved application names (the extension attaches it).
   // Going on from an open tab never makes one: the form has its resume.
-  const tailored = sending ? {} : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  const tailored = sending || paused ? {} : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
   // "tailor": "ask": stop before the fill until you've tailored one (or not).
   if (tailored.ask) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
   if (tailored.resumeId) match = withTailored(match, tailored);
   if (tailored.note) base.tailored = tailored.note;
-  const resumeId = match?.pick?.resumeId || '';
+  const resumeId = paused?.resumeId ?? (match?.pick?.resumeId || '');
 
   const postingUrl = item.applyUrl;
   const direct = applicationUrl(postingUrl);
@@ -223,7 +235,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     // The stuck-page helper (config.assist, on by default): the board's
     // Gemini looks at a page the agent is stuck on and names one step.
     const assist = config.assist !== false ? (page, shot) => portal.assist(item.id, page, shot) : null;
-    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist });
+    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist, paused });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
     if (all.stop !== 'final') {
@@ -238,7 +250,12 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       // or "Not in this list: choose one of its options" when the site's
       // list didn't take your wording.
       const why = (q) => clean((all.open || []).find((f) => questionOf(f) === splitLabel(q.label))?.reason || '');
+      const uploads = (flagged ? all.fields.map(openAs) : all.open || []).filter(isUpload);
+      const uploadNote = uploads.length
+        ? 'Check the attachment and try again. ' + uploads.map((f) => [questionOf(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
+        : '';
       const note =
+        uploadNote && !questions.length ? uploadNote :
         all.stop === 'needs_you'
           ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000)
           : flagged
@@ -247,7 +264,8 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       if (all.stop !== 'needs_you') lessons.problem(site, note);
       // What the stuck-page helper made of it, when it gave up.
       const said = all.helper ? ` The AI helper: ${clean(all.helper).slice(0, 200)}` : '';
-      const told = (note + said).slice(0, 1000);
+      if (questions.length) await browser.rememberQuestions(item, all.pages, resumeId).catch(() => {});
+      const told = (uploadNote && questions.length ? uploadNote + '. ' + note + said : note + said).slice(0, 1000);
       return finish({ outcome: 'needs_you', note: told, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', told, questions);
     }
 

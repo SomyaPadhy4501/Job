@@ -43,7 +43,9 @@ Most people should follow the board's **Auto-apply** page (`/auto-apply`). It ha
    - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.
    - In Claude Code: `claude mcp add --scope user jobboard-agent -- node "<this folder>\mcp.js"`.
 
-**Updating to agent 1.5.7.** Download extension 1.31.8 or later alongside this agent. Replace the unpacked extension used by the agent, then restart the runner. The extension checks each page against your approved answers, including fields that appear after ticking agreements. It accepts phone formatting changes and unambiguous date formats. If a new answer appears, review the application again on Queue.
+**Continuing after a question (1.5.8).** Leave the application tab open. Answer on Queue and choose **Send to the agent**, or reply through Telegram. When the job returns to the PC agent, it refreshes your answers and checks the paused page again. It keeps the earlier steps for review. A closed, replaced or expired tab, a changed step, an agent restart or a different worker may require starting again. The agent keeps at most 12 job tabs. Final submission still checks every step against the application you approved.
+
+**Updating to agent 1.5.8.** Download extension 1.31.8 or later alongside this agent. Replace the unpacked extension used by the agent, then restart the runner. The extension checks each page against your approved answers, including fields that appear after ticking agreements. It accepts phone formatting changes and unambiguous date formats. If a new answer appears, review the application again on Queue.
 
 The extension is found in `../extension` (the repo) or `../job-board-extension` (the downloads), including the nested folder that Windows "Extract All" makes. Set `extensionDir` to use another folder.
 

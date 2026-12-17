@@ -208,28 +208,31 @@
     // minutes; offered only once the application was submitted.
     if (msg.type === 'autofill:holdAnswers' || msg.type === 'autofill:takeAnswers') {
       const key = 'pendingAnswers:' + sender.tab.id;
+      const connection = await credentials();
+      if (!connection?.token || connection.origin !== origin(portalUrl)) return null;
       const held = (await chrome.storage.session.get(key))[key];
-      const fresh = held && Date.now() - held.at < 30 * 60_000 ? held : null;
+      const fresh = held && held.binding === connection.binding && Date.now() - held.at < 30 * 60_000 &&
+        (!msg.company || msg.company === held.company) ? held : null;
       if (msg.type === 'autofill:takeAnswers') {
         if (!fresh?.submitted) return null;
         await chrome.storage.session.remove(key);
         return fresh;
       }
-      // Nothing is held for a browser that isn't connected to an account.
-      if (!(await credentials())?.token) return {};
       const merged = new Map((fresh?.answers || []).map((a) => [a.question, a]));
       for (const a of Array.isArray(msg.answers) ? msg.answers : []) {
         if (typeof a?.question !== 'string' || typeof a?.answer !== 'string') continue;
         const question = a.question.slice(0, 500);
         merged.delete(question);
         // `drafted`: an AI draft (maybe edited), offered for this company only.
-        merged.set(question, { question, answer: a.answer.slice(0, 4000), ...(a.drafted === true ? { drafted: true } : {}) });
+        const scope = ['global', 'company'].includes(a.scope) && !a.drafted ? a.scope : '';
+        merged.set(question, { question, answer: a.answer.slice(0, 4000), ...(scope ? { scope } : {}), ...(a.drafted === true ? { drafted: true } : {}) });
       }
       const answers = [...merged.values()].slice(-50);
       if (answers.length)
         await chrome.storage.session.set({
           [key]: {
             answers,
+            binding: connection.binding,
             company: String(msg.company || fresh?.company || '').slice(0, 100),
             submitted: !!msg.submitted || !!fresh?.submitted,
             at: Date.now(),
@@ -334,7 +337,10 @@
     if (msg.type === 'autofill:getProfile') {
       const version = revision;
       const cached = (await chrome.storage.session.get(CACHE))[CACHE];
-      let data = cached?.binding === auth.binding && cached.until > Date.now() && cached.data;
+      // The Queue can save corrections outside this worker. Refresh on Fill,
+      // except when opening the panel just fetched the same account.
+      const freshForFill = !msg.refreshAnswers || cached?.until > Date.now() + TTL - 5000;
+      let data = freshForFill && cached?.binding === auth.binding && cached.until > Date.now() && cached.data;
       if (!data) {
         data = await (await request('profile')).json();
         if (
