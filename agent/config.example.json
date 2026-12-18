@@ -1,6 +1,8 @@
 {
   "portalUrl": "https://job-two-xi.vercel.app",
   "agentToken": "paste the token from the board's Auto-apply page",
+  "autofillToken": "paste an autofill token from the board's Settings page",
+  "headless": true,
   "accounts": false,
   "drafts": true,
   "tailor": "",

@@ -19,7 +19,11 @@ export function actionFor(c, phase, origin) {
     } catch { return ''; }
   }
   if (c.dialog && DISMISS.test(text) && !c.href) return 'dismiss';
-  if (phase === 'entry' && !c.inForm && !c.hasFields && OPEN.test(text)) return 'entry';
+  if (phase === 'entry' && !c.inForm && !c.hasFields) {
+    if (OPEN.test(text)) return 'entry';
+    // A short label is meaningful only inside the existing-draft dialog.
+    if (c.dialog && c.draft && /^(?:continue|resume|return to draft|continue draft|resume draft)$/i.test(text)) return 'entry';
+  }
   if (phase === 'step' && STEP.test(text) && !c.newTab) return 'step';
   return '';
 }
@@ -41,6 +45,8 @@ function inspect(el) {
   const dialog = el.closest('dialog,[role=dialog],[aria-modal=true],[role=alertdialog]');
   return {
     text: title || label, inForm: !!form, dialog: !!dialog,
+    draft: !!dialog && /\b(?:application (?:is |already )?in progress|unfinished application|saved (?:application|draft)|application draft|continue (?:your |the )?application)\b/i.test(clean(dialog.innerText)) &&
+      !/\b(?:submit|certify|consent|withdraw|final review|sign in|verify)\b/i.test(clean(dialog.innerText)),
     href: a?.href || '', newTab: a?.target === '_blank',
     disabled: !visible(el) || el.matches(':disabled,[aria-disabled=true]'),
     download: !!a?.hasAttribute('download'),
@@ -56,6 +62,7 @@ function inspect(el) {
 export async function controls(page, phase) {
   const origin = new URL(page.url()).origin;
   const found = [];
+  const modal = phase === 'entry' && await page.locator('dialog:visible,[role=dialog]:visible,[aria-modal=true]:visible,[role=alertdialog]:visible').count();
   for (const frame of page.frames()) {
     if (!frame.url().startsWith(origin + '/')) continue;
     const candidates = frame.locator('button:visible,a[href]:visible,[role=button]:visible,input[type=button]:visible');
@@ -63,10 +70,10 @@ export async function controls(page, phase) {
     if (count > 250) continue;
     // Filter in the page to keep long postings cheap. Handles pin the
     // exact control while the model is thinking, even if React redraws it.
-    const elements = await candidates.filter({ hasText: /application|guest|without|portal|next|proceed|continue|review|close|dismiss|not now|later|thanks|tour|chat|^$/i }).elementHandles();
+    const elements = await candidates.filter({ hasText: /application|guest|without|portal|next|proceed|continue|resume|draft|review|close|dismiss|not now|later|thanks|tour|chat|^$/i }).elementHandles();
     for (const handle of elements) {
       const c = await handle.evaluate(inspect).catch(() => null);
-      const kind = c && actionFor(c, phase, origin);
+      const kind = c && (!modal || c.dialog) && actionFor(c, phase, origin);
       if (kind) found.push({ ...c, kind, handle, frameUrl: frame.url() });
       else await handle.dispose().catch(() => {});
     }

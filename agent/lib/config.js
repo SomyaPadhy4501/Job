@@ -26,6 +26,9 @@ const EXTENSION_DIR = findExtension();
 export const DEFAULTS = {
   portalUrl: 'https://job-two-xi.vercel.app',
   agentToken: '',
+  // An autofill token from the board's Settings: the agent connects the
+  // extension in its own browser with it, so no window is needed for that.
+  autofillToken: '',
   // Nothing is ever sent before you approve it: every application the
   // agent fills waits on the Queue page ("Approval needed"), where you read
   // it, change any answer and press Submit; then the agent sends exactly
@@ -73,8 +76,10 @@ export const DEFAULTS = {
   // the agent's profile (chrome://extensions, Developer mode, Load unpacked).
   browser: 'chromium',
   chromePath: '',
-  // Shown on screen so you can watch and step in; true only for tests.
-  headless: false,
+  // true: no window, so the agent never takes over the screen while you
+  // work. Anything that needs you (a sign-in only you can do, a bot check)
+  // comes to the Queue page instead. false: a window you can watch.
+  headless: true,
   profileDir: join(HOME, 'chrome-profile'),
   extensionDir: EXTENSION_DIR,
 };
@@ -92,6 +97,7 @@ function fromFile() {
 const ENV = {
   portalUrl: 'JOBBOARD_PORTAL',
   agentToken: 'JOBBOARD_AGENT_TOKEN',
+  autofillToken: 'JOBBOARD_AUTOFILL_TOKEN',
   browser: 'JOBBOARD_BROWSER',
   chromePath: 'JOBBOARD_CHROME_PATH',
   profileDir: 'JOBBOARD_PROFILE_DIR',

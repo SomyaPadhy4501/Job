@@ -374,6 +374,121 @@ try {
   assert.equal(visualRequests.length, 2, 'same verified route reused without asking again');
   console.log('ok 18 - unfamiliar employer, guided entry and review, verified route reuse');
 
+  // Workday entry recovery with a stub helper. No model or live employer.
+  {
+    const url = 'https://fixture.wd1.myworkdayjobs.com/en-US/Jobs/job/Engineering_R123/apply';
+    let body, calls = 0;
+    const portal = {
+      ...fakePortal,
+      assist: async (id, state, img) => {
+        assert.ok(img.startsWith('/9j/'));
+        calls++;
+        if (id === 'blocked') {
+          assert.deepEqual(state.buttons, []);
+          return { step: { type: 'give_up', why: 'The page is temporarily unavailable.' } };
+        }
+        assert.deepEqual(state.buttons, ['Continue']);
+        return { step: { type: 'click', button: 'Continue' } };
+      },
+    };
+    await ctx.route(url + '**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>' + body + '</body>' }));
+    const check = async (id, html) => {
+      body = html;
+      const result = await run(item(id, url), { drafts: false, portal });
+      assert.equal(submits.length, 0);
+      return result;
+    };
+    const form = `<template><div data-automation-id="applyFlowPage"><form data-automation-id="applicationForm">
+      <label for="fn">First Name</label><input id="fn" required>
+      <label for="ln">Last Name</label><input id="ln" required>
+      <label for="em">Email</label><input id="em" type="email" required>
+      <button type="submit">Submit</button></form></div></template>`;
+    const open = `onclick="document.body.innerHTML=document.querySelector('template').innerHTML"`;
+    const resumed = await check('resume', `<button onclick="document.body.innerHTML='Wrong button'">Apply</button>
+      <div role="dialog"><h1>Application in progress</h1><button ${open}>Continue</button>
+      <button>Start Over</button></div>${form}`);
+    assert.equal(resumed.outcome, 'awaiting_approval');
+    assert.equal(calls, 1);
+    const manual = await check('manual', `<div role="dialog">
+      <button data-automation-id="applyManually" ${open}>Apply Manually</button></div>${form}`);
+    assert.equal(manual.outcome, 'awaiting_approval');
+    assert.equal(calls, 1);
+    const blocked = await check('blocked', '<h1>Temporarily unavailable</h1><button>Delete</button>');
+    assert.match(blocked.note, /temporarily unavailable/);
+    assert.equal(calls, 2);
+    const gate = await check('security', '<h1>Security Check</h1><p>Support ID: example</p>');
+    assert.match(gate.note, /Security Check/);
+    assert.equal(calls, 2);
+    console.log('ok - draft and manual entry, AI diagnosis, security check without a screenshot');
+  }
+
+  // A job board listing another employer (Built In), an Apply whose label
+  // adds the job title behind a chat window, a bot check and an Apply that
+  // needs an Apple ID. Fake pages only; nothing is ever submitted.
+  {
+    let sawBoardLogin = false;
+    const profileForm = `<form><label for="up">Upload Resume</label><input id="up" type="file">
+      <label for="bf">First Name</label><input id="bf"><label for="bl">Last Name</label><input id="bl">
+      <label for="be">Email</label><input id="be" type="email"><button type="submit">Get matched</button></form>`;
+    const pages = {
+      'https://builtin.com/job/fixture-engineer/1': `<h1>Engineer - Fixture | Built In</h1>
+        <a href="https://builtin.com/job/fixture-engineer/1?handler=ApplyRedirect" target="_blank" aria-label="Apply to job">APPLY</a>
+        <a href="https://builtin.com/auth/login" target="_blank" aria-label="Apply to job">SAVE</a>${profileForm}`,
+      'https://builtin.com/job/fixture-engineer/2': `<h1>Engineer - Fixture | Built In</h1>${profileForm}`,
+      'https://careers.builtin-employer.example/apply': greenhouse().replace('action="/fixture/jobs/1/submit"', 'action="/sent"'),
+      'https://careers.labelled.example/jobs/7': `<div role="dialog" aria-label="Chat"><p>Questions? Chat with us.</p></div>
+        <h1>Software Engineer, Platform</h1>
+        <button aria-label="Apply to Software Engineer, Platform" onclick="location.href='/jobs/7/apply'">Apply</button>`,
+      'https://careers.labelled.example/jobs/7/apply': greenhouse().replace('action="/fixture/jobs/1/submit"', 'action="/jobs/7/sent"'),
+      'https://careers.walled.example/jobs/9': '<title>Just a moment...</title><p>One more step</p><p>Please complete a security check to continue</p>',
+      'https://careers.idp.example/jobs/3': '<h1>Engineer</h1><a href="https://idmsa.apple.com/signin">Apply now</a>',
+    };
+    await ctx.route((u) => /^(builtin\.com|careers\.(builtin-employer|labelled|walled|idp)\.example)$/.test(u.hostname), (route) => {
+      const url = route.request().url();
+      if (url.endsWith('?handler=ApplyRedirect'))
+        return route.fulfill({ status: 302, headers: { Location: 'https://careers.builtin-employer.example/apply' } });
+      if (url.startsWith('https://builtin.com/auth/')) sawBoardLogin = true;
+      if (/\/sent$/.test(new URL(url).pathname)) {
+        submits.push(route.request().postData() || '');
+        return route.fulfill({ contentType: 'text/html', body: '<h1>Thank you for applying!</h1>' });
+      }
+      const body = pages[url.split('?')[0]];
+      return body ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body>' + body + '</body></html>' }) : route.abort();
+    });
+    let modelCalls = 0;
+    const counting = { ...fakePortal, assist: async () => { modelCalls++; return { step: { type: 'give_up', why: 'No verified controls.' } }; } };
+    const before = submits.length;
+
+    const viaBoard = await run(item('bi1', 'https://builtin.com/job/fixture-engineer/1'), { drafts: false });
+    assert.equal(viaBoard.outcome, 'awaiting_approval', JSON.stringify(viaBoard));
+    assert.match(viaBoard.url, /^https:\/\/careers\.builtin-employer\.example\/apply/);
+    assert.ok(summaries.get('bi1').fields.some((f) => /First Name/.test(f.label) && f.value === 'Pat'));
+    assert.ok(!summaries.get('bi1').fields.some((f) => /Upload Resume/.test(f.label)), 'the board\'s own profile form is not the application');
+    assert.equal(sawBoardLogin, false, 'SAVE (labelled "Apply to job") is never pressed');
+
+    const boardOnly = await run(item('bi2', 'https://builtin.com/job/fixture-engineer/2'), { drafts: false, portal: counting });
+    assert.equal(boardOnly.outcome, 'needs_you', JSON.stringify(boardOnly));
+    assert.match(boardOnly.note, /builtin\.com didn't open the employer's application/);
+    assert.equal(summaries.has('bi2'), false);
+
+    const labelled = await run(item('lb7', 'https://careers.labelled.example/jobs/7'), { drafts: false });
+    assert.equal(labelled.outcome, 'awaiting_approval', JSON.stringify(labelled));
+    assert.match(labelled.url, /\/jobs\/7\/apply$/);
+
+    const walled = await run(item('bw9', 'https://careers.walled.example/jobs/9'), { drafts: false, portal: counting });
+    assert.equal(walled.outcome, 'needs_you', JSON.stringify(walled));
+    assert.match(walled.note, /bot check/);
+    assert.match(walled.note, /headless/);
+
+    const apple = await run(item('ap3', 'https://careers.idp.example/jobs/3'), { drafts: false, portal: counting });
+    assert.equal(apple.outcome, 'needs_you', JSON.stringify(apple));
+    assert.match(apple.note, /sign-in with an Apple ID/);
+
+    assert.equal(modelCalls, 0, 'known causes are named without a model call');
+    assert.equal(submits.length, before, 'nothing submitted');
+    console.log('ok 19 - job board Apply followed to the employer, labelled Apply behind a chat window, bot check and Apple ID named');
+  }
+
   // A Workday draft can open on step two. Collect the earlier step, then
   // include the required privacy acknowledgement for the user's review.
   const draftUrl = 'https://fixture16.wd5.myworkdayjobs.com/en-US/site/job/continue-draft/Software-Engineer_R16';
@@ -445,6 +560,14 @@ try {
   assert.match(r4.note, /sign/i);
   assert.equal(events.filter((e) => e === 'signed-in').length, signIns, 'no sign-in with accounts off');
   console.log('ok 4 - accounts off: needs_you asking for the sign-in, nothing pressed');
+  // 4b. Headless, and you said you'd sign in yourself: no window to do it
+  // in, so it says so at once instead of waiting 15 minutes.
+  const selfStarted = Date.now();
+  const r4b = await run({ ...item('i4b', wd), note: '[form: signin=self]' }, { accounts: false });
+  assert.equal(r4b.outcome, 'needs_you', JSON.stringify(r4b));
+  assert.match(r4b.note, /runs without a window/);
+  assert.ok(Date.now() - selfStarted < 60_000, 'not waited for');
+  console.log('ok 4b - headless, sign in yourself: told there is no window, nobody waited for');
   // 5. A careers page whose Apply opens the form in a new tab: reached and
   // filled, but a company's own site is only prepared (not a submit system).
   const before = submits.length;

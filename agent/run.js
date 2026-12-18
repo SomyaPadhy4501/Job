@@ -80,11 +80,18 @@ async function pass() {
     say('Claude Code is using the agent browser; the queue waits.');
     return 0;
   }
-  const status = await browser.status();
+  let status = await browser.status();
+  // Connected by itself from config.json (no window needed), else told once.
+  if (!status.connected && config.autofillToken) {
+    await browser.connect(config.autofillToken).catch((err) => log('connect failed', err.message));
+    status = await browser.status();
+  }
   if (!status.connected) {
     await warn(
       'connect',
-      "The Job Board extension in the apply agent's browser isn't connected, so the queue is waiting. In that browser window open the extension's side panel and paste an autofill token from the board's Settings."
+      config.autofillToken
+        ? "The Job Board extension in the apply agent's browser couldn't connect with the autofillToken in config.json, so the queue is waiting. Make a new autofill token on the board's Settings page and put it there."
+        : "The Job Board extension in the apply agent's browser isn't connected, so the queue is waiting. Put an autofill token from the board's Settings page in config.json as \"autofillToken\" and the agent connects it by itself."
     );
     return 0;
   }
@@ -103,7 +110,7 @@ async function pass() {
 }
 
 say(
-  `Apply agent watching your queue (accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${HOME}\\config.json. Ctrl+C stops it.`
+  `Apply agent watching your queue (${config.headless ? 'no window' : 'visible window'}, accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${HOME}\\config.json. Ctrl+C stops it.`
 );
 if (!config.agentToken) {
   say('No agentToken in config.json: create one on the board (Auto-apply page), then start this again.');
