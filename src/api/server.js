@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const { CONFIG } = require('../config');
-const { queryJobs, queryCompanies, queryNewestJobs, getJobById, statsSummary, upsertJob } = require('../db');
+const { queryJobs, queryCompanies, queryNewestJobs, getJobById, statsSummary } = require('../db');
 const { jobsCache } = require('./cache');
 const { collectAll } = require('../services/collect');
 const { ingestRows } = require('../services/ingest');
@@ -67,7 +67,9 @@ function parseFilters(req) {
   const VALID_LEVELS = ['entry', 'mid', 'early', 'senior', 'any'];
   const sponsorship = ['YES', 'NO', 'UNKNOWN'].includes(sponsorshipRaw) ? sponsorshipRaw : '';
   const role = VALID_ROLES.includes(roleRaw) ? roleRaw : '';
-  const level = VALID_LEVELS.includes(levelRaw) ? levelRaw : entryLegacy ? 'entry' : '';
+  let level = '';
+  if (VALID_LEVELS.includes(levelRaw)) level = levelRaw;
+  else if (entryLegacy) level = 'entry';
   // Source filter — only let through sources we actually have. Pulled live
   // from the DB rather than hardcoded so new collectors become filterable
   // without a second edit.
@@ -107,7 +109,6 @@ function createApp() {
   // 8MB ceiling — a full Playwright scrape of 4 big sites rarely exceeds 2-3MB JSON.
   app.use(express.json({ limit: '8mb' }));
 
-  // Request log.
   app.use((req, _res, next) => {
     log.debug('http', { method: req.method, url: req.url });
     next();
@@ -123,22 +124,20 @@ function createApp() {
   }));
 
   app.get('/jobs', safe(async (req, res) => {
-    const { search, title, sponsorship, company, role, level, source, restriction, country, abroad } = parseFilters(req);
+    const filters = parseFilters(req);
     const { limit, page, offset } = parsePage(req);
 
     // `restriction` MUST be in the cache key — without it a hide= request and
     // an all= request collide and serve each other's bodies for the 30s TTL,
     // and the Vercel edge would pin the wrong one publicly.
-    const cacheKey = JSON.stringify({ search, title, sponsorship, company, role, level, source, restriction, country, abroad, limit, offset });
+    const cacheKey = JSON.stringify({ ...filters, limit, offset });
     const cached = jobsCache.get(cacheKey);
     if (cached) {
       res.setHeader('x-cache', 'HIT');
       return res.json(cached);
     }
 
-    const { total, rows } = await queryJobs({
-      search, title, sponsorship, company, role, level, source, restriction, country, abroad, limit, offset,
-    });
+    const { total, rows } = await queryJobs({ ...filters, limit, offset });
     const body = {
       data: rows,
       pagination: {
@@ -147,7 +146,7 @@ function createApp() {
         total,
         totalPages: Math.max(1, Math.ceil(total / limit)),
       },
-      filters: { search, title, sponsorship, company, role, level, source, restriction, country, abroad },
+      filters,
     };
 
     jobsCache.set(cacheKey, body);
@@ -203,7 +202,6 @@ function createApp() {
   // Each job runs through the same normalize/dedupe/upsert pipeline as our
   // in-process collectors. Needs COLLECT_TOKEN (see requireAdmin).
   app.post('/admin/ingest', requireAdmin, async (req, res) => {
-
     const { source, jobs } = req.body || {};
     if (!source || !Array.isArray(jobs)) {
       return res.status(400).json({ error: 'Body must be { source: string, jobs: [...] }' });

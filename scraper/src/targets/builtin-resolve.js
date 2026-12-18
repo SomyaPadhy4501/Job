@@ -59,6 +59,13 @@ async function workdayJson(url, body) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
+
+// Appends value to the list kept under key.
+function addTo(map, key, value) {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(value);
+}
+
 const LEGAL_SUFFIX = /\b(inc|llc|ltd|corp|corporation|co|company|plc|lp|holdings)\b\.?/g;
 
 function normalizeName(name) {
@@ -103,11 +110,7 @@ let byName;
 function configuredBoards(name) {
   if (!byName) {
     byName = new Map();
-    for (const c of COMPANIES) {
-      const k = normalizeName(c.displayName || c.slug);
-      if (!byName.has(k)) byName.set(k, []);
-      byName.get(k).push(c);
-    }
+    for (const c of COMPANIES) addTo(byName, normalizeName(c.displayName || c.slug), c);
   }
   return byName.get(normalizeName(name)) || [];
 }
@@ -158,9 +161,7 @@ function matchStored(rows, stored) {
   const byCompany = new Map();
   for (const s of stored) {
     const k = companyKey(s.company_name);
-    if (!k) continue;
-    if (!byCompany.has(k)) byCompany.set(k, []);
-    byCompany.get(k).push(s);
+    if (k) addTo(byCompany, k, s);
   }
   const out = new Map();
   for (const row of rows) {
@@ -256,10 +257,7 @@ async function resolveOriginalLinks(rows, { budgetMs = BUDGET_MS } = {}) {
   deadline = Date.now() + budgetMs;
   workdayBlocked = false;
   const byCompany = new Map();
-  for (const r of rows) {
-    if (!byCompany.has(r.company_name)) byCompany.set(r.company_name, []);
-    byCompany.get(r.company_name).push(r);
-  }
+  for (const r of rows) addTo(byCompany, r.company_name, r);
 
   const started = Date.now();
   const resolved = new Map();

@@ -26,6 +26,10 @@ const FULL_LIST_MAX = 1500;
 const MAX_PAGES = 20; // per listing or per search
 const SEARCHES = ['software', 'developer', 'engineer', 'data', 'machine learning'];
 
+function siteRoot(baseUrl) {
+  return String(baseUrl).replace(/\/+$/, '');
+}
+
 function searchUrl(baseUrl, page, keywords) {
   const params = new URLSearchParams({
     page: String(page),
@@ -35,15 +39,17 @@ function searchUrl(baseUrl, page, keywords) {
     internal: 'false',
   });
   if (keywords) params.set('keywords', keywords);
-  return `${String(baseUrl).replace(/\/+$/, '')}/api/jobs?${params.toString()}`;
+  return `${siteRoot(baseUrl)}/api/jobs?${params.toString()}`;
 }
 
 async function fetchPages(company, keywords, firstPage) {
   const jobs = [];
   let total = Infinity;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    // eslint-disable-next-line no-await-in-loop
-    const data = page === 1 && firstPage ? firstPage : await fetchJson(searchUrl(company.baseUrl, page, keywords), { retries: 1 });
+    const data = page === 1 && firstPage
+      ? firstPage
+      // eslint-disable-next-line no-await-in-loop
+      : await fetchJson(searchUrl(company.baseUrl, page, keywords), { retries: 1 });
     const items = Array.isArray(data?.jobs) ? data.jobs : [];
     if (page === 1 && Number.isFinite(data?.totalCount)) total = data.totalCount;
     if (!items.length) break;
@@ -90,7 +96,7 @@ function mapJob(d, { slug, displayName, baseUrl }) {
     countries: countriesOf(d),
     // The posting's page on the employer's own careers site, not the ATS
     // login link in `apply_url`.
-    apply_url: d.meta_data?.canonical_url || `${String(baseUrl).replace(/\/+$/, '')}/jobs/${d.slug}`,
+    apply_url: d.meta_data?.canonical_url || `${siteRoot(baseUrl)}/jobs/${d.slug}`,
     description,
     date_posted: d.posted_date || d.create_date || null,
   };

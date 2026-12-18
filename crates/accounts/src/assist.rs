@@ -194,21 +194,16 @@ pub fn prompt(s: &Stuck) -> String {
     .to_string()
 }
 
-fn step_schema(upper: bool) -> Value {
-    let (obj, string) = if upper {
-        ("OBJECT", "STRING")
-    } else {
-        ("object", "string")
-    };
+fn step_schema() -> Value {
     json!({
-        "type": obj,
+        "type": "OBJECT",
         "required": ["type", "why"],
         "properties": {
-            "type": { "type": string, "enum": ["choose", "click", "give_up"] },
-            "field": { "type": string, "description": "choose: the field's label, as given" },
-            "value": { "type": string, "description": "choose: the choice, copied exactly" },
-            "button": { "type": string, "description": "click: the button's text, as given" },
-            "why": { "type": string, "description": "One short sentence." },
+            "type": { "type": "STRING", "enum": ["choose", "click", "give_up"] },
+            "field": { "type": "STRING", "description": "choose: the field's label, as given" },
+            "value": { "type": "STRING", "description": "choose: the choice, copied exactly" },
+            "button": { "type": "STRING", "description": "click: the button's text, as given" },
+            "why": { "type": "STRING", "description": "One short sentence." },
         },
     })
 }
@@ -219,7 +214,7 @@ pub fn live_tools() -> Value {
         "functionDeclarations": [{
             "name": FUNCTION,
             "description": "The one next step for the stuck application page.",
-            "parameters": step_schema(true),
+            "parameters": step_schema(),
         }],
     }])
 }
@@ -228,7 +223,7 @@ pub fn live_tools() -> Value {
 pub fn gemini_body(model: &str, prompt: &str, jpeg_b64: &str) -> Value {
     let mut config = json!({
         "responseMimeType": "application/json",
-        "responseSchema": step_schema(true),
+        "responseSchema": step_schema(),
     });
     tune(&mut config, model, 400);
     config["temperature"] = json!(0.0);

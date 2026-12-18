@@ -701,8 +701,6 @@
     return null;
   }
   const squashName = (s) => clean(s).toLowerCase().replace(/[^a-z0-9]/g, '');
-  // true when a company you worked for is named, false when none is, null
-  // when your work history is empty (nothing to go on).
   // true / false from your work history (null when it's empty); with
   // `current`, only a job you hold now counts. `.current` on the answer:
   // whether a matching job is your current one.
@@ -1206,8 +1204,6 @@
   }
   const OTHER_OPTION =
     /^(?:(?:\d+\s*[-–:.)]\s*)?others?|others?\s*[-–(:,]\s*(?:(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? )?(?:is )?not (?:listed|(?:in|on) (?:the|this) list)\)?|other[\s:(,-]+(?:please )?(?:specify|enter|list|type)[^a-z]*\)?|not listed|(?:my )?(?:school|university|college|institution|field|major|degree|discipline)(?: of study)? (?:is )?not (?:listed|(?:in|on) (?:the|this) list)|none of (?:the|these|the above)(?: options)?|none of the above)$/;
-  // The option to choose for `values` among `labels`: { index, how, tier }.
-  // how: 'exact' (your own answer), 'closest' or 'other'; index -1 if none.
   // ─── Schools a list names its own way ──────────────────────────────────
   // "Savitribai Phule Pune University" is "Pune University" on Tempus's
   // Workday. A school's own words (never "University", "College", "of"…):
@@ -1244,6 +1240,8 @@
     return [-1, 0];
   }
 
+  // The option to choose for `values` among `labels`: { index, how, tier }.
+  // how: 'exact' (your own answer), 'closest' or 'other'; index -1 if none.
   function listPick(labels, values) {
     const exact = pick(labels, values);
     if (exact >= 0) return { index: exact, how: 'exact', tier: 0 };
@@ -1886,8 +1884,6 @@
     if (extra.length > allowed) return 0;
     return shared / (ca.size + cb.size - shared);
   }
-  // A saved answer for this question: the same wording first, else the one
-  // most similar wording. Answers saved for one company are used only there.
   // The same question, or a long one cut short where it was asked (the
   // agent's form gives the first 300 characters of Tempus's two-page
   // acknowledgement): the saved wording is the start of this one.
@@ -1902,6 +1898,9 @@
     const end = Math.min(Math.floor(limit / 2), label.length - label.lastIndexOf(' · '));
     return label.slice(0, limit - end - 1) + '…' + label.slice(-end);
   }
+  // A saved answer for this question: the same wording first, else the one
+  // most similar wording. Answers saved for one company are used only there.
+  // exactOnly: the same wording only (a retry of a saved answer).
   function savedAnswer(question, answers, company = '', exactOnly = false) {
     const k = questionKey(question);
     if (!k) return null;
@@ -1933,8 +1932,7 @@
         found = [a];
       } else if (Math.abs(s - best) < 1e-9) found.push(a);
     }
-    const fuzzy = decide(found);
-    return fuzzy || null;
+    return decide(found) || null;
   }
 
   const visaLabels = {
@@ -1985,9 +1983,6 @@
     'I prefer not to respond',
     'Decline to state',
   ];
-  // The profile stores one wording per veteran answer; forms use others
-  // (Ashby: "I identify as one or more of the classifications of protected
-  // veteran listed above"). pick() still needs exactly one option to match.
   const genderLabels = {
     Female: ['Female', 'Woman', 'Female/Woman', 'Woman/Female'],
     Male: ['Male', 'Man', 'Male/Man', 'Man/Male'],
@@ -2007,6 +2002,9 @@
     // Forms that fold the Hispanic/Latino question into race.
     return tiered(hispanic === 'Yes' ? [['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'], own] : [own], 'eeoChoice');
   };
+  // The profile stores one wording per veteran answer; forms use others
+  // (Ashby: "I identify as one or more of the classifications of protected
+  // veteran listed above"). pick() still needs exactly one option to match.
   const veteranLabels = {
     'I am not a protected veteran': ['I am not a protected veteran', 'Not a protected veteran', 'I am not a protected veteran as defined above'],
     'I am a protected veteran': [
@@ -3013,10 +3011,10 @@ ZW|Zimbabwe|ZWE|263`;
   const AGREE_LABEL =
     /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking)|allow us to (?:process|store|use|keep|retain)|(?:please )?confirm (?:receipt|(?:that )?you (?:have )?(?:read|received|understand|agree|acknowledge))|acknowledge receipt|(?:process|processing|storage|use|retention) of (?:my|your) (?:personal )?(?:information|data)|data (?:protection|privacy|processing)|gdpr)\b/i;
   const NOT_AN_AGREEMENT = /^(?:have|has|had|did|do you have|were|was|are|is)\b|non-?compete|convict|criminal|felony|disciplin|terminat|sanction|relocat|sponsor/i;
+  const continueBox = (label) => /^please select the tick box to continue\.?(?:\s*[*?])*$/i.test(clean(label));
   // The answer that agrees: a single checkbox ticked, or the one option of a
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
   // asks you to agree. '' otherwise (such a question is yours to answer).
-  const continueBox = (label) => /^please select the tick box to continue\.?(?:\s*[*?])*$/i.test(clean(label));
   function agreementAnswer(item) {
     if (continueBox(item.label)) {
       const readNotice = /ticking this box indicates your confirmation that you have read the above statement and the candidate privacy notice\.?$/i;

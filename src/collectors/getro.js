@@ -208,13 +208,10 @@ async function fetchCompany({ networkId, boardHost, slug, displayName, maxPages,
     enrichDescription(boardHost, j)
   );
 
-  const out = [];
-  for (let i = 0; i < candidates.length; i++) {
+  return candidates.map((j, i) => {
     const extra = i < toEnrich.length && !enriched[i]?.__error ? enriched[i] : null;
-    out.push(mapJob(candidates[i], slug, extra));
-  }
-
-  return out;
+    return mapJob(j, slug, extra);
+  });
 }
 
 // Multi-tenant ATS hosts, where the employer is identified by the path slug
@@ -273,11 +270,6 @@ function employerFromApplyUrl(url) {
   return labels.length >= 2 ? labels[labels.length - 2] : null;
 }
 
-// Pure field mapping, split out so it can be regression-tested without network
-// access. Note the API uses snake_case (`created_at`, `location_details`) while
-// the board's server-rendered __NEXT_DATA__ uses camelCase (`createdAt`,
-// `postedAt`) — this reads the snake_case API shape, plus `postedAt` from the
-// enrichment blob.
 // Countries a posting is open in, from Getro's geocoded `location_details`
 // ({ name: "Bengaluru, Karnataka, India", area_type: "locality" }). The country
 // is the last part of a multi-part name, or the whole name of a country row.
@@ -320,6 +312,11 @@ function countriesOf(details) {
   return countries.length ? countries : undefined;
 }
 
+// Pure field mapping, split out so it can be regression-tested without network
+// access. Note the API uses snake_case (`created_at`, `location_details`) while
+// the board's server-rendered __NEXT_DATA__ uses camelCase (`createdAt`,
+// `postedAt`) — this reads the snake_case API shape, plus `postedAt` from the
+// enrichment blob.
 function mapJob(j, slug, extra) {
   const location =
     Array.isArray(j.locations) && j.locations.length

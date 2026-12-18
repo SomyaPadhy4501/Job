@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { cpSync, existsSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // pdf.js loads character maps and the standard 14 fonts at run time. Copy
@@ -49,6 +50,22 @@ const API = process.env.API_TARGET || 'http://localhost:4100';
 // `vite preview` sends the same headers as production (vercel.json), so a
 // CSP problem shows up locally instead of only after a deploy. Header rule
 // sources are regex-style paths ("/(.*)", "/((?!x/).*)").
+// public/context.md is the folder's notes for whoever edits it (AGENTS.md),
+// not a page: Vite copies public/ verbatim, so drop it from the build.
+function dropFolderNotes() {
+  let outDir = 'dist';
+  return {
+    name: 'drop-folder-notes',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      rmSync(resolve(outDir, 'context.md'), { force: true });
+    },
+  };
+}
+
 function vercelHeaders() {
   const rules = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')).headers || [];
   const compiled = rules.map((r) => ({ re: new RegExp(`^${r.source}$`), headers: r.headers }));
@@ -67,9 +84,14 @@ function vercelHeaders() {
 }
 
 export default defineConfig({
-  plugins: [react(), pdfjsAssets(), siglumWorker(), vercelHeaders()],
-  // Which Vercel environment built this ('production', 'preview', or '' locally).
-  define: { __VERCEL_ENV__: JSON.stringify(process.env.VERCEL_ENV || ''), global: 'globalThis' },
+  plugins: [react(), pdfjsAssets(), siglumWorker(), vercelHeaders(), dropFolderNotes()],
+  // Which Vercel environment built this ('production', 'preview', or '' locally)
+  // and from which git branch (dev: the test site, docs/environments.md).
+  define: {
+    __VERCEL_ENV__: JSON.stringify(process.env.VERCEL_ENV || ''),
+    __GIT_BRANCH__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_REF || ''),
+    global: 'globalThis',
+  },
   // Siglum (LaTeX engine) setup from its docs: its optional BLAKE3 entry
   // doesn't bundle, and one copy of its filesystem package.
   resolve: {

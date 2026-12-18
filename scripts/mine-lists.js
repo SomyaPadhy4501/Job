@@ -247,6 +247,13 @@ async function verify(c) {
 const q = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 const FIELDS = { workday: ['slug', 'tenant', 'wd', 'site'], oracle_hcm: ['slug', 'apiHost', 'siteNumber', 'uiBaseUrl'], eightfold: ['slug', 'apiBase', 'domain'] };
 
+// The comment after one config entry: what verify() found, or why it didn't run.
+function noteFor(c, v) {
+  if (!v) return `${c.links} list link(s), ${c.approvals} approvals; unprobed`;
+  if (v.error) return `ERROR ${v.error}`;
+  return `${v.kept} kept, ${v.usSoftware} US software of ${v.fetched}, ${c.approvals} approvals${c.fromZapply ? ', slug from Zapply' : ''}`;
+}
+
 async function main() {
   fs.mkdirSync(CACHE, { recursive: true });
   const fresh = process.argv.includes('--fresh');
@@ -276,10 +283,7 @@ async function main() {
   console.log('\n# Config entries');
   for (const { c, v } of checked) {
     const fields = ['source', ...(FIELDS[c.source] || ['slug']), 'displayName'].map((k) => `${k}: '${q(c[k])}'`).join(', ');
-    const note = !v
-      ? `${c.links} list link(s), ${c.approvals} approvals; unprobed`
-      : v.error ? `ERROR ${v.error}` : `${v.kept} kept, ${v.usSoftware} US software of ${v.fetched}, ${c.approvals} approvals${c.fromZapply ? ', slug from Zapply' : ''}`;
-    console.log(`  { ${fields} },  // ${note}`);
+    console.log(`  { ${fields} },  // ${noteFor(c, v)}`);
   }
   console.log(`\n# Workday tenants known only by name (find the site with probe-boards.js names):\n#   ${workdayByName.join('\n#   ') || 'none'}`);
   console.log(`\n# No server-side collector (browser extension "My boards", or a new collector):\n#   ${manual.join('\n#   ') || 'none'}`);

@@ -41,15 +41,15 @@ const NOTICE = {
   link: '/autofill',
   cta: 'Update the extension',
 };
+const NOTICE_KEY = 'jb-notice:' + NOTICE.id;
 const DAY = 24 * 60 * 60 * 1000;
 
 function noticeVisible() {
   try {
-    const key = 'jb-notice:' + NOTICE.id;
-    const seen = JSON.parse(localStorage.getItem(key) || 'null');
+    const seen = JSON.parse(localStorage.getItem(NOTICE_KEY) || 'null');
     if (seen?.closed) return false;
     if (!seen) {
-      localStorage.setItem(key, JSON.stringify({ first: Date.now() }));
+      localStorage.setItem(NOTICE_KEY, JSON.stringify({ first: Date.now() }));
       return true;
     }
     return Date.now() - seen.first < DAY;
@@ -61,7 +61,7 @@ function noticeVisible() {
 
 function closeNotice() {
   try {
-    localStorage.setItem('jb-notice:' + NOTICE.id, JSON.stringify({ first: Date.now(), closed: true }));
+    localStorage.setItem(NOTICE_KEY, JSON.stringify({ first: Date.now(), closed: true }));
   } catch {
     // Private mode: it's hidden for this visit anyway.
   }
@@ -105,6 +105,9 @@ function Rail({ open, onToggle, onNavigate }) {
   const run = stats.data?.lastRun;
   const updated = ago(run?.finished_at || run?.started_at);
   const collecting = run && !run.finished_at;
+  let health = 'Jobs update every 2 h';
+  if (collecting) health = 'Collecting new jobs…';
+  else if (updated) health = `Jobs updated ${updated}`;
 
   return (
     <aside className={`rail${open ? '' : ' is-collapsed'}`}>
@@ -147,7 +150,7 @@ function Rail({ open, onToggle, onNavigate }) {
           title={run ? `Last collect started ${new Date(run.started_at).toLocaleString()}` : 'No collect recorded yet'}
         >
           <span className={`rail-dot${collecting ? ' is-busy' : ''}`} />
-          <span className="rail-label">{collecting ? 'Collecting new jobs…' : updated ? `Jobs updated ${updated}` : 'Jobs update every 2 h'}</span>
+          <span className="rail-label">{health}</span>
         </div>
         {user && (
           <div className="rail-account">

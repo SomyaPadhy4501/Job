@@ -7,7 +7,8 @@
 // content script or other extension can call it. Only a program that already
 // controls this browser can, and that program could do anything here anyway.
 //
-// It never presses submit and never sees the autofill token.
+// It never presses submit. Its only use of an autofill key is agentConnect:
+// keeping the one the agent's settings carry for this, its own browser.
 (() => {
   // Which tab shows `url` (the controller's page). Tab addresses are only
   // visible on sites the extension may read, so otherwise it is the active
@@ -133,18 +134,20 @@
 
   // Whether this profile's extension is connected to the portal (never the
   // token itself), and the version, for the controller's checks.
-  globalThis.agentStatus = async () => {
-    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
-    const account = await new Promise((resolve) => {
+  // The extension's saved connection (autofill-api.js keeps it in the same
+  // extension-origin IndexedDB store). `update`: write it instead.
+  function connection(update) {
+    return new Promise((resolve) => {
       const open = indexedDB.open('job-autofill', 1);
       open.onupgradeneeded = () => open.result.createObjectStore('connection');
       open.onerror = () => resolve(null);
       open.onsuccess = () => {
         const db = open.result;
-        const req = db.transaction('connection', 'readonly').objectStore('connection').get('account');
+        const store = db.transaction('connection', update ? 'readwrite' : 'readonly').objectStore('connection');
+        const req = update ? store.put(update, 'account') : store.get('account');
         req.onsuccess = () => {
           db.close();
-          resolve(req.result || null);
+          resolve(update ? true : req.result || null);
         };
         req.onerror = () => {
           db.close();
@@ -152,14 +155,50 @@
         };
       };
     });
-    let portalOrigin = '';
+  }
+  const originOf = (u) => {
     try {
-      portalOrigin = new URL(portalUrl).origin;
-    } catch {}
+      return new URL(u).origin;
+    } catch {
+      return '';
+    }
+  };
+
+  globalThis.agentStatus = async () => {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    const account = await connection();
     return {
       version: chrome.runtime.getManifest().version,
       portalUrl,
-      connected: !!account?.token && account.origin === portalOrigin,
+      connected: !!account?.token && account.origin === originOf(portalUrl),
+      // The start of the key it holds (shown on the board's Settings anyway),
+      // so the agent can tell an old key from the one its settings carry.
+      keyStart: account?.token ? String(account.token).slice(0, 10) : '',
     };
+  };
+
+  // Connects this browser (1.32.0): the agent's settings carry an autofill
+  // key made on the board's Auto-apply page next to the agent key, so the
+  // agent's window needs no paste. `portalUrl`: the board the agent uses.
+  // Kept only once the board accepts the key.
+  globalThis.agentConnect = async ({ token, portalUrl } = {}) => {
+    token = String(token || '').trim();
+    if (!/^jbt_[A-Za-z0-9_-]{43}$/.test(token)) return { ok: false, error: 'bad_key' };
+    const base = originOf(portalUrl || (await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' })).portalUrl);
+    if (!/^https:|^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base)) return { ok: false, error: 'bad_portal' };
+    const res = await fetch(base + '/api/autofill/resumes', {
+      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+    if (!res) return { ok: false, error: 'unreachable' };
+    if (!res.ok) return { ok: false, error: 'refused' };
+    await chrome.storage.local.set({ portalUrl: base });
+    await connection({ origin: base, token, binding: crypto.randomUUID() });
+    await chrome.storage.session.remove('autofillProfile');
+    return { ok: true };
   };
 })();

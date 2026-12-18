@@ -194,7 +194,11 @@ async function tx(storeName, mode, fn, idb) {
   }
 }
 
-const req = (r) => new Promise((resolve, reject) => ((r.onsuccess = () => resolve(r.result)), (r.onerror = () => reject(r.error))));
+const req = (r) =>
+  new Promise((resolve, reject) => {
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
 
 export const browserStore = (idb) => ({
   where: 'browser',

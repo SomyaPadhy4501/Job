@@ -33,6 +33,12 @@
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const sensitive = (j) => !!j && (j.sensitive || JobApplicationPages.jobPage(j.url || '').sensitive);
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  const listItem = (className, text) => {
+    const li = document.createElement('li');
+    li.className = className;
+    li.textContent = text;
+    return li;
+  };
 
   // ─── Following the open page ─────────────────────────────────────────
   document.addEventListener('page-shown', (e) => onPage(e.detail));
@@ -162,16 +168,7 @@
     const has = best.matched.slice(0, 6).map((m) => m.skill);
     const lacks = best.missing.slice(0, 6).map((m) => m.skill);
     $('matchSkills').textContent = [has.length && 'Has ' + has.join(', '), lacks.length && 'Missing ' + lacks.join(', ')].filter(Boolean).join(' · ');
-    $('matchChecks').replaceChildren(
-      ...data.checks
-        .filter((c) => c.status !== 'ok')
-        .map((c) => {
-          const li = document.createElement('li');
-          li.className = c.status;
-          li.textContent = c.text;
-          return li;
-        })
-    );
+    $('matchChecks').replaceChildren(...data.checks.filter((c) => c.status !== 'ok').map((c) => listItem(c.status, c.text)));
     $('matchBox').hidden = false;
   }
   function note(text) {
@@ -333,15 +330,16 @@
   function showResult(a, caption) {
     shownResult = a;
     const sc = a.scores || {};
-    $('resultFor').textContent = caption + ' · ' + [a.role, a.company].filter(Boolean).join(' at ');
+    const roleAt = [a.role, a.company].filter(Boolean).join(' at ');
     // A hard screen-out (sponsorship, citizenship, clearance): the rulebook
     // stops before building anything and says why in report.md.
     const blocked = /^blocked$/i.test(a.status || '');
-    if (blocked) $('resultFor').textContent = 'Blocked: this job screens you out, so nothing was built. Open the report for the reason. · ' + [a.role, a.company].filter(Boolean).join(' at ');
+    $('resultFor').textContent = blocked
+      ? 'Blocked: this job screens you out, so nothing was built. Open the report for the reason. · ' + roleAt
+      : caption + ' · ' + roleAt;
     const tiles = [];
-    if (sc.keywords) tiles.push(tile(sc.keywords.hit + '/' + sc.keywords.total, 'job keywords in the resume'));
-    if (blocked) tiles.length = 0;
-    else if (sc.checks) tiles.push(tile(sc.checks.result, plural(sc.checks.fail, 'fail', 'fails') + ', ' + plural(sc.checks.warn, 'warning', 'warnings')));
+    if (!blocked && sc.keywords) tiles.push(tile(sc.keywords.hit + '/' + sc.keywords.total, 'job keywords in the resume'));
+    if (!blocked && sc.checks) tiles.push(tile(sc.checks.result, plural(sc.checks.fail, 'fail', 'fails') + ', ' + plural(sc.checks.warn, 'warning', 'warnings')));
     if (sc.chance) tiles.push(tile(sc.chance.band || '—', 'interview chances'));
     if (sc.coverChecks) tiles.push(tile(sc.coverChecks.result, 'cover letter checks'));
     $('resultTiles').replaceChildren(...tiles);
@@ -351,14 +349,7 @@
     if (sc.needsOk?.length) items.push(['block', plural(sc.needsOk.length, 'item needs', 'items need') + ' your OK (Review in Claude)']);
     for (const c of (sc.claims || []).slice(0, 3)) items.push(['warn', 'Check this line: ' + c]);
     if (sc.chance?.text) items.push(['', sc.chance.text]);
-    $('resultFlags').replaceChildren(
-      ...items.map(([cls, text]) => {
-        const li = document.createElement('li');
-        li.className = cls;
-        li.textContent = text;
-        return li;
-      })
-    );
+    $('resultFlags').replaceChildren(...items.map(([cls, text]) => listItem(cls, text)));
     const serve = a.servable || {};
     $('resultServable').hidden = !!serve.resume || blocked;
     $('resultServable').textContent = serve.resume ? '' : 'Autofill won’t attach this resume: ' + (serve.reason || 'its checks didn’t pass') + '.';

@@ -66,12 +66,14 @@ function locationName(loc) {
   );
 }
 
+const asArray = (v) => (Array.isArray(v) ? v : []);
+
 function buildLocation(req) {
-  const extra = []
-    .concat(Array.isArray(req.workLocation) ? req.workLocation : [])
-    .concat(Array.isArray(req.otherWorkLocations) ? req.otherWorkLocations : [])
-    .concat(Array.isArray(req.secondaryLocations) ? req.secondaryLocations : [])
-    .map(locationName);
+  const extra = [
+    ...asArray(req.workLocation),
+    ...asArray(req.otherWorkLocations),
+    ...asArray(req.secondaryLocations),
+  ].map(locationName);
   return normalizeLocationParts([req.PrimaryLocation, ...extra]);
 }
 

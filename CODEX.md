@@ -86,7 +86,7 @@ Keep claim exclusivity, human approval, resume accuracy, private data boundaries
 | ID | Rule |
 |---|---|
 | R-D1 | **$0 only, no credit card anywhere, ever.** Hence: Backblaze B2 not R2, Photon not Google Places, Neon free (1 GB/100 compute-hrs shared), pgvector *in* Neon (no new service), Cloudflare Workers AI free neurons (embeddings+reviews share 10k/day; ~500/review) + Groq free per-model quotas, Argos Translate. Paid tier ⇒ ask owner first. |
-| R-D2 | **No orchestrator, no 24/7 VM, no second DB/Redis.** Neon+cron suffices. |
+| R-D2 | **No orchestrator, no 24/7 VM, no second DB/Redis.** Neon+cron suffices. **One exception (owner's call 2026-12-17):** the Pinecone *answer index* (Starter plan: free, no card, embedding included): a search index over saved-answer questions only, kept apart from Neon. It holds no answers and no user id (one-way owner tag); everything falls back to word overlap without it (`accounts/src/pinecone.rs`, `api/src/answer_index.rs`). Don't add any other store. |
 | R-D3 | **Collectors in GitHub Actions only** (Vercel 10–60 s ≪ collect). **Playwright never on Vercel.** |
 | R-D4 | **`run-all.sh` + local SQLite are non-negotiable** — local dev is how changes are tested pre-deploy. |
 
@@ -94,7 +94,7 @@ Keep claim exclusivity, human approval, resume accuracy, private data boundaries
 
 | ID | Rule |
 |---|---|
-| R-E1 | **Never commit secrets** (`.env`, tokens, keys, `*.pem`; Gmail OAuth *client ID* is public). `DATA_KEYS`/storage keys: **Vercel env (Sensitive) only — never GitHub Actions** (it also holds `DATABASE_URL`). Previews get own Neon branch/keys/bucket. |
+| R-E1 | **Never commit secrets** (`.env`, tokens, keys, `*.pem`; Gmail OAuth *client ID* is public). `DATA_KEYS`/storage keys: **Vercel env (Sensitive) only — never GitHub Actions** (it also holds `DATABASE_URL`). Previews get own keys/bucket but **share production's database**, so every non-production Vercel deploy (the `dev` test site included) is read-only: Rust `Config::read_only` / `http::read_only`, Node `api/index.js`; `READ_ONLY=0|1` overrides. Read-only deploys also offer email-only sign-in to `dev:<email>` test accounts, and production refuses `dev:` sessions (`docs/environments.md`). |
 | R-E2 | **Losing `DATA_KEYS` loses all encrypted data.** Rotate `1:<old>,2:<new>`; `DATA_KEY_CURRENT` picks write version. Local/public test key (`compose.yaml`, `testing.rs`) never in prod. |
 | R-E3 | **Nothing under `/api/*` is ever cached:** `Cache-Control: private, no-store` on every Rust response. Only public Node routes may edge-cache (30 s). |
 | R-E4 | **AES-256-GCM bound to table+column+owner+key-version**, deflated JSON (`crates/accounts/src/crypto.rs`). Every query user-scoped; other user's ID = “not found”. Resume embeddings encrypted like resume text; job embeddings are plaintext (public data, re-derived). |
@@ -222,7 +222,7 @@ Playwright → `targets/_base.js` intercept+extract → `ingest.js` → Node `/a
 `GET /health /stats /jobs /companies /jobs/:id`; `POST /admin/collect|ingest` (`COLLECT_TOKEN`). Filters shared via `parseFilters()`+per-backend `buildWhere()` (grouped `/companies` ≡ flat `/jobs`): `search,sponsorship,company,role,level,country,restriction,abroad,page,limit`; job rows carry `ai_us/ai_restriction/…` for pills. 30 s cache, cleared on writes.
 
 ### 4.4 Rust API (`crates/` — all `/api/*`)
-Layering: `accounts` (no HTTP/SQL: crypto R-E4, Google verify, profile schema/merge, parser, matching+semantic, match_review, answer_match, assist, board_check+places, fields, drafting/redact, Groq/Gemini/Cloudflare clients, Gmail, storage FS/S3, scoring, story, tags/rank) → `db` (all SQL, user-scoped: lib/queue/alerts/chat/connectors/matching/semantic/claims/ai_scores/story/tailored/voice/alexa/board_check/workday) → `api` (Axum router in `lib.rs`: auth, resumes(+latex/source/history), tailor, profile, answers, accounts/tokens/export/delete, autofill, drafts, ai_scores, matching+semantic fit/review, queue+claims+agent+muse+alexa+voice surfaces, alerts/chat/telegram, connectors/Gmail, capture, form-schema, links, story, workday-login, housekeeping, board_check cron, `http.rs` CSRF, `error.rs`).
+Layering: `accounts` (no HTTP/SQL: crypto R-E4, Google verify, profile schema/merge, parser, matching+semantic, match_review, answer_match, assist, board_check+places, fields, drafting/redact, Groq/Gemini/Cloudflare/Pinecone clients, Gmail, storage FS/S3, scoring, story, tags/rank) → `db` (all SQL, user-scoped: lib/queue/alerts/chat/connectors/matching/semantic/claims/ai_scores/story/tailored/voice/alexa/board_check/workday) → `api` (Axum router in `lib.rs`: auth, resumes(+latex/source/history), tailor, profile, answers+answer_index, accounts/tokens/export/delete, autofill, drafts, ai_scores, matching+semantic fit/review, queue+claims+agent+muse+alexa+voice surfaces, alerts/chat/telegram, connectors/Gmail, capture, form-schema, links, story, workday-login, housekeeping, board_check cron, `http.rs` CSRF, `error.rs`).
 
 Route groups (all `private, no-store`):
 
@@ -286,11 +286,13 @@ cd agent && npm install && npm run setup && npm run watch   # apply agent (own C
 node agent/checks/e2e.mjs                     # agent e2e on fake pages
 ```
 
+Environments (local / test = `dev` branch / production = `main`), the amber TEST banner and the test site's one-time setup: `docs/environments.md`.
+
 Deploy check: `/api/health` (Rust: database/encryption/storage/google/gmail/drafts/aiMatch/reviewProviders/alexa) **and** `/health` (Node) both green; extension `/downloads/extension.json` version bumped.
 
 ## 7. Configuration (pointer — full tables in HANDOFF)
 
-Node/scraper env unchanged in shape (§HANDOFF). Rust/Vercel-Sensitive adds since last index: `ALEXA_CLIENT_ID/SECRET/SKILL_ID/REDIRECT_HOSTS/VERIFY_REQUESTS`, `CF_ACCOUNT_ID/CF_API_TOKEN/CF_EMBED_MODEL/CF_REVIEW_MODEL`, `GEMINI_EMBED_MODEL, GEMINI_LIVE(_MODEL)`, `GROQ_CHECK_MODEL(S), TAILOR_MODEL, TAILOR_STACK_SCOUT, GITHUB_TOKEN`, `EMBED_*_PER_DAY, BOARD_CHECKS_PER_DAY, MATCH_REVIEWS_PER_DAY, VOICE_AI_PER_DAY, VOICE_MODELS`. Agent config (`~/.jobboard-agent/config.json`, never in repo): token, `mode` legacy-off, `accounts`, `drafts`, `assist`, `tailor` (off/ask/honest/aggressive), `tailorTemplate/tailorFit`, `tailoredFolder`, `watchIntervalMs`. Google consent still Testing (R-E9).
+Node/scraper env unchanged in shape (§HANDOFF). Rust/Vercel-Sensitive adds since last index: `ALEXA_CLIENT_ID/SECRET/SKILL_ID/REDIRECT_HOSTS/VERIFY_REQUESTS`, `CF_ACCOUNT_ID/CF_API_TOKEN/CF_EMBED_MODEL/CF_REVIEW_MODEL`, `GEMINI_EMBED_MODEL, GEMINI_LIVE(_MODEL)`, `GROQ_CHECK_MODEL(S), TAILOR_MODEL, TAILOR_STACK_SCOUT, GITHUB_TOKEN`, `EMBED_*_PER_DAY, BOARD_CHECKS_PER_DAY, MATCH_REVIEWS_PER_DAY, VOICE_AI_PER_DAY, VOICE_MODELS`, `PINECONE_API_KEY/PINECONE_INDEX_HOST` (answer index, optional), `ANSWER_INDEX_OPS_PER_DAY` (default 5000). Agent config (`~/.jobboard-agent/config.json`, never in repo): token, `mode` legacy-off, `accounts`, `drafts`, `assist`, `tailor` (off/ask/honest/aggressive), `tailorTemplate/tailorFit`, `tailoredFolder`, `watchIntervalMs`. Google consent still Testing (R-E9).
 
 ## 8. Not implemented / known gaps (don't re-investigate; HANDOFF has blockers)
 

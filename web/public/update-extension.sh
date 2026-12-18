@@ -8,9 +8,14 @@
 # version from the job board and copies it over. Version 1.16 and later
 # reload themselves within a minute. Older copies need one browser restart:
 # the script offers to do it (your tabs reopen). Set JOB_BOARD_RESTART=1 to
-# restart without asking, or 0 to never restart.
+# restart without asking, or 0 to never restart. JOB_BOARD_SITE picks another
+# job board (local testing).
 set -euo pipefail
-SITE='https://job-two-xi.vercel.app'
+SITE="${JOB_BOARD_SITE:-https://job-two-xi.vercel.app}"
+case "$SITE" in
+  https://* | http://localhost:* | http://127.0.0.1:*) ;;
+  *) echo "JOB_BOARD_SITE must start with https:// (or be localhost)."; exit 1 ;;
+esac
 ID='deleknoaeibijjmfngfobapnpbekhcel'
 NAME='Job Board Capture'
 

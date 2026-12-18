@@ -53,7 +53,7 @@ function slugVariantsFor(company) {
     if (v.length < 2 || v.length > 40) return;
     out.add(v);
   };
-  if (company.slug) add(company.slug);
+  add(company.slug);
   const nameDash = (company.name || '')
     .toLowerCase()
     .normalize('NFKD')
@@ -61,14 +61,12 @@ function slugVariantsFor(company) {
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (nameDash) add(nameDash);
-  const nameFlat = nameDash.replace(/-/g, '');
-  if (nameFlat) add(nameFlat);
+  add(nameDash);
+  add(nameDash.replace(/-/g, ''));
   if (company.website) {
     try {
       const host = new URL(company.website).hostname.replace(/^www\./, '');
-      const stem = host.split('.')[0];
-      add(stem);
+      add(host.split('.')[0]);
     } catch {}
   }
   return out;
@@ -180,8 +178,7 @@ async function main() {
   }
 
   function findYc(displayName) {
-    const n = normName(displayName);
-    return ycByNorm.get(n) || null;
+    return ycByNorm.get(normName(displayName)) || null;
   }
 
   const started = Date.now();

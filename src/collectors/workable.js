@@ -30,8 +30,8 @@ function buildLocation(j) {
     : [{ city: j.city, region: j.state, country: j.country, countryCode: '' }];
   const us = locs.find((l) => /^us$/i.test(l.countryCode || '') || /united states/i.test(l.country || ''));
   const base = formatLocation(us || locs[0]);
-  const remote = String(j.telecommuting) === 'true';
-  return remote ? (base ? `${base}, Remote` : 'Remote') : base;
+  if (String(j.telecommuting) !== 'true') return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 function mapPosting(j, { slug, displayName, accountName }) {

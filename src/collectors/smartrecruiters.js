@@ -57,7 +57,8 @@ function buildLocation(loc) {
   if (loc.fullLocation) return loc.fullLocation;
   const parts = [loc.city, loc.region, loc.country ? loc.country.toUpperCase() : ''].filter(Boolean);
   const base = parts.join(', ');
-  return loc.remote ? (base ? `${base}, Remote` : 'Remote') : base;
+  if (!loc.remote) return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 // jobAd.sections is a fixed set of rich-text blocks. Concatenate the ones that

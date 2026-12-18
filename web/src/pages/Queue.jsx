@@ -345,6 +345,16 @@ function WaitingForAgent({ item }) {
   );
 }
 
+// What a job in progress is doing right now.
+function workingText(item) {
+  if (filling(item)) return `${FILLER[item.fillingBy]} is filling it. It stops before the final Submit.`;
+  if (item.status === 'queued') return 'Waiting for your browser to open it.';
+  if (item.status === 'filling') return 'Your browser is filling it in a separate window. Nothing is sent until you approve it here.';
+  if (isAuto(item)) return 'Your browser is sending the application you approved.';
+  if (item.status === 'approved') return 'Approved. Waiting for the apply agent or Muse to send your reviewed answers.';
+  return 'Being sent: filled again with exactly what you approved, checked, then submitted.';
+}
+
 // One job: a card whose edge colour says what it needs from you, the
 // company and title as its heading, and its main action first.
 function Item({ item, state }) {
@@ -368,7 +378,6 @@ function Item({ item, state }) {
   // Retry: an auto-apply job that stopped. Others go back to auto-apply by being queued again.
   const canAuto = autoItem && autoApplySupported(item.applyUrl) && ['needs_you', 'skipped'].includes(item.status);
   const fillable = href && ready && autoApplySupported(item.applyUrl) && !working && !done;
-  const failed = set.error || remove.error || auto.error;
   const via = item.addedVia !== 'you' && item.addedVia !== 'web' ? ` from ${item.addedVia}` : '';
   // Minutes since it was queued (or last moved), for "Taking a while?".
   const [now, setNow] = useState(Date.now);
@@ -390,11 +399,12 @@ function Item({ item, state }) {
       wakeExtension();
     },
   });
-  const error = failed || stop.error;
+  const error = set.error || remove.error || auto.error || stop.error;
 
+  const openClass = `btn btn-small${state === 'todo' ? ' btn-primary' : ' btn-ghost'}`;
   const openButton = fillable ? (
     <button
-      className={`btn btn-small${state === 'todo' ? ' btn-primary' : ' btn-ghost'}`}
+      className={openClass}
       title="Opens the application in a new tab, filled from your profile and the answers you gave here. You check it and submit it yourself."
       onClick={() => openAndFill(item.id)}
     >
@@ -402,7 +412,7 @@ function Item({ item, state }) {
     </button>
   ) : (
     href && (
-      <a className={`btn btn-small${state === 'todo' ? ' btn-primary' : ' btn-ghost'}`} href={href} target="_blank" rel="noopener noreferrer">
+      <a className={openClass} href={href} target="_blank" rel="noopener noreferrer">
         {autoItem ? 'Open' : 'Open the job'}
       </a>
     )
@@ -447,17 +457,7 @@ function Item({ item, state }) {
       {working && (
         <p className="qcard-status">
           <span className="qcard-dot" aria-hidden="true" />
-          {filling(item)
-            ? `${FILLER[item.fillingBy]} is filling it. It stops before the final Submit.`
-            : item.status === 'queued'
-            ? 'Waiting for your browser to open it.'
-            : item.status === 'filling'
-              ? 'Your browser is filling it in a separate window. Nothing is sent until you approve it here.'
-              : autoItem
-                ? 'Your browser is sending the application you approved.'
-                : item.status === 'approved'
-                  ? 'Approved. Waiting for the apply agent or Muse to send your reviewed answers.'
-                  : 'Being sent: filled again with exactly what you approved, checked, then submitted.'}
+          {workingText(item)}
         </p>
       )}
       {item.status === 'queued' && autoItem && waited > 3 && (
@@ -472,7 +472,7 @@ function Item({ item, state }) {
       {state === 'needs' && !autoItem && <NeedsForm item={item} />}
       {error && <p className="error">{error.message}</p>}
       {state === 'needs' && autoItem && item.hasSummary && <MissingAnswers item={item} />}
-      {(approval ? showSummary : showSummary && item.hasSummary) && (
+      {showSummary && item.hasSummary && (
         <div className="qcard-detail">
           <AutoSummary item={item} />
         </div>

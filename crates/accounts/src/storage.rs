@@ -186,6 +186,14 @@ fn io(e: std::io::Error) -> StorageError {
     StorageError::Backend(e.to_string())
 }
 
+/// An environment variable, trimmed; `None` when unset or blank.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
 /// An S3-compatible bucket: Cloudflare R2 (`r2`) or any other (`s3`).
 pub struct R2Store {
     driver: &'static str,
@@ -196,40 +204,28 @@ pub struct R2Store {
 
 impl R2Store {
     pub fn from_env() -> Result<Self, String> {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
         let missing: Vec<&str> = ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]
             .into_iter()
-            .filter(|n| var(n).is_none())
+            .filter(|n| env_var(n).is_none())
             .collect();
         if !missing.is_empty() {
             return Err(format!("missing {}", missing.join(", ")));
         }
-        let endpoint = match (var("R2_ENDPOINT"), var("R2_ACCOUNT_ID")) {
+        let endpoint = match (env_var("R2_ENDPOINT"), env_var("R2_ACCOUNT_ID")) {
             (Some(endpoint), _) => endpoint,
             (None, Some(account)) => format!("https://{account}.r2.cloudflarestorage.com"),
             (None, None) => return Err("missing R2_ACCOUNT_ID (or R2_ENDPOINT)".into()),
         };
         Self::new(
             &endpoint,
-            &var("R2_BUCKET").unwrap(),
-            &var("R2_ACCESS_KEY_ID").unwrap(),
-            &var("R2_SECRET_ACCESS_KEY").unwrap(),
+            &env_var("R2_BUCKET").unwrap(),
+            &env_var("R2_ACCESS_KEY_ID").unwrap(),
+            &env_var("R2_SECRET_ACCESS_KEY").unwrap(),
         )
     }
 
     /// `STORAGE_DRIVER=s3`: Backblaze B2 or another S3-compatible service.
     pub fn from_s3_env() -> Result<Self, String> {
-        let var = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
         let names = [
             "S3_ENDPOINT",
             "S3_REGION",
@@ -237,20 +233,20 @@ impl R2Store {
             "S3_ACCESS_KEY_ID",
             "S3_SECRET_ACCESS_KEY",
         ];
-        let missing: Vec<&str> = names.into_iter().filter(|n| var(n).is_none()).collect();
+        let missing: Vec<&str> = names.into_iter().filter(|n| env_var(n).is_none()).collect();
         if !missing.is_empty() {
             return Err(format!("missing {}", missing.join(", ")));
         }
-        let endpoint = var("S3_ENDPOINT").unwrap();
+        let endpoint = env_var("S3_ENDPOINT").unwrap();
         if !endpoint.starts_with("https://") {
             return Err("S3_ENDPOINT must start with https://".into());
         }
         let mut store = Self::with_region(
             &endpoint,
-            &var("S3_BUCKET").unwrap(),
-            &var("S3_ACCESS_KEY_ID").unwrap(),
-            &var("S3_SECRET_ACCESS_KEY").unwrap(),
-            &var("S3_REGION").unwrap(),
+            &env_var("S3_BUCKET").unwrap(),
+            &env_var("S3_ACCESS_KEY_ID").unwrap(),
+            &env_var("S3_SECRET_ACCESS_KEY").unwrap(),
+            &env_var("S3_REGION").unwrap(),
         )?;
         store.driver = "s3";
         Ok(store)

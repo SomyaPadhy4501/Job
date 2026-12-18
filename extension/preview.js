@@ -15,17 +15,19 @@
     const account = await ask('getProfile');
     const resume = account.resumes.find((r) => r.id === id);
     if (!resume) throw new Error('That resume isn’t in your account any more.');
-    document.title = resume.title || resume.fileName;
-    $('title').textContent = resume.title || resume.fileName;
+    const name = resume.title || resume.fileName;
+    document.title = name;
+    $('title').textContent = name;
     $('file').textContent = resume.fileName;
     const file = await ask('getResume', { id, binding: account.binding });
+    const mimeType = file.mimeType || resume.mimeType;
     const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: file.mimeType || resume.mimeType }));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
     const download = $('download');
     download.href = url;
     download.download = file.fileName || resume.fileName;
     download.hidden = false;
-    if ((file.mimeType || resume.mimeType) === 'application/pdf') {
+    if (mimeType === 'application/pdf') {
       const frame = document.createElement('iframe');
       frame.title = resume.title || 'Resume';
       frame.src = url;

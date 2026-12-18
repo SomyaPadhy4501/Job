@@ -1,18 +1,20 @@
 const $ = (id) => document.getElementById(id);
 const defaults = { enabled: true, portalUrl: 'https://job-two-xi.vercel.app', token: '', boards: [], autoOpen: true, autoEveryHours: 3, autoClose: true, allowSensitive: false, lastRunAt: '', log: [] };
 
+function logLine(e) {
+  const when = new Date(e.at).toLocaleString();
+  if (e.note) return `${when} · ${e.host} · ${e.found} boards opened`;
+  if (e.error) return `${when} · ${e.host} · ${e.found} found · ${e.error}`;
+  return `${when} · ${e.host} · ${e.found} found → ${e.inserted} new, ${e.updated} updated, ${e.rejected} filtered` +
+    (e.sample ? ` (e.g. ${e.sample})` : '');
+}
+
 function renderLog(log) {
   if (!log.length) return;
   $('log').replaceChildren(
     ...log.map((e) => {
       const d = document.createElement('div');
-      const when = new Date(e.at).toLocaleString();
-      d.textContent = e.note
-        ? `${when} · ${e.host} · ${e.found} boards opened`
-        : e.error
-        ? `${when} · ${e.host} · ${e.found} found · ${e.error}`
-        : `${when} · ${e.host} · ${e.found} found → ${e.inserted} new, ${e.updated} updated, ${e.rejected} filtered` +
-          (e.sample ? ` (e.g. ${e.sample})` : '');
+      d.textContent = logLine(e);
       d.className = e.error ? 'bad' : 'ok';
       return d;
     })
@@ -95,7 +97,7 @@ async function showConnection() {
     $('ready').hidden = true;
     // The portal couldn't be reached (offline, a deploy, HTTP 5xx): say so
     // and offer Retry, instead of asking you to connect again.
-    if (!/^Connect the autofill token|^Token rejected|^Account changed|^Connection changed/.test(err.message)) {
+    if (!/^Not connected to the job board|^The job board turned this connection off|^Account changed|^Connection changed/.test(err.message)) {
       $('connectCard').hidden = true;
       $('portalErrorText').textContent = err.message;
       $('portalError').hidden = false;
@@ -106,7 +108,7 @@ async function showConnection() {
     $('connectCard').hidden = false;
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
     $('portalUrl').value = portalUrl;
-    if (!/^Connect the autofill token/.test(err.message)) $('connectError').textContent = err.message;
+    if (!/^Not connected to the job board/.test(err.message)) $('connectError').textContent = err.message;
     showReach();
     return;
   }
@@ -145,6 +147,20 @@ $('connect').onclick = () => {
   if (token) configure(token);
 };
 $('disconnect').onclick = () => configure('');
+// One-click connect: the board's Autofill page (signed in) makes a key and
+// hands it to the worker through board-version.js; the worker says when.
+$('connectBoard').onclick = async () => {
+  $('connectError').textContent = '';
+  const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
+  try {
+    await chrome.tabs.create({ url: new URL('/autofill?connect=1', portalUrl).href });
+  } catch {
+    $('connectError').textContent = 'The job board address isn’t valid. Paste a key instead, with the right address.';
+  }
+};
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'connection:changed') showConnection().then(showMoreJobs);
+});
 // The account's default resume is stored as '' so changing it on the site still applies.
 $('defaultResume').onchange = () => {
   const r = resumes.find((x) => x.id === $('defaultResume').value);
@@ -173,6 +189,7 @@ const builtIn = new Set(
   )
 );
 let pendingFrames = [];
+const OPENED = 'Opened Autofill on the page: pick the resume, then press "Fill this page". Nothing is ever submitted for you.';
 
 async function remember(patterns) {
   const existing = new Set((await chrome.scripting.getRegisteredContentScripts()).map((s) => s.id));
@@ -220,7 +237,7 @@ $('fillPage').onclick = async () => {
     const tab = await activeTab();
     const answers = await openWithLoadedScript(tab.id);
     if (answers.some((a) => a.opened)) {
-      $('fillStatus').textContent = 'Opened Autofill on the page: pick the resume, then press "Fill this page". Nothing is ever submitted for you.';
+      $('fillStatus').textContent = OPENED;
       return;
     }
     const pattern = new URL(tab.url).origin + '/*';
@@ -257,7 +274,7 @@ $('fillPage').onclick = async () => {
       $('allowFrames').hidden = false;
       $('fillStatus').textContent = 'Opened Autofill. Part of this page comes from another site; allow it too if the form is there.';
     } else {
-      $('fillStatus').textContent = 'Opened Autofill on the page: pick the resume, then press "Fill this page". Nothing is ever submitted for you.';
+      $('fillStatus').textContent = OPENED;
     }
     showSites();
   } catch (err) {
@@ -390,8 +407,7 @@ const NAMES = {
 const systemName = (s) => NAMES[s] || (s ? s[0].toUpperCase() + s.slice(1) : '');
 let panelWindow = null,
   siteGeneration = 0,
-  shownTab = null,
-  currentPage = null;
+  shownTab = null;
 const windowReady = chrome.windows.getCurrent().then((w) => (panelWindow = w.id), () => null);
 
 async function activeTabId() {
@@ -476,7 +492,6 @@ async function showSite() {
   const page = await pageFor(id);
   if (mine !== siteGeneration) return; // a newer tab switch won
   shownTab = id;
-  currentPage = page;
   renderPage(page);
 }
 showSite();

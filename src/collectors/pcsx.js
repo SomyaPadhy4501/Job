@@ -118,7 +118,11 @@ function pickForDetail(rows, max = DETAIL_MAX) {
         passesLevel(r.job_title, CONFIG.entryLevelMode || 'permissive') &&
         inUS(r.location, r.countries)
     )
-    .sort((a, b) => levelRank(a.job_title) - levelRank(b.job_title) || (Number(b.date_posted) || 0) - (Number(a.date_posted) || 0))
+    .sort(
+      (a, b) =>
+        levelRank(a.job_title) - levelRank(b.job_title) ||
+        (Number(b.date_posted) || 0) - (Number(a.date_posted) || 0)
+    )
     .slice(0, max);
 }
 
@@ -148,6 +152,12 @@ async function addDescriptions(rows, { apiBase, domain }, fetchOne = fetchOneDes
     console.warn(`[pcsx] ${domain}: ${failed}/${picked.length} description fetches failed — those rows keep no JD this run`);
   }
   return rows;
+}
+
+// positionUrl is usually a path under applyUrlBase, occasionally a full URL.
+function applyUrlOf(p, id, applyUrlBase) {
+  if (!p.positionUrl) return `${applyUrlBase}/ShowJob/Id/${id}`;
+  return p.positionUrl.startsWith('http') ? p.positionUrl : applyUrlBase + p.positionUrl;
 }
 
 async function fetchCompany(company) {
@@ -185,9 +195,7 @@ async function fetchCompany(company) {
       job_title: p.name || '',
       location,
       countries,
-      apply_url: p.positionUrl
-        ? (p.positionUrl.startsWith('http') ? p.positionUrl : applyUrlBase + p.positionUrl)
-        : `${applyUrlBase}/ShowJob/Id/${id}`,
+      apply_url: applyUrlOf(p, id, applyUrlBase),
       description: '',
       date_posted: p.postedTs || p.creationTs || null,
     });

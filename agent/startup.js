@@ -3,7 +3,7 @@
 // doing so: `npm run startup:on` / `npm run startup:off`.
 // Windows: a small .cmd in your Startup folder (opens minimized).
 // macOS: a LaunchAgent in ~/Library/LaunchAgents. Nothing else is changed.
-import { writeFileSync, rmSync, existsSync, mkdirSync } from 'node:fs';
+import { writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +42,7 @@ if (process.platform === 'win32') {
     );
     console.log(`On: the apply agent starts when you log in (${file}). npm run startup:off undoes it.`);
   } else {
-    if (existsSync(file)) rmSync(file, { force: true });
+    rmSync(file, { force: true });
     console.log('Off: the apply agent no longer starts when you log in.');
   }
 } else {

@@ -161,6 +161,7 @@ pub async fn delete_account(State(state): State<AppState>, signed: Signed) -> Ap
     for row in &gmail {
         crate::connectors::revoke_row(&state, user_id, row).await;
     }
+    crate::answer_index::forget_user(&state, user_id).await;
     let (deleted, failed) = delete_objects(&state, &keys).await;
     Ok((
         AppendHeaders(clear_cookies(&state)),

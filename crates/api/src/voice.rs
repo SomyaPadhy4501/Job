@@ -881,6 +881,18 @@ async fn hello(state: &AppState, user_id: Uuid, clock: &Clock) -> ApiResult<Said
     )))
 }
 
+/// A new list in place of the last one; skipped questions stay skipped.
+fn new_list(s: &mut VoiceSession, jobs: &[JobRow], label: String) {
+    *s = VoiceSession {
+        jobs: jobs.iter().map(|j| j.id).collect(),
+        shown: 0,
+        label,
+        focus: None,
+        offer: None,
+        skipped: std::mem::take(&mut s.skipped),
+    };
+}
+
 async fn show(
     state: &AppState,
     user_id: Uuid,
@@ -892,14 +904,7 @@ async fn show(
     let capped = jobs.len() > LIST_MAX;
     jobs.truncate(LIST_MAX);
     let label = ask.describe();
-    *s = VoiceSession {
-        jobs: jobs.iter().map(|j| j.id).collect(),
-        shown: 0,
-        label: label.clone(),
-        focus: None,
-        offer: None,
-        skipped: std::mem::take(&mut s.skipped),
-    };
+    new_list(s, &jobs, label.clone());
     if jobs.is_empty() {
         return Ok(say(format!(
             "I didn't find any {label}. {}",
@@ -1218,14 +1223,7 @@ async fn queue_jobs(
         Target::Matching(ask) => {
             let jobs = find(state, user_id, &ask, clock, LIST_MAX).await?;
             let label = ask.describe();
-            *s = VoiceSession {
-                jobs: jobs.iter().map(|j| j.id).collect(),
-                shown: 0,
-                label: label.clone(),
-                focus: None,
-                offer: None,
-                skipped: std::mem::take(&mut s.skipped),
-            };
+            new_list(s, &jobs, label.clone());
             if jobs.is_empty() {
                 return Ok(say(format!(
                     "I didn't find any {label} to queue. {}",

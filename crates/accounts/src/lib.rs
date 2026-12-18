@@ -19,6 +19,7 @@ pub mod groq;
 pub mod match_review;
 pub mod matching;
 pub mod parser;
+pub mod pinecone;
 pub mod profile;
 pub mod rank;
 pub mod scoring;

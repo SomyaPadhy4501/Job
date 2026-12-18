@@ -22,11 +22,12 @@ const ROLES = [
   ['SECURITY', 'Security'],
   ['MOBILE', 'Mobile'],
 ];
+// Alerts never include senior roles (R-C3). Older alerts may hold 'early'
+// (entry or mid, stated): the server still reads it; it shows as ''.
 const LEVELS = [
-  ['', 'Any level (entry + mid)'],
-  ['entry', 'Entry-level only'],
-  ['mid', 'Mid-level (1-2 YOE)'],
-  ['early', 'Entry or mid'],
+  ['', 'Entry & mid'],
+  ['entry', 'Entry / new grad'],
+  ['mid', 'Mid-level'],
 ];
 const SPONSORSHIP = [
   ['YES', 'Sponsors visas (confirmed)'],
@@ -120,7 +121,7 @@ function AlertsPage() {
 }
 
 function summary(f) {
-  const parts = [label(ROLES, f.role), label(LEVELS, f.level), label(SPONSORSHIP, f.sponsorship)];
+  const parts = [label(ROLES, f.role), label(LEVELS, f.level === 'early' ? '' : f.level), label(SPONSORSHIP, f.sponsorship)];
   if (f.restriction !== 'hide') parts.push(label(RESTRICTION, f.restriction));
   if (f.companies.length) parts.push(`at ${f.companies.join(', ')}`);
   if (f.keywords.length) parts.push(`title has ${f.keywords.join(' or ')}`);

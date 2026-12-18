@@ -4,6 +4,7 @@ import { api } from '../account.js';
 import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import { Link } from '../router.jsx';
 import { webHref } from '../safe-url.js';
+import { kindOf, retireKeys } from '../connections.js';
 
 // Talking to the board: a box to try it here (typed, or spoken where the
 // browser can listen), and how to set up the Siri shortcut. Both go to the
@@ -152,21 +153,24 @@ function TalkBox() {
                 <p>{(m.jobs?.length ? m.text.split('\n')[0] : m.text) || m.speech}</p>
                 {m.jobs?.length > 0 && (
                   <ol className="talk-jobs">
-                    {m.jobs.map((j) => (
-                      <li key={j.id} value={j.n}>
-                        {webHref(j.url) ? (
-                          <a href={webHref(j.url)} target="_blank" rel="noopener noreferrer">
-                            {j.title}
-                          </a>
-                        ) : (
-                          j.title
-                        )}{' '}
-                        <span className="muted">
-                          · {j.company}
-                          {j.place ? ` · ${j.place}` : ''}
-                        </span>
-                      </li>
-                    ))}
+                    {m.jobs.map((j) => {
+                      const href = webHref(j.url);
+                      return (
+                        <li key={j.id} value={j.n}>
+                          {href ? (
+                            <a href={href} target="_blank" rel="noopener noreferrer">
+                              {j.title}
+                            </a>
+                          ) : (
+                            j.title
+                          )}{' '}
+                          <span className="muted">
+                            · {j.company}
+                            {j.place ? ` · ${j.place}` : ''}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ol>
                 )}
                 {m.jobs?.length > 0 && m.text.includes('\n\n') && (
@@ -227,12 +231,18 @@ function VoiceToken({ onToken }) {
   const qc = useQueryClient();
   const [fresh, setFresh] = useState(null);
   const create = useMutation({
-    mutationFn: () => api('/api/me/voice-tokens', { method: 'POST', body: { label: 'Siri' } }),
+    // One Siri key: a new one turns the old ones off, and the shortcut asks
+    // for the new one (from your clipboard) the next time it runs.
+    mutationFn: async () => {
+      const d = await api('/api/me/voice-tokens', { method: 'POST', body: { label: 'Siri' } });
+      await retireKeys((t) => kindOf(t) === 'voice', d.info.id);
+      return d;
+    },
     onSuccess: (d) => {
       setFresh(d.token);
       onToken(d.token);
-      qc.invalidateQueries({ queryKey: ['tokens'] });
     },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
   });
   return (
     <>
@@ -241,7 +251,7 @@ function VoiceToken({ onToken }) {
           <p>
             <strong>Your voice token.</strong> It's shown only once. Tap <strong>Copy</strong> now: the shortcut asks
             for it the first time it runs, already pasted from your clipboard. It's also filled into the by-hand steps
-            below.
+            below. Any older Siri key is turned off.
           </p>
           <code>{fresh}</code>
           <Copy value={fresh} />
@@ -251,7 +261,7 @@ function VoiceToken({ onToken }) {
           {create.isPending ? 'Creating…' : 'Create voice token'}
         </button>
       )}
-      <ReauthNotice error={create.error} onDone={() => create.reset()} />
+      <ReauthNotice error={create.error} onDone={() => create.mutate()} />
       {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
     </>
   );
@@ -417,7 +427,7 @@ function AiPrompts({ endpoint, page, host }) {
           </li>
           <li>
             That's it, for good. The token is saved in iCloud Drive (Shortcuts → JobBoard). It lasts a year; if it stops
-            working or you revoke it, the shortcut forgets it and asks for a new one next time.
+            working or you disconnect it, the shortcut forgets it and asks for a new one next time.
           </li>
         </ol>
       ) : (
@@ -524,7 +534,7 @@ function SiriPage() {
         <li className="card">
           <h3>Create your key</h3>
           <p className="muted small">
-            It can list jobs, queue them and answer the agent's questions, nothing else. Revoke it any time in{' '}
+            It can list jobs, queue them and answer the agent's questions, nothing else. Disconnect it any time in{' '}
             <Link to="/settings">Settings</Link>.
           </p>
           <VoiceToken onToken={setToken} />

@@ -7,6 +7,13 @@
 //! system auto-apply is ready for (`auto_hosts`, `api::queue::AUTO_APPLY_READY`;
 //! the same rule as `api::queue::for_auto_apply`).
 
+use sqlx::FromRow;
+use sqlx::postgres::PgExecutor;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::Result;
+
 /// The condition for an item whose https link is on one of the auto-apply
 /// hosts; `hosts` is the bind parameter holding them. Auto-apply in the
 /// extension takes these as soon as they're queued (`queue::claim_next`).
@@ -74,13 +81,6 @@ pub async fn set_workday_to_muse(db: impl PgExecutor<'_>, user_id: Uuid, on: boo
         .await?;
     Ok(())
 }
-
-use sqlx::FromRow;
-use sqlx::postgres::PgExecutor;
-use time::OffsetDateTime;
-use uuid::Uuid;
-
-use crate::Result;
 
 /// Who holds an item, while the claim lasts.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]

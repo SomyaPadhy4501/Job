@@ -53,7 +53,9 @@ const HEADLINE_COMPANY = /\b(?:careers?|jobs?|work|life|opportunities)\s+(?:at|w
 function cleanCompanyName(name) {
   const n = String(name || '').trim();
   const m = n.match(HEADLINE_COMPANY);
-  return m && m[1].trim().split(/\s+/).length <= 4 ? m[1].trim() : n;
+  if (!m) return n;
+  const named = m[1].trim();
+  return named.split(/\s+/).length <= 4 ? named : n;
 }
 
 // ─── Apply-link canonicalisation ─────────────────────────────────────────────
@@ -111,14 +113,14 @@ function normalizeLocation(loc) {
 // Returns null if unparseable — callers treat null as "unknown date".
 function parseDateToIso(v) {
   if (v == null || v === '') return null;
+  let d;
   if (typeof v === 'number') {
-    const ms = v > 1e12 ? v : v * 1000; // seconds vs ms
-    const d = new Date(ms);
-    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    d = new Date(v > 1e12 ? v : v * 1000); // seconds vs ms
+  } else {
+    const s = String(v).trim();
+    if (!s) return null;
+    d = new Date(s);
   }
-  const s = String(v).trim();
-  if (!s) return null;
-  const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
@@ -234,7 +236,7 @@ function looksUS(location) {
   // Toronto" listing that ends in a US place is unaffected.
   // Checked per office: "Dallas, Texas; …; Vancouver, Canada" lists US
   // offices too, so it's only foreign when every office ends abroad.
-  const offices = l.split(/;|\s+or\s+|\|/).map((x) => x.trim()).filter(Boolean);
+  const offices = geoOffices(l);
   if (offices.length && offices.every((o) => FOREIGN_TRAILING.test(o.split(',').pop().trim()))) return false;
 
   // Every office names another country, or a city abroad, and no US state
@@ -318,7 +320,7 @@ function endsAbroad(location) {
   const l = String(location).toLowerCase();
   if (/\b(u\.?s\.?a?\.?|united states)\b/.test(l)) return false;
   // Split the original text: a leading country code ("IN-HYD-SAR1") is read in capitals.
-  const offices = String(location).split(/;|\s+or\s+|\|/i).map((x) => x.trim()).filter(Boolean);
+  const offices = geoOffices(location);
   return offices.length > 0 && offices.every((office) => {
     const o = office.toLowerCase();
     return FOREIGN_TRAILING.test(o.split(',').pop().trim()) || endsWithForeignIso3(o) || prefixVerdict(office) === 'FOREIGN';
@@ -339,10 +341,12 @@ function countryOf(location, countries) {
     // A feed's country code can be wrong: Viasat's lists "Remote - Brazil,
     // Brazil" as US. When the location text plainly ends in another country
     // in every office, the text wins.
-    const saysUS = codes.includes('US') || codes.includes('USA') || codes.includes('UNITED STATES');
-    if (saysUS && location && endsAbroad(location)) return looksGermany(location) ? 'DE' : null;
-    if (saysUS) return 'US';
-    if (codes.includes('DE') || codes.includes('DEU') || codes.includes('GERMANY') || codes.includes('DEUTSCHLAND')) return 'DE';
+    const says = (names) => names.some((n) => codes.includes(n));
+    if (says(['US', 'USA', 'UNITED STATES'])) {
+      if (location && endsAbroad(location)) return looksGermany(location) ? 'DE' : null;
+      return 'US';
+    }
+    if (says(['DE', 'DEU', 'GERMANY', 'DEUTSCHLAND'])) return 'DE';
     return null;
   }
   if (!location || !String(location).trim()) return null;
@@ -394,8 +398,9 @@ const GERMAN_WORD = /\b(und|der|die|das|mit|für|fuer|wir|sie|ist|nicht|auf|zu|e
 function detectLang(text) {
   const s = String(text || '').slice(0, 4000);
   const words = s.split(/\s+/).filter(Boolean).length;
-  if (words < 8) return /[äöüß]/i.test(s) || (s.match(GERMAN_WORD) || []).length >= 2 ? 'de' : null;
-  return (s.match(GERMAN_WORD) || []).length / words > 0.06 ? 'de' : null;
+  const germanWords = (s.match(GERMAN_WORD) || []).length;
+  if (words < 8) return /[äöüß]/i.test(s) || germanWords >= 2 ? 'de' : null;
+  return germanWords / words > 0.06 ? 'de' : null;
 }
 
 // ─── Role-type classifier ──────────────────────────────────────────────────
@@ -526,10 +531,6 @@ function classifyRole(title, source) {
   // "Product Manager, Machine Learning" stays rejected — its head is the
   // product manager.
   if (NON_CS_OTHER.test(t) && !CORE_ROLE_HEAD.test(t.split(/[,(|:–—]|\s-\s/)[0])) return 'OTHER';
-
-  // Tighten SRE detection: `reliability engineer` alone is often hardware
-  // (e.g. "Hardware Reliability Engineer"). Require "site reliability" or
-  // "sre" explicitly — handled via SRE_PATTERN below (no bare reliability).
 
   // Most specific → least specific. Data-family before SRE-family so "Cloud
   // Data Engineer" lands as DATA_ENG rather than SRE. MLE/AI before plain
@@ -702,7 +703,7 @@ function levelVerdict({ title, description, years }) {
   if (NEW_GRAD_TRACK.test(lowerTitle(title)) || NEW_GRAD_TEXT.test(description || '')) {
     return { keep: true, reason: 'new-grad track' };
   }
-  const main = years ? (years.degree != null ? years.degree : years.top) : null;
+  const main = years ? years.degree ?? years.top : null;
   if (main != null && main <= MAX_YOE && !(years.top >= SENIOR_YEARS)) {
     return { keep: true, reason: `asks for ${main} year${main === 1 ? '' : 's'}` };
   }
@@ -797,16 +798,14 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
   // as stored and displayed is untouched.
   // In Germany only the posting's own words say anything (sponsorship-de.js):
   // the H-1B filings behind classifySponsorship are about the US.
-  const sponsorship =
-    raw.sponsorship_override && ['YES', 'NO', 'UNKNOWN'].includes(raw.sponsorship_override)
-      ? raw.sponsorship_override
-      : country === 'DE'
-      ? classifyGermanSponsorship(description)
-      : classifySponsorship(
-          `${ruleTitle}\n${description}`,
-          company_name,
-          raw.sponsor_company_fallbacks || []
-        );
+  let sponsorship;
+  if (raw.sponsorship_override && ['YES', 'NO', 'UNKNOWN'].includes(raw.sponsorship_override)) {
+    sponsorship = raw.sponsorship_override;
+  } else if (country === 'DE') {
+    sponsorship = classifyGermanSponsorship(description);
+  } else {
+    sponsorship = classifySponsorship(`${ruleTitle}\n${description}`, company_name, raw.sponsor_company_fallbacks || []);
+  }
 
   const yoe_min = years ? years.min : -1; // -1 = not stated
   const yearsLevel = levelFromYears(years);

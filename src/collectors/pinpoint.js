@@ -15,7 +15,8 @@ const { fetchJson } = require('./http');
 function buildLocation(p) {
   const loc = p.location || {};
   const base = [loc.city, loc.province].filter(Boolean).join(', ') || loc.name || '';
-  return p.workplace_type === 'remote' ? (base ? `${base}, Remote` : 'Remote') : base;
+  if (p.workplace_type !== 'remote') return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 function mapPosting(p, { slug, displayName }) {

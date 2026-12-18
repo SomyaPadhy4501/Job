@@ -281,7 +281,7 @@ impl GmailClient {
             .form(&form)
             .send()
             .await
-            .map_err(|e| GmailError::Unavailable(e.without_url().to_string()))?;
+            .map_err(unavailable)?;
         let status = res.status();
         if status.is_server_error() {
             return Err(GmailError::Unavailable(format!("HTTP {}", status.as_u16())));
@@ -314,7 +314,7 @@ impl GmailClient {
             .form(&[("token", token)])
             .send()
             .await
-            .map_err(|e| GmailError::Unavailable(e.without_url().to_string()))?;
+            .map_err(unavailable)?;
         if res.status().is_server_error() {
             return Err(GmailError::Unavailable(format!(
                 "HTTP {}",
@@ -331,7 +331,7 @@ impl GmailClient {
             .bearer_auth(access)
             .send()
             .await
-            .map_err(|e| GmailError::Unavailable(e.without_url().to_string()))?;
+            .map_err(unavailable)?;
         match res.status().as_u16() {
             200 => res.json().await.map_err(|_| GmailError::BadResponse),
             401 => Err(GmailError::Unauthorized),
@@ -372,6 +372,11 @@ impl GmailClient {
             .await?;
         Ok(parse_message(id, &raw))
     }
+}
+
+/// A request that never got an answer; the error is logged without its URL.
+fn unavailable(e: reqwest::Error) -> GmailError {
+    GmailError::Unavailable(e.without_url().to_string())
 }
 
 /// An OAuth error code, cut short and limited to its alphabet, for logs.

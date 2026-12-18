@@ -13,10 +13,11 @@ import { autoApplySupported, wakeExtension } from '../components/AutoApply.jsx';
 
 export const STATUS_LABEL = { new: 'New', saved: 'Saved', applied: 'Applied', skipped: 'Skipped' };
 const TO_QUEUE = { saved: 'queued', applied: 'submitted_by_you', skipped: 'skipped' };
+const APPLIED = new Set(['submitted_by_you', 'submitted', 'submitted_by_agent']);
 
 export function statusOf(item) {
   if (!item) return 'new';
-  if (item.status === 'submitted_by_you' || item.status === 'submitted' || item.status === 'submitted_by_agent') return 'applied';
+  if (APPLIED.has(item.status)) return 'applied';
   if (item.status === 'skipped') return 'skipped';
   return 'saved';
 }

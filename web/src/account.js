@@ -13,6 +13,14 @@ export class ApiError extends Error {
   }
 }
 
+async function reach(path, init) {
+  try {
+    return await fetch(path, init);
+  } catch {
+    throw new ApiError("Couldn't reach the server. Check your connection.", 0, 'network');
+  }
+}
+
 export async function api(path, { method = 'GET', body, form, headers = {} } = {}) {
   const init = { method, credentials: 'same-origin', cache: 'no-store', headers: { ...headers } };
   if (method !== 'GET') init.headers['X-Requested-With'] = 'fetch';
@@ -22,12 +30,7 @@ export async function api(path, { method = 'GET', body, form, headers = {} } = {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
-  let res;
-  try {
-    res = await fetch(path, init);
-  } catch {
-    throw new ApiError("Couldn't reach the server. Check your connection.", 0, 'network');
-  }
+  const res = await reach(path, init);
   if (res.status === 204) return null;
   const text = await res.text().catch(() => '');
   let data = null;
@@ -48,12 +51,7 @@ export async function api(path, { method = 'GET', body, form, headers = {} } = {
 // A file from a private route (a resume to preview), as a Blob. Errors are
 // read the same way as api(): JSON {error} when the server sent it.
 export async function apiBlob(path) {
-  let res;
-  try {
-    res = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
-  } catch {
-    throw new ApiError("Couldn't reach the server. Check your connection.", 0, 'network');
-  }
+  const res = await reach(path, { credentials: 'same-origin', cache: 'no-store' });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw new ApiError(data?.error || `Request failed (${res.status}).`, res.status, data?.code);
@@ -72,6 +70,7 @@ export const ME = ['me'];
 // Kept when private data is dropped: the public board, and the account
 // query itself (pages are subscribed to it, so it is updated in place).
 const PUBLIC_KEYS = ['jobs', 'companies', 'me'];
+const dropPrivate = (qc) => qc.removeQueries({ predicate: (q) => !PUBLIC_KEYS.includes(q.queryKey[0]) });
 
 export function useAccount() {
   return useQuery({
@@ -97,7 +96,7 @@ export function usePrivateQuery(key, path, options = {}) {
 export function useSignedIn() {
   const qc = useQueryClient();
   return (data) => {
-    qc.removeQueries({ predicate: (q) => !PUBLIC_KEYS.includes(q.queryKey[0]) });
+    dropPrivate(qc);
     qc.setQueryData(ME, { user: data.user, owner: data.owner, recentSignIn: true });
     // A brand-new account starts on the welcome page for the extension.
     if (data.isNew) navigate('/welcome');
@@ -110,7 +109,7 @@ export function useSignOut() {
     try {
       await api(everywhere ? '/api/auth/logout-all' : '/api/auth/logout', { method: 'POST', body: {} });
     } finally {
-      qc.removeQueries({ predicate: (q) => !PUBLIC_KEYS.includes(q.queryKey[0]) });
+      dropPrivate(qc);
       qc.setQueryData(ME, { user: null });
       // Unsaved LaTeX drafts are personal: they go with the session.
       try {

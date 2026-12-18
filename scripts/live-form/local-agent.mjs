@@ -166,7 +166,7 @@ if (jobsFile) {
 
 // ─── The agent ──────────────────────────────────────────────────────────
 const config = {
-  ...DEFAULTS, portalUrl: API, agentToken: state.agentToken, profileDir: join(home, 'chrome-profile'), extensionDir: join(REPO, 'extension'),
+  ...DEFAULTS, portalUrl: API, agentToken: state.agentToken, extensionToken: state.autofillToken, profileDir: join(home, 'chrome-profile'), extensionDir: join(REPO, 'extension'),
   headless: HEADLESS, browser: 'chromium', accounts: false, assist: true, drafts: false, tailor: 'off', minIntervalMs: 0,
 };
 const portal = new Portal(config);
@@ -194,9 +194,9 @@ async function startBrowser() {
     say(`  blocked (${TEST_ACCOUNT ? 'test data' : 'your data stays here'}):`, req.method(), u.host + u.pathname.slice(0, 60));
     return route.abort('blockedbyclient');
   });
-  // The agent connects its own extension (no window needed).
-  if (!(await browser.connect(state.autofillToken))) throw new Error('The extension did not connect to the local board.');
+  // The agent connects its own extension with extensionToken (no window needed).
   const status = await browser.status();
+  if (!status.connected) throw new Error('The extension did not connect to the local board' + (status.connectError ? ` (${status.connectError})` : '') + '.');
   say(`agent browser ready (extension ${status.version}, connected ${status.connected}, ${HEADLESS ? 'headless' : 'visible window'})`);
 }
 

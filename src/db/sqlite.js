@@ -212,7 +212,6 @@ function migrate(database) {
   // Reclassify sponsorship on every boot using the updated classifier
   // (USCIS H-1B lookup added 2026-04-24). This converges all existing rows
   // to the improved signal immediately without requiring a re-collect.
-  // eslint-disable-next-line global-require
   // Restriction (clearance / ITAR / citizenship) is recomputed in the same pass
   // — it reads the same inputs, so a separate pass would double the scan.
   // eslint-disable-next-line global-require
@@ -525,7 +524,6 @@ function pruneStaleJobs(days) {
   return r.changes;
 }
 
-// See pg.js.
 // See pg.js.
 function describedApplyUrls(source) {
   const rows = getDb()

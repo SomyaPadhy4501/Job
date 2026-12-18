@@ -89,6 +89,12 @@ function isBotChallenge({ title = '', html = '' } = {}) {
   return /^\s*just a moment/i.test(title) || /attention required/i.test(title) || /_cf_chl_opt/.test(html);
 }
 
+async function assertNotChallenged(page, tenant) {
+  const title = await page.title().catch(() => '');
+  const html = await page.content().catch(() => '');
+  if (isBotChallenge({ title, html })) throw new Error(`bot challenge at ${tenant.url}`);
+}
+
 // ─── widgets mode ────────────────────────────────────────────────────────────
 
 function refineSearchBody({ from, size, pageId, tenant }) {
@@ -161,9 +167,7 @@ function mapWidgetJob(job, tenant) {
 
 async function scrapeWidgets(page, tenant) {
   await page.goto(tenant.url, { waitUntil: 'domcontentloaded', timeout: CONFIG.navTimeoutMs });
-  const title = await page.title().catch(() => '');
-  const html = await page.content().catch(() => '');
-  if (isBotChallenge({ title, html })) throw new Error(`bot challenge at ${tenant.url}`);
+  await assertNotChallenged(page, tenant);
 
   const session = await page.evaluate(() => ({
     csrf: window.phApp?.sessionParams?.csrfToken || '',
@@ -224,10 +228,7 @@ async function scrapeDom(page, tenant) {
   await page.goto(tenant.url, { waitUntil: 'domcontentloaded', timeout: CONFIG.navTimeoutMs });
   await page.waitForLoadState('networkidle', { timeout: CONFIG.navTimeoutMs }).catch(() => {});
   await page.waitForTimeout(3500);
-
-  const title = await page.title().catch(() => '');
-  const html = await page.content().catch(() => '');
-  if (isBotChallenge({ title, html })) throw new Error(`bot challenge at ${tenant.url}`);
+  await assertNotChallenged(page, tenant);
 
   // Infinite-scroll attempt: scroll N times, click any "show more" that appears.
   let previousCount = 0;

@@ -804,7 +804,9 @@ async fn extension_tokens_reach_only_the_autofill_routes() {
             json!({"answers": [
                 {"question": "How did you hear about us?", "answer": "Job board"},
                 {"question": "Why Acme?", "answer": "Caching.", "company": "Acme"},
-                {"question": "", "answer": "skipped"}
+                {"question": "", "answer": "skipped"},
+                {"question": "No", "answer": "No"},
+                {"question": "If yes, please explain", "answer": "OPT now"}
             ]}),
         )
         .await;
@@ -815,6 +817,14 @@ async fn extension_tokens_reach_only_the_autofill_routes() {
         String::from_utf8_lossy(&saved.body)
     );
     assert_eq!(saved.json()["saved"], 2);
+    // A choice shown as the label, or a bare follow-up, isn't a question.
+    let skipped: Vec<i64> = saved.json()["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["index"].as_i64().unwrap())
+        .collect();
+    assert_eq!(skipped, [2, 3, 4]);
     let answers = web.get("/api/me/answers").await.json();
     assert_eq!(answers["answers"].as_array().unwrap().len(), 2);
 
@@ -961,6 +971,14 @@ async fn sign_ins_are_limited_per_address() {
     assert_eq!(other.sign_in_as(&unique("d")).await.status, StatusCode::OK);
 }
 
+/// Serves `app` on a free local port; returns its base URL.
+async fn serve(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
 /// A stand-in for the Node backend's /admin/ingest: records what it gets.
 async fn fake_ingest() -> (
     String,
@@ -986,21 +1004,24 @@ async fn fake_ingest() -> (
             },
         ),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/admin/ingest", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("{}/admin/ingest", serve(app).await);
     (url, seen)
 }
 
-async fn extension_token(app: &TestApp) -> String {
-    let mut web = Browser::new(app);
-    web.sign_in().await;
-    web.json(Method::POST, "/api/me/tokens", json!({}))
+/// A new extension (autofill) token of the signed-in user.
+async fn autofill_token(b: &mut Browser<'_>) -> String {
+    b.json(Method::POST, "/api/me/tokens", json!({}))
         .await
         .json()["token"]
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+async fn extension_token(app: &TestApp) -> String {
+    let mut web = Browser::new(app);
+    web.sign_in().await;
+    autofill_token(&mut web).await
 }
 
 #[tokio::test]
@@ -1494,13 +1515,7 @@ async fn each_resume_keeps_its_own_history_for_the_extension() {
         .await;
     assert_eq!(theirs.status, StatusCode::NOT_FOUND);
 
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -1750,13 +1765,7 @@ async fn every_per_user_route_refuses_another_users_data() {
     assert!(!text.contains("alice-secret-story") && !text.contains("alice-secret-tale"));
 
     // Bob's extension token sees only Bob.
-    let bob_token = bob
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let bob_token = autofill_token(&mut bob).await;
     let mut bob_ext = Browser::new(&app);
     bob_ext.bearer = Some(bob_token);
     bob_ext.csrf = false;
@@ -1959,13 +1968,7 @@ async fn owner_routes_deny_everyone_else() {
         anon.get("/api/admin/usage").await.status,
         StatusCode::UNAUTHORIZED
     );
-    let token = owner
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut owner).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -2069,10 +2072,7 @@ async fn fake_outbox() -> (String, Outbox) {
             axum::Json(json!({ "id": "fake", "ok": true }))
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), got)
+    (serve(app).await, got)
 }
 
 const CRON: &str = "cron-secret-for-tests-0123456789";
@@ -3450,9 +3450,7 @@ async fn fake_google() -> (accounts::gmail::Endpoints, Fake) {
             ),
         )
         .with_state(fake.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let base = serve(app).await;
     let endpoints = accounts::gmail::Endpoints {
         authorize: "https://accounts.google.com/o/oauth2/v2/auth".into(),
         token: format!("{base}/token"),
@@ -3698,13 +3696,7 @@ async fn gmail_codes_for_the_extension() {
     };
     let mut web = Browser::new(&app);
     web.sign_in().await;
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -4068,13 +4060,7 @@ async fn gmail_several_accounts_each_read_the_same_way() {
     }
 
     // Codes: every inbox, read the same way, the newest fitting mail wins.
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -4282,13 +4268,7 @@ async fn workday_login_is_set_on_the_web_and_read_only_by_the_extension() {
     let Some(app) = app() else { return };
     let mut web = Browser::new(&app);
     let sub = web.sign_in().await;
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -4445,13 +4425,7 @@ async fn workday_login_is_set_on_the_web_and_read_only_by_the_extension() {
         bob.get("/api/me/workday-login").await.json(),
         json!({"email": null, "set": false, "updatedAt": null})
     );
-    let bob_token = bob
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let bob_token = autofill_token(&mut bob).await;
     let mut bob_ext = Browser::new(&app);
     bob_ext.bearer = Some(bob_token);
     bob_ext.csrf = false;
@@ -4706,13 +4680,7 @@ async fn the_extension_scores_its_page() {
     web.sign_in().await;
     let backend = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
     let ml = upload_id(&mut web, "ml.docx", ML_LINES, "ML Engineer").await;
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(&app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -4912,10 +4880,7 @@ async fn fake_gemini() -> (String, GeminiSeen, GeminiReply) {
             }
         },
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), seen, reply)
+    (serve(app).await, seen, reply)
 }
 
 /// A `generateContent` reply with plain text (a company lookup's answer).
@@ -4962,13 +4927,7 @@ async fn drafting_user(app: &TestApp) -> (Browser<'_>, Browser<'_>, String) {
     let mut web = Browser::new(app);
     web.sign_in().await;
     let resume = upload_id(&mut web, "backend.docx", BACKEND_LINES, "Backend SWE").await;
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -5192,13 +5151,7 @@ async fn drafts_are_capped_and_a_busy_gemini_is_a_503() {
     let mut owner = Browser::new(&app);
     assert_eq!(owner.sign_in_as(&owner_sub).await.status, StatusCode::OK);
     upload_id(&mut owner, "backend.docx", BACKEND_LINES, "Backend SWE").await;
-    let token = owner
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut owner).await;
     let mut owner_ext = Browser::new(&app);
     owner_ext.bearer = Some(token);
     owner_ext.csrf = false;
@@ -5430,10 +5383,7 @@ async fn fake_groq() -> (String, GroqSeen, GroqReply) {
             }
         },
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), seen, reply)
+    (serve(app).await, seen, reply)
 }
 
 /// A chat completion whose content is `answers` as JSON.
@@ -6136,10 +6086,7 @@ async fn fake_ai_match_with(gemini_busy: bool) -> (String, GeminiSeen) {
             }
         },
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), seen)
+    (serve(app).await, seen)
 }
 
 /// The AI match tests take turns: a job has one vector, for one model, and
@@ -7084,10 +7031,7 @@ async fn fake_board_groq(
             )
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), seen)
+    (serve(app).await, seen)
 }
 
 /// ai_key, ai_us, ai_country, ai_restriction, ai_note.
@@ -7290,10 +7234,7 @@ async fn fake_groq_script(
             (StatusCode::from_u16(status).unwrap(), axum::Json(reply))
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), seen)
+    (serve(app).await, seen)
 }
 
 #[tokio::test]
@@ -7511,13 +7452,7 @@ async fn insert_greenhouse_job(pool: &sqlx::PgPool, company: &str) -> i32 {
 async fn auto_user(app: &TestApp) -> (Browser<'_>, Browser<'_>) {
     let mut web = Browser::new(app);
     web.sign_in().await;
-    let token = web
-        .json(Method::POST, "/api/me/tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let token = autofill_token(&mut web).await;
     let mut ext = Browser::new(app);
     ext.bearer = Some(token);
     ext.csrf = false;
@@ -9438,4 +9373,95 @@ async fn alexa_without_a_secret_links_nobody_and_refuses_other_skills() {
         )
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+/// The test site (`read_only`) shares production's database: it signs people
+/// in and shows their data, but refuses every change and every cron route.
+#[tokio::test]
+async fn read_only_server_signs_in_but_changes_nothing() {
+    let Some(app) = app_with(|c| c.read_only = true) else {
+        return;
+    };
+    let mut b = Browser::new(&app);
+    assert_eq!(b.get("/api/health").await.json()["readOnly"], true);
+    assert_eq!(b.get("/api/auth/config").await.json()["readOnly"], true);
+    b.sign_in().await;
+    let profile = b.get("/api/me/profile").await;
+    assert_eq!(profile.status, StatusCode::OK);
+    let version = profile.json()["version"].clone();
+
+    let saved = b
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({"profile": profile.json()["profile"], "version": version}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+    assert!(
+        saved.json()["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("test site"),
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(b.get("/api/me/profile").await.json()["version"], version);
+    let upload = b
+        .upload("r.txt", RESUME.join("\n").as_bytes(), "R", "")
+        .await;
+    assert_eq!(upload.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        b.json(Method::DELETE, "/api/me", json!({})).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        b.get("/api/cron/cleanup").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let out = b.json(Method::POST, "/api/auth/logout", json!({})).await;
+    assert_eq!(out.status, StatusCode::OK);
+}
+
+/// The test site offers email-only sign-in to separate `dev:` accounts. A
+/// server without it (production, sharing the database) refuses their
+/// sessions, so a test-site cookie can't be used on the real site.
+#[tokio::test]
+async fn test_site_dev_accounts_never_work_on_production() {
+    let Some(test_site) = app_with(|c| {
+        c.read_only = true;
+        c.dev_login = true;
+    }) else {
+        return;
+    };
+    let mut b = Browser::new(&test_site);
+    assert_eq!(b.get("/api/auth/config").await.json()["devLogin"], true);
+    let email = format!("{}@example.com", unique("anyone"));
+    let res = b
+        .json(
+            Method::POST,
+            "/api/auth/dev-login",
+            json!({ "email": email }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert_eq!(b.get("/api/auth/me").await.json()["user"]["email"], email);
+    let saved = b
+        .json(Method::PUT, "/api/me/answers", json!({"answers": []}))
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+
+    let production = app().unwrap();
+    let mut stolen = Browser::new(&production);
+    stolen.jar = b.jar.clone();
+    assert!(stolen.get("/api/auth/me").await.json()["user"].is_null());
+    assert_eq!(
+        stolen.get("/api/me/profile").await.status,
+        StatusCode::UNAUTHORIZED
+    );
 }

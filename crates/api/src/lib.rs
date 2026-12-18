@@ -41,6 +41,7 @@ pub mod ai_scores;
 pub mod alerts;
 pub mod alexa;
 pub mod alexa_verify;
+pub mod answer_index;
 pub mod answer_match;
 pub mod answers;
 pub mod assist;
@@ -81,6 +82,7 @@ use accounts::gemini::GeminiClient;
 use accounts::gmail::GmailClient;
 use accounts::google::GoogleVerifier;
 use accounts::groq::GroqClient;
+use accounts::pinecone::PineconeClient;
 use accounts::storage::Storage;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
@@ -111,11 +113,20 @@ pub struct Config {
     pub max_users: Option<i64>,
     /// `Secure` cookies with the `__Host-` prefix. On whenever `VERCEL` is set.
     pub secure_cookies: bool,
-    /// `POST /api/auth/dev-login`: only the local dev binary turns this on, and
-    /// never when `VERCEL` is set.
+    /// `POST /api/auth/dev-login`: email-only sign-in to a separate `dev:`
+    /// account. On in the local dev binary and on read-only Vercel deploys (the
+    /// test site); never on production. A server without it refuses sessions
+    /// of `dev:` accounts, so one made on the test site can't be used on the
+    /// real site (they share the database).
     pub dev_login: bool,
     /// Vercel Cron sends `Authorization: Bearer $CRON_SECRET`.
     pub cron_secret: Option<String>,
+    /// Refuse every request that could change data, except signing in and
+    /// out (`http::read_only`). On by default on Vercel builds that aren't
+    /// production: the test site shares production's database but has its
+    /// own `DATA_KEYS` and storage (docs/environments.md). `READ_ONLY=0|1`
+    /// overrides.
+    pub read_only: bool,
     pub max_resumes: i64,
     pub max_user_bytes: i64,
     pub uploads_per_day: i64,
@@ -155,6 +166,11 @@ pub struct Config {
     pub look_up_links: bool,
     /// The Alexa skill: its account-linking client and skill id.
     pub alexa: alexa::Settings,
+    /// Pinecone answer-index operations per day, all users together
+    /// (`ANSWER_INDEX_OPS_PER_DAY`): each document written and each question
+    /// searched is one. 5,000 a day keeps a month inside Pinecone Starter's
+    /// free read/write units and embedding tokens.
+    pub answer_index_ops_per_day: i64,
 }
 
 impl Default for Config {
@@ -167,6 +183,7 @@ impl Default for Config {
             secure_cookies: false,
             dev_login: false,
             cron_secret: None,
+            read_only: false,
             max_resumes: 10,
             max_user_bytes: 12 * 1024 * 1024,
             uploads_per_day: 5,
@@ -187,6 +204,7 @@ impl Default for Config {
             look_up_links: true,
             ai_scores_per_day: 60,
             alexa: alexa::Settings::default(),
+            answer_index_ops_per_day: 5000,
         }
     }
 }
@@ -199,6 +217,16 @@ pub(crate) fn env_list(name: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// `READ_ONLY` if set, else true on any Vercel deployment that isn't
+/// production (`VERCEL_ENV` is `preview` or `development`).
+fn read_only_from_env() -> bool {
+    match std::env::var("READ_ONLY").ok().as_deref().map(str::trim) {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => std::env::var("VERCEL_ENV").is_ok_and(|env| !env.is_empty() && env != "production"),
+    }
 }
 
 fn env_int(name: &str, default: i64) -> i64 {
@@ -220,17 +248,19 @@ impl Config {
         let d = Config::default();
         let on_vercel = std::env::var_os("VERCEL").is_some();
         let max_users = env_int("MAX_USERS", d.max_users.unwrap_or(0));
+        let read_only = read_only_from_env();
         Self {
             signups_open: env_flag("SIGNUPS_OPEN"),
             signup_allowlist: env_list("SIGNUP_ALLOWLIST"),
             owner_subs: env_list("OWNER_SUBS"),
             max_users: (max_users > 0).then_some(max_users),
             secure_cookies: on_vercel || env_flag("COOKIE_SECURE"),
-            dev_login: false,
+            dev_login: read_only,
             cron_secret: std::env::var("CRON_SECRET")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| s.len() >= 16),
+            read_only,
             max_resumes: env_int("MAX_RESUMES", d.max_resumes),
             max_user_bytes: env_int("MAX_USER_BYTES", d.max_user_bytes),
             uploads_per_day: env_int("UPLOADS_PER_DAY", d.uploads_per_day),
@@ -259,6 +289,10 @@ impl Config {
             look_up_links: d.look_up_links,
             ai_scores_per_day: env_int("AI_SCORES_PER_DAY", d.ai_scores_per_day),
             alexa: alexa::Settings::from_env(),
+            answer_index_ops_per_day: env_int(
+                "ANSWER_INDEX_OPS_PER_DAY",
+                d.answer_index_ops_per_day,
+            ),
         }
     }
 
@@ -300,6 +334,9 @@ pub struct Inner {
     /// The AI resume match's embeddings; `None` with neither a Cloudflare
     /// token nor a Gemini key.
     pub embedder: Option<semantic::Embedder>,
+    /// Finds saved answers asked in other words (Pinecone); `None`
+    /// without `PINECONE_INDEX_HOST`/`PINECONE_API_KEY`: word overlap only.
+    pub answer_index: Option<PineconeClient>,
 }
 
 #[derive(Clone)]
@@ -339,7 +376,16 @@ impl AppState {
             gemini,
             groq,
             embedder,
+            answer_index: None,
         }))
+    }
+
+    /// Turns on the Pinecone answer index. Call before the state is shared.
+    pub fn with_answer_index(mut self, client: PineconeClient) -> Self {
+        let inner =
+            Arc::get_mut(&mut self.0).expect("with_answer_index before the state is shared");
+        inner.answer_index = Some(client);
+        self
     }
 
     /// Turns on the Gmail connector. Call before the state is shared.
@@ -370,7 +416,10 @@ impl AppState {
         }
         let google = GoogleVerifier::new(std::env::var("GOOGLE_CLIENT_ID").ok());
         let gmail = GmailClient::from_env(&config.notify.site_url);
-        let state = Self::new(db, keys, Storage::from_env(), google, config);
+        let mut state = Self::new(db, keys, Storage::from_env(), google, config);
+        if let Some(index) = PineconeClient::from_env() {
+            state = state.with_answer_index(index);
+        }
         match gmail {
             Some(client) => {
                 let ids = GoogleVerifier::new(Some(client.client_id().to_owned()));
@@ -600,6 +649,10 @@ pub fn router(state: AppState) -> Router {
         .merge(cookie_routes)
         .merge(token_routes)
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http::read_only,
+        ))
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -626,6 +679,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "runtime": "rust",
         "version": env!("CARGO_PKG_VERSION"),
         "database": state.db.is_some(),
+        "readOnly": state.config.read_only,
         "encryption": state.keys.is_ok(),
         "storage": state.storage.driver(),
         "googleSignIn": state.google.client_id().is_some(),
@@ -634,6 +688,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "draftProviders": providers,
         "aiMatch": state.embedder.as_ref().map(|e| e.provider()),
         "reviewProviders": semantic::review_providers(&state),
+        "answerIndex": state.answer_index.is_some(),
         "alexa": {
             "verifiesRequests": state.config.alexa.verify_requests,
             "skillIdSet": state.config.alexa.skill_id.is_some(),

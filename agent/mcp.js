@@ -10,8 +10,9 @@
 // watch`) does the same without Claude; the two never drive the browser at
 // the same time.
 //
-// Submitting from here: only items every rule passed, with "mode": "submit"
-// in config.json, after you said yes in chat (submit_ready, confirm: true).
+// Submitting from here: only send_approved, and only for applications the
+// user approved on the board's Queue page (never in chat). Each is filled
+// again, checked against what they approved, and only then submitted.
 // Signing in and creating accounts: the extension does it with the job-site
 // login saved on the board, only when the run allows it (accounts).
 //
@@ -30,17 +31,6 @@ for (const k of ['log', 'info', 'warn', 'debug']) console[k] = (...a) => log(`co
 const config = loadConfig();
 const portal = new Portal(config);
 const browser = new Browser(config, 'mcp');
-// The extension, connected by itself from config.autofillToken when it
-// isn't yet (no window needed).
-async function connected() {
-  let st = await browser.status();
-  if (!st.connected && config.autofillToken) {
-    await browser.connect(config.autofillToken).catch(() => false);
-    st = await browser.status();
-  }
-  return st;
-}
-const NOT_CONNECTED = "The extension in the agent browser isn't connected. Put an autofill token from the board's Settings page in the agent's config.json as \"autofillToken\" (it connects by itself, with or without a window), then run again.";
 
 const text = (t, structured) => ({
   content: [{ type: 'text', text: t }],
@@ -56,7 +46,9 @@ const safe = (fn) => async (args) => {
   }
 };
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.5.15' });
+const NOT_CONNECTED = "The extension in the agent browser isn't connected: on the board's Auto-apply page press Connect the agent and run the settings command it shows (or press Connect to the job board in the extension's side panel there). Then run again.";
+
+const server = new McpServer({ name: 'jobboard-agent', version: '1.6.1' });
 
 server.registerTool(
   'agent_status',
@@ -87,7 +79,7 @@ server.registerTool(
     }
     const hints = [];
     if (out.queue.error) hints.push('Agent token missing or wrong: create one on the board (Auto-apply page) and save the config again.');
-    if (out.extension?.connected === false) hints.push(NOT_CONNECTED);
+    if (out.extension?.connected === false) hints.push("Connect the agent browser: on the board's Auto-apply page press Connect the agent and run the settings command it shows (or press Connect to the job board in the extension's side panel there).");
     return text(JSON.stringify(out) + (hints.length ? '\n' + hints.join('\n') : ''), out);
   })
 );
@@ -171,7 +163,7 @@ server.registerTool(
     const open = q.items || [];
     const todo = item_ids?.length ? open.filter((i) => item_ids.includes(i.id)) : open.filter((i) => i.status === 'queued').slice(0, limit);
     if (!todo.length) return text('Nothing to do: no queued items' + (item_ids?.length ? ' with those ids' : '') + '.');
-    const st = await connected();
+    const st = await browser.status();
     if (!st.connected) return text(NOT_CONNECTED);
     const out = [];
     for (const item of todo) {
@@ -238,7 +230,7 @@ server.registerTool(
     const q = await portal.queue();
     const approved = (q.items || []).filter((i) => i.status === 'approved' && (!item_ids?.length || item_ids.includes(i.id)));
     if (!approved.length) return text('Nothing approved to send. The user approves applications on the Queue page.');
-    const st = await connected();
+    const st = await browser.status();
     if (!st.connected) return text(NOT_CONNECTED);
     const out = [];
     for (const item of approved) {

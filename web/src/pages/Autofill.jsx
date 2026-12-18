@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
-import { formatBytes, usePrivateQuery } from '../account.js';
+import { usePrivateQuery } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
 import WorkdayLogin from '../components/WorkdayLogin.jsx';
 import { Link } from '../router.jsx';
-import { Tokens } from './Settings.jsx';
-import { newerVersion, useInstalledExtension } from '../extension.js';
+import ConnectExtension from '../components/ConnectExtension.jsx';
+import { installCommand, newerVersion, osName, pasteInto, updateCommand, useInstalledExtension } from '../extension.js';
 
-// Getting the autofill extension: download, load it in developer mode,
-// connect it with a token. The zip is built from extension/ on every deploy
+// Getting the autofill extension: download, load it in developer mode, then
+// one click connects it (components/ConnectExtension.jsx; no key to copy).
+// Right after it's installed the extension opens this page with ?connect=1
+// and it connects by itself. The zip is built from extension/ on every deploy
 // (web/scripts/pack-extension.mjs), so it always matches the site.
 
 const ZIP = '/downloads/job-board-extension.zip';
@@ -49,25 +51,26 @@ function useBuildInfo() {
   return info;
 }
 
-// Which version this browser runs, next to the one this site ships.
-function UpdateStatus({ latest }) {
-  const have = useInstalledExtension();
+// Only when this browser runs an older version than the site ships. The
+// extension's "update" notification links here (#updating).
+function UpdateNotice({ latest, have }) {
+  const outdated = !!latest && !!have && newerVersion(latest, have);
   useEffect(() => {
-    if (window.location.hash === '#updating') document.getElementById('updating')?.scrollIntoView({ block: 'start' });
-  }, []);
-  if (!latest) return null;
-  if (!have)
-    return <p className="muted small">The current version is {latest}. (Versions before 1.24.1 don't tell this page which one you have.)</p>;
-  if (newerVersion(latest, have))
-    return (
+    if (outdated && window.location.hash === '#updating') document.getElementById('updating')?.scrollIntoView({ block: 'start' });
+  }, [outdated]);
+  if (!outdated) return null;
+  const cmd = updateCommand();
+  return (
+    <section className="card section" id="updating">
       <p>
-        <strong>
-          You have {have}; {latest} is out.
-        </strong>{' '}
-        Run the command below.
+        <strong>Version {latest} is out</strong> (you have {have}). Paste into {pasteInto()}:
       </p>
-    );
-  return <p className="muted small">You're on {have}, the current version.</p>;
+      <div className="copy-row">
+        <code>{cmd}</code>
+        <Copy value={cmd} />
+      </div>
+    </section>
+  );
 }
 
 function browserName() {
@@ -81,162 +84,127 @@ function AutofillPage() {
   const info = useBuildInfo();
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
+  const have = useInstalledExtension();
   const browser = browserName();
   const extensionsUrl = `${browser}://extensions`;
-  const origin = window.location.origin;
-  const hasResume = resumes.data?.resumes?.length > 0;
-  const hasProfile = (profile.data?.version ?? 0) > 0;
+  const os = osName();
+  // An old copy here refused this board: show the reinstall, not the update.
+  const [refused, setRefused] = useState(false);
+  const command = installCommand(browser);
+  const missing = [
+    resumes.data && !resumes.data.resumes?.length && <Link key="r" to="/resumes">upload a resume</Link>,
+    profile.data && !(profile.data.version > 0) && <Link key="p" to="/profile">fill in your profile</Link>,
+  ].filter(Boolean);
+  // ?connect=1: the extension just opened this page (it connects on any
+  // visit now); dropped from the address so it doesn't linger.
+  const [auto] = useState(() => new URLSearchParams(window.location.search).has('connect'));
+  useEffect(() => {
+    if (!auto) return;
+    const u = new URL(window.location.href);
+    u.searchParams.delete('connect');
+    window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+  }, [auto]);
 
   const welcome = new URLSearchParams(window.location.search).has('welcome');
-  const folder = info?.folder || 'job-board-extension';
+  // The folder picker's "go to a path" shortcut, and its button, by system.
+  const pick =
+    os === 'mac' ? (
+      <>
+        press <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>G</kbd>, paste, Enter, then <strong>Select</strong>
+      </>
+    ) : (
+      <>
+        press <kbd>Ctrl</kbd> <kbd>L</kbd>, paste, Enter, then <strong>{os === 'windows' ? 'Select Folder' : 'Select'}</strong>
+      </>
+    );
+  const install = (
+    <section className="card section">
+      <h3>Install</h3>
+      <p className="muted small">Paste into {pasteInto()}:</p>
+      <div className="copy-row">
+        <code>{command}</code>
+        <Copy value={command} />
+      </div>
+      <p className="muted small">Then, on the page it opens ({extensionsUrl}):</p>
+      <ol className="substeps">
+        <li>
+          Turn on <strong>Developer mode</strong> (top right).
+        </li>
+        <li>
+          Click <strong>Load unpacked</strong>.
+        </li>
+        <li>
+          Pick <strong>Downloads › job-board-extension</strong>: {pick}.
+        </li>
+      </ol>
+      <p className="muted small">
+        It connects by itself.
+        {info && (
+          <>
+            {' '}
+            Version {info.version} ·{' '}
+            <a href={ZIP} download>
+              .zip instead
+            </a>
+          </>
+        )}
+      </p>
+    </section>
+  );
   return (
     <>
       {welcome && (
         <div className="card welcome">
-          <h2>You're set up. One last step</h2>
+          <h2>One last step</h2>
           <p>
-            Install the extension (about 2 minutes) and job forms fill themselves. Or <Link to="/">browse jobs</Link> first.
+            Install the extension and job forms fill themselves. Or <Link to="/">browse jobs</Link> first.
           </p>
         </div>
       )}
       <div className="page-head">
         <h2>Autofill extension</h2>
-        <p className="muted">
-          Fills job applications from your profile and resumes. You review and submit; with Auto-apply it submits only what
-          you approved on the Queue page.
-        </p>
+        <p className="muted">Fills job applications from your profile and resumes. You review and submit.</p>
       </div>
 
-      <section className="card section">
-        <h3>Before you start</h3>
-        <ul className="checklist">
-          <li className={hasResume ? 'done' : ''}>
-            {hasResume ? '✓' : '○'} <Link to="/resumes">Upload a resume</Link>
-            {hasResume ? ` (${resumes.data.resumes.length})` : ''}
-          </li>
-          <li className={hasProfile ? 'done' : ''}>
-            {hasProfile ? '✓' : '○'} <Link to="/profile">Fill in your profile</Link>
-          </li>
-        </ul>
-      </section>
+      {missing.length > 0 && (
+        <p className="notice">
+          First, {missing.reduce((acc, el, i) => (i ? [...acc, ' and ', el] : [el]), [])}.
+        </p>
+      )}
 
-      <ol className="steps">
-        <li className="card">
-          <h3>Download and unzip</h3>
-          {info === undefined ? (
-            <div className="skeleton skeleton-row" />
-          ) : info ? (
-            <>
-              <a className="btn" href={ZIP} download>
-                Download extension (.zip)
-              </a>
-              <p className="muted small">
-                Version {info.version} · {formatBytes(info.bytes)} · Chrome, Brave, Edge or Arc
-              </p>
-            </>
-          ) : (
-            <p className="notice">The download isn't available on this server build yet.</p>
-          )}
-          <p>
-            Unzip it and keep the <code>{folder}</code> folder somewhere permanent, like Documents.
-          </p>
-        </li>
+      {!refused && <UpdateNotice latest={info?.version} have={have} />}
 
-        <li className="card">
-          <h3>Load it in your browser</h3>
-          <ol className="substeps">
-            <li>
-              Open this in the address bar:
-              <div className="copy-row">
-                <code>{extensionsUrl}</code>
-                <Copy value={extensionsUrl} />
-              </div>
-            </li>
-            <li>
-              Turn on <strong>Developer mode</strong> (top right).
-            </li>
-            <li>
-              Click <strong>Load unpacked</strong> and pick the <code>{folder}</code> folder.
-            </li>
-          </ol>
-        </li>
-
-        <li className="card">
-          <h3>Connect it</h3>
-          <ol className="substeps">
-            <li>
-              Click the extension's icon and paste this site's address:
-              <div className="copy-row">
-                <code>{origin}</code>
-                <Copy value={origin} />
-              </div>
-            </li>
-            <li>
-              Create a token below, paste it in, and click <strong>Connect</strong>.
-            </li>
-          </ol>
-        </li>
-      </ol>
-
-      <Tokens />
+      {have && <ConnectExtension onElsewhere={() => setRefused(true)} />}
+      {refused && (
+        <p className="notice">
+          An old copy is set up for another site. In <code>{extensionsUrl}</code>, click <strong>Remove</strong> on every
+          Job Board Capture, then install it again:
+        </p>
+      )}
+      {(!have || refused) && install}
 
       <WorkdayLogin />
 
-      <section className="card section">
-        <h3>How to use it</h3>
+      <details className="card section">
+        <summary>
+          <strong>How to use it</strong>
+        </summary>
         <ol className="substeps">
           <li>Open a job's application form.</li>
           <li>
-            Click <strong>Autofill</strong> on the page, pick a resume, then <strong>Fill this page</strong>. (Other
-            sites: use the extension's icon.)
+            Click <strong>Autofill</strong> on the page (or the extension's icon), pick a resume, then{' '}
+            <strong>Fill this page</strong>.
           </li>
           <li>
-            Read anything under <strong>AI drafts</strong>: open questions ("Why do you want to work here?") drafted by
-            Google Gemini from the job and your resume. Edit them, or press Redraft.
-          </li>
-          <li>
-            Answer anything under <strong>Needs you</strong> and submit. Afterwards it offers to save your new answers.
+            Check <strong>AI drafts</strong> (open questions, drafted by Google Gemini) and answer anything under{' '}
+            <strong>Needs you</strong>. Then submit.
           </li>
         </ol>
-        <p className="muted">
-          AI drafts never answer work authorization, sponsorship, EEO, pay or date questions, and the extension never
-          submits for you. (To have Claude work through your queue and submit full matches, see{' '}
-          <Link to="/auto-apply">Auto-apply</Link>.) Turn them off in the extension's settings; see <Link to="/privacy">Privacy</Link> for
-          what is sent.
-        </p>
-      </section>
-
-      <section className="card section" id="updating">
-        <h3>Updating</h3>
-        <UpdateStatus latest={info?.version} />
-        <p>
-          When a new version is out, the extension says so (a notification, <strong>NEW</strong> on its icon, and a
-          banner on this site). Run one command; your settings stay.
-        </p>
-        <p className="muted small">Windows (PowerShell):</p>
-        <div className="copy-row">
-          <code>{`irm ${origin}/update-extension.ps1 | iex`}</code>
-          <Copy value={`irm ${origin}/update-extension.ps1 | iex`} />
-        </div>
-        <p className="muted small">Mac (Terminal):</p>
-        <div className="copy-row">
-          <code>{`curl -fsSL ${origin}/update-extension.sh | bash`}</code>
-          <Copy value={`curl -fsSL ${origin}/update-extension.sh | bash`} />
-        </div>
         <p className="muted small">
-          A copy loaded straight from a git checkout of this project is left alone: run <code>git pull</code> there and
-          it reloads itself.
+          AI never answers work authorization, sponsorship, EEO, pay or date questions, and the extension never submits
+          for you (for that, see <Link to="/auto-apply">Auto-apply</Link>). What is sent: <Link to="/privacy">Privacy</Link>.
         </p>
-      </section>
-
-      <section className="card section">
-        <h3>Help grow the board (optional)</h3>
-        <p>
-          Tick <strong>Share job listings I browse</strong> in the extension to add the public jobs you see to this board.
-          Never forms, sign-ins or anything you type.
-        </p>
-      </section>
-
+      </details>
     </>
   );
 }

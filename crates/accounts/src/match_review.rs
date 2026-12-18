@@ -194,9 +194,14 @@ fn schema(ids: &[&str]) -> Value {
     })
 }
 
+/// The ids the resumes were sent under ("r1", ...).
+fn keys(resumes: &[ReviewResume]) -> Vec<&str> {
+    resumes.iter().map(|r| r.key.as_str()).collect()
+}
+
 /// The `generateContent` body for `model`.
 pub fn gemini_body(model: &str, prompt: &str, resumes: &[ReviewResume]) -> Value {
-    let ids: Vec<&str> = resumes.iter().map(|r| r.key.as_str()).collect();
+    let ids = keys(resumes);
     let mut config = json!({
         "responseMimeType": "application/json",
         "responseSchema": schema(&ids),
@@ -269,7 +274,7 @@ fn messages(prompt: &str) -> Value {
 
 /// The chat completion body (Groq, OpenAI-compatible) for `model`.
 pub fn chat_body(model: &str, prompt: &str, resumes: &[ReviewResume]) -> Value {
-    let ids: Vec<&str> = resumes.iter().map(|r| r.key.as_str()).collect();
+    let ids = keys(resumes);
     let thinks = crate::drafting::reasons(model);
     let mut body = json!({
         "model": model,
@@ -290,7 +295,7 @@ pub fn chat_body(model: &str, prompt: &str, resumes: &[ReviewResume]) -> Value {
 
 /// The Workers AI body (`/ai/run/{model}`, JSON mode).
 pub fn workers_body(prompt: &str, resumes: &[ReviewResume]) -> Value {
-    let ids: Vec<&str> = resumes.iter().map(|r| r.key.as_str()).collect();
+    let ids = keys(resumes);
     json!({
         "messages": messages(prompt),
         "response_format": { "type": "json_schema", "json_schema": chat_schema(&ids) },

@@ -36,6 +36,8 @@ const CONCURRENCY = 8;
 const REQ_TIMEOUT_MS = 10_000;
 const PAGE_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_PAGES = 100;
+// Says who we are, like the other probes: never a browser's user agent.
+const UA = 'job-aggregator-probe/1.0';
 
 const ATS_PROBES = [
   {
@@ -84,15 +86,13 @@ function slugVariants({ name, website }) {
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (nameDash) add(nameDash);
-  const nameFlat = nameDash.replace(/-/g, '');
-  if (nameFlat) add(nameFlat);
+  add(nameDash);
+  add(nameDash.replace(/-/g, ''));
 
   if (website) {
     try {
       const host = new URL(website).hostname.replace(/^www\./, '');
-      const stem = host.split('.')[0];
-      add(stem);
+      add(host.split('.')[0]);
     } catch {}
   }
   return [...out];
@@ -103,7 +103,7 @@ async function quickJson(url) {
   const t = setTimeout(() => ctrl.abort(), REQ_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
-      headers: { 'user-agent': 'job-aggregator-probe/1.0', accept: 'application/json' },
+      headers: { 'user-agent': UA, accept: 'application/json' },
       signal: ctrl.signal,
     });
     clearTimeout(t);
@@ -115,6 +115,33 @@ async function quickJson(url) {
   }
 }
 
+// Minimal robots.txt check for some paths: the `*` group and ours. No
+// robots.txt (or an unreadable one) allows everything, as usual.
+async function robotsAllows(origin, paths) {
+  let text;
+  try {
+    const res = await fetch(`${origin}/robots.txt`, {
+      headers: { 'user-agent': UA, accept: 'text/plain' },
+      signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
+    });
+    if (!res.ok) return true;
+    text = await res.text();
+  } catch {
+    return true;
+  }
+  let applies = false;
+  const disallowed = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/#.*/, '').trim();
+    const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i);
+    if (!m) continue;
+    const [, key, value] = m;
+    if (/^user-agent$/i.test(key)) applies = value.trim() === '*' || /job-aggregator/i.test(value);
+    else if (applies && /^disallow$/i.test(key) && value.trim()) disallowed.push(value.trim());
+  }
+  return paths.every((p) => !disallowed.some((d) => d === '/' || p.startsWith(d)));
+}
+
 async function fetchPageHtml(page) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), PAGE_TIMEOUT_MS);
@@ -122,8 +149,7 @@ async function fetchPageHtml(page) {
     const url = page <= 1 ? 'https://topstartups.io/' : `https://topstartups.io/?page=${page}`;
     const res = await fetch(url, {
       headers: {
-        'user-agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'user-agent': UA,
         accept: 'text/html,application/xhtml+xml',
         'accept-language': 'en-US,en;q=0.9',
       },
@@ -196,10 +222,7 @@ function isUsHq(hq) {
     if (t.length === 2 && US_STATES.has(t)) return true;
   }
   // Match well-known US-only city spellings without state abbreviation.
-  if (/\b(san francisco|new york|nyc|brooklyn|los angeles|seattle|boston|chicago|austin|denver|atlanta|miami|houston|dallas|portland|washington dc)\b/i.test(hq)) {
-    return true;
-  }
-  return false;
+  return /\b(san francisco|new york|nyc|brooklyn|los angeles|seattle|boston|chicago|austin|denver|atlanta|miami|houston|dallas|portland|washington dc)\b/i.test(hq);
 }
 
 async function verifyGreenhouse(slug, companyName) {
@@ -237,13 +260,9 @@ async function probeOne(company, existingKeys) {
       const data = await quickJson(probe.url(slug));
       if (!data || !probe.hasJobs(data)) continue;
 
-      // Verify before returning
-      let verdict;
-      if (probe.source === 'greenhouse') {
-        verdict = await verifyGreenhouse(slug, company.name);
-      } else {
-        verdict = verifyProvenance(slug, company);
-      }
+      const verdict = probe.source === 'greenhouse'
+        ? await verifyGreenhouse(slug, company.name)
+        : verifyProvenance(slug, company);
       if (!verdict.ok) {
         return { hit: { source: probe.source, slug, company, rejected: verdict.reason } };
       }
@@ -272,6 +291,12 @@ async function main() {
     process.stderr.write(s + '\n');
   };
 
+  // The first page and the ?page=N pages after it.
+  if (!(await robotsAllows('https://topstartups.io', ['/', '/?page=2']))) {
+    log('topstartups.io robots.txt disallows crawling its listing: stopping.');
+    process.exitCode = 1;
+    return;
+  }
   log(`scraping topstartups.io up to ${maxPages} pages…`);
 
   const seenCompanies = new Map(); // normName → { name, website, hq }

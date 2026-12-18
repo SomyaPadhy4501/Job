@@ -50,7 +50,7 @@ const EEO_LABELS = {
 export const BOARD_EMPTY = { role: '', level: '', sponsorship: '', restriction: '', view: '' };
 export const BOARD_OPTIONS = {
   role: [['', 'Any role type'], ['SWE', 'SWE / SDE'], ['MLE', 'ML Engineer'], ['AI', 'AI / Research'], ['DS', 'Data Scientist'], ['DATA_ENG', 'Data Engineer'], ['SRE', 'DevOps / SRE'], ['SECURITY', 'Security'], ['MOBILE', 'Mobile']],
-  level: [['', 'Any level (entry + mid)'], ['entry', 'Entry-level only'], ['mid', 'Mid-level (1-2 YOE)'], ['early', 'Entry or mid']],
+  level: [['', 'Entry & mid'], ['entry', 'Entry / new grad'], ['mid', 'Mid-level']],
   sponsorship: [['', 'Sponsors visas (confirmed)'], ['ANY', 'Any sponsorship'], ['NO', 'Sponsorship: NO'], ['UNKNOWN', 'Sponsorship: UNKNOWN']],
   restriction: [['', 'Hide no-sponsorship / ITAR / clearance'], ['all', 'Show all roles'], ['only', 'Only restricted roles']],
   view: [['', 'Group by company'], ['list', 'Flat list']],
@@ -80,7 +80,10 @@ const LANGUAGE_LEVELS = [
 ];
 const numberOrNull = (v) => (v === '' ? null : Number(v));
 
-const EMPTY_EDU = { school: '', degree: '', field: '', gpa: '', startDate: '', endDate: '' };
+// The profile with the sections the editor always shows (`board`, `ai`) filled in.
+const withDefaults = (profile) => ({ ...profile, board: { ...BOARD_EMPTY, ...profile.board }, ai: { resumeMatch: null, ...profile.ai } });
+
+const EMPTY_EDU ={ school: '', degree: '', field: '', gpa: '', startDate: '', endDate: '' };
 const EMPTY_JOB = { company: '', title: '', location: '', startDate: '', endDate: '', current: null, description: '' };
 
 export default function Profile() {
@@ -98,7 +101,7 @@ function ProfilePage() {
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    if (data) setDraft({ ...structuredClone(data.profile), board: { ...BOARD_EMPTY, ...data.profile.board }, ai: { resumeMatch: null, ...data.profile.ai } });
+    if (data) setDraft(withDefaults(structuredClone(data.profile)));
   }, [data]);
 
   const save = useMutation({
@@ -129,8 +132,7 @@ function ProfilePage() {
   );
   // Compare with the board defaults the draft adds, so profiles saved before
   // `board` existed don't look edited.
-  const stored = { ...data.profile, board: { ...BOARD_EMPTY, ...data.profile.board }, ai: { resumeMatch: null, ...data.profile.ai } };
-  const dirty = JSON.stringify(draft) !== JSON.stringify(stored);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(withDefaults(data.profile));
 
   return (
     <form
@@ -630,12 +632,14 @@ function ResumeHistory() {
   );
 }
 
+const historyOf = (resume) => ({ education: resume.parsed?.education || [], experience: resume.parsed?.experience || [] });
+
 function HistoryEditor({ id }) {
   const qc = useQueryClient();
   const { data, isLoading, error } = usePrivateQuery(['resume', id], `/api/me/resumes/${id}`);
   const [draft, setDraft] = useState(null);
   useEffect(() => {
-    if (data) setDraft({ education: data.parsed?.education || [], experience: data.parsed?.experience || [] });
+    if (data) setDraft(historyOf(data));
   }, [data]);
   const save = useMutation({
     mutationFn: () => api(`/api/me/resumes/${id}/history`, { method: 'PUT', body: draft }),
@@ -643,8 +647,7 @@ function HistoryEditor({ id }) {
   });
   if (isLoading || !draft) return <div className="skeleton skeleton-row" />;
   if (error) return <p className="error">{error.message}</p>;
-  const original = { education: data.parsed?.education || [], experience: data.parsed?.experience || [] };
-  const dirty = JSON.stringify(draft) !== JSON.stringify(original);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(historyOf(data));
   const setList = (k) => (rows) => {
     save.reset();
     setDraft((d) => ({ ...d, [k]: rows }));

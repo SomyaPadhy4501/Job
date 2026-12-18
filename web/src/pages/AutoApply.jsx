@@ -5,6 +5,7 @@ import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import ModePicker from '../components/ModePicker.jsx';
 import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
+import { AGENT_BROWSER, kindOf, retireKeys } from '../connections.js';
 
 // Setting up the apply agent (agent/): a runner on your own computer that
 // works your apply queue by itself and reports on Telegram, plus optional
@@ -81,11 +82,12 @@ const TAILOR_CHOICES = [
   })),
 ];
 
-function configJson(origin, token, accounts, tailor) {
+function configJson(origin, keys, accounts, tailor) {
   return JSON.stringify(
     {
       portalUrl: origin,
-      agentToken: token || 'PASTE-YOUR-AGENT-TOKEN-HERE',
+      agentToken: keys?.agent || 'PRESS-CONNECT-THE-AGENT-FIRST',
+      extensionToken: keys?.extension || 'PRESS-CONNECT-THE-AGENT-FIRST',
       accounts,
       drafts: true,
       tailor,
@@ -102,33 +104,37 @@ function saveCommand(mac, json) {
   return `New-Item -ItemType Directory -Force "$env:USERPROFILE\\.jobboard-agent" | Out-Null; Set-Content -Encoding utf8 "$env:USERPROFILE\\.jobboard-agent\\config.json" '${oneLine}'`;
 }
 
-function AgentToken({ onToken }) {
+// One click makes both keys the agent needs: its own (queue and statuses
+// only, scope `agent`) and one for the extension in its browser (an autofill
+// key named AGENT_BROWSER), which the agent connects by itself. They go
+// straight into the settings command in step 3, never shown on their own.
+// The agent's older keys are turned off, so setting it up again never piles
+// them up.
+function ConnectAgent({ onKeys, made }) {
   const qc = useQueryClient();
-  const [fresh, setFresh] = useState(null);
   const create = useMutation({
-    mutationFn: () => api('/api/me/agent-tokens', { method: 'POST', body: { label: 'Apply agent' } }),
-    onSuccess: (d) => {
-      setFresh(d.token);
-      onToken(d.token);
-      qc.invalidateQueries({ queryKey: ['tokens'] });
+    mutationFn: async () => {
+      const agent = await api('/api/me/agent-tokens', { method: 'POST', body: { label: 'Apply agent' } });
+      const extension = await api('/api/me/tokens', { method: 'POST', body: { label: AGENT_BROWSER } });
+      await retireKeys((t) => kindOf(t) === 'agent', agent.info.id);
+      await retireKeys((t) => kindOf(t) === 'autofill' && t.label === AGENT_BROWSER, extension.info.id);
+      return { agent: agent.token, extension: extension.token };
     },
+    onSuccess: onKeys,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
   });
   return (
     <>
-      {fresh ? (
-        <div className="token-once">
-          <p>
-            <strong>Your agent token.</strong> It's shown only once, and it's already filled into the command in step 3.
-          </p>
-          <code>{fresh}</code>
-          <Copy value={fresh} />
-        </div>
-      ) : (
-        <button className="btn" disabled={create.isPending} onClick={() => create.mutate()}>
-          {create.isPending ? 'Creating…' : 'Create agent token'}
-        </button>
-      )}
-      <ReauthNotice error={create.error} onDone={() => create.reset()} />
+      {made ? (
+        <p>
+          <strong>✓ Keys made.</strong> They’re filled into the command in step 3; run it, then start the agent.
+          (Pressing again makes new ones and turns these off.)
+        </p>
+      ) : null}
+      <button className={made ? 'btn btn-small btn-ghost' : 'btn'} disabled={create.isPending} onClick={() => create.mutate()}>
+        {create.isPending ? 'Connecting…' : made ? 'Make new keys' : 'Connect the agent'}
+      </button>
+      <ReauthNotice error={create.error} onDone={() => create.mutate()} />
       {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
     </>
   );
@@ -195,11 +201,14 @@ function MuseSetup() {
   const qc = useQueryClient();
   const [made, setMade] = useState(null);
   const create = useMutation({
-    mutationFn: () => api('/api/me/muse-tokens', { method: 'POST', body: { label: 'Muse' } }),
-    onSuccess: (d) => {
-      setMade(d);
-      qc.invalidateQueries({ queryKey: ['tokens'] });
+    // One Muse at a time: a new key turns the old one off.
+    mutationFn: async () => {
+      const d = await api('/api/me/muse-tokens', { method: 'POST', body: { label: 'Muse' } });
+      await retireKeys((t) => kindOf(t) === 'muse', d.info.id);
+      return d;
     },
+    onSuccess: setMade,
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
   });
   const url = made?.mcpUrl || `${window.location.origin}/api/mcp`;
   const prompt = musePrompt(url, made?.token);
@@ -261,7 +270,7 @@ function MuseSetup() {
       <p className="muted small">
         What Muse gets goes to Meta's servers, under Meta's terms: each queued job, the values for the fields it asks
         about, and your resume file for that job (through a link that works for 15 minutes). Job sites see a cloud
-        computer, so expect more CAPTCHAs than on your own. To cut Muse off, revoke the "Muse" token in{' '}
+        computer, so expect more CAPTCHAs than on your own. To cut Muse off, disconnect it in{' '}
         <Link to="/settings">Settings</Link>.
       </p>
     </section>
@@ -272,14 +281,14 @@ function AutoApplyPage() {
   const info = useAgentBuild();
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
-  const [token, setToken] = useState('');
+  const [keys, setKeys] = useState(null);
   const [mac, setMac] = useState(isMac);
   const [accounts, setAccounts] = useState(true);
   const [tailor, setTailor] = useState('off');
   const origin = window.location.origin;
   const hasResume = resumes.data?.resumes?.length > 0;
   const hasProfile = (profile.data?.version ?? 0) > 0;
-  const json = configJson(origin, token, accounts, tailor);
+  const json = configJson(origin, keys, accounts, tailor);
   const folder = info?.folder || 'job-board-agent';
   const register = `claude mcp add --scope user jobboard-agent -- node "$PWD${mac ? '/' : '\\'}mcp.js"`;
   const configPath = mac ? '~/.jobboard-agent/config.json' : '%USERPROFILE%\\.jobboard-agent\\config.json';
@@ -372,12 +381,13 @@ function AutoApplyPage() {
 
       <ol className="steps">
         <li className="card">
-          <h3>Create an agent token</h3>
+          <h3>Connect the agent</h3>
           <p>
-            The token lets the agent read your queue and match scores, and mark jobs. It can't read your profile, answers
-            or resume files. It expires on its own, and you can revoke it in <Link to="/settings">Settings</Link>.
+            One click connects the agent and its browser. The agent itself can only read your queue and match scores and
+            mark jobs; the extension in its browser fills forms from your profile, as in yours. See or disconnect them in{' '}
+            <Link to="/settings">Settings</Link>.
           </p>
-          <AgentToken onToken={setToken} />
+          <ConnectAgent onKeys={setKeys} made={!!keys} />
         </li>
 
         <li className="card">
@@ -437,7 +447,7 @@ function AutoApplyPage() {
           </p>
           <p>
             Run this in {shell}. It writes <code>{configPath}</code>
-            {token ? ' with your token filled in.' : '. Create the token in step 1 first, or replace the placeholder by hand.'}
+            {keys ? ' with both keys filled in.' : '. Press Connect the agent in step 1 first: it fills in the keys.'}
           </p>
           <pre className="code-block">{json}</pre>
           <div className="copy-row">
@@ -451,7 +461,7 @@ function AutoApplyPage() {
         </li>
 
         <li className="card">
-          <h3>Start it, and connect its browser once</h3>
+          <h3>Start it</h3>
           <ol className="substeps">
             <li>
               In the <code>{folder}</code> folder run:
@@ -460,9 +470,8 @@ function AutoApplyPage() {
               extension loaded. That's the agent's window, apart from your normal browser.
             </li>
             <li>
-              The first time, it tells you (here in the terminal and on Telegram) that the extension isn't connected. In
-              that window, open the extension's side panel and paste an autofill token from the{' '}
-              <Link to="/autofill">Autofill page</Link>. The window remembers it.
+              Its browser connects by itself with the key from step 3: nothing to paste there. (An agent older than 1.6.0
+              asks you to: update it from the download above.)
             </li>
             <li>
               To start it whenever you sign in to your computer, run <code>npm run startup:on</code> once (
@@ -527,7 +536,7 @@ function AutoApplyPage() {
         <ul className="substeps">
           <li>
             Nothing is sent unless you approve it. To stop it, press Ctrl+C in its window (and{' '}
-            <code>npm run startup:off</code>). To cut it off entirely, revoke the "Apply agent" token in{' '}
+            <code>npm run startup:off</code>). To cut it off entirely, disconnect it in{' '}
             <Link to="/settings">Settings</Link>.
           </li>
           <li>

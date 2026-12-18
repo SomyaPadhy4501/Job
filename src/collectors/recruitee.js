@@ -15,7 +15,8 @@ const { fetchJson } = require('./http');
 
 function buildLocation(o) {
   const base = o.location || [o.city, o.state_name, o.country].filter(Boolean).join(', ');
-  return o.remote ? (base ? `${base}, Remote` : 'Remote') : base;
+  if (!o.remote) return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 function mapPosting(o, { slug, displayName }) {

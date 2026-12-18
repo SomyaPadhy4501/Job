@@ -266,8 +266,6 @@
     if (sys?.next) return sys.next(doc);
     return one(buttons(doc).filter((b) => NEXT.test(words(b)) && !NEVER.test(words(b)) && !FINAL.test(words(b))));
   }
-  // The button that sends the application: the system's own, else the one
-  // button worded as a final submit. None when unsure.
   // A final button the site still holds back (Rippling's "Apply" is
   // aria-disabled until its form is complete): the page is the last step
   // all the same.
@@ -279,6 +277,8 @@
       )
     );
   }
+  // The button that sends the application: the system's own, else the one
+  // button worded as a final submit. None when unsure.
   function submitButton(doc) {
     const sys = sysFor(doc);
     if (sys?.submit) return sys.submit(doc);

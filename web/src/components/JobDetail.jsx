@@ -401,9 +401,10 @@ function Translation({ job }) {
 }
 
 function MoreAtCompany({ job, filters, onSelect, statusFor }) {
+  const companyFilters = { ...filters, company: job.company_name, page: 1, limit: 30 };
   const q = useQuery({
-    queryKey: ['jobs', { ...filters, company: job.company_name, page: 1, limit: 30 }],
-    queryFn: () => fetchJobs({ ...filters, company: job.company_name, page: 1, limit: 30 }),
+    queryKey: ['jobs', companyFilters],
+    queryFn: () => fetchJobs(companyFilters),
     staleTime: 60_000,
   });
   // The company filter is a substring match: keep this company's own rows.
@@ -449,6 +450,18 @@ function TailorLaunch({ job }) {
       </a>
     </div>
   );
+}
+
+// The queue button's tooltip: whether the job is queued, and who works on it.
+function queueButtonTitle(queued, auto) {
+  if (queued) {
+    return auto
+      ? 'In your apply queue: auto-apply in this browser works on it. Press to take it out (s).'
+      : 'In your apply queue: the apply agent works on it. Press to take it out (s).';
+  }
+  return auto
+    ? 'Add to your apply queue: auto-apply in this browser fills it, and you approve it on the Queue page before it is sent (s).'
+    : 'Add to your apply queue: the apply agent applies to queued jobs (s).';
 }
 
 export default function JobDetail({ job, filters, onClose, onSelect, tracking, isLoading, error }) {
@@ -518,7 +531,7 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
               <button
                 type="button"
                 className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`}
-                title={status === 'saved' ? autoApplySupported(job.apply_url) ? 'In your apply queue: auto-apply in this browser works on it. Press to take it out (s).' : 'In your apply queue: the apply agent works on it. Press to take it out (s).' : autoApplySupported(job.apply_url) ? 'Add to your apply queue: auto-apply in this browser fills it, and you approve it on the Queue page before it is sent (s).' : 'Add to your apply queue: the apply agent applies to queued jobs (s).'}
+                title={queueButtonTitle(status === 'saved', autoApplySupported(job.apply_url))}
                 aria-pressed={status === 'saved'}
                 onClick={() => set(status === 'saved' ? 'new' : 'saved')}
               >

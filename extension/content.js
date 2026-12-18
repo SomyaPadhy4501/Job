@@ -46,6 +46,7 @@
   }
 
   const ctx = () => ({ pageUrl: location.href, company: pageCompany(), findLink });
+  const withTemplate = (rows, tpl) => rows.map((r) => (isPlaceholder(r) ? { ...r, apply_url: fillTemplate(tpl, r) } : r));
 
   // Responses usually arrive before the page has rendered its job links, and
   // findLink needs those links. So bodies are held, and extraction runs once
@@ -84,7 +85,7 @@
       const { allowSensitive } = await chrome.storage.local.get({ allowSensitive: false });
       if (!allowSensitive) return;
       const tpl = KNOWN_TEMPLATES[location.hostname];
-      if (tpl) rows = rows.map((r) => (isPlaceholder(r) ? { ...r, apply_url: fillTemplate(tpl, r) } : r));
+      if (tpl) rows = withTemplate(rows, tpl);
       if (location.href === c.pageUrl && !privatePage(location.href)) post(rows);
       return;
     }
@@ -164,13 +165,8 @@
         if (!res.ok) continue;
         // eslint-disable-next-line no-await-in-loop
         const body = await res.text();
-        if (body.trimStart().startsWith('{')) {
-          const d = descriptionFromJson(JSON.parse(body));
-          if (d) return d;
-        } else {
-          const d = descriptionFromHtml(body);
-          if (d) return d;
-        }
+        const d = body.trimStart().startsWith('{') ? descriptionFromJson(JSON.parse(body)) : descriptionFromHtml(body);
+        if (d) return d;
       } catch { /* try the next source */ }
     }
     return '';
@@ -198,7 +194,7 @@
     }
     if (!tpl) return rows;
     if (tpl !== stored) await chrome.storage.local.set({ [key]: tpl });
-    return rows.map((r) => (isPlaceholder(r) ? { ...r, apply_url: fillTemplate(tpl, r) } : r));
+    return withTemplate(rows, tpl);
   }
 
   async function probe(url) {

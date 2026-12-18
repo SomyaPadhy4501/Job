@@ -156,11 +156,14 @@ function postingDetails(posting) {
   ]
     .map(([heading, body]) => {
       const text = asLines(body);
-      return text ? (heading ? `${heading}:\n${text}` : text) : '';
+      if (!text) return '';
+      return heading ? `${heading}:\n${text}` : text;
     })
     .filter(Boolean);
 
-  const places = Array.isArray(posting.jobLocation) ? posting.jobLocation : posting.jobLocation ? [posting.jobLocation] : [];
+  let places = [];
+  if (Array.isArray(posting.jobLocation)) places = posting.jobLocation;
+  else if (posting.jobLocation) places = [posting.jobLocation];
   const countries = [
     ...new Set(
       places
