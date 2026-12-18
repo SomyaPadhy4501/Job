@@ -18,6 +18,7 @@
   const framed = window !== window.top;
   const formTop = () =>
     document.querySelector('#application-form,#application_form,form:has(input,textarea,select)');
+  const pageTitle = () => F.clean(document.querySelector('h1')?.textContent || document.title);
   let adapter = AutofillAdapters.create(document, ats);
   // Messages to the extension. After the extension is updated or reloaded,
   // this copy of the script is orphaned and sendMessage throws at once: that
@@ -258,11 +259,11 @@
     const t = String(value || '').startsWith('local:') && localTailored.find((l) => l.id === value);
     return t ? { id: t.id, title: t.title, fileName: t.fileName, mimeType: 'application/pdf', local: true } : null;
   };
+  const bytesOf = (base64) => Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
   async function localFile(resume) {
     const r = await send({ type: 'tailoredLocal:file', id: resume.id });
     if (!r?.ok) throw new Error(r?.error || 'The tailored resume couldn’t be read from the extension.');
-    const bytes = Uint8Array.from(atob(r.base64), (ch) => ch.charCodeAt(0));
-    return new File([bytes], r.name || resume.fileName, { type: 'application/pdf' });
+    return new File([bytesOf(r.base64)], r.name || resume.fileName, { type: 'application/pdf' });
   }
   async function tailorApi(type, params = {}) {
     const r = await send({ type: 'tailor:' + type, ...params });
@@ -331,7 +332,7 @@
       ]);
       if (version !== generation) return;
       account = data;
-      const title = F.clean(document.querySelector('h1')?.textContent || document.title);
+      const title = pageTitle();
       picker.add(new Option('Leave resume empty', ''));
       const [ranked, fields, mine, kept] = await Promise.all([
         rank(data, title, settings.autofillDefault),
@@ -462,13 +463,17 @@
     observer.observe(document.documentElement, { childList: true, subtree: true });
     check();
   }
+  // How many fields this frame's form has (0 when collecting them fails).
+  function formFieldCount() {
+    try {
+      return adapter.collect().length;
+    } catch {
+      return 0;
+    }
+  }
   // "Autofill this page" in the side panel: open here if this frame has a form.
   function openFromPanel() {
-    try {
-      if (!adapter.collect().length) return false;
-    } catch {
-      return false;
-    }
+    if (!formFieldCount()) return false;
     activate();
     show();
     return true;
@@ -482,11 +487,7 @@
     else if (msg?.type === 'autofill:openHere' && openFromPanel()) reply({ opened: true });
     else if (msg?.type === 'autofill:agentFill') {
       // Only the frame holding a form answers (any frame, like openHere).
-      let here = false;
-      try {
-        here = adapter.collect().length > 0;
-      } catch {}
-      if (!here) return;
+      if (!formFieldCount()) return;
       agentFill(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
       return true;
     } else if (msg?.type === 'autofill:agentSignIn') {
@@ -513,19 +514,12 @@
       agentSummary(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err) }));
       return true;
     } else if (msg?.type === 'autofill:agentCheck') {
-      let here = false;
-      try {
-        here = adapter.collect().length > 0;
-      } catch {}
-      if (!here) return;
+      if (!formFieldCount()) return;
       agentCheck(msg).then(reply, (err) => reply({ ok: false, error: 'failed', message: explain(err), problems: err?.problems || [] }));
       return true;
     } else if (msg?.type === 'autofill:agentProbe') {
       // Whether this frame holds an application form (nothing is filled).
-      let count = 0;
-      try {
-        count = adapter.collect().length;
-      } catch {}
+      const count = formFieldCount();
       if (count) reply({ ok: true, url: location.href, ats, framed, count, step: step() });
     }
   });
@@ -592,8 +586,7 @@
   };
   async function fileFor(resume, binding) {
     const file = await api('getResume', { id: resume.id, binding });
-    const bytes = Uint8Array.from(atob(file.base64), (ch) => ch.charCodeAt(0));
-    return new File([bytes], file.fileName || resume.fileName, { type: file.mimeType || resume.mimeType });
+    return new File([bytesOf(file.base64)], file.fileName || resume.fileName, { type: file.mimeType || resume.mimeType });
   }
   // ─── Drafted answers (Claude, from your tailored application) ──────────
   // Free-text questions still empty get "Draft with Claude": one short run
@@ -630,10 +623,13 @@
   // An education or experience row's box (Workday's "education-4--degree"
   // too, should its row go unrecognized): never an AI question.
   const inRow = (d) => !!d.row || /^(?:education|workExperience)-\d+--/.test(d.el?.id || '');
+  // A question still waiting for you, its box on the page and empty.
+  const stillOpen = (r) =>
+    r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d);
   // Still-empty open questions an AI may draft (F.draftCandidates).
   function draftableRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter(stillOpen)
       .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, maxLength: r.d.el?.maxLength, record: r }));
     return F.draftCandidates(items).map((item) => item.record);
   }
@@ -644,7 +640,7 @@
   // its own choices go to you to pick from, never an AI's draft.)
   function choiceRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter(stillOpen)
       .map((r) => {
         // `ask`: a question your profile answers (a language, a license,
         // travel) that it didn't settle this time: the AI may, with the same facts.
@@ -759,7 +755,7 @@
   // field each asks for (F.lookupCandidates), and it's filled from there.
   function lookupRecords(records) {
     const items = records
-      .filter((r) => r.group === 'Needs you' && !r.action && !r.values?.choices?.length && r.d.el?.isConnected && !inRow(r.d) && adapter.blank(r.d))
+      .filter(stillOpen)
       .map((r) => ({ label: r.d.label, type: r.d.type, kind: F.classify(r.d).kind, record: r }));
     return F.lookupCandidates(items).map((item) => item.record);
   }
@@ -774,7 +770,7 @@
           label: F.clean(r.d.label).slice(0, 1000),
           ...(r.d.el?.maxLength > 0 ? { maxLength: r.d.el.maxLength } : {}),
         }));
-        const title = F.clean(document.querySelector('h1')?.textContent || document.title);
+        const title = pageTitle();
         const { id } = await tailorApi('draft', { folder: app.folder, job: { title, company: companyName(), url: location.href }, questions });
         for (let t = 0; t < 100; t++) {
           await pause(3000);
@@ -842,7 +838,7 @@
   // One request for these records' questions; `previous`: the drafts a
   // Redraft replaces. Answers come back in the records' order.
   async function askDrafts(list, binding, resumeId, previous = []) {
-    const title = F.clean(document.querySelector('h1')?.textContent || document.title);
+    const title = pageTitle();
     const company = jobCompany();
     const questions = list.map((r, i) =>
       r.choice
@@ -1078,8 +1074,7 @@
   }
   async function tailoredFile(app, which) {
     const file = await tailorApi('file', { folder: app.folder, which });
-    const bytes = Uint8Array.from(atob(file.base64), (ch) => ch.charCodeAt(0));
-    return new File([bytes], file.name, { type: file.mime || 'application/pdf' });
+    return new File([bytesOf(file.base64)], file.name, { type: file.mime || 'application/pdf' });
   }
   function render(records) {
     // AI drafts first: filled, but each one is yours to read and edit.
@@ -1233,7 +1228,7 @@
         records.push({ d, group, reason, values: attached ? [attached.name] : [] });
       }
       if (attachedResume && resume && !local && matched)
-        api('matchChoice', { binding: data.binding, job: { title: F.clean(document.querySelector('h1')?.textContent || document.title) }, resumeId: resume.id }).catch(() => {});
+        api('matchChoice', { binding: data.binding, job: { title: pageTitle() }, resumeId: resume.id }).catch(() => {});
       if (!active()) return;
       await adapter.expand(profile, active);
       if (!active()) return;
@@ -1686,10 +1681,10 @@
       options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && r.seen?.length ? r.seen : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
         .slice(0, 30)
         .map((o) => F.clean(o).slice(0, 80)),
-      // What a search list showed when nothing in it was taken: offered as
-      // suggestions (you may still type your own).
       // The row it's in, as the page numbers it ("Education 2").
       row: d.row?.name || '',
+      // What a search list showed when nothing in it was taken: offered as
+      // suggestions (you may still type your own).
       searched: Array.isArray(r.seen) ? r.seen.slice(0, 20).map((o) => F.clean(o).slice(0, 80)) : [],
       blank: (() => {
         try {
@@ -1701,11 +1696,14 @@
       })(),
     };
   }
-  async function agentFill(opts = {}) {
-    if (!openFromPanel()) return { ok: false, error: 'no_form', message: 'No application form in this frame.' };
-    // openFromPanel started show(): wait for the profile and resume list.
+  // openFromPanel started show(): wait up to 20 s for the profile and resume list.
+  async function panelReady() {
     const until = Date.now() + 20_000;
     while ((!account || fill.disabled || busy) && Date.now() < until) await pause(200);
+  }
+  async function agentFill(opts = {}) {
+    if (!openFromPanel()) return { ok: false, error: 'no_form', message: 'No application form in this frame.' };
+    await panelReady();
     if (!account) return { ok: false, error: 'not_connected', message: F.clean(status.textContent) || 'The extension is not connected.' };
     if (fill.disabled || busy) return { ok: false, error: 'busy', message: 'The panel is still busy.' };
     if (opts.resumeId) {
@@ -1779,8 +1777,7 @@
   // approved one from the job board with this extension's own token.
   async function agentCheck(opts = {}) {
     if (!openFromPanel()) return { ok: false, error: 'no_form', message: 'No application form in this frame.' };
-    const until = Date.now() + 20_000;
-    while ((!account || fill.disabled || busy) && Date.now() < until) await pause(200);
+    await panelReady();
     if (!account) return { ok: false, error: 'not_connected', message: F.clean(status.textContent) || 'The extension is not connected.' };
     const summary = opts.summary;
     if (!summary || !Array.isArray(summary.fields)) return { ok: false, error: 'no_summary', message: 'The approved application is missing.' };
@@ -2127,7 +2124,7 @@
   function summaryOf(items, resume, steps) {
     const summary = F.autoSummary(items, {
       url: location.href,
-      title: F.clean(document.querySelector('h1')?.textContent || document.title),
+      title: pageTitle(),
       company: jobCompany(),
       resume: resume ? { id: resume.id, name: resume.title || resume.fileName } : null,
       filledAt: new Date().toISOString(),
@@ -2572,12 +2569,6 @@
     return false;
   }
 
-  // One step of an approved application, before anything is pressed: every
-  // approved answer typed into its own field, every field checked against
-  // what you approved (a new required question stops it), and the
-  // agreements you read ticked. Throws `stopped(...)` with the problems.
-  // Returns whether this is the last step. Used by auto-apply's submit and
-  // by the apply agent's (agentCheck).
   // What a field holds now, for the check against your approval. A choice
   // you approved among boxes ("No, I do not have a disability…") that the
   // page now draws as boxes apart, each its own field under the question:
@@ -2585,8 +2576,9 @@
   function choiceValue(d, f, here, grouped) {
     const approved = F.clean(f.value);
     if (d.type !== 'checkbox' || (d.members?.length || 1) > 1 || !approved || /^checked$/i.test(approved)) return F.clean(adapter.read(d));
-    const label = F.summaryKeys([{ label: itemLabel(d), type: d.type }])[0].replace(/\|\d+$/, '');
-    const apart = here.filter(([x]) => x.type === 'checkbox' && (x.members?.length || 1) === 1 && F.summaryKeys([{ label: itemLabel(x), type: x.type }])[0].replace(/\|\d+$/, '') === label);
+    const labelOf = (x) => F.summaryKeys([{ label: itemLabel(x), type: x.type }])[0].replace(/\|\d+$/, '');
+    const label = labelOf(d);
+    const apart = here.filter(([x]) => x.type === 'checkbox' && (x.members?.length || 1) === 1 && labelOf(x) === label);
     if (apart.length < 2) return F.clean(adapter.read(d));
     const picked = [];
     for (const [box, key] of apart) {
@@ -2598,6 +2590,12 @@
     }
     return picked.join('; ');
   }
+  // One step of an approved application, before anything is pressed: every
+  // approved answer typed into its own field, every field checked against
+  // what you approved (a new required question stops it), and the
+  // agreements you read ticked. Throws `stopped(...)` with the problems.
+  // Returns whether this is the last step. Used by auto-apply's submit and
+  // by the apply agent's (agentCheck).
   async function checkApprovedStep(summary, page, final, title) {
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
@@ -2696,7 +2694,8 @@
       await goOn(next, title);
       return false;
     }
-    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);    const button = Flows.submitButton(document) || adapter.submitButton().el;
+    if (adapter.challenge()) throw new Error(CAPTCHA_STOP);
+    const button = Flows.submitButton(document) || adapter.submitButton().el;
     if (!button) throw new Error('Couldn’t find the Submit button on this page. Use Open to apply yourself.');
     // The worker notes the press before it happens: the page may navigate.
     const go = await report({ id: task.id, stage: 'clicking' });

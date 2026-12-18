@@ -142,36 +142,26 @@
     const two = labels.slice(-2).join('.');
     return TWO_PART.test(two) && labels.length >= 3 ? labels.slice(-3).join('.') : two;
   }
+  // An https page's system's `field` list, else the employer's own domain.
+  function systemDomains(href, field) {
+    let url;
+    try {
+      url = new URL(href);
+    } catch {
+      return [];
+    }
+    if (url.protocol !== 'https:') return [];
+    const system = applySystem(url.hostname);
+    if (system) return [...SYSTEMS[system][field]];
+    const own = siteDomain(url.hostname);
+    return own ? [own] : [];
+  }
   // Where this page's emails may come from: its system's mail domains, plus
   // the employer's own domain on a company-hosted page.
-  function mailDomains(href) {
-    let url;
-    try {
-      url = new URL(href);
-    } catch {
-      return [];
-    }
-    if (url.protocol !== 'https:') return [];
-    const system = applySystem(url.hostname);
-    if (system) return [...SYSTEMS[system].mail];
-    const own = siteDomain(url.hostname);
-    return own ? [own] : [];
-  }
+  const mailDomains = (href) => systemDomains(href, 'mail');
   // Where an emailed "verify your account" link for this page may point: its
   // system's hosts, or the employer's own domain.
-  function linkHosts(href) {
-    let url;
-    try {
-      url = new URL(href);
-    } catch {
-      return [];
-    }
-    if (url.protocol !== 'https:') return [];
-    const system = applySystem(url.hostname);
-    if (system) return [...SYSTEMS[system].hosts];
-    const own = siteDomain(url.hostname);
-    return own ? [own] : [];
-  }
+  const linkHosts = (href) => systemDomains(href, 'hosts');
   // Whether a link's host is one of these domains or below one.
   function hostWithin(href, domains) {
     try {

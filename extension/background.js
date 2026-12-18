@@ -102,6 +102,12 @@ async function addLog(entry) {
   await chrome.storage.local.set({ log: log.slice(0, LOG_MAX) });
 }
 
+function badge(tabId, color, text) {
+  if (tabId == null) return;
+  chrome.action.setBadgeBackgroundColor({ color, tabId });
+  chrome.action.setBadgeText({ text, tabId });
+}
+
 async function handleJobs(msg, tabId) {
   const s = await getSettings();
   if (!s.enabled) return;
@@ -118,10 +124,7 @@ async function handleJobs(msg, tabId) {
       const r = await globalThis.AutofillShare(msg.pageUrl, fresh);
       fresh.forEach((row) => sentIds.add(row.external_id));
       await addLog({ host, found: fresh.length, inserted: r.inserted, updated: r.updated, rejected: r.rejected + r.refused, shared: true });
-      if (tabId != null) {
-        chrome.action.setBadgeBackgroundColor({ color: '#1a7f37', tabId });
-        chrome.action.setBadgeText({ text: String(r.inserted + r.updated), tabId });
-      }
+      badge(tabId, '#1a7f37', String(r.inserted + r.updated));
     } catch (err) {
       await addLog({ host, found: fresh.length, error: err.message, shared: true });
     }
@@ -143,16 +146,10 @@ async function handleJobs(msg, tabId) {
       ? `${fresh[0].job_title} | ${fresh[0].location}`
       : undefined;
     await addLog({ host, found: fresh.length, inserted, updated, rejected, sample });
-    if (tabId != null) {
-      chrome.action.setBadgeBackgroundColor({ color: '#1a7f37', tabId });
-      chrome.action.setBadgeText({ text: String(inserted + updated), tabId });
-    }
+    badge(tabId, '#1a7f37', String(inserted + updated));
   } catch (err) {
     await addLog({ host, found: fresh.length, error: err.message });
-    if (tabId != null) {
-      chrome.action.setBadgeBackgroundColor({ color: '#cf222e', tabId });
-      chrome.action.setBadgeText({ text: '!', tabId });
-    }
+    badge(tabId, '#cf222e', '!');
   }
 }
 
@@ -165,6 +162,7 @@ const isSensitiveUrl = (u) => {
 // closes that window once the last page has had time to report.
 async function openBoards({ scheduled }) {
   const s = await getSettings();
+  const run = scheduled ? 'scheduled run' : 'manual run';
   // Never open LinkedIn / Indeed / Glassdoor on a schedule (see extract.js).
   const boards = (s.boards || []).filter((u) => !isSensitiveUrl(u)).slice(0, MAX_BOARDS);
   if (!boards.length) return;
@@ -174,7 +172,7 @@ async function openBoards({ scheduled }) {
   const { shareListings } = await chrome.storage.local.get({ shareListings: false });
   if (!s.token && !shareListings) {
     await addLog({
-      host: scheduled ? 'scheduled run' : 'manual run',
+      host: run,
       found: 0,
       error: 'nothing would be sent. Turn on “Share job listings I browse” and connect your account',
     });
@@ -188,7 +186,7 @@ async function openBoards({ scheduled }) {
     await sleep(STAGGER_MS);
     await chrome.tabs.create({ windowId: win.id, url, active: false }).catch(() => {});
   }
-  await addLog({ host: scheduled ? 'scheduled run' : 'manual run', found: boards.length, inserted: 0, updated: 0, rejected: 0, note: 'boards opened' });
+  await addLog({ host: run, found: boards.length, inserted: 0, updated: 0, rejected: 0, note: 'boards opened' });
 
   // Safety net for tabs that never report (no jobs found, page blocked).
   // An alarm, not a timer: Chrome stops an idle service worker after ~30 s,

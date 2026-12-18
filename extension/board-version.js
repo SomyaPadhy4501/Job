@@ -16,11 +16,7 @@
   if (location.origin !== board && !local) return;
   document.documentElement.dataset.jobBoardExtension = chrome.runtime.getManifest().version;
   window.dispatchEvent(new Event('job-board-extension'));
-  // Auto-apply (autoapply.js): the board's Queue page says there's work (a
-  // job queued, or one you approved). Only a nudge: it carries nothing, and
-  // the worker asks the board itself what to do.
-  // "Open and fill" carries only a queue item's id: the worker asks the
-  // board where that job is.
+  const QUEUE_ID = /^[0-9a-f-]{36}$/i;
   let last = 0;
   async function tailored(data) {
     const rid = String(data.rid || '').slice(0, 64);
@@ -59,11 +55,16 @@
       tailored(e.data);
       return;
     }
+    // Auto-apply (autoapply.js): the board's Queue page says there's work (a
+    // job queued, or one you approved). Only a nudge: it carries nothing, and
+    // the worker asks the board itself what to do.
+    // "Open and fill" carries only a queue item's id: the worker asks the
+    // board where that job is.
     if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;
     const id = String(e.data.id || '');
-    if (type === 'job-board:auto-apply-open' && !/^[0-9a-f-]{36}$/i.test(id)) return;
+    if (type === 'job-board:auto-apply-open' && !QUEUE_ID.test(id)) return;
     // You pressed Retry (or Fill again, Approve) on this job: always passed on.
-    const fresh = type === 'job-board:auto-apply' && /^[0-9a-f-]{36}$/i.test(String(e.data.fresh || '')) ? String(e.data.fresh) : '';
+    const fresh = type === 'job-board:auto-apply' && QUEUE_ID.test(String(e.data.fresh || '')) ? String(e.data.fresh) : '';
     if (!fresh && Date.now() - last < 1500) return;
     last = Date.now();
     try {
