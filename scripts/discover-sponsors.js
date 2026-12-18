@@ -149,7 +149,7 @@ async function probeWorkday(tenants) {
         if (s && s.total > 0 && s.usOnPage > 0) kept.push({ site, ...s });
       }
       // The tenant exists on this shard; no other shard will have it.
-      return kept.length ? { tenant, wd, sites: kept } : { tenant, wd, sites: [] };
+      return { tenant, wd, sites: kept };
     }
   }
   return null;
@@ -284,11 +284,12 @@ async function main() {
   for (const r of results) {
     if (!r || r.__error) continue;
     const tag = `${r.approvals} H-1B approvals (${r.key})`;
+    const name = r.name.replace(/'/g, "\\'");
     if (r.workday) {
       const strong = r.workday.tenant === r.joined;
       for (const s of r.workday.sites.slice(0, 3)) {
         auto.push({
-          line: `  { source: 'workday', slug: '${r.workday.tenant}-${s.site.toLowerCase()}', tenant: '${r.workday.tenant}', wd: '${r.workday.wd}', site: '${s.site}', displayName: '${r.name.replace(/'/g, "\\'")}' },`,
+          line: `  { source: 'workday', slug: '${r.workday.tenant}-${s.site.toLowerCase()}', tenant: '${r.workday.tenant}', wd: '${r.workday.wd}', site: '${s.site}', displayName: '${name}' },`,
           note: `${s.total} postings, ${tag}${strong ? '' : ' — CHECK tenant match'}`,
           approvals: r.approvals,
         });
@@ -304,13 +305,13 @@ async function main() {
     if (p.kind === 'workday') {
       const [, tenant, wd, site] = p.m;
       auto.push({
-        line: `  { source: 'workday', slug: '${tenant}-${site.toLowerCase()}', tenant: '${tenant}', wd: '${wd}', site: '${site}', displayName: '${r.name.replace(/'/g, "\\'")}' },`,
+        line: `  { source: 'workday', slug: '${tenant}-${site.toLowerCase()}', tenant: '${tenant}', wd: '${wd}', site: '${site}', displayName: '${name}' },`,
         note: `linked from ${p.careersUrl}, ${tag}`,
         approvals: r.approvals,
       });
     } else {
       auto.push({
-        line: `  { source: '${p.kind}', slug: '${p.m[1]}', displayName: '${r.name.replace(/'/g, "\\'")}' },`,
+        line: `  { source: '${p.kind}', slug: '${p.m[1]}', displayName: '${name}' },`,
         note: `linked from ${p.careersUrl}, ${tag}`,
         approvals: r.approvals,
       });

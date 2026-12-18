@@ -27,32 +27,8 @@ const REQ_TIMEOUT_MS = 12_000;
 const DEFAULT_TOP_N = 400;
 const UA = 'job-aggregator (+https://github.com/SomyaPadhy4501/Job)';
 
-const SUFFIXES = [
-  'technology-solutions-us', 'technology-solutions', 'consultancy-svcs',
-  'global-services', 'business-services', 'services-inc', 'americas', 'america',
-  'us-llp', 'usa-inc', 'usa', 'llp', 'llc', 'inc', 'ltd', 'limited', 'corp',
-  'corporation', 'company', 'co', 'plc', 'lp', 'pc', 'group', 'holdings',
-  'technologies', 'technology', 'tech', 'systems', 'solutions', 'software',
-  'labs', 'associates', 'partners', 'consulting', 'international', 'us',
-];
-
-function stripSuffixes(key) {
-  let parts = key.split('-').filter(Boolean);
-  let changed = true;
-  while (changed && parts.length > 1) {
-    changed = false;
-    for (const suf of SUFFIXES) {
-      const sufParts = suf.split('-');
-      if (sufParts.length >= parts.length) continue;
-      if (parts.slice(-sufParts.length).join('-') === suf) {
-        parts = parts.slice(0, -sufParts.length);
-        changed = true;
-        break;
-      }
-    }
-  }
-  return parts;
-}
+// Same suffix stripping as the other probes; slug variants differ (no 'group' guess).
+const { stripSuffixes } = require('./ats-slugs');
 
 function slugCandidates(key) {
   const core = stripSuffixes(key);

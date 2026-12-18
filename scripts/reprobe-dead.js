@@ -74,12 +74,13 @@ const ATS = {
 
 async function findReplacement(entry) {
   const name = entry.displayName || entry.slug;
+  const quoted = name.replace(/'/g, "\\'");
   for (const slug of slugVariants(name, entry.slug)) {
     for (const [kind, probe] of Object.entries(ATS)) {
       if (kind === entry.source && slug === entry.slug) continue; // the dead one
       // eslint-disable-next-line no-await-in-loop
       const n = await probe(slug, name);
-      if (n > 0) return { how: 'ats-probe', line: `{ source: '${kind}', slug: '${slug}', displayName: '${name.replace(/'/g, "\\'")}' }`, jobs: n };
+      if (n > 0) return { how: 'ats-probe', line: `{ source: '${kind}', slug: '${slug}', displayName: '${quoted}' }`, jobs: n };
     }
   }
   const words = String(name).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
@@ -89,17 +90,17 @@ async function findReplacement(entry) {
   if (page && !page.manual && page.m) {
     if (page.kind === 'workday') {
       const [, tenant, wd, site] = page.m;
-      return { how: `careers page ${page.careersUrl}`, line: `{ source: 'workday', slug: '${tenant}-${site.toLowerCase()}', tenant: '${tenant}', wd: '${wd}', site: '${site}', displayName: '${name.replace(/'/g, "\\'")}' }` };
+      return { how: `careers page ${page.careersUrl}`, line: `{ source: 'workday', slug: '${tenant}-${site.toLowerCase()}', tenant: '${tenant}', wd: '${wd}', site: '${site}', displayName: '${quoted}' }` };
     }
     if (!(page.kind === entry.source && page.m[1] === entry.slug)) {
-      return { how: `careers page ${page.careersUrl}`, line: `{ source: '${page.kind}', slug: '${page.m[1]}', displayName: '${name.replace(/'/g, "\\'")}' }` };
+      return { how: `careers page ${page.careersUrl}`, line: `{ source: '${page.kind}', slug: '${page.m[1]}', displayName: '${quoted}' }` };
     }
   }
   if (page && page.manual) return { how: `careers page ${page.careersUrl}`, note: `${page.kind} — extension board` };
   const wd = await probeWorkday([stem]);
   if (wd && wd.sites.length) {
     const site = wd.sites[0].site;
-    return { how: 'workday robots.txt', line: `{ source: 'workday', slug: '${wd.tenant}-${site.toLowerCase()}', tenant: '${wd.tenant}', wd: '${wd.wd}', site: '${site}', displayName: '${name.replace(/'/g, "\\'")}' }` };
+    return { how: 'workday robots.txt', line: `{ source: 'workday', slug: '${wd.tenant}-${site.toLowerCase()}', tenant: '${wd.tenant}', wd: '${wd.wd}', site: '${site}', displayName: '${quoted}' }` };
   }
   return null;
 }

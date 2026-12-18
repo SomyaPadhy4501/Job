@@ -84,15 +84,13 @@ function slugVariants({ name, website }) {
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (nameDash) add(nameDash);
-  const nameFlat = nameDash.replace(/-/g, '');
-  if (nameFlat) add(nameFlat);
+  add(nameDash);
+  add(nameDash.replace(/-/g, ''));
 
   if (website) {
     try {
       const host = new URL(website).hostname.replace(/^www\./, '');
-      const stem = host.split('.')[0];
-      add(stem);
+      add(host.split('.')[0]);
     } catch {}
   }
   return [...out];
@@ -196,10 +194,7 @@ function isUsHq(hq) {
     if (t.length === 2 && US_STATES.has(t)) return true;
   }
   // Match well-known US-only city spellings without state abbreviation.
-  if (/\b(san francisco|new york|nyc|brooklyn|los angeles|seattle|boston|chicago|austin|denver|atlanta|miami|houston|dallas|portland|washington dc)\b/i.test(hq)) {
-    return true;
-  }
-  return false;
+  return /\b(san francisco|new york|nyc|brooklyn|los angeles|seattle|boston|chicago|austin|denver|atlanta|miami|houston|dallas|portland|washington dc)\b/i.test(hq);
 }
 
 async function verifyGreenhouse(slug, companyName) {
@@ -237,13 +232,9 @@ async function probeOne(company, existingKeys) {
       const data = await quickJson(probe.url(slug));
       if (!data || !probe.hasJobs(data)) continue;
 
-      // Verify before returning
-      let verdict;
-      if (probe.source === 'greenhouse') {
-        verdict = await verifyGreenhouse(slug, company.name);
-      } else {
-        verdict = verifyProvenance(slug, company);
-      }
+      const verdict = probe.source === 'greenhouse'
+        ? await verifyGreenhouse(slug, company.name)
+        : verifyProvenance(slug, company);
       if (!verdict.ok) {
         return { hit: { source: probe.source, slug, company, rejected: verdict.reason } };
       }

@@ -7,8 +7,8 @@
 // public Greenhouse / Lever / Ashby job-board APIs with a handful of slug
 // variants derived from the company name, YC slug, and website domain.
 //
-// Output: JSON arrays of `{ source, slug, displayName }` entries — one array
-// per ATS — ready to copy-paste into src/config.js::COMPANIES. Only prints
+// Output: config-ready `{ source, slug, displayName }` lines, one block per
+// ATS, to copy into src/config.js::COMPANIES. Only prints
 // companies that (a) aren't already registered and (b) currently have at
 // least one open posting on that ATS.
 //
@@ -53,7 +53,7 @@ function slugVariants(company) {
     out.add(v);
   };
 
-  if (company.slug) add(company.slug);
+  add(company.slug);
 
   const nameDash = (company.name || '')
     .toLowerCase()
@@ -62,16 +62,13 @@ function slugVariants(company) {
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (nameDash) add(nameDash);
-
-  const nameFlat = nameDash.replace(/-/g, '');
-  if (nameFlat) add(nameFlat);
+  add(nameDash);
+  add(nameDash.replace(/-/g, ''));
 
   if (company.website) {
     try {
       const host = new URL(company.website).hostname.replace(/^www\./, '');
-      const stem = host.split('.')[0];
-      add(stem);
+      add(host.split('.')[0]);
     } catch {
       /* ignore malformed url */
     }
@@ -107,8 +104,7 @@ async function probeOne(company, existingKeys) {
       const key = `${probe.source}:${slug}`;
       if (existingKeys.has(key)) return null; // already in COMPANIES, skip
       const data = await quickJson(probe.url(slug));
-      if (!data) continue;
-      if (!probe.hasJobs(data)) continue;
+      if (!data || !probe.hasJobs(data)) continue;
       return {
         source: probe.source,
         slug,
