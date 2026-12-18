@@ -25,7 +25,7 @@ Feature-level documentation that sits next to the code: how applications get fil
 - R-E1/AGENTS #4: docs must never contain real secrets (`alexa.md` shows how to generate the Alexa secret straight to the clipboard; keep that pattern, never paste a value).
 - R-J6: do not document or implement server storage of tailored resumes; `tailored_resumes` (migration 018) is legacy.
 - No `context.md`-style docs here describe whole-repo architecture: that is CODEX.md. Keep docs here feature-scoped.
-- Version numbers (extension 1.31.8, agent 1.5.7 at index time) change often; prefer not to hardcode new ones in these docs.
+- Version numbers change often; don't hardcode them in these docs. Current values live in [../extension/context.md](../extension/context.md) and [../agent/context.md](../agent/context.md).
 
 ## Change safely
 ```bash

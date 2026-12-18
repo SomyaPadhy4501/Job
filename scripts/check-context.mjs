@@ -11,7 +11,7 @@ import path from 'node:path';
 
 const CODE = /\.(js|mjs|cjs|jsx|ts|tsx|rs|sh|py|sql|yml|yaml|toml|json|html|css)$/i;
 // Folders whose contents are assets/generated/vendored, so no context.md is needed.
-const SKIP_DIR = /^(web\/public(\/|$)|extension\/icons$|crates\/api\/tests\/fixtures|docs\/alexa$|\.github$)/;
+const SKIP_DIR = /^(web\/public(\/|$)|extension\/icons$|crates\/api\/tests\/fixtures|docs\/alexa$|\.github$|\.claude(\/|$))/;
 // Files that never need to be named (lockfiles, the context file itself).
 const SKIP_FILE = /(^|\/)(context\.md|package-lock\.json|Cargo\.lock)$/;
 

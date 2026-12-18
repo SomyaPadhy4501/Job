@@ -7,7 +7,7 @@ Operator tooling that is NOT part of the running app: one-shot discovery/probe s
 ## How it fits
 - **Reads:** `../src/config.js` (`COMPANIES`), `../src/collectors/*` (http, yc_companies, per-ATS collectors), `../src/services/normalize.js`/classifier, `../src/data/h1b-sponsors.json`.
 - **Writes (only when told to):** `../src/data/h1b-sponsors.json` (refresh-h1b-data), `../src/data/freehire-discovered.json` and `../src/data/workday-discovered.json` (`--write`, run by monthly workflows), `.txt/.json` probe outputs you redirect into `scripts/` (R-F5: never auto-paste into `src/config.js`; delete reproducible `.txt`s after merging).
-- **Called by:** `.github/workflows/discover-freehire.yml` (`discover-freehire.js --write ...`), `discover-workday.yml` (`discover-workday.js --all --write ... --concurrency 3`), `translate.yml` -> `src/scripts/translate-jobs.js` -> `translate.py`; `web/scripts/pack-extension.mjs` imports `sync-blocked-sites.mjs`; `package.json` script `check:context` runs `check-context.mjs`; `context-guard.mjs` is a PreToolUse hook (wired in `.claude/settings.json`, untracked).
+- **Called by:** `.github/workflows/discover-freehire.yml` (`discover-freehire.js --write ...`), `discover-workday.yml` (`discover-workday.js --all --write ... --concurrency 3`), `translate.yml` -> `src/scripts/translate-jobs.js` -> `translate.py`; `web/scripts/pack-extension.mjs` imports `sync-blocked-sites.mjs`; `package.json` script `check:context` runs `check-context.mjs`; `context-guard.mjs` is a PreToolUse hook (wired in `.claude/settings.json`).
 - **Neighbour:** `live-form/` (see its context.md).
 
 ## Files
