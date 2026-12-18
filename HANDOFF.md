@@ -2,6 +2,10 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-17 (agent 1.5.13, visual navigation)
+- On unfamiliar employer pages, offer Gemini only scoped entry, section and dismissal controls. Recheck the exact live element and verify progress. Approved replay requires the same verified route and checks missing steps against the approved summary.
+- Desktop agent updated in headless mode. Verified with the working tree's extension 1.31.14, 632 Node tests, 18 isolated Chromium scenarios, focused approval replay and navigation safety checks. No production deployment or live model test of the new flow.
+
 ### Done 2026-12-17 (extension 1.31.12, agent 1.5.11)
 - Restore direct employment answers from the original 300-character prompt, preserve longer questions and choices, and keep queue edits keyed to their question across refreshes.
 - Retry transient AI failures, require evidence for experience, and match city/state when a US menu omits the country. All 292 extension and agent tests and the web build passed. Verified both prompt lengths on an isolated Workday radio group without submitting.

@@ -2,6 +2,14 @@
 
 The apply agent works your apply queue on your own computer.
 
+### Visual navigation on unfamiliar sites
+
+With `assist` enabled, the runner can ask the board's Gemini helper to open an application form, dismiss an obstructing dialog or advance to another section when normal navigation has no match. The helper receives a screenshot and visible control names. Screenshots can contain application details. Password and code screens are excluded, and the navigation request uses the site's origin without query parameters.
+
+The browser checks the proposed control again after the reply. It stops at duplicate or changed buttons, forbidden actions and challenges. Only verified navigation labels and a fingerprint of the job, page and controls are saved as routes in the local lessons file. During an approved send, the runner can reuse a verified route but cannot ask the model to pick a new one. Your Queue approval and the existing answer checks are still required.
+
+Set `headless` to `true` in the local configuration to run Chromium without a visible window. You may need to reopen a site yourself for manual verification. A job board with unrecognized controls or restricted access can still return to Needs you.
+
 - **`npm run watch`**: the background runner (`run.js`). Every couple of minutes it looks at the queue and works each new `queued` item from start to finish. No Claude and no tokens are involved.
 - **Claude Code tools** (`mcp.js`, optional): the same work from a chat, for when you'd rather answer its questions there.
 

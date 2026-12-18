@@ -114,6 +114,7 @@ const STOPS = {
   failed: (a) =>
     `Sign-in needed: the sign-in step didn't finish on ${a?.host || host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
   draft_steps: () => 'A draft opened midway through. I could not verify the earlier steps. Open it to review them yourself.',
+  uncertain_navigation: () => 'I could not verify a safe next step. Review the current application on the employer site. Nothing was sent.',
   no_form: () => 'No application form opened from this link. Open it and apply yourself.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
@@ -200,6 +201,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   try {
     // Sending: the server knows it's on its way (a stop turns it to "needs you").
     if (sending) await portal.setStatus(item.id, 'submitting', 'Sending the application you approved.');
+    const assist = !sending && config.assist !== false && typeof portal.assist === 'function'
+      ? (page, shot) => portal.assist(item.id, page, shot) : null;
+    browser.beginNavigation({ assist, lessons, site, sending });
     await browser.allowAccounts(hosts);
     // A send always starts from a fresh application, as the approval was read.
     if (resume && !sending) browser.use(item.id);
@@ -232,9 +236,6 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
 
     // AI drafts (config.drafts, on by default) answer open questions; you
     // read and edit them with everything else before it's sent.
-    // The stuck-page helper (config.assist, on by default): the board's
-    // Gemini looks at a page the agent is stuck on and names one step.
-    const assist = config.assist !== false ? (page, shot) => portal.assist(item.id, page, shot) : null;
     const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist, paused });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
@@ -314,26 +315,37 @@ async function sendApproved({ browser, item, finish }) {
     // A step with nothing to fill (Workday's Review) was a step in the fill
     // too: moved past, or the last one.
     if (n > 0 && !(await browser.probe(3000))) {
-      const next = await browser.nextButton();
+      const empty = await browser.approvedEmptyStep(item.id, n);
+      if (!empty) return stop('A step is missing or no longer matches the approved application.');
+      if (empty.final) {
+        const control = await browser.nextButton();
+        if (control && !control.submit) return stop('Another step appeared after the approved review.');
+        return submitNow(true);
+      }
+      const next = await browser.nextOrNavigate();
+      if (next?.stop) return stop(STOPS[next.stop]());
+      if (next?.advanced) continue;
       if (next && !next.submit) {
         const moved = await browser.advance(next);
         if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
         continue;
       }
-      return submitNow();
+      return stop('The application ended before all approved steps were checked.');
     }
     const r = await browser.checkApproved({ itemId: item.id, page: n });
     if (!r?.ok) return stop(r?.message || 'the form isn’t what you approved any more.', r?.problems || []);
     if (r.final) return submitNow();
-    const next = await browser.nextButton();
-    if (!next) return stop(`couldn't find how to go on from step ${n + 1}.`);
+    const next = await browser.nextOrNavigate();
+    if (next?.stop) return stop(STOPS[next.stop]());
+    if (next?.advanced) continue;
+    if (!next || next.submit) return stop(`couldn't find how to go on from step ${n + 1}.`);
     const moved = await browser.advance(next);
     if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
   }
   return stop('more steps than the application you approved.');
 
-  async function submitNow() {
-    const s = await browser.submit();
+  async function submitNow(reviewOnly = false) {
+    const s = await browser.submit({ reviewOnly });
     const url = browser.current().url();
     if (s.confirmed) return finish({ outcome: 'submitted', note: `Sent and confirmed (${s.how}).`, url }, 'submitted', `Sent the application you approved; the site confirmed it (${s.how}).`);
     const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} Check the agent's window and finish it yourself.`;

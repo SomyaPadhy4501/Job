@@ -24,14 +24,15 @@ test('the page sent: open and required fields, errors, buttons, steps tried', ()
     url: 'https://acme.wd5.myworkdayjobs.com/x',
     report,
     errors: ['Errors Found'],
-    fieldErrors: [{ label: 'Do you require sponsorship?', error: 'This field is required' }],
+    fieldErrors: [{ label: 'First name', error: 'This field is required' }],
     buttons: ['Save and Continue', 'Back', 'Back', ''],
     tried: ['click: Close'],
   });
-  assert.equal(page.fields.length, 3);
+  assert.equal(page.fields.length, 2);
+  assert.ok(page.fields.every((f) => !f.label.includes('sponsorship')));
   assert.equal(page.fields[1].reason, 'This field is required');
   assert.deepEqual(page.buttons, ['Save and Continue', 'Back']);
-  assert.ok(page.errors.includes('Do you require sponsorship?: This field is required'));
+  assert.ok(page.errors.includes('First name: This field is required'));
 });
 
 test("the board's step is checked again", () => {
@@ -47,6 +48,8 @@ test("the board's step is checked again", () => {
     why: '',
   });
   assert.equal(usable({ type: 'choose', field: 'Do you require sponsorship?', value: 'No' }, page), null, 'never an answer you did not give');
+  assert.equal(usable({ type: 'choose', field: 'How Did You Hear About Us?', value: 'Made up' }, page), null);
+  assert.equal(worthAsking('needs_you', [{ label: 'Choose your Veterans Status', intended: 'No' }]), false);
   assert.equal(usable({ type: 'give_up', why: 'x' }, page), null);
   assert.equal(stepText({ type: 'choose', field: 'A', value: 'B' }), 'choose: A: B');
   for (const b of ['Submit application', 'Apply now', 'Withdraw', 'Sign out', 'Cancel']) assert.ok(FORBIDDEN.test(b), b);

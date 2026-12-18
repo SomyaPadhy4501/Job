@@ -35,7 +35,7 @@
 //  15. Citi: the extension's Sign In press doesn't reach the site and it
 //      says nothing; the agent presses it itself, signs in, fills.
 //  13. Tempus's typed acknowledgement: asked once, then your answer is
-//      typed on the next run (read afresh, matched by its first 300
+//      typed on the next run (read afresh, matched by its first 500
 //      characters) and kept.
 //   9. A locked Workday account: the extension's sign-in (auto-apply's, also
 //      the agent's since 2026-12-10) reads Workday's message and stops; the
@@ -144,7 +144,7 @@ if (location.pathname.includes('/hear/'))
     '<div data-automation-id="formField-source"><label for="hear">How Did You Hear About Us?</label><select id="hear" required aria-required="true"><option value="">Select One</option><option value="c">Company Career Site</option><option value="r">Recruitment Event / Conference</option></select></div>' +
     '<div data-automation-id="formField-auth"><label for="auth">Are you legally authorized to work in the country or jurisdiction where the position to which you are applying is located?</label><select id="auth" required aria-required="true"><option value="">Select One</option><option value="y">Yes</option><option value="n">No</option></select></div>';
 // /ack/: Tempus's typed acknowledgement, a required box under a question
-// far longer than the 300 characters the agent's form shows.
+// far longer than the 500 characters the agent's form shows.
 if (location.pathname.includes('/ack/'))
   PAGES[2] += '<div data-automation-id="formField-ack"><label for="ack">Please type your full name in the box below to acknowledge: ' +
     'I have read and fully understand the questions asked in this application. '.repeat(3) +
@@ -309,6 +309,15 @@ try {
       return route.fulfill({ status: 204, body: '' });
     }
     if (/^https:\/\/fixture\d*\.wd5\.myworkdayjobs\.com\//.test(url)) return route.fulfill({ contentType: 'text/html', body: WORKDAY });
+    if (url.startsWith('https://jobs.unfamiliar.example/')) {
+      const path = new URL(url).pathname;
+      const body = path === '/posting'
+        ? '<h1>Software Engineer</h1><a href="/start">Open application form</a><button>Withdraw</button>'
+        : path === '/start'
+          ? greenhouse().replace('<button type="submit">Submit application</button>', '<button type="button" onclick="location.pathname=\'/review\'">Continue to review</button>')
+          : '<h1>Review application</h1><button type="submit">Submit application</button>';
+      return route.fulfill({ contentType: 'text/html', body });
+    }
     // A company's own careers site: the posting opens its form in a new tab.
     if (url === 'https://careers.fixture.example/jobs/123')
       return route.fulfill({
@@ -344,6 +353,26 @@ try {
   await popup.locator('#account', { hasText: 'pat@example.invalid' }).waitFor({ timeout: 20_000 });
   await popup.close();
   assert.equal((await browser.status()).connected, true, 'agentStatus says connected');
+
+  // No ATS adapter. Exercise the production screenshot and action checks,
+  // with a fake model and no external network or real submission.
+  const visualRequests = [];
+  const visual = { ...fakePortal, assist: async (_id, state, jpeg) => {
+    visualRequests.push(state);
+    assert.ok(jpeg.startsWith('/9j/'));
+    return { step: { type: 'click', button: state.buttons[0] } };
+  } };
+  const custom = item('custom', 'https://jobs.unfamiliar.example/posting?private=secret');
+  const guided = await run(custom, { portal: visual });
+  assert.equal(guided.outcome, 'awaiting_approval', JSON.stringify({ guided, visualRequests }));
+  assert.deepEqual(visualRequests.map((s) => s.buttons), [['Open application form'], ['Continue to review']]);
+  assert.ok(visualRequests.every((s) => !s.url.includes('secret')));
+  assert.equal(summaries.get('custom').pages, 2);
+  assert.equal(submits.length, 0);
+  const repeated = await run(custom, { portal: visual });
+  assert.equal(repeated.outcome, 'awaiting_approval', JSON.stringify(repeated));
+  assert.equal(visualRequests.length, 2, 'same verified route reused without asking again');
+  console.log('ok 18 - unfamiliar employer, guided entry and review, verified route reuse');
 
   // A Workday draft can open on step two. Collect the earlier step, then
   // include the required privacy acknowledgement for the user's review.
@@ -401,6 +430,9 @@ try {
   assert.equal(summaries.get('i3').pages, 3);
   assert.equal(events.filter((e) => e === 'submitted').length, 0, 'nothing sent before your approval');
   approve('i3');
+  assert.equal(await browser.approvedEmptyStep('i3', 1), null, 'a missing approved field is not a review');
+  assert.equal(await browser.approvedEmptyStep('i3', 3), null, 'no extra step');
+  assert.deepEqual(await browser.approvedEmptyStep('i3', 2), { final: true });
   const sent3 = await run(item('i3', wd, 'approved'), { accounts: true });
   assert.equal(sent3.outcome, 'submitted', JSON.stringify(sent3));
   assert.equal(events.filter((e) => e === 'submitted').length, 1, 'submitted once');
@@ -470,13 +502,13 @@ try {
   console.log('ok 10 - Workday page that won\'t move on: the field it marked is asked, with its message');
 
   // 13. The typed acknowledgement: asked once; your answer (saved under
-  // the question's first 300 characters, as the Queue page saves it) is
+  // the question's first 500 characters, as the Queue page saves it) is
   // typed on the very next run, minutes later, and kept.
   const ack = 'https://fixture13.wd5.myworkdayjobs.com/en-US/site/job/ack/Software-Engineer_R13';
   const r13a = await run(item('i13', ack), { accounts: true });
   assert.equal(r13a.outcome, 'needs_you', JSON.stringify(r13a));
   const askedAck = r13a.questions?.find((q) => /acknowledge/.test(q.label));
-  assert.ok(askedAck && askedAck.label.length <= 300, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
+  assert.ok(askedAck && askedAck.label.length === 500, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
   const doc13 = await browser.current().evaluate(() => performance.timeOrigin);
   const before13 = events.filter((e) => e === 'signed-in').length;
   const repeat = await run(item('i13', ack), { accounts: true });
