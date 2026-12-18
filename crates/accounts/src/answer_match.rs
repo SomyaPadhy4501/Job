@@ -189,12 +189,7 @@ static THIS_ONE: LazyLock<Regex> = LazyLock::new(|| {
 static CURRENTLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bcurrently\s+(?:employed|working)\b").unwrap());
 
-/// What the user's work history says to "Have you ever been employed by
-/// X?": "Yes" when X is one of the employers in their profile (with whether
-/// it's their current job), "No" when it isn't. `jobs`: each employer and
-/// whether it's the current job. `company` is the employer the application
-/// is for ("us", "this company", or its name). None when the question isn't
-/// that, names no employer, or the history is empty.
+/// The answer [`worked_there`] gives, with the note shown beside it.
 pub struct WorkedThere {
     pub answer: String,
     pub note: String,
@@ -202,6 +197,12 @@ pub struct WorkedThere {
     pub current: bool,
 }
 
+/// What the user's work history says to "Have you ever been employed by
+/// X?": "Yes" when X is one of the employers in their profile (with whether
+/// it's their current job), "No" when it isn't. `jobs`: each employer and
+/// whether it's the current job. `company` is the employer the application
+/// is for ("us", "this company", or its name). None when the question isn't
+/// that, names no employer, or the history is empty.
 pub fn worked_there(label: &str, company: &str, jobs: &[(String, bool)]) -> Option<WorkedThere> {
     if jobs.iter().all(|(e, _)| squash(e).is_empty()) || !EMPLOYED.is_match(label) {
         return None;
@@ -241,27 +242,20 @@ pub fn worked_there(label: &str, company: &str, jobs: &[(String, bool)]) -> Opti
     let now = matching.iter().any(|n| *n);
     let name = truncate_chars(&target, 60);
     let only_now = CURRENTLY.is_match(label) && !label.to_lowercase().contains("or have you");
-    let (answer, note) = if only_now {
-        if now {
-            (
-                "Yes",
-                format!("Your work history lists {name} as your current job: check it"),
-            )
-        } else {
-            (
-                "No",
-                format!("Your work history doesn't list {name} as your current job: check it"),
-            )
-        }
+    let (answer, note) = if now {
+        (
+            "Yes",
+            format!("Your work history lists {name} as your current job: check it"),
+        )
+    } else if only_now {
+        (
+            "No",
+            format!("Your work history doesn't list {name} as your current job: check it"),
+        )
     } else if matching.is_empty() {
         (
             "No",
             format!("Your work history doesn't list {name}: check it"),
-        )
-    } else if now {
-        (
-            "Yes",
-            format!("Your work history lists {name} as your current job: check it"),
         )
     } else {
         (
@@ -306,6 +300,10 @@ A question marked intended already has the candidate's answer: give n 0 and only
 choice that means it.\n\
 Reply with JSON only.";
 
+fn yes_no(b: bool) -> String {
+    if b { "Yes" } else { "No" }.to_owned()
+}
+
 /// What the saved answers made from the profile start with.
 pub const FROM_PROFILE: &str = "Your profile";
 
@@ -316,7 +314,6 @@ pub const FROM_PROFILE: &str = "Your profile";
 /// extension's rules leave to the user (owner's call, 2026-12-12: what the
 /// profile holds is never asked again). Only what is filled in.
 pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
-    let yn = |b: bool| if b { "Yes" } else { "No" }.to_owned();
     let fact = |q: &str, a: String| SavedAnswer {
         question: format!("{FROM_PROFILE}: {q}"),
         answer: truncate_chars(&clean_line(&a), MAX_ANSWER).to_owned(),
@@ -331,7 +328,7 @@ pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
         ));
     }
     if let Some(r) = pr.relocate {
-        out.push(fact("Are you willing to relocate for this job?", yn(r)));
+        out.push(fact("Are you willing to relocate for this job?", yes_no(r)));
     }
     if let Some(m) = pr.work_mode {
         let mode = match m {
@@ -348,7 +345,7 @@ pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
     if let Some(o) = pr.in_office {
         out.push(fact(
             "Are you willing to work in the office full-time (on-site every day)?",
-            yn(o),
+            yes_no(o),
         ));
     }
     if let Some(t) = pr.travel {
@@ -360,7 +357,7 @@ pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
                 format!("Up to {t}%")
             },
         ));
-        out.push(fact("Are you willing to travel for work?", yn(t > 0)));
+        out.push(fact("Are you willing to travel for work?", yes_no(t > 0)));
     }
     if let Some(w) = pr.notice_weeks {
         out.push(fact(
@@ -385,10 +382,10 @@ pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
         ));
     }
     if let Some(a) = p.misc.over18 {
-        out.push(fact("Are you at least 18 years old?", yn(a)));
+        out.push(fact("Are you at least 18 years old?", yes_no(a)));
     }
     if let Some(d) = p.misc.drivers_license {
-        out.push(fact("Do you hold a valid driver's license?", yn(d)));
+        out.push(fact("Do you hold a valid driver's license?", yes_no(d)));
     }
     let spoken: Vec<String> = p
         .languages
@@ -474,7 +471,6 @@ pub fn profile_facts(p: &Profile) -> Vec<SavedAnswer> {
 /// model may match (a site's own wording of "Are you authorized to work in
 /// the US?" that the extension's rules leave to the user).
 pub fn work_auth_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
-    let yn = |b: bool| if b { "Yes" } else { "No" }.to_owned();
     let fact = |q: &str, a: String| SavedAnswer {
         question: format!("{FROM_PROFILE}'s work authorization: {q}"),
         answer: a,
@@ -483,25 +479,25 @@ pub fn work_auth_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
     if let Some(a) = w.authorized_us {
         out.push(fact(
             "Are you legally authorized to work in the United States?",
-            yn(a),
+            yes_no(a),
         ));
     }
     if let Some(n) = w.requires_sponsorship_now {
         out.push(fact(
             "Do you now require visa sponsorship to work in the United States?",
-            yn(n),
+            yes_no(n),
         ));
     }
     if let Some(f) = w.requires_sponsorship_future {
         out.push(fact(
             "Will you in the future require visa sponsorship to keep working in the United States?",
-            yn(f),
+            yes_no(f),
         ));
     }
     if let (Some(n), Some(f)) = (w.requires_sponsorship_now, w.requires_sponsorship_future) {
         out.push(fact(
             "Will you now or in the future require visa sponsorship to work in the United States?",
-            yn(n || f),
+            yes_no(n || f),
         ));
     }
     let visa = match w.visa_status {

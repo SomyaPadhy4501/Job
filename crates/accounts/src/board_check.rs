@@ -132,11 +132,10 @@ fn around(s: &str, at: usize, max: usize) -> String {
     let start = at_char.saturating_sub(max / 3);
     let end = (start + max).min(chars.len());
     let mut piece: String = chars[start..end].iter().map(|(_, c)| c).collect();
-    if start > 0 {
-        piece = match piece.split_once(' ') {
-            Some((_, rest)) => rest.to_owned(),
-            None => piece,
-        };
+    if start > 0
+        && let Some((_, rest)) = piece.split_once(' ')
+    {
+        piece = rest.to_owned();
     }
     if end < chars.len()
         && let Some((head, _)) = piece.rsplit_once(' ')
@@ -161,19 +160,17 @@ Answer with JSON only: {"jobs":[{"id":<the posting's id>,"us_ok":"yes|no|unsure"
 pub fn prompt(batch: &[(Posting, Vec<String>)]) -> String {
     let mut out = String::from("Postings:\n");
     for (p, lines) in batch {
+        let location = if p.location.trim().is_empty() {
+            "(none given)"
+        } else {
+            &p.location
+        };
         out.push_str(&format!(
             "\n### id {}\nTitle: {}\nCompany: {}\nLocation: {}\nSentences:\n",
             p.id,
             one_line(&p.title, 200),
             one_line(&p.company, 120),
-            one_line(
-                if p.location.trim().is_empty() {
-                    "(none given)"
-                } else {
-                    &p.location
-                },
-                200
-            ),
+            one_line(location, 200),
         ));
         for l in lines {
             out.push_str("- ");
@@ -297,9 +294,6 @@ static CLEARANCE_WORDS: LazyLock<Regex> = LazyLock::new(|| {
         .expect("clearance pattern")
 });
 
-/// The verdicts in a model's answer, checked against what was sent. A
-/// posting the answer leaves out gets no verdict (it is read again next
-/// time); `None` when the answer isn't the JSON asked for.
 const STATE_CODES: [&str; 51] = [
     "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS",
     "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
@@ -425,6 +419,9 @@ fn location_line_abroad(line: &str) -> bool {
     ABROAD_PLACE.is_match(place) && !names_us_place(place) && !US_WORD.is_match(place)
 }
 
+/// The verdicts in a model's answer, checked against what was sent. A
+/// posting the answer leaves out gets no verdict (it is read again next
+/// time); `None` when the answer isn't the JSON asked for.
 pub fn read_reply(raw: &str, batch: &[(Posting, Vec<String>)]) -> Option<Vec<Verdict>> {
     let text = raw.trim();
     let start = text.find('{')?;

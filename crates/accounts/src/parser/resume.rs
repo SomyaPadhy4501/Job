@@ -60,7 +60,7 @@ impl ParsedResume {
         p.education = self.education.clone();
         p.experience = self.experience.clone();
         p.skills = self.skills.clone();
-        let fallback = Profile {
+        let mut fallback = Profile {
             identity: p.identity.clone(),
             contact: p.contact.clone(),
             ..Profile::default()
@@ -68,7 +68,6 @@ impl ParsedResume {
         if p.validate().is_ok() {
             return p;
         }
-        let mut fallback = fallback;
         if fallback.validate().is_ok() {
             fallback
         } else {
@@ -450,11 +449,7 @@ const BULLETS: &[char] = &[
 
 /// Reads a resume's text into fields.
 pub fn parse_resume(text: &str) -> ParsedResume {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let lines = trimmed_lines(text);
     let mut out = ParsedResume {
         parser_version: super::PARSER_VERSION,
         ..Default::default()
@@ -505,6 +500,14 @@ pub fn parse_resume(text: &str) -> ParsedResume {
         }
     }
     out
+}
+
+/// The text's lines, trimmed, without the empty ones.
+fn trimmed_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// One section of a resume: its kind, normalized label, heading as written,
@@ -584,11 +587,7 @@ const COURSEWORK_LABELS: &[&str] = &["coursework", "relevant coursework"];
 
 /// Reads a resume's text into sections, for matching.
 pub fn parse_document(text: &str) -> ResumeDocument {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let lines = trimmed_lines(text);
     let (_, sections) = split_sections(&lines);
     let mut doc = ResumeDocument::default();
     if sections.is_empty() {
@@ -788,16 +787,9 @@ fn parse_name(raw: &str) -> Option<(String, String, String)> {
         last_start -= 1;
     }
     let first = title_case_if(all_caps, words[0]);
-    let middle = words[1..last_start]
-        .iter()
-        .map(|w| fix(w))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let last = words[last_start..]
-        .iter()
-        .map(|w| fix(w))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let join = |ws: &[&str]| ws.iter().map(|w| fix(w)).collect::<Vec<_>>().join(" ");
+    let middle = join(&words[1..last_start]);
+    let last = join(&words[last_start..]);
     Some((first, middle, last))
 }
 
@@ -994,14 +986,13 @@ fn take_range(line: &str) -> Option<(Dates, String)> {
     } else {
         to_month(&caps[2])
     };
-    let rest = format!("{} {}", &line[..whole.start()], &line[whole.end()..]);
     Some((
         Dates {
             start: to_month(&caps[1]),
             end,
             current,
         },
-        tidy_rest(&rest),
+        rest_without(line, whole),
     ))
 }
 
@@ -1009,8 +1000,16 @@ fn take_range(line: &str) -> Option<(Dates, String)> {
 fn take_single_date(line: &str) -> Option<(String, String)> {
     let caps = SINGLE_DATE.captures(line)?;
     let whole = caps.get(0)?;
-    let rest = format!("{} {}", &line[..whole.start()], &line[whole.end()..]);
-    Some((to_month(&caps[1]), tidy_rest(&rest)))
+    Some((to_month(&caps[1]), rest_without(line, whole)))
+}
+
+/// The line with the matched date text taken out, tidied.
+fn rest_without(line: &str, date: regex::Match<'_>) -> String {
+    tidy_rest(&format!(
+        "{} {}",
+        &line[..date.start()],
+        &line[date.end()..]
+    ))
 }
 
 fn tidy_rest(s: &str) -> String {
@@ -1043,10 +1042,8 @@ fn parse_education(lines: &[&str]) -> Vec<Education> {
             continue;
         }
         let (dates, rest) = match take_range(line) {
-            Some((d, rest)) => (
-                Some((d.start, if d.current { String::new() } else { d.end })),
-                rest,
-            ),
+            // `take_range` leaves `end` empty for a current entry.
+            Some((d, rest)) => (Some((d.start, d.end)), rest),
             None => match take_single_date(line) {
                 Some((end, rest)) => (Some((String::new(), end)), rest),
                 None => (None, line.to_string()),

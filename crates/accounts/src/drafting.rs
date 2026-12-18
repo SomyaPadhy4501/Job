@@ -667,10 +667,11 @@ impl Materials {
                 }
                 if q.kind == Kind::Choice {
                     v["options"] = json!(q.options);
-                    v.as_object_mut().map(|o| o.remove("maxChars"));
                 }
-                if q.kind == Kind::Field {
-                    v.as_object_mut().map(|o| o.remove("maxChars"));
+                if matches!(q.kind, Kind::Choice | Kind::Field)
+                    && let Some(o) = v.as_object_mut()
+                {
+                    o.remove("maxChars");
                 }
                 v
             })
@@ -944,13 +945,18 @@ fn response_schema(questions: &[Question]) -> Value {
     })
 }
 
+/// Output tokens the answers to `questions` may take, before any thinking.
+fn answer_tokens(questions: &[Question]) -> usize {
+    (300 * questions.len() + 256).min(3072)
+}
+
 /// The `generateContent` request body for one form's questions.
 pub fn request_body(model: &str, materials: &Materials, questions: &[Question]) -> Value {
     let mut config = json!({
         "responseMimeType": "application/json",
         "responseSchema": response_schema(questions),
     });
-    tune(&mut config, model, (300 * questions.len() + 256).min(3072));
+    tune(&mut config, model, answer_tokens(questions));
     json!({
         "systemInstruction": { "parts": [{ "text": RULES }] },
         "contents": [{ "role": "user", "parts": [{ "text": materials.prompt(questions) }] }],
@@ -1012,7 +1018,7 @@ pub fn chat_body(model: &str, materials: &Materials, questions: &[Question]) -> 
             "json_schema": { "name": "drafts", "strict": true, "schema": chat_schema(questions) },
         },
         "temperature": temperature,
-        "max_completion_tokens": (300 * questions.len() + 256).min(3072) + 2048,
+        "max_completion_tokens": answer_tokens(questions) + 2048,
     });
     if reasons(model) {
         body["reasoning_format"] = json!("hidden");
@@ -1284,9 +1290,6 @@ pub struct Accepted {
     pub notes: Vec<(String, String)>,
 }
 
-/// Checks the model's answer: only the questions asked, each once, plain
-/// text, no contact details or placeholders, no number the materials don't
-/// mention, cut to fit its box.
 /// The JSON inside a reply, without a Markdown code fence around it.
 fn json_part(raw: &str) -> &str {
     raw.trim()
@@ -1302,6 +1305,9 @@ pub fn readable(raw: &str) -> bool {
     serde_json::from_str::<Reply>(json_part(raw)).is_ok()
 }
 
+/// Checks the model's answer: only the questions asked, each once, plain
+/// text, no contact details or placeholders, no number the materials don't
+/// mention, cut to fit its box.
 pub fn accept(raw: &str, questions: &[Question], materials: &Materials) -> Accepted {
     let mut out = Accepted::default();
     let Ok(reply) = serde_json::from_str::<Reply>(json_part(raw)) else {

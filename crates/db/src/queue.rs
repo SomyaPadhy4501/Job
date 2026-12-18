@@ -78,7 +78,6 @@ pub async fn count_queue(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<i64> 
 
 /// Adds a board job (`job_id`), or a link pasted from elsewhere (`None`,
 /// one item per link), or finds it already there. The bool says it's new.
-#[allow(clippy::too_many_arguments)]
 pub async fn add_to_queue(
     db: impl PgExecutor<'_>,
     user_id: Uuid,
@@ -141,14 +140,8 @@ pub async fn update_item(
     note: Option<Option<&[u8]>>,
     questions: Option<Option<&[u8]>>,
 ) -> Result<QueueRow> {
-    let (set_note, value) = match note {
-        Some(v) => (true, v),
-        None => (false, None),
-    };
-    let (set_questions, asked) = match questions {
-        Some(v) => (true, v),
-        None => (false, None),
-    };
+    let (set_note, value) = (note.is_some(), note.flatten());
+    let (set_questions, asked) = (questions.is_some(), questions.flatten());
     // Leaving the approved path drops the approval, so an old one is never reused.
     Ok(sqlx::query_as(&format!(
         "UPDATE apply_queue SET status = $3, note = CASE WHEN $4 THEN $5 ELSE note END,
@@ -449,8 +442,6 @@ pub async fn approve(
     .await?)
 }
 
-/// Summaries of applications finished more than `days` ago are deleted (the
-/// row stays, without the answers).
 /// Replaces the stored summary (encrypted) and its hash, the status as it is.
 pub async fn update_summary(
     db: impl PgExecutor<'_>,
@@ -520,6 +511,8 @@ pub async fn set_answers(
     Ok(())
 }
 
+/// Summaries of applications finished more than `days` ago are deleted (the
+/// row stays, without the answers).
 pub async fn drop_old_summaries(db: impl PgExecutor<'_>, days: i32) -> Result<u64> {
     Ok(sqlx::query(
         "UPDATE apply_queue SET summary = NULL, answers = NULL

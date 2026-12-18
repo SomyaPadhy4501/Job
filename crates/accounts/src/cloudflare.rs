@@ -214,13 +214,10 @@ impl CloudflareClient {
         if self.is_resting() {
             return Err(GeminiError::Busy(429));
         }
-        let reply = match self.post(model, body, timeout).await {
-            Ok(reply) => reply,
-            Err(e) => {
-                self.rest(&e);
-                return Err(e);
-            }
-        };
+        let reply = self
+            .post(model, body, timeout)
+            .await
+            .inspect_err(|e| self.rest(e))?;
         let text = parse_chat(&reply)?;
         eprintln!("cloudflare: {model}: answered, {} chars", text.len());
         Ok(text)

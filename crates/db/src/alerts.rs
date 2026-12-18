@@ -298,12 +298,12 @@ pub struct JobQuery<'a> {
 /// src/db/pg.js, plus companies, keywords and locations.
 pub async fn matching_jobs(db: impl PgExecutor<'_>, q: &JobQuery<'_>) -> Result<Vec<JobRow>> {
     let f = q.filter;
-    let mut b: QueryBuilder<Postgres> = QueryBuilder::new(format!(
-        "SELECT {JOB_COLUMNS} FROM jobs WHERE country = 'US' AND is_senior = 0 AND COALESCE(date_posted, first_seen_at) >= "
-    ));
     // Alerts send US roles within the board's default level range (0-2
     // years): migration 013 added German and senior roles, which the board
     // shows only when asked.
+    let mut b: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+        "SELECT {JOB_COLUMNS} FROM jobs WHERE country = 'US' AND is_senior = 0 AND COALESCE(date_posted, first_seen_at) >= "
+    ));
     b.push_bind(q.visible_since.to_owned());
     if let Some(after) = q.first_seen_after {
         b.push(" AND first_seen_at > ").push_bind(after.to_owned());

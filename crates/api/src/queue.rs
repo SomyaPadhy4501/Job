@@ -48,7 +48,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use accounts::crypto::Field;
-use accounts::token::{looks_like_api_token, new_api_token, sha256};
+use accounts::token::{hex, looks_like_api_token, new_api_token, sha256};
 use db::alerts::JobRow;
 use db::queue::{Event, QueueRow};
 
@@ -444,6 +444,18 @@ pub(crate) async fn log(
     Ok(())
 }
 
+/// Logs a move `actor` was refused (the caller returns the refusal).
+async fn log_refused(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    actor: Actor,
+    from: &str,
+    to: &str,
+) -> ApiResult<()> {
+    log(state, user_id, id, actor, "refused", Some(from), Some(to)).await
+}
+
 /// A job by its board number (`1234` or `#1234`) or its apply link.
 pub async fn find_job(state: &AppState, raw: &str) -> ApiResult<Option<JobRow>> {
     let raw = raw.trim();
@@ -457,6 +469,16 @@ pub async fn find_job(state: &AppState, raw: &str) -> ApiResult<Option<JobRow>> 
     Ok(None)
 }
 
+/// Refuses when the queue already holds [`MAX_ITEMS`] jobs.
+async fn ensure_room(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<()> {
+    if db::queue::count_queue(pool, user_id).await? >= MAX_ITEMS {
+        return Err(ApiError::Forbidden(format!(
+            "Your queue holds {MAX_ITEMS} jobs. Remove some first."
+        )));
+    }
+    Ok(())
+}
+
 /// Adds a job (or finds it already there). The bool says it's new.
 pub async fn add(
     state: &AppState,
@@ -465,11 +487,7 @@ pub async fn add(
     actor: Actor,
 ) -> ApiResult<(QueueRow, bool)> {
     let pool = state.pool()?;
-    if db::queue::count_queue(pool, user_id).await? >= MAX_ITEMS {
-        return Err(ApiError::Forbidden(format!(
-            "Your queue holds {MAX_ITEMS} jobs. Remove some first."
-        )));
-    }
+    ensure_room(pool, user_id).await?;
     let (row, added) = db::queue::add_to_queue(
         pool,
         user_id,
@@ -522,16 +540,7 @@ pub(crate) async fn change(
     };
     if let Err(why) = refused {
         drop(tx);
-        log(
-            state,
-            user_id,
-            id,
-            actor,
-            "refused",
-            Some(&current.status),
-            Some(&to),
-        )
-        .await?;
+        log_refused(state, user_id, id, actor, &current.status, &to).await?;
         return Err(ApiError::Forbidden(why.into()));
     }
     // Sent: only the application the user approved, exactly as approved.
@@ -540,16 +549,7 @@ pub(crate) async fn change(
         && (current.approved_sha.is_none() || current.approved_sha != current.summary_sha)
     {
         drop(tx);
-        log(
-            state,
-            user_id,
-            id,
-            actor,
-            "refused",
-            Some(&current.status),
-            Some(&to),
-        )
-        .await?;
+        log_refused(state, user_id, id, actor, &current.status, &to).await?;
         return Err(ApiError::Forbidden(
             "Only the application you approved can be submitted.".into(),
         ));
@@ -638,11 +638,7 @@ pub struct AddBody {
 async fn add_link(state: &AppState, user_id: Uuid, body: &AddBody) -> ApiResult<(QueueRow, bool)> {
     let url = crate::links::clean_link(&body.url)?;
     let pool = state.pool()?;
-    if db::queue::count_queue(pool, user_id).await? >= MAX_ITEMS {
-        return Err(ApiError::Forbidden(format!(
-            "Your queue holds {MAX_ITEMS} jobs. Remove some first."
-        )));
-    }
+    ensure_room(pool, user_id).await?;
     let hint = |s: &str| accounts::truncate_chars(&accounts::clean_line(s), 200).to_owned();
     let (company, title) = if body.title.trim().is_empty() || body.company.trim().is_empty() {
         let (company, title) = crate::links::names_for(&url, state.config.look_up_links).await;
@@ -1017,6 +1013,19 @@ pub fn merge_answers(kept: Vec<Value>, new: &[AnswerIn]) -> ApiResult<Vec<Value>
     Ok(out)
 }
 
+/// One of the user's queued jobs, if auto-apply may take its link.
+async fn auto_row(state: &AppState, user_id: Uuid, id: Uuid) -> ApiResult<QueueRow> {
+    let row = db::queue::list_queue(state.pool()?, user_id, None, MAX_ITEMS)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or(ApiError::NotFound)?;
+    if !auto_apply_supported(&row.apply_url) {
+        return Err(ApiError::bad(auto_apply_refusal(&row.apply_url)));
+    }
+    Ok(row)
+}
+
 /// `POST /api/me/queue/{id}/auto` `{answers?}`: (re)start auto-apply on a
 /// job, with any answers typed for it on the Queue page.
 pub async fn auto_web(
@@ -1027,14 +1036,7 @@ pub async fn auto_web(
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     let user_id = signed.user.id;
-    let row = db::queue::list_queue(state.pool()?, user_id, None, MAX_ITEMS)
-        .await?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or(ApiError::NotFound)?;
-    if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(auto_apply_refusal(&row.apply_url)));
-    }
+    let row = auto_row(&state, user_id, id).await?;
     let resume = picked_resume(&state, user_id, body.resume_id.as_deref()).await?;
     if !body.answers.is_empty() {
         let answers = merge_answers(answers_json(&state, user_id, id).await?, &body.answers)?;
@@ -1192,7 +1194,7 @@ pub async fn approve(
     // With changes, the application approved is the one with them in.
     let sha = if edited {
         let bytes = check_summary(&summary)?;
-        let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let sha = hex(&sha256(&bytes));
         let enc = state
             .keyring()?
             .encrypt(Field::ApplySummary, &user_id, &bytes);
@@ -1339,10 +1341,6 @@ async fn note_on(state: &AppState, user_id: Uuid, id: Uuid, note: &str) -> ApiRe
     Ok(())
 }
 
-/// `POST /api/autofill/autoapply/next`: the extension's next piece of work,
-/// taken for it: an approved application to submit (with the summary the
-/// user approved), else a queued one to fill. `{ "item": null }` when there's
-/// none. Items a browser took and never finished go to `needs_you` first.
 /// Items a browser took (to fill, or to send after the approval) more than
 /// [`STALE_MINUTES`] ago and never finished: moved to `needs_you` with a
 /// note. Whoever asks for work next (the extension, the agent, Muse) does it.
@@ -1371,6 +1369,10 @@ pub(crate) async fn reap_stopped(state: &AppState, user_id: Uuid, by: Actor) -> 
     Ok(())
 }
 
+/// `POST /api/autofill/autoapply/next`: the extension's next piece of work,
+/// taken for it: an approved application to submit (with the summary the
+/// user approved), else a queued one to fill. `{ "item": null }` when there's
+/// none. Items a browser took and never finished go to `needs_you` first.
 pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResult<Json<Value>> {
     let user_id = who.user.id;
     let pool = state.pool()?;
@@ -1532,7 +1534,7 @@ pub(crate) async fn store_summary(
     } else {
         "needs_you"
     };
-    let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let sha = hex(&sha256(&bytes));
     let keys = state.keyring()?;
     let enc = keys.encrypt(Field::ApplySummary, &user_id, &bytes);
     let note = (!missing.is_empty()).then(|| {
@@ -1564,16 +1566,7 @@ pub(crate) async fn store_summary(
     };
     if let Err(why) = allowed {
         drop(tx);
-        log(
-            state,
-            user_id,
-            id,
-            actor,
-            "refused",
-            Some(&current.status),
-            Some(to),
-        )
-        .await?;
+        log_refused(state, user_id, id, actor, &current.status, to).await?;
         return Err(ApiError::Conflict(why.into()));
     }
     let row =
@@ -1641,15 +1634,12 @@ pub async fn approved_for_extension(
         .await?
         .ok_or(ApiError::NotFound)?;
     let waiting = matches!(row.status.as_str(), "approved" | "submitting");
-    let Some((enc, sha)) = db::queue::summary_of(state.pool()?, user_id, id).await? else {
-        return Err(ApiError::Conflict(
-            "This application isn't approved.".into(),
-        ));
-    };
+    let not_approved = || ApiError::Conflict("This application isn't approved.".into());
+    let (enc, sha) = db::queue::summary_of(state.pool()?, user_id, id)
+        .await?
+        .ok_or_else(not_approved)?;
     if row.auto_apply || !waiting || row.approved_sha.as_deref() != Some(sha.as_str()) {
-        return Err(ApiError::Conflict(
-            "This application isn't approved.".into(),
-        ));
+        return Err(not_approved());
     }
     Ok(Json(json!({
         "summary": decrypt_summary(&state, user_id, &enc)?,
@@ -1667,14 +1657,7 @@ pub async fn auto_item(
 ) -> ApiResult<Json<Value>> {
     let id = parse_id(&id)?;
     let user_id = who.user.id;
-    let row = db::queue::list_queue(state.pool()?, user_id, None, MAX_ITEMS)
-        .await?
-        .into_iter()
-        .find(|r| r.id == id)
-        .ok_or(ApiError::NotFound)?;
-    if !auto_apply_supported(&row.apply_url) {
-        return Err(ApiError::bad(auto_apply_refusal(&row.apply_url)));
-    }
+    let row = auto_row(&state, user_id, id).await?;
     Ok(Json(json!({ "item": {
         "id": row.id,
         "url": row.apply_url,
@@ -1761,7 +1744,7 @@ async fn attach_problems(
     let mut summary = decrypt_summary(state, user_id, &enc)?;
     summary["problems"] = Value::Array(list);
     let bytes = check_summary(&summary)?;
-    let sha: String = sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let sha = hex(&sha256(&bytes));
     let enc = state
         .keyring()?
         .encrypt(Field::ApplySummary, &user_id, &bytes);
@@ -1795,16 +1778,7 @@ pub async fn auto_result(
             current.approved_sha.is_some() && current.approved_sha == current.summary_sha;
         drop(tx);
         if !approved || !current.auto_apply {
-            log(
-                &state,
-                user_id,
-                id,
-                Actor::Extension,
-                "refused",
-                Some(&current.status),
-                Some(to),
-            )
-            .await?;
+            log_refused(&state, user_id, id, Actor::Extension, &current.status, to).await?;
             return Err(ApiError::Forbidden(
                 "Only an application you approved can be submitted.".into(),
             ));
