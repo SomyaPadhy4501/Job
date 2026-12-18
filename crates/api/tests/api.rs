@@ -9439,3 +9439,51 @@ async fn alexa_without_a_secret_links_nobody_and_refuses_other_skills() {
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }
+
+/// The test site (`read_only`) shares production's database: it signs people
+/// in and shows their data, but refuses every change and every cron route.
+#[tokio::test]
+async fn read_only_server_signs_in_but_changes_nothing() {
+    let Some(app) = app_with(|c| c.read_only = true) else {
+        return;
+    };
+    let mut b = Browser::new(&app);
+    assert_eq!(b.get("/api/health").await.json()["readOnly"], true);
+    assert_eq!(b.get("/api/auth/config").await.json()["readOnly"], true);
+    b.sign_in().await;
+    let profile = b.get("/api/me/profile").await;
+    assert_eq!(profile.status, StatusCode::OK);
+    let version = profile.json()["version"].clone();
+
+    let saved = b
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({"profile": profile.json()["profile"], "version": version}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+    assert!(
+        saved.json()["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("test site"),
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(b.get("/api/me/profile").await.json()["version"], version);
+    let upload = b
+        .upload("r.txt", RESUME.join("\n").as_bytes(), "R", "")
+        .await;
+    assert_eq!(upload.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        b.json(Method::DELETE, "/api/me", json!({})).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        b.get("/api/cron/cleanup").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let out = b.json(Method::POST, "/api/auth/logout", json!({})).await;
+    assert_eq!(out.status, StatusCode::OK);
+}

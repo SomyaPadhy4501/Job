@@ -2,8 +2,8 @@ import { useEffect } from 'react';
 import { APP_ENV, TEST_BRANCH } from '../site.js';
 
 const LABEL = {
-  test: `TEST SITE · ${TEST_BRANCH} branch · own database, data may be wiped`,
-  preview: 'PREVIEW BUILD · not the real site',
+  test: `TEST SITE · ${TEST_BRANCH} branch · real data, read-only`,
+  preview: 'PREVIEW BUILD · real data, read-only',
   local: 'LOCAL · dev server',
 };
 

@@ -116,6 +116,12 @@ pub struct Config {
     pub dev_login: bool,
     /// Vercel Cron sends `Authorization: Bearer $CRON_SECRET`.
     pub cron_secret: Option<String>,
+    /// Refuse every request that could change data, except signing in and
+    /// out (`http::read_only`). On by default on Vercel builds that aren't
+    /// production: the test site shares production's database but has its
+    /// own `DATA_KEYS` and storage (docs/environments.md). `READ_ONLY=0|1`
+    /// overrides.
+    pub read_only: bool,
     pub max_resumes: i64,
     pub max_user_bytes: i64,
     pub uploads_per_day: i64,
@@ -167,6 +173,7 @@ impl Default for Config {
             secure_cookies: false,
             dev_login: false,
             cron_secret: None,
+            read_only: false,
             max_resumes: 10,
             max_user_bytes: 12 * 1024 * 1024,
             uploads_per_day: 5,
@@ -201,6 +208,16 @@ pub(crate) fn env_list(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `READ_ONLY` if set, else true on any Vercel deployment that isn't
+/// production (`VERCEL_ENV` is `preview` or `development`).
+fn read_only_from_env() -> bool {
+    match std::env::var("READ_ONLY").ok().as_deref().map(str::trim) {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => std::env::var("VERCEL_ENV").is_ok_and(|env| !env.is_empty() && env != "production"),
+    }
+}
+
 fn env_int(name: &str, default: i64) -> i64 {
     std::env::var(name)
         .ok()
@@ -231,6 +248,7 @@ impl Config {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| s.len() >= 16),
+            read_only: read_only_from_env(),
             max_resumes: env_int("MAX_RESUMES", d.max_resumes),
             max_user_bytes: env_int("MAX_USER_BYTES", d.max_user_bytes),
             uploads_per_day: env_int("UPLOADS_PER_DAY", d.uploads_per_day),
@@ -600,6 +618,10 @@ pub fn router(state: AppState) -> Router {
         .merge(cookie_routes)
         .merge(token_routes)
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http::read_only,
+        ))
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -626,6 +648,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "runtime": "rust",
         "version": env!("CARGO_PKG_VERSION"),
         "database": state.db.is_some(),
+        "readOnly": state.config.read_only,
         "encryption": state.keys.is_ok(),
         "storage": state.storage.driver(),
         "googleSignIn": state.google.client_id().is_some(),

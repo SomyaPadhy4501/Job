@@ -5,8 +5,9 @@ export const SITE_HOST = 'job-two-xi.vercel.app';
 export const TEST_BRANCH = 'dev';
 
 /// Where this build runs: 'production' (the real site), 'test' (the dev
-/// branch's preview: own database, keys and storage) or 'local' (dev server
-/// or any other preview).
+/// branch's preview), 'preview' (any other branch) or 'local' (dev server).
+/// Test and preview read production's database but can't change it
+/// (docs/environments.md).
 export const APP_ENV =
   __VERCEL_ENV__ === 'production' ? 'production'
     : __VERCEL_ENV__ === 'preview' && __GIT_BRANCH__ === TEST_BRANCH ? 'test'

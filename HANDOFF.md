@@ -2,10 +2,10 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
-### Done 2026-12-17 (test environment: `dev` branch)
-- `dev` is the test site: a Vercel Preview with its own Neon branch, keys and storage. Non-production builds show an amber `TEST SITE` (or blue `LOCAL`) tab and a `[TEST]` title; sign-in also works on the `dev` branch address. `migrate.yml` gained `target` (production default, dev needs `DEV_DATABASE_URL`, refuses production's URL) and `scrub-dev` (empties account tables after branching).
-- Owner setup still to do (Neon branch, GitHub secret, Vercel branch env, Google origin, deployment protection): `docs/environments.md`. Today Preview shares production's `DATABASE_URL`.
-- Verified: web build, scrub SQL on a throwaway local Postgres with all migrations (23 tables emptied, jobs kept). Not verified: a real Vercel `dev` deploy with the new env.
+### Done 2026-12-17 (test environment: `dev` branch, read-only)
+- `dev` is the test site (`job-git-dev-somyapadhy4501s-projects.vercel.app`): a Vercel Preview on production's database. Non-production builds show an amber `TEST SITE` (or blue `LOCAL`) tab and a `[TEST]`/`[LOCAL]` title; sign-in also works on the `dev` branch address once it is added to the Google client.
+- Every non-production Vercel deploy is read-only (Preview has its own `DATA_KEYS` and bucket, so its writes would be unreadable to production): Rust `Config::read_only` + `http::read_only` (reads and sign-in/out only, no `/api/cron/*`), Node `api/index.js` (no `/admin/*` writes). `READ_ONLY=0|1` overrides. See `docs/environments.md`.
+- Verified: see the commit (Rust fmt/clippy/tests, web build, Node guard by hand). Not verified: the deployed test site itself (Vercel-protected preview).
 
 ### Done 2026-12-17 (extension 1.31.12, agent 1.5.11)
 - Restore direct employment answers from the original 300-character prompt, preserve longer questions and choices, and keep queue edits keyed to their question across refreshes.

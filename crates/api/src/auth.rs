@@ -205,6 +205,7 @@ pub async fn config(State(state): State<AppState>) -> Response {
         "nonce": nonce,
         "signupsOpen": state.config.signups_open,
         "devLogin": state.config.dev_login,
+        "readOnly": state.config.read_only,
     }));
     (
         [(header::SET_COOKIE, nonce_cookie(&state, &nonce, 600))],
