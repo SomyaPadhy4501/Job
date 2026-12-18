@@ -2,6 +2,11 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-17 (extension 1.31.13, agent 1.5.12, code-simplifier pass + 6 small fixes)
+- Behaviour-preserving cleanup across src, agent, bridge, scraper, scripts, extension, web, test and crates (branch `simplify/code-pass`, one commit per folder).
+- Fixes: the fill's list fallback looks up saved answers for the job's company like every other lookup (was the address's, e.g. SmartRecruiters/Workday slugs); probe-topstartups.js sends an honest user agent and stops if robots.txt disallows the listing; `resetRateLimits()` also clears the 303 notes; run.js prints the settings path with the platform's separator; run-one.js lists every target; mcp.js/chrome.js headers describe the real submit path (send_approved after Queue approval).
+- Verified: node --test (624, all pass), web build, cargo fmt/clippy/test. Not run: Rust integration tests against a database (no DATABASE_URL/Docker here), agent e2e (Playwright not installed), live autofill check, probe-topstartups against the real site.
+
 ### Done 2026-12-17 (extension 1.31.12, agent 1.5.11)
 - Restore direct employment answers from the original 300-character prompt, preserve longer questions and choices, and keep queue edits keyed to their question across refreshes.
 - Retry transient AI failures, require evidence for experience, and match city/state when a US menu omits the country. All 292 extension and agent tests and the web build passed. Verified both prompt lengths on an isolated Workday radio group without submitting.

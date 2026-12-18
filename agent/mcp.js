@@ -10,8 +10,9 @@
 // watch`) does the same without Claude; the two never drive the browser at
 // the same time.
 //
-// Submitting from here: only items every rule passed, with "mode": "submit"
-// in config.json, after you said yes in chat (submit_ready, confirm: true).
+// Submitting from here: only send_approved, and only for applications the
+// user approved on the board's Queue page (never in chat). Each is filled
+// again, checked against what they approved, and only then submitted.
 // Signing in and creating accounts: the extension does it with the job-site
 // login saved on the board, only when the run allows it (accounts).
 //
@@ -47,7 +48,7 @@ const safe = (fn) => async (args) => {
 
 const NOT_CONNECTED = "The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.";
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.5.11' });
+const server = new McpServer({ name: 'jobboard-agent', version: '1.5.12' });
 
 server.registerTool(
   'agent_status',

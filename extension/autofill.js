@@ -1401,7 +1401,7 @@
               // this question (the one you gave on the Queue page when it
               // was asked), when it says something else; its closest option
               // too.
-              const answer = own || !['row', 'profile', 'education', 'experience'].includes(kind) ? '' : d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, companyName());
+              const answer = own || !['row', 'profile', 'education', 'experience'].includes(kind) ? '' : d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, employer);
               const mineValues = answer && F.clean(answer) !== F.clean(values[0]) ? F.answerValues(d, answer) : null;
               if (mineValues && d.el.isConnected && adapter.blank(d) && (await adapter.write(d, mineValues, null, active, { own: true }))) {
                 values = mineValues;

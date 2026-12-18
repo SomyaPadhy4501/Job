@@ -4,8 +4,9 @@
 // it stays that way between runs.
 //
 // The extension does the filling (agentFill in extension/agent-bridge.js);
-// this file opens pages, reads what's on them, and presses Submit only when
-// mcp.js says every rule passed and the run is allowed to submit.
+// this file opens pages, reads what's on them, and presses Submit only for
+// sendApproved in pipeline.js: an application the user approved on the
+// Queue page, once every step checks out against what they approved.
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';

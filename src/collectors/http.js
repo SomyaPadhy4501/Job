@@ -327,6 +327,7 @@ function resetRateLimits() {
   cooldownUntil.clear();
   strikes.clear();
   noted429.clear();
+  noted303.clear();
   gapMs.clear();
   nextSlot.clear();
   lastSlowDown.clear();

@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-"Job Board Capture", a Chrome MV3 extension (manifest 1.31.12, loaded unpacked, side panel UI). It (1) captures job listings careers pages load and posts them to the board's `/admin/ingest`, (2) fills job applications, sign-ups and emailed codes from the user's private profile, (3) runs Auto-apply (fill, stop, send summary for approval, submit only after the user approves on the board Queue page), and (4) bridges to the Mac tailor bridge and to the PC apply agent. It never presses final Submit without board approval (R-A1) and never solves CAPTCHAs (R-A3).
+"Job Board Capture", a Chrome MV3 extension (manifest 1.31.13, loaded unpacked, side panel UI). It (1) captures job listings careers pages load and posts them to the board's `/admin/ingest`, (2) fills job applications, sign-ups and emailed codes from the user's private profile, (3) runs Auto-apply (fill, stop, send summary for approval, submit only after the user approves on the board Queue page), and (4) bridges to the Mac tailor bridge and to the PC apply agent. It never presses final Submit without board approval (R-A1) and never solves CAPTCHAs (R-A3).
 
 ## How it fits
 - Talks to the portal (`portalUrl`, default `https://job-two-xi.vercel.app`): `/admin/ingest` (background.js), `/api/capture/jobs`, `/api/autofill/*` (profile, match, draft, queue, `autoapply/next`, find-code; via autofill-api.js), `/downloads/extension.json` (updates.js). Server side lives in `crates/api` (see `queue.rs` status authority, R-A5) and `web/`.
@@ -33,7 +33,7 @@ Every list starts with `application-pages.js` (defines `JobApplicationPages`); f
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.31.12; `key` | Never change `key` (R-G3); bump version on any change |
+| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.31.13; `key` | Never change `key` (R-G3); bump version on any change |
 | background.js | Service worker: dedupe + batch post of captured rows to `/admin/ingest`, capture log, daily/N-hour board opening, badge, side panel behaviour | `chrome.runtime.onMessage` for `jobs`, `openBoards`; constants BATCH 500, BATCH_BYTES 2.5 MB, MAX_BOARDS 25 | `STARTER_BOARDS` list; imports all worker modules |
 | schedule.js | Pure run-schedule decisions | `Schedule.isDue`, `isDueEvery` (every N hours) | Tested in Node (extension-schedule) |
 | application-pages.js | Shared URL/host classifier for all contexts | `JobApplicationPages`: `ats, applySystem, privatePage, publicResponse, jobPage, aggregator, mailDomains, linkHosts, hostWithin, greenhouseBoard, signInHint, leaveField, pressTarget` | Loaded first everywhere; frozen API; `leaveField`/`pressTarget` encode R-I2/R-I4 |

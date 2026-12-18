@@ -922,3 +922,16 @@ test('the send check reads a question drawn as boxes apart as the choices ticked
   assert.equal(choiceValue(boxes[0], { value: 'A; C' }, here, grouped), 'A; C');
   assert.deepEqual([...grouped], [0, 1, 2]);
 });
+
+test('every saved answer in the fill is looked up for the job’s company, not the address’s', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../extension/autofill.js'), 'utf8');
+  const body = src.slice(src.indexOf('async function runFill('), src.indexOf('function companyName('));
+  const calls = body.match(/F\.savedAnswer\([^;]*?\)\)?/g) || [];
+  assert.ok(calls.length >= 3, 'the fill looks up saved answers');
+  for (const call of calls) assert.doesNotMatch(call, /companyName\(\)/, call);
+  // Why it matters: an answer saved for "Bosch" is missed under the address's "BoschGroup".
+  const F = require('../extension/autofill-fields');
+  const answers = [{ question: 'How did you hear about us?', answer: 'Career fair', company: 'Bosch' }];
+  assert.equal(F.savedAnswer('How did you hear about us?', answers, 'Bosch'), 'Career fair');
+  assert.equal(F.savedAnswer('How did you hear about us?', answers, 'BoschGroup'), null);
+});
