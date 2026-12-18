@@ -804,7 +804,9 @@ async fn extension_tokens_reach_only_the_autofill_routes() {
             json!({"answers": [
                 {"question": "How did you hear about us?", "answer": "Job board"},
                 {"question": "Why Acme?", "answer": "Caching.", "company": "Acme"},
-                {"question": "", "answer": "skipped"}
+                {"question": "", "answer": "skipped"},
+                {"question": "No", "answer": "No"},
+                {"question": "If yes, please explain", "answer": "OPT now"}
             ]}),
         )
         .await;
@@ -815,6 +817,14 @@ async fn extension_tokens_reach_only_the_autofill_routes() {
         String::from_utf8_lossy(&saved.body)
     );
     assert_eq!(saved.json()["saved"], 2);
+    // A choice shown as the label, or a bare follow-up, isn't a question.
+    let skipped: Vec<i64> = saved.json()["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["index"].as_i64().unwrap())
+        .collect();
+    assert_eq!(skipped, [2, 3, 4]);
     let answers = web.get("/api/me/answers").await.json();
     assert_eq!(answers["answers"].as_array().unwrap().len(), 2);
 

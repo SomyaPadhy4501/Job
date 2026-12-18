@@ -65,6 +65,82 @@ pub enum AnswerError {
     CompanyRequired,
     #[error("company names can be at most {MAX_COMPANY_CHARS} characters")]
     CompanyTooLong,
+    #[error(
+        "that's a choice or a follow-up (“Yes”, “If yes, please explain”), not a question on its own"
+    )]
+    NotAQuestion,
+}
+
+/// Bare choices that a form showed as if they were the question.
+const CHOICE_WORDS: &[&str] = &[
+    "yes",
+    "no",
+    "y",
+    "n",
+    "none",
+    "other",
+    "n a",
+    "na",
+    "not applicable",
+    "true",
+    "false",
+    "agree",
+    "i agree",
+    "i accept",
+    "accept",
+    "decline",
+    "prefer not to say",
+    "prefer not to answer",
+    "i don t wish to answer",
+    "decline to self identify",
+    "male",
+    "female",
+];
+
+/// How a short follow-up that means nothing without the question before it
+/// starts ("If yes, please explain").
+const FOLLOW_UP_STARTS: &[&str] = &[
+    "if yes",
+    "if no",
+    "if so",
+    "if not",
+    "if other",
+    "if applicable",
+    "if any",
+];
+
+/// Follow-ups that are the whole label.
+const FOLLOW_UPS: &[&str] = &[
+    "please explain",
+    "please explain below",
+    "please specify",
+    "please specify below",
+    "please describe",
+    "please elaborate",
+    "explain",
+    "specify",
+    "details",
+    "comments",
+    "other please specify",
+];
+
+/// A saved "question" that can't be matched safely: a bare choice ("No"), a
+/// question that only repeats its answer, or a short follow-up whose meaning
+/// is in the question before it ("If yes, please explain"). Reused for the
+/// wrong question, any of these would type a wrong answer.
+pub fn context_free(question: &str, answer: &str) -> bool {
+    let q = normalize_question(question);
+    if q.is_empty()
+        || q == normalize_question(answer)
+        || CHOICE_WORDS.contains(&q.as_str())
+        || FOLLOW_UPS.contains(&q.as_str())
+    {
+        return true;
+    }
+    q.split(' ').count() <= 5
+        && FOLLOW_UP_STARTS
+            .iter()
+            .any(|s| q == *s || q.starts_with(&format!("{s} ")))
 }
 
 impl AnswerEntry {
@@ -84,6 +160,9 @@ impl AnswerEntry {
         }
         if self.answer.chars().count() > MAX_ANSWER_CHARS {
             return Err(AnswerError::AnswerTooLong);
+        }
+        if context_free(&self.question, &self.answer) {
+            return Err(AnswerError::NotAQuestion);
         }
         match scope {
             Scope::Global => self.company.clear(),
@@ -247,5 +326,39 @@ mod tests {
             entry("q", &"a".repeat(4001), "").validate(Scope::Global),
             Err(AnswerError::AnswerTooLong)
         );
+        assert_eq!(
+            entry("No", "No", "").validate(Scope::Global),
+            Err(AnswerError::NotAQuestion)
+        );
+    }
+
+    #[test]
+    fn context_free_entries() {
+        // Seen saved from real forms: a choice as the label, a bare follow-up.
+        assert!(context_free("No", "No"));
+        assert!(context_free("Yes", "Yes"));
+        assert!(context_free("Yes*", "I am authorized"));
+        assert!(context_free(
+            "If yes, please explain",
+            "I have OPT now and will need H-1B later"
+        ));
+        assert!(context_free("If so, when?", "2025"));
+        assert!(context_free("Please specify", "Referral"));
+        assert!(context_free("Remote", "remote"));
+        // Real questions stay, follow-ups with their own meaning too.
+        assert!(!context_free(
+            "What is the earliest date you are available to work? *",
+            "2027-05-31"
+        ));
+        assert!(!context_free(
+            "What % of days are you willing to travel?",
+            "100%"
+        ));
+        assert!(!context_free("Explain your interest in this role", "…"));
+        assert!(!context_free(
+            "If yes, which company did you work for previously?",
+            "Acme"
+        ));
+        assert!(!context_free("Are you willing to relocate?", "Yes"));
     }
 }

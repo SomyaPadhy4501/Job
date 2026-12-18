@@ -181,7 +181,7 @@ details p{color:#2b3831}
 
   <section id="D" data-sec="D"><h2>D · Money &amp; hosting — $0, hard constraints</h2><p class="lede">No credit card on any service, ever. Several odd tech choices exist because of this rule.</p>
     <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-D1</span><span class="tag red">Red line</span></div><p><strong>$0 only, no card anywhere.</strong> Hence Backblaze B2 not R2, Photon not Google Places, pgvector <em>inside</em> Neon (no new service), Cloudflare Workers AI free neurons shared by embeddings+reviews, Groq free per-model quotas, Argos Translate.</p></article>
-    <article class="rule"><div class="head"><span class="rid">R-D2</span></div><p><strong>No orchestrator, no 24/7 VM, no second DB.</strong></p></article>
+    <article class="rule"><div class="head"><span class="rid">R-D2</span></div><p><strong>No orchestrator, no 24/7 VM, no second DB.</strong> One exception (owner's call 2026-12-17): the optional Pinecone answer index, holding saved-answer questions only, with a word-overlap fallback.</p></article>
     <article class="rule"><div class="head"><span class="rid">R-D3</span></div><p><strong>Collectors in GitHub Actions only; Playwright never on Vercel.</strong></p></article>
     <article class="rule red" data-sev="red"><div class="head"><span class="rid">R-D4</span><span class="tag red">Red line</span></div><p><strong><code>run-all.sh</code> + local SQLite are non-negotiable.</strong></p></article>
   </section>

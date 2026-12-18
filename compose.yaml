@@ -84,6 +84,11 @@ services:
       # Groq (tried before Gemini): a free key from console.groq.com.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-}
+      # Set these in .env to try the answer index locally (saved answers found
+      # under other wording): a free Pinecone Starter key and the host of an
+      # index with integrated embedding on the field `question`.
+      PINECONE_API_KEY: ${PINECONE_API_KEY:-}
+      PINECONE_INDEX_HOST: ${PINECONE_INDEX_HOST:-}
       # The test suites share this database and count their drafts against the
       # same server-wide daily cap, so locally it's high (production: 200).
       DRAFTS_PER_DAY: ${DRAFTS_PER_DAY:-10000}

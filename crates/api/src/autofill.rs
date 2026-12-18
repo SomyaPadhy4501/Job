@@ -174,6 +174,7 @@ pub async fn save_answers(
     }
     let mut saved = 0;
     let mut skipped = Vec::new();
+    let mut new = Vec::new();
     for (i, item) in body.answers.into_iter().enumerate() {
         let scope = if item.company.trim().is_empty() {
             Scope::Global
@@ -185,11 +186,16 @@ pub async fn save_answers(
             answer: item.answer,
             company: item.company,
         };
-        match crate::answers::upsert(&state, who.user.id, scope, entry).await {
-            Ok(_) => saved += 1,
+        match crate::answers::store(&state, who.user.id, scope, entry).await {
+            Ok((_, _, added)) => {
+                saved += 1;
+                new.extend(added);
+            }
             Err(ApiError::BadRequest(why)) => skipped.push(json!({ "index": i, "error": why })),
             Err(other) => return Err(other),
         }
     }
+    // One request for the whole form's new answers.
+    crate::answer_index::added(&state, who.user.id, &new).await;
     Ok(Json(json!({ "saved": saved, "skipped": skipped })))
 }

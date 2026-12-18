@@ -14,7 +14,8 @@ Non-negotiables in 20 seconds:
    and never both claim one job (PC first).
 2. Never LinkedIn/Indeed/Glassdoor (or wellfound/startup.jobs/iCIMS/
    workatastartup); check robots.txt before adding any source.
-3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB.
+3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB (sole
+   exception: the optional Pinecone answer index, R-D2).
    Collectors in GitHub Actions only; Playwright never on Vercel.
 4. Secrets only in Vercel env — never in GitHub Actions, never in git. Losing
    `DATA_KEYS` loses all encrypted user data. Tailored resumes live on users'

@@ -46,7 +46,8 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `account.rs` | Extension tokens, export, account deletion | `list_tokens`, `create_token`, `revoke_token`, `export`, `delete_account` | Need recent sign-in; export includes each feature's `export_json` |
 | `resumes.rs` | Upload/list/review/retag/default/delete/download/reparse, LaTeX source+save, history | `upload`, `parse_and_store`, `file_response`, `put_history`, `MAX_SOURCE_BYTES` | Quotas under user-row lock; type by bytes |
 | `profile.rs` | Encrypted profile with optimistic versioning (409) | `load`, `show`, `save`, `import`, `import_parsed` | `sources` records user vs resume |
-| `answers.rs` | Answer bank | `all`, `upsert`, `list`, `save`, `remove` | Used by Telegram/queue to save answers |
+| `answers.rs` | Answer bank | `all`, `upsert` (saves + adds to the answer index), `store` (saves only; batch callers index after), `list`, `save`, `remove` (also leaves the index) | Used by Telegram/queue to save answers |
+| `answer_index.rs` | Keeps the Pinecone answer index in step and searches it | `added`, `removed`, `forget_user`, `nearest`, `indexable` | Best-effort only; fingerprint in `usage_counters` (`user:<id>`/`answer_index`/`v1`) triggers a rebuild on drift; global cap `Config::answer_index_ops_per_day` (R-D2 exception) |
 | `answer_match.rs` | `POST /api/autofill/match-answers` | `match_answers`, `match_for`, `MATCHES_PER_DAY 300` | Model only names which saved answer fits (R-A8) |
 | `assist.rs` | `POST /api/agent/assist` stuck-page helper | `assist`, `ASSISTS_PER_DAY 200`, `MAX_SHOT_BYTES` | Screenshot never stored |
 | `autofill.rs` | Extension's read/write routes; `TokenUser` extractor | `SCOPE "autofill"`, `TokenUser`, `profile`, `resumes`, `resume_file`, `save_answers` | Cookies never read here |

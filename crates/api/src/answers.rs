@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use accounts::answers::{AnswerEntry, MAX_ANSWERS, Scope, entry_key};
 use accounts::crypto::Field;
+use accounts::pinecone::Indexed;
 
 use crate::AppState;
 use crate::auth::Signed;
@@ -53,13 +54,29 @@ pub async fn all(state: &AppState, user_id: Uuid) -> ApiResult<Vec<AnswerView>> 
 }
 
 /// Validates and saves one answer, replacing an earlier answer to the same
-/// question (and company). Returns its id and whether it was new.
+/// question (and company), and adds a new one to the answer index. Returns
+/// its id and whether it was new.
 pub async fn upsert(
     state: &AppState,
     user_id: Uuid,
     scope: Scope,
-    mut entry: AnswerEntry,
+    entry: AnswerEntry,
 ) -> ApiResult<(Uuid, bool)> {
+    let (id, created, new) = store(state, user_id, scope, entry).await?;
+    if let Some(item) = new {
+        crate::answer_index::added(state, user_id, &[item]).await;
+    }
+    Ok((id, created))
+}
+
+/// [`upsert`] without the answer index, for callers that save many and add
+/// them to the index in one go: also returns what to index when it was new.
+pub async fn store(
+    state: &AppState,
+    user_id: Uuid,
+    scope: Scope,
+    mut entry: AnswerEntry,
+) -> ApiResult<(Uuid, bool, Option<Indexed>)> {
     entry
         .validate(scope)
         .map_err(|e| ApiError::bad(sentence(e)))?;
@@ -75,7 +92,12 @@ pub async fn upsert(
     let data = state
         .keyring()?
         .encrypt_json(Field::AnswerEntry, &user_id, &entry);
-    Ok(db::upsert_answer(pool, user_id, &key, scope.as_str(), &data).await?)
+    let (id, created) = db::upsert_answer(pool, user_id, &key, scope.as_str(), &data).await?;
+    let new = created.then_some(Indexed {
+        id,
+        question: entry.question,
+    });
+    Ok((id, created, new))
 }
 
 pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
@@ -114,9 +136,20 @@ pub async fn remove(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     let id = parse_id(&id)?;
-    if db::delete_answer(state.pool()?, signed.user.id, id).await? {
-        Ok(StatusCode::NO_CONTENT)
+    let user_id = signed.user.id;
+    // Its question, to take it out of the answer index after.
+    let indexed = if state.answer_index.is_some() {
+        crate::answer_index::indexable(&all(&state, user_id).await?)
+            .into_iter()
+            .find(|i| i.id == id)
     } else {
-        Err(ApiError::NotFound)
+        None
+    };
+    if !db::delete_answer(state.pool()?, user_id, id).await? {
+        return Err(ApiError::NotFound);
     }
+    if let Some(item) = indexed {
+        crate::answer_index::removed(&state, user_id, &item).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

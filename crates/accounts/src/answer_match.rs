@@ -27,6 +27,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::answers::context_free;
 use crate::drafting::{reasons, tune};
 use crate::profile::{Profile, VisaStatus, WorkAuth, WorkMode};
 use crate::{clean_line, truncate_chars};
@@ -518,14 +519,22 @@ pub fn work_auth_facts(w: &WorkAuth) -> Vec<SavedAnswer> {
     out
 }
 
-/// The saved answers worth showing: those sharing the most words with the
-/// questions asked first, at most [`MAX_CANDIDATES`].
-pub fn candidates(saved: &[SavedAnswer], questions: &[Question]) -> Vec<SavedAnswer> {
+/// The saved answers worth showing, at most [`MAX_CANDIDATES`]: first those
+/// the answer index found for these questions under other wording (`near`,
+/// positions in `saved`, best first; see [`crate::pinecone`]), then those
+/// sharing the most words with the questions. A saved "question" that is
+/// only a choice or a bare follow-up ([`context_free`]) is never shown.
+pub fn candidates(
+    saved: &[SavedAnswer],
+    questions: &[Question],
+    near: &[usize],
+) -> Vec<SavedAnswer> {
     let asked: Vec<HashSet<String>> = questions.iter().map(|q| words(&q.label)).collect();
-    let mut scored: Vec<(usize, usize, &SavedAnswer)> = saved
+    let mut scored: Vec<(usize, usize, usize, &SavedAnswer)> = saved
         .iter()
         .enumerate()
         .filter(|(_, s)| !clean_line(&s.question).is_empty() && !clean_line(&s.answer).is_empty())
+        .filter(|(_, s)| !context_free(&s.question, &s.answer))
         .map(|(i, s)| {
             let w = words(&s.question);
             let score = asked
@@ -533,14 +542,15 @@ pub fn candidates(saved: &[SavedAnswer], questions: &[Question]) -> Vec<SavedAns
                 .map(|q| q.intersection(&w).count())
                 .max()
                 .unwrap_or(0);
-            (score, i, s)
+            let rank = near.iter().position(|&n| n == i).unwrap_or(usize::MAX);
+            (rank, score, i, s)
         })
         .collect();
-    scored.sort_by_key(|(score, i, _)| (std::cmp::Reverse(*score), *i));
+    scored.sort_by_key(|(rank, score, i, _)| (*rank, std::cmp::Reverse(*score), *i));
     scored
         .into_iter()
         .take(MAX_CANDIDATES)
-        .map(|(_, _, s)| SavedAnswer {
+        .map(|(_, _, _, s)| SavedAnswer {
             question: truncate_chars(&clean_line(&s.question), MAX_TEXT).to_owned(),
             answer: truncate_chars(&clean_line(&s.answer), MAX_ANSWER).to_owned(),
         })
@@ -997,10 +1007,40 @@ mod tests {
             s("Require visa sponsorship", "No"),
             s("", "y"),
         ];
-        let c = candidates(&saved, &[q("a", "Will you require visa sponsorship?", &[])]);
+        let c = candidates(
+            &saved,
+            &[q("a", "Will you require visa sponsorship?", &[])],
+            &[],
+        );
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].question, "Require visa sponsorship");
         let p = prompt(&[q("a", "Q?", &["Yes", "No"])], &c);
         assert!(p.contains("\"n\":1") && p.contains("choices"));
+    }
+
+    #[test]
+    fn index_hits_come_first_and_bare_choices_never() {
+        let saved = vec![
+            s("Start date flexibility", "Some"),
+            s(
+                "What is the earliest date you are available to work?",
+                "2027-05-31",
+            ),
+            s("No", "No"),
+            s("If yes, please explain", "OPT now, H-1B later"),
+        ];
+        let asked = [q("a", "When could you start?", &[])];
+        // Word overlap alone shares "start" with the first only.
+        let plain = candidates(&saved, &asked, &[]);
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[0].question, "Start date flexibility");
+        // The index found the second under other wording: it goes first.
+        let near = candidates(&saved, &asked, &[1, 2]);
+        assert_eq!(near.len(), 2);
+        assert_eq!(
+            near[0].question,
+            "What is the earliest date you are available to work?"
+        );
+        assert!(near.iter().all(|c| c.question != "No"));
     }
 }
