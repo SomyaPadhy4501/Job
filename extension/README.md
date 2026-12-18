@@ -324,6 +324,10 @@ won't go on without an agreement gets it ticked (nothing is sent) and listed.
    acknowledge the privacy notice") are left unticked. The window closes and
    the job shows as **Approval needed**, with everything that was filled:
    AI-written answers first, then the rest, then the agreements.
+   The window never takes over yours: it opens unfocused, and a search box
+   that lists nothing while it's hidden comes back to you as a question.
+   Tick **Open auto-apply windows in front** in Settings to have it open in
+   front and come forward for those boxes instead.
 3. Read it on the Queue page, change any answer with **Edit answers** (the
    AI's included), tick "I read all of it", and press **Submit**. Your
    changes go into the approved application itself.

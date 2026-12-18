@@ -150,7 +150,7 @@ Keep claim exclusivity, human approval, resume accuracy, private data boundaries
 | R-I2 | **Leave boxes as a person does:** real blur/`focusout` (`leaveField`), never bare `blur` (React listens for `focusout`), **never Enter/Tab keys** (Enter submits). |
 | R-I3 | **Isolated world ≠ page world:** web-component internals invisible — press where a click lands (`landing`), `composed` events; harness uses `Page.createIsolatedWorld` (`ISOLATED=1`). |
 | R-I4 | **Workday:** press `click_filter` overlay beside `aria-hidden` submit (`pressTarget`); errors from `p[data-automation-id="inputAlert"]`; newer step btn `pageFooterNextButton`; phone split national-only (`/^[\d\s\-().]{3,20}$/`, no `+`). |
-| R-I5 | **A hidden window may have empty pickers.** Enable autoApplyForeground for opt-in focus on open. Otherwise, retry once after worker focuses the run's window (`__jobReveal`), then restore. |
+| R-I5 | **A hidden window may have empty pickers.** Enable autoApplyForeground for opt-in focus on open; only then does a hidden search box retry once after the worker focuses the run's window (`__jobReveal`), then restore. |
 | R-I6 | **Reload mid-run must not strand jobs:** active run in `chrome.storage.local`; worker re-injects `board-version.js` on install/update, `job-board:ping` liveness, 5-min poll. Sign-in helpers act only while `__jobAutoRun`/agent approval set; pages can't read isolated globals. |
 | R-I7 | **Answer priority at fill:** Queue answers (`own`) → exact saved answer → profile/saved bank → answer-match to reworded saved Qs (user's own words only, R-A8) → kept AI drafts → fresh draft → field-name lookup → `needs_you`. Ambiguous pick = pick nothing, clear box. |
 
