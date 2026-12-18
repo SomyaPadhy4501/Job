@@ -18,12 +18,14 @@ const STALE_MS = 6 * 60 * 60 * 1000;
 
 const text = (t, structured) => ({ content: [{ type: 'text', text: t }], ...(structured ? { structuredContent: structured } : {}) });
 
+const checks = (c) => (c ? `${c.result} ${c.fail} fail ${c.warn} warn` : 'n/a');
+
 function summary(app) {
   const s = app.scores || {};
   const kw = s.keywords ? `${s.keywords.hit}/${s.keywords.total}${s.keywords.missing?.length ? ` (missing ${s.keywords.missing.join(', ')})` : ''}` : 'n/a';
   return [
     `- ${app.company || '?'}, ${app.roleTitle || app.role || '?'}: "Applications/${app.id}"${app.match ? ` (matched by ${app.match})` : ''}`,
-    `  keywords ${kw}; resume checks ${s.resume ? `${s.resume.result} ${s.resume.fail} fail ${s.resume.warn} warn` : 'n/a'}; cover ${s.cover ? `${s.cover.result} ${s.cover.fail} fail ${s.cover.warn} warn` : 'n/a'}; chances ${s.chances?.text || 'n/a'}`,
+    `  keywords ${kw}; resume checks ${checks(s.resume)}; cover ${checks(s.cover)}; chances ${s.chances?.text || 'n/a'}`,
     `  ${app.servable ? 'ready to send' : `not ready: ${app.notServable.join('; ')}`}${app.needsOk.length ? `; needs your OK: ${app.needsOk.length}` : ''}${app.flags.length ? `; ${app.flags.length} screen-out flags` : ''}`,
   ].join('\n');
 }

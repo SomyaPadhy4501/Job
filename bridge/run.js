@@ -308,7 +308,8 @@ async function main() {
   update({ state: 'running', step: 'starting', activity: 'Starting Claude', claudePid: child.pid, sessionId: run.sessionId, startedAt: new Date(startedAt).toISOString() });
   log('claude started', id, child.pid, run.sessionId);
 
-  const timeout = setTimeout(() => stop('timeout', `Stopped after ${Math.round((kind === 'answers' ? ANSWERS_TIMEOUT_MS : TIMEOUT_MS) / 60000)} minutes`), kind === 'answers' ? ANSWERS_TIMEOUT_MS : TIMEOUT_MS);
+  const limitMs = kind === 'answers' ? ANSWERS_TIMEOUT_MS : TIMEOUT_MS;
+  const timeout = setTimeout(() => stop('timeout', `Stopped after ${Math.round(limitMs / 60000)} minutes`), limitMs);
   const cancelPoll = setInterval(() => { if (fs.existsSync(path.join(dir, 'cancel'))) stop('cancelled', 'Cancelled'); }, 1000);
 
   const stream = fs.createWriteStream(path.join(dir, 'stream.jsonl'), { mode: 0o600 });
@@ -383,29 +384,39 @@ async function main() {
 
   const res = resultFolder(text);
   let folder = res.folder;
-  let duplicate = false;
   if (!folder && !res.none) {
     // No usable RESULT_FOLDER line: take a folder this run created, if exactly one.
     const made = appDirs().filter((d) => !appsBefore.has(d));
     if (made.length === 1) folder = loadApplication(made[0])?.id || null;
   }
-  if (folder && appsBefore.has(resolveAppDir(folder))) duplicate = true;
+  const duplicate = !!folder && appsBefore.has(resolveAppDir(folder));
 
   let state;
-  if (changed.length) state = 'tampered';
-  else if (folder && code === 0 && !r.is_error) state = 'done';
-  else state = 'error';
+  let activity;
+  let error;
+  let message;
+  if (changed.length) {
+    state = 'tampered';
+    activity = 'Protected files changed';
+    message = `The run changed protected files: ${changed.slice(0, 8).join(', ')}. Its PDFs won't be served. Check them with git in the resume folder.`;
+  } else if (folder && code === 0 && !r.is_error) {
+    state = 'done';
+    activity = duplicate ? 'Already tailored' : 'Done';
+  } else {
+    state = 'error';
+    activity = 'Failed';
+    error = !res.none && r.is_error ? 'claude_failed' : 'no_folder';
+    message = String(text || run.stderr || 'Claude exited without a result.').slice(-800);
+  }
   update({
     ...common,
     state,
     step: state === 'done' ? 'done' : status.step,
-    activity: state === 'done' ? (duplicate ? 'Already tailored' : 'Done') : state === 'tampered' ? 'Protected files changed' : 'Failed',
+    activity,
     folder,
     duplicate,
-    error: state === 'error' ? (res.none ? 'no_folder' : r.is_error ? 'claude_failed' : 'no_folder') : undefined,
-    message: state === 'error' ? String(text || run.stderr || 'Claude exited without a result.').slice(-800)
-      : state === 'tampered' ? `The run changed protected files: ${changed.slice(0, 8).join(', ')}. Its PDFs won't be served. Check them with git in the resume folder.`
-        : undefined,
+    error,
+    message,
     claimedFolder: res.claimed || null,
   });
   writeIndex(folder, { state, tampered: changed, duplicate });
