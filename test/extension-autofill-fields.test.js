@@ -1459,3 +1459,33 @@ test('AI can review factual experience but interest in another role needs a matc
   assert.deepEqual(F.resolve(items[2], {}, [{question: items[2].label, answer: 'Yes', company: 'Acme'}], 'Acme'), ['Yes']);
   assert.deepEqual(F.resolve(items[2], {}, [{question: items[2].label, answer: 'Yes', company: 'Acme'}], 'Another'), []);
 });
+
+test('Tyson Workday: match reworded self-identification to explicit profile choices only', () => {
+  const gender = ['Select One', 'Female', 'Male', 'Not declared'];
+  const race = [
+    'Asian (Not Hispanic or Latino) (United States of America)',
+    'Hispanic or Latino (United States of America)',
+    'I do not wish to answer. (United States of America)',
+    'Native Hawaiian or Other Pacific Islander (Not Hispanic or Latino) (United States of America)',
+  ];
+  const choose = (subject, options, eeo, word = 'value') => {
+    const label = 'Please select the ' + word + ' which most accurately describes your ' + subject + '.*';
+    const field = { label, options, type: 'combo' };
+    return F.pick(options, F.resolve(field, { eeo }));
+  };
+  assert.equal(choose('gender', gender, { gender: 'Female' }), 1);
+  assert.equal(choose('gender', gender, { gender: 'Male' }, 'option'), 2);
+  assert.equal(choose('gender', gender, { gender: 'decline' }), 3);
+  assert.equal(choose('gender', gender, {}), -1);
+  assert.equal(choose('gender', ['Male', 'Man'], { gender: 'Male' }), -1);
+  assert.equal(choose('gender', ['Male (cisgender)'], { gender: 'Male' }), -1);
+  assert.equal(choose('gender and race', gender, { gender: 'Female' }), -1);
+  const pickRace = (eeo) => choose('race/ethnicity', race, eeo);
+  assert.equal(pickRace({ race: 'Asian', hispanicLatino: 'No' }), 0);
+  assert.equal(pickRace({ race: 'Asian', hispanicLatino: 'Yes' }), 1);
+  assert.equal(pickRace({ race: 'decline' }), 2);
+  assert.equal(pickRace({ race: 'Native Hawaiian or Other Pacific Islander', hispanicLatino: 'No' }), 3);
+  assert.equal(pickRace({ race: 'Asian' }), -1);
+  assert.equal(pickRace({ race: 'Asian', hispanicLatino: 'decline' }), -1);
+  assert.equal(pickRace({}), -1);
+});

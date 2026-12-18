@@ -2,9 +2,27 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-17 (agent 1.5.15, local)
+- A job board listing other employers (Built In) is never the application: no form, sign-in or AI navigation there, only its Apply link to the employer. Built In hides the employer link behind its own profile, so those jobs stop with that reason. Apply buttons whose label adds the job title ("Apply to Data Scientist") are pressed; a label naming another action ("SAVE" labelled "Apply to job") never is. A chat window or non-modal notice no longer blocks Apply.
+- Bot checks (Cloudflare, DataDome) and applications behind an Apple ID or Google account stop with that reason and no model call. A headless agent is told the window setting matters. The entry diagnosis drops replies that only restate the request.
+- Headless is now the default (`headless: true`; `false` shows a window). `autofillToken` in config.json connects the extension without a window (runner and Claude Code tools). Headless never waits on a person: "I'll sign in myself" and a sign-in the extension hands over stop at once with that reason. Bot-checked sites still refuse a headless browser; the agent never tries to get past them.
+- New `scripts/live-form/local-agent.mjs`: the agent on the local board, headless (`--visible` for a window), test account, test data and files blocked, approvals never sent. Verified: 34 agent and 277 extension tests, navigation check, e2e 1–19, and a live rerun on last-24-hour postings (Lyft careerpuck reached its form; Apple, Google, Epic, SmartRecruiters and Built In stop with their reasons). No submission, no hosted release.
+
+### Done 2026-12-17 (agent 1.5.14, local)
+- Restrict entry navigation to the active dialog, resume saved drafts and handle Workday's delayed manual chooser. Ask the screenshot helper for a diagnosis on unknown pages without verified controls. Stop locally at Workday Security Check.
+- Installed and restarted the desktop agent. 31 agent tests and four isolated Chromium cases passed with a stub model. No live submission or hosted release.
+
 ### Done 2026-12-17 (agent 1.5.13, visual navigation)
 - On unfamiliar employer pages, offer Gemini only scoped entry, section and dismissal controls. Recheck the exact live element and verify progress. Approved replay requires the same verified route and checks missing steps against the approved summary.
 - Desktop agent updated in headless mode. Verified with the working tree's extension 1.31.14, 632 Node tests, 18 isolated Chromium scenarios, focused approval replay and navigation safety checks. No production deployment or live model test of the new flow.
+
+### Done 2026-12-17 (extension 1.31.14, local)
+- Wait for Workday disclosure menus, retain choices for the queue and retry exact saved answers locally. A protected veteran response alone does not establish military history.
+- 301 tests passed. Chromium with Mass General Brigham's saved controls and simulated delayed menus returned all three choices lists and reached review with either profile or saved answers. No live submission.
+
+### Done 2026-12-17 (extension 1.31.13, agent 1.5.12)
+- Recognize Tyson Workday gender and race/ethnicity wording and match explicit profile choices locally. Ignore the US country suffix, require an explicit No for non-Hispanic qualifiers and stop on ambiguous options.
+- All 299 extension and agent tests passed, including both simulated dropdowns. No change to submission or approval.
 
 ### Done 2026-12-17 (extension 1.31.12, agent 1.5.11)
 - Restore direct employment answers from the original 300-character prompt, preserve longer questions and choices, and keep queue edits keyed to their question across refreshes.

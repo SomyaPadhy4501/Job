@@ -893,7 +893,7 @@
       allow: words_(ASK + ' how where hear first about us role position job opportunity opening posting listing ad advertisement company our'),
       result: () => ({ kind: 'profile', path: 'misc.howDidYouHear' }),
     },
-    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
+    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' value option response gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
     {
       need: ['hispanic'],
       allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic origin descent heritage ethnicity race or and'),
@@ -901,7 +901,7 @@
     },
     {
       need: ['race'],
-      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' race background origin group category and or ethnicity'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' value option response race background origin group category and or ethnicity'),
       result: () => ({ kind: 'eeo', field: 'race' }),
     },
     // Workday's own: "Please select the ethnicity which most accurately
@@ -1313,7 +1313,9 @@
     flat.match = match;
     return flat;
   }
-  const norms = { degree: degreeNorm, name: nameNorm, month: monthNumber };
+  // Ignore only Workday's US country suffix. Keep other qualifiers and disable prefix matching.
+  const eeoChoice = (s) => key(key(s).replace(/\s*\(united states(?: of america)?\)$/, ''));
+  const norms = { eeoChoice, degree: degreeNorm, name: nameNorm, month: monthNumber };
 
   // "2026-05" / "2026" / "2026-05-15", shown the way the control wants it.
   function datePart(value, d) {
@@ -1447,6 +1449,7 @@
     if (['degree', 'school', 'field'].includes(field) && clean(answer)) return eduValues(field, { [field]: clean(answer) }, d);
     // "LinkedIn" is also "Job Board - LinkedIn", as from your profile.
     if (c.path === 'misc.howDidYouHear' && clean(answer)) return loose([clean(answer)]);
+    if (c.kind === 'eeo') return tiered([[answer]], 'eeoChoice');
     return [answer];
   }
 
@@ -1899,7 +1902,7 @@
     const end = Math.min(Math.floor(limit / 2), label.length - label.lastIndexOf(' · '));
     return label.slice(0, limit - end - 1) + '…' + label.slice(-end);
   }
-  function savedAnswer(question, answers, company = '') {
+  function savedAnswer(question, answers, company = '', exactOnly = false) {
     const k = questionKey(question);
     if (!k) return null;
     const companyKey = (name) => clean(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -1915,10 +1918,11 @@
       return values.size === 1 ? values.values().next().value : values.size > 1 ? false : null;
     };
     for (const scoped of [ranked.filter((a) => clean(a.company)), ranked.filter((a) => !clean(a.company))]) {
-      const exact = decide(scoped.filter((a) => sameQuestion(k, questionKey(a.question))));
+      const exact = decide(scoped.filter((a) => exactOnly ? key(question) === key(a.question) : sameQuestion(k, questionKey(a.question))));
       if (exact === false) return null;
       if (exact) return exact;
     }
+    if (exactOnly) return null;
     let best = 0,
       found = [];
     for (const a of ranked) {
@@ -1971,6 +1975,7 @@
     'I prefer not to declare',
     "I don't wish to identify",
     'Do not wish to answer',
+    'I do not wish to answer',
     'Prefer not to disclose',
     'I prefer not to disclose',
     // SmartRecruiters and others.
@@ -1984,24 +1989,26 @@
   // (Ashby: "I identify as one or more of the classifications of protected
   // veteran listed above"). pick() still needs exactly one option to match.
   const genderLabels = {
-    Female: ['Female', 'Woman', 'Female/Woman', 'Woman/Female', 'Cisgender woman'],
-    Male: ['Male', 'Man', 'Male/Man', 'Man/Male', 'Cisgender man'],
-    'Non-binary': ['Non-binary', 'Nonbinary', 'Non binary', 'Non-binary/non-conforming', 'Gender non-conforming'],
+    Female: ['Female', 'Woman', 'Female/Woman', 'Woman/Female'],
+    Male: ['Male', 'Man', 'Male/Man', 'Man/Male'],
+    'Non-binary': ['Non-binary', 'Nonbinary', 'Non binary'],
   };
   const disabilityLabels = {
     Yes: ['Yes', 'Yes, I have a disability (or previously had a disability)', 'Yes, I have a disability, or have had one in the past', 'Yes, I have a disability'],
     No: ['No', 'No, I do not have a disability and have not had one in the past', "No, I don't have a disability", 'No, I do not have a disability'],
   };
   const raceLabels = (race, hispanic) => {
-    const own = race ? [race, race + ' (Not Hispanic or Latino)', race + ' (not Hispanic or Latino)'] : [];
+    const own = race ? [race] : [];
     if (race === 'Two or More Races') own.push('Two or more races', 'Multiracial');
     // Rippling spells it "Alaskan".
     if (race === 'American Indian or Alaska Native') own.push('American Indian or Alaskan Native');
+    // A race alone does not establish a separate ethnicity answer.
+    if (hispanic === 'No') own.push(...own.map((label) => label + ' (Not Hispanic or Latino)'));
     // Forms that fold the Hispanic/Latino question into race.
-    return hispanic === 'Yes' ? tiered([['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'], own]) : own;
+    return tiered(hispanic === 'Yes' ? [['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'], own] : [own], 'eeoChoice');
   };
   const veteranLabels = {
-    'I am not a protected veteran': ['I am not a protected veteran', 'Not a protected veteran', 'I am not a veteran'],
+    'I am not a protected veteran': ['I am not a protected veteran', 'Not a protected veteran', 'I am not a protected veteran as defined above'],
     'I am a protected veteran': [
       'I am a protected veteran',
       'I identify as one or more of the classifications of protected veteran listed above',
@@ -2153,14 +2160,14 @@
           const yours = value === 'decline' ? decline : disabilityLabels[value] || [];
           return yours.length && pick([clean(d.label)], yours) === 0 ? ['Checked'] : [];
         }
-        if (value === 'decline') return decline;
+        if (value === 'decline') return ['race', 'gender', 'veteran'].includes(c.field) ? tiered([decline], 'eeoChoice') : decline;
         if (c.field === 'veteran' && veteranLabels[value]) {
           // A Yes/No question ("Are you a protected veteran?"): Yes for a
           // protected veteran; No only when it asks about a protected one.
           const yesNo = value === 'I am a protected veteran' ? 'Yes' : /\bprotected\b/.test(key(d.label)) ? 'No' : '';
-          return yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value];
+          return tiered([yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value]], 'eeoChoice');
         }
-        if (c.field === 'gender' && genderLabels[value]) return genderLabels[value];
+        if (c.field === 'gender' && genderLabels[value]) return tiered([genderLabels[value]], 'eeoChoice');
         if (c.field === 'disability' && disabilityLabels[value]) return disabilityLabels[value];
         if (c.field === 'race' && (value || profile.eeo?.hispanicLatino === 'Yes'))
           return raceLabels(value, profile.eeo?.hispanicLatino);
