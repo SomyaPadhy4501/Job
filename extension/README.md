@@ -21,11 +21,19 @@ boards" opens your saved list as ordinary tabs, like a bookmark folder.
 
 ## Install
 
+One command puts it in `~/Downloads/job-board-extension` and copies that path
+(Mac: `curl -fsSL https://job-two-xi.vercel.app/install-extension.sh | bash`,
+Windows: `irm https://job-two-xi.vercel.app/install-extension.ps1 | iex`). Then:
+
 1. `chrome://extensions` → turn on **Developer mode** (top right).
-2. **Load unpacked** → select this `extension/` folder.
-3. Click the extension icon, then fill in:
-   - **Portal URL**: `https://job-two-xi.vercel.app`
-   - **Autofill token**: from the site's Autofill page, then **Connect**.
+2. **Load unpacked** → paste the path (Mac: Cmd+Shift+G), or select this
+   `extension/` folder.
+3. The board's Autofill page opens by itself (1.32.0; from 1.32.1 on the board
+   the command came from, named in `board.json`) and connects the
+   extension if you're signed in there (from 1.32.2 any visit to the Autofill
+   page connects a copy that has no key yet, on the main board or a local one); otherwise press **Connect this
+   browser** on it, or **Connect to the job board** in the side panel. No key
+   to copy. Then, in the side panel:
    - **Share job listings I browse**: on, so captured listings reach the board.
    - **My boards**: one careers URL per line, e.g.
      `https://www.tesla.com/careers/search/?country=US`
@@ -140,13 +148,16 @@ right edge; click it to open the Autofill panel, and › to tuck it back.
 
 ### Set up
 
-1. Sign in to the portal, open **Settings** and create an extension token.
-   Copy it.
-2. Open the extension popup, paste the token into **Autofill token** (the job
-   board address is under **Job board address** if yours isn't the default)
-   and click **Connect**. The token is bound to that exact origin. The popup
-   then shows your email at the bottom. If it says "Token rejected", the token
-   was revoked or mistyped: create a new one and connect again.
+1. On the board's **Autofill** page press **Connect this browser** (or
+   **Connect to the job board** in the side panel, which opens that page).
+   The page makes an autofill key and hands it to the extension through
+   `board-version.js`; the worker checks it with the board before keeping it,
+   and only the board's own top frame (the `portalUrl` origin) may hand one
+   over. The key is never shown, and the one it replaced is turned off. The
+   side panel then shows your email.
+2. Another browser profile, or a board the page can't reach: **Paste a key
+   instead** (side panel) with a key from **Make a key** on the Autofill page.
+   If the panel says the board turned the connection off, connect again.
 3. Optionally pick the **Resume** that breaks ties (the eye previews it).
 
 The popup keeps only what filling needs: whether autofill is ready on the open

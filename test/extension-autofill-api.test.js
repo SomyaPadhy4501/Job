@@ -185,7 +185,7 @@ test('a rejected token tells the user to reconnect', async () => {
   await api.send({ type: 'autofill:configure', token: 'old' }, FROM_POPUP);
   const r = await api.send({ type: 'autofill:getProfile' }, FROM_POPUP);
   assert.equal(r.ok, false);
-  assert.match(r.error, /Token rejected.*[Rr]econnect/);
+  assert.match(r.error, /turned this connection off.*click Connect/);
 });
 
 test('only HTTPS (or loopback) portals, the popup for configuration, and https tabs for data', async () => {
@@ -208,7 +208,7 @@ test('only HTTPS (or loopback) portals, the popup for configuration, and https t
   assert.match((await api.send({ type: 'autofill:getResume', id: 'r-1', binding: 'stale' })).error, /Account changed/);
   // Changing the portal URL after connecting invalidates the token.
   api.local.data.portalUrl = 'https://other.example';
-  assert.match((await api.send({ type: 'autofill:getProfile' })).error, /Connect the autofill token/);
+  assert.match((await api.send({ type: 'autofill:getProfile' })).error, /Not connected to the job board/);
   // The token is never written to chrome.storage (readable by content scripts).
   assert.ok(!JSON.stringify(api.local.data).includes('"t"'));
 });
@@ -248,7 +248,7 @@ test("shared listings go to /api/capture/jobs with the user's token, in batches 
       },
     },
   });
-  await assert.rejects(api.share('https://www.tesla.com/careers', [{}]), /Connect the autofill token/);
+  await assert.rejects(api.share('https://www.tesla.com/careers', [{}]), /Not connected to the job board/);
   await api.send({ type: 'autofill:configure', token: 'tok-9' }, FROM_POPUP);
   const rows = Array.from({ length: 250 }, (_, i) => ({ job_title: 'SWE ' + i, apply_url: 'https://www.tesla.com/' + i }));
   const total = await api.share('https://www.tesla.com/careers', rows);
@@ -391,7 +391,7 @@ test('Gmail: asked through the portal; other sites only with their own mail doma
   const api = load({ gmail });
   const gh = { id: 'ext', url: 'https://job-boards.greenhouse.io/acme/jobs/1', tab: { id: 4 }, frameId: 3 };
   // Not connected to an account yet: nothing to ask.
-  assert.match((await api.send({ type: 'autofill:findCode', length: 6 }, gh)).error, /autofill token/);
+  assert.match((await api.send({ type: 'autofill:findCode', length: 6 }, gh)).error, /Not connected to the job board/);
   await api.send({ type: 'autofill:configure', token: 'tok' }, FROM_POPUP);
   // Connecting happens on the portal now, never in the extension.
   assert.equal((await api.send({ type: 'autofill:gmailConnect' }, FROM_POPUP)).ok, false);
@@ -934,4 +934,86 @@ test('every saved answer in the fill is looked up for the job’s company, not t
   const answers = [{ question: 'How did you hear about us?', answer: 'Career fair', company: 'Bosch' }];
   assert.equal(F.savedAnswer('How did you hear about us?', answers, 'Bosch'), 'Career fair');
   assert.equal(F.savedAnswer('How did you hear about us?', answers, 'BoschGroup'), null);
+});
+
+// One-click connect (1.32.0): the board's own page hands over a key.
+const BOARD_TAB = { id: 'ext', url: 'https://portal.example/autofill?connect=1', tab: { id: 7 }, frameId: 0 };
+const KEY_A = 'jbt_' + 'a'.repeat(43);
+const KEY_B = 'jbt_' + 'b'.repeat(43);
+
+test('the board page connects the extension with a key it checked, and learns which key it replaced', async () => {
+  const api = load({
+    routes: {
+      'GET /api/autofill/resumes': (init) => json({ resumes: [] }, [KEY_A, KEY_B].includes(init.headers.Authorization.slice(7)) ? 200 : 401)(),
+      'GET /api/autofill/profile': json(contractProfile),
+    },
+  });
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, BOARD_TAB), { ok: true, data: { connected: false } });
+  assert.deepEqual(await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB), { ok: true, data: { replaced: '' } });
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, BOARD_TAB), { ok: true, data: { connected: true } });
+  // Connecting again replaces the key, and says the start of the old one.
+  assert.deepEqual(await api.send({ type: 'autofill:boardConnect', token: KEY_B }, BOARD_TAB), {
+    ok: true,
+    data: { replaced: KEY_A.slice(0, 10) },
+  });
+  const profile = await api.send({ type: 'autofill:getProfile' });
+  assert.equal(profile.ok, true, profile.error);
+  assert.equal(api.calls.at(-1).init.headers.Authorization, 'Bearer ' + KEY_B);
+  assert.ok(api.calls.every((c) => c.init.credentials === 'omit'));
+});
+
+test('only the board’s own top frame may connect, only with a key the board accepts', async () => {
+  const api = load({
+    routes: { 'GET /api/autofill/resumes': (init) => json({ resumes: [] }, init.headers.Authorization === 'Bearer ' + KEY_A ? 200 : 401)() },
+  });
+  const other = { ...BOARD_TAB, url: 'https://evil.example/autofill' };
+  const frame = { ...BOARD_TAB, frameId: 3 };
+  const popupLike = { id: 'ext', url: 'https://portal.example/autofill' };
+  for (const sender of [other, frame, popupLike, ATS_TAB])
+    assert.match((await api.send({ type: 'autofill:boardConnect', token: KEY_A }, sender)).error, /Unsupported site/);
+  assert.match((await api.send({ type: 'autofill:boardConnect', token: 'tok-1' }, BOARD_TAB)).error, /isn’t a job board key/);
+  assert.equal(api.calls.length, 0);
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  // A key the board refuses never replaces the working one.
+  assert.match((await api.send({ type: 'autofill:boardConnect', token: KEY_B }, BOARD_TAB)).error, /refused that key/);
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, BOARD_TAB), { ok: true, data: { connected: true } });
+});
+
+test('a key turned off on the board reads as not connected', async () => {
+  let live = true;
+  const api = load({ routes: { 'GET /api/autofill/resumes': () => json({ resumes: [] }, live ? 200 : 401)() } });
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  live = false;
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, BOARD_TAB), { ok: true, data: { connected: false } });
+});
+
+test('an extension not connected anywhere takes a board on this computer or the main board, and moves there', async () => {
+  const LOCAL_TAB = { id: 'ext', url: 'http://localhost:5173/autofill', tab: { id: 8 }, frameId: 0 };
+  const api = load({
+    portalUrl: 'https://job-two-xi.vercel.app',
+    routes: { 'GET /api/autofill/resumes': (init) => json({ resumes: [] }, init.headers.Authorization === 'Bearer ' + KEY_A ? 200 : 401)() },
+  });
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, LOCAL_TAB), { ok: true, data: { connected: false } });
+  assert.deepEqual(await api.send({ type: 'autofill:boardConnect', token: KEY_A }, LOCAL_TAB), { ok: true, data: { replaced: '' } });
+  assert.equal(api.calls.at(-1).url, 'http://localhost:5173/api/autofill/resumes');
+  assert.equal(api.local.data.portalUrl, 'http://localhost:5173');
+  assert.deepEqual(await api.send({ type: 'autofill:boardStatus' }, LOCAL_TAB), { ok: true, data: { connected: true } });
+  // Connected now: another local board, or the main one, may not take it over.
+  const OTHER_LOCAL = { ...LOCAL_TAB, url: 'http://127.0.0.1:4000/autofill' };
+  const MAIN_TAB = { ...LOCAL_TAB, url: 'https://job-two-xi.vercel.app/autofill' };
+  for (const tab of [OTHER_LOCAL, MAIN_TAB])
+    assert.match((await api.send({ type: 'autofill:boardConnect', token: KEY_A }, tab)).error, /Unsupported site/);
+  assert.equal(api.local.data.portalUrl, 'http://localhost:5173');
+});
+
+test('an unconnected extension never moves to a site that is neither local nor the main board', async () => {
+  const api = load({ routes: { 'GET /api/autofill/resumes': json({ resumes: [] }) } });
+  for (const url of ['https://evil.example/autofill', 'https://other-board.vercel.app/autofill', 'http://192.168.1.5:5173/autofill'])
+    assert.match((await api.send({ type: 'autofill:boardConnect', token: KEY_A }, { id: 'ext', url, tab: { id: 9 }, frameId: 0 })).error, /Unsupported site/);
+  // A key the local board refuses changes nothing.
+  const LOCAL_TAB = { id: 'ext', url: 'http://localhost:5173/autofill', tab: { id: 8 }, frameId: 0 };
+  const refused = load({ routes: { 'GET /api/autofill/resumes': json({}, 401) } });
+  assert.match((await refused.send({ type: 'autofill:boardConnect', token: KEY_A }, LOCAL_TAB)).error, /refused that key/);
+  assert.equal(refused.local.data.portalUrl, 'https://portal.example');
+  assert.equal(api.calls.length, 0);
 });

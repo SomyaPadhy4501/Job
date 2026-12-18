@@ -210,7 +210,27 @@ export class Browser {
 
   async status() {
     const sw = await this.worker();
-    return sw.evaluate(() => globalThis.agentStatus());
+    let st = await sw.evaluate(() => globalThis.agentStatus());
+    // The settings carry a key for this browser's extension (the board's
+    // Auto-apply page writes it): connect with it instead of asking for a paste.
+    const key = String(this.config.extensionToken || '');
+    // Also when it holds another key: making new ones on the board turns the
+    // old ones off.
+    // A key the board refused isn't tried again until the settings change.
+    if (/^jbt_/.test(key) && this.refusedKey !== key && (!st.connected || (st.keyStart && st.keyStart !== key.slice(0, 10)))) {
+      const r = await sw
+        .evaluate((a) => (globalThis.agentConnect ? globalThis.agentConnect(a) : { ok: false, error: 'old_extension' }), {
+          token: key,
+          portalUrl: this.config.portalUrl,
+        })
+        .catch(() => null);
+      if (r?.ok) st = await sw.evaluate(() => globalThis.agentStatus());
+      else if (r?.error) {
+        st.connectError = r.error;
+        if (r.error === 'refused' || r.error === 'bad_key') this.refusedKey = key;
+      }
+    }
+    return st;
   }
 
   // A tab per queue item (`key`), kept open so a filled form waits for you;

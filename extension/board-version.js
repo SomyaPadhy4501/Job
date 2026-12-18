@@ -38,6 +38,19 @@
       answer({ ok: false, error: String(err?.message || err).slice(0, 200) });
     }
   }
+  async function connect(data) {
+    const rid = String(data.rid || '').slice(0, 64);
+    const answer = (r) => window.postMessage({ type: 'job-board:connect-reply', rid, ...r }, location.origin);
+    if (!rid || !chrome.runtime?.id) return;
+    try {
+      const r = await chrome.runtime.sendMessage(
+        data.token ? { type: 'autofill:boardConnect', token: String(data.token).slice(0, 100) } : { type: 'autofill:boardStatus' }
+      );
+      answer(r?.ok ? { ok: true, ...r.data } : { ok: false, error: r?.error || 'failed' });
+    } catch (err) {
+      answer({ ok: false, error: String(err?.message || err).slice(0, 200) });
+    }
+  }
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin) return;
     const type = e.data?.type;
@@ -53,6 +66,13 @@
     // which the extension holds. The answer goes back to this page only.
     if (type === 'job-board:tailored') {
       tailored(e.data);
+      return;
+    }
+    // One-click connect (1.32.0): is this extension connected to the board,
+    // and the board page's fresh autofill key to keep. The worker checks this
+    // tab is the board it's set up for; the reply carries no key.
+    if (type === 'job-board:connect') {
+      connect(e.data);
       return;
     }
     // Auto-apply (autoapply.js): the board's Queue page says there's work (a

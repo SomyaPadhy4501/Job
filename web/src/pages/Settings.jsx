@@ -3,10 +3,11 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ME, api, formatBytes, formatDate, useAccount, usePrivateQuery, useSignOut } from '../account.js';
 import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import { Link, navigate } from '../router.jsx';
+import { KIND_LABEL, kindOf } from '../connections.js';
 
 export default function Settings() {
   return (
-    <RequireAuth reason="Sign in to manage your extension tokens, saved answers and account.">
+    <RequireAuth reason="Sign in to manage your connected apps, saved answers and account.">
       <SettingsPage />
     </RequireAuth>
   );
@@ -22,7 +23,7 @@ function SettingsPage() {
           Signed in as {me.user.name} ({me.user.email}).
         </p>
       </div>
-      <Tokens />
+      <ConnectedApps />
       <Answers />
       <AccountActions />
       {me.owner && <Usage />}
@@ -30,21 +31,15 @@ function SettingsPage() {
   );
 }
 
-export function Tokens() {
+// Where each kind of connection is set up.
+const SETUP = { autofill: '/autofill', agent: '/auto-apply', muse: '/auto-apply', voice: '/siri', alexa: '/alexa' };
+
+// Everything connected to the account, by what it is. Each app is connected
+// from its own page (one click for the extension); here you see them all and
+// turn any of them off.
+function ConnectedApps() {
   const qc = useQueryClient();
   const { data, isLoading, error } = usePrivateQuery(['tokens'], '/api/me/tokens');
-  const [label, setLabel] = useState('');
-  const [fresh, setFresh] = useState(null);
-  const [copied, setCopied] = useState(false);
-  const create = useMutation({
-    mutationFn: () => api('/api/me/tokens', { method: 'POST', body: { label } }),
-    onSuccess: (d) => {
-      setFresh(d.token);
-      setCopied(false);
-      setLabel('');
-      qc.invalidateQueries({ queryKey: ['tokens'] });
-    },
-  });
   const revoke = useMutation({
     mutationFn: (id) => api(`/api/me/tokens/${id}`, { method: 'DELETE' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
@@ -52,74 +47,45 @@ export function Tokens() {
 
   return (
     <section className="card section">
-      <h3>Autofill extension</h3>
+      <h3>Connected apps</h3>
       <p className="muted small">
-        Paste a token into the extension to connect it. It can only read your profile and resumes and save answers.
-        Revoke it any time.
+        The extension, the apply agent, Siri, Muse and Alexa. Each can reach only what it needs. Connect one from its own
+        page: <Link to="/autofill">Autofill</Link>, <Link to="/auto-apply">Auto-apply</Link>, <Link to="/siri">Siri</Link>,{' '}
+        <Link to="/alexa">Alexa</Link>.
       </p>
-      {fresh && (
-        <div className="token-once">
-          <p>
-            <strong>Copy this token now.</strong> It won't be shown again.
-          </p>
-          <code>{fresh}</code>
-          <button
-            type="button"
-            className="btn btn-small"
-            onClick={() => navigator.clipboard?.writeText(fresh).then(() => setCopied(true))}
-          >
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-        </div>
-      )}
-      <ReauthNotice error={create.error} onDone={() => create.reset()} />
-      {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
-      <form
-        className="inline-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          create.mutate();
-        }}
-      >
-        <input value={label} maxLength={60} onChange={(e) => setLabel(e.target.value)} placeholder="Name, e.g. Laptop Chrome" aria-label="Token name" />
-        <button className="btn btn-small" disabled={create.isPending || (data && data.tokens.length >= data.max)}>
-          Create token
-        </button>
-        {data && (
-          <span className="muted small">
-            {data.tokens.length} of {data.max} in use
-            {data.tokens.length >= data.max ? ' — revoke one to make another' : ''}
-          </span>
-        )}
-      </form>
       {isLoading ? (
         <div className="skeleton skeleton-row" />
       ) : error ? (
         <p className="error">{error.message}</p>
       ) : data.tokens.length === 0 ? (
-        <p className="muted small">No tokens yet.</p>
+        <p className="muted small">Nothing connected yet.</p>
       ) : (
         <table className="simple-table">
           <thead>
-            <tr><th>Name</th><th>Starts with</th><th>Created</th><th>Last used</th><th>Expires</th><th /></tr>
+            <tr><th>App</th><th>Name</th><th>Connected</th><th>Last used</th><th /></tr>
           </thead>
           <tbody>
-            {data.tokens.map((t) => (
-              <tr key={t.id}>
-                <td>{t.label}</td>
-                <td><code>{t.prefix}…</code></td>
-                <td>{formatDate(t.createdAt)}</td>
-                <td>{t.lastUsedAt ? formatDate(t.lastUsedAt) : 'Never'}</td>
-                <td>{formatDate(t.expiresAt)}</td>
-                <td>
-                  <button className="btn btn-small btn-danger" disabled={revoke.isPending} onClick={() => revoke.mutate(t.id)}>
-                    Revoke
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {data.tokens.map((t) => {
+              const kind = kindOf(t);
+              return (
+                <tr key={t.id}>
+                  <td><Link to={SETUP[kind]}>{KIND_LABEL[kind]}</Link></td>
+                  <td>{t.label}</td>
+                  <td>{formatDate(t.createdAt)}</td>
+                  <td>{t.lastUsedAt ? formatDate(t.lastUsedAt) : 'Never'}</td>
+                  <td>
+                    <button className="btn btn-small btn-danger" disabled={revoke.isPending} onClick={() => revoke.mutate(t.id)}>
+                      Disconnect
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
+      )}
+      {data && data.tokens.length >= data.max && (
+        <p className="notice">That’s the most ({data.max}). Disconnect one before connecting something new.</p>
       )}
     </section>
   );

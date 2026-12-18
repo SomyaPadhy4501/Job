@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.5.12). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; two front ends exist: a background runner and an MCP server for Claude Code.
+The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.6.0). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; two front ends exist: a background runner and an MCP server for Claude Code.
 
 ## How it fits
 - Calls the board's `/api/agent/*` (bearer `agentToken`, scope `agent`): queue list/add, claim (`POST /api/agent/queue/{id}/claim`), status moves, `PUT .../summary`, `assist` (stuck-page helper), `notify` (Telegram), jobs search/match. Client: `lib/portal.js` (paced 1 request / 30 s, R-G7).
@@ -16,8 +16,8 @@ The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, 
 | run.js | Background runner: every `watchIntervalMs` (2 min) polls queue, claims, runs `applyItem`, closes idle browser | `npm run watch`, `node run.js --once` | `runner.lock` in HOME enforces one runner; must not drive browser while mcp.js does |
 | mcp.js | MCP stdio server `jobboard-agent` for Claude Code | tools `agent_status, search_jobs, queue_list, queue_add, run_queue, answer_field, continue_item, send_approved, inspect_page`; prompt `apply_from_queue` | stdout reserved for protocol (console redirected to log); Claude cannot approve (R-A9); register with `claude mcp add --scope user jobboard-agent -- node <dir>/mcp.js` |
 | startup.js | Installs/removes run-at-login: Windows `.cmd` in Startup folder, macOS LaunchAgent `com.jobboard.agent` | `npm run startup:on` / `startup:off` | Touches nothing else |
-| config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
-| package.json | Package manifest, version, scripts | version 1.5.12; deps `@modelcontextprotocol/sdk`, `playwright-core`, `zod` | Bump on every agent change (R-G3); scripts: setup, start, watch, watch:once, startup:on/off |
+| config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, extensionToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
+| package.json | Package manifest, version, scripts | version 1.6.0; deps `@modelcontextprotocol/sdk`, `playwright-core`, `zod` | Bump on every agent change (R-G3); scripts: setup, start, watch, watch:once, startup:on/off |
 | package-lock.json | npm lockfile | n/a | Regenerate with npm, do not hand-edit |
 | README.md | User docs: setup, tools, lessons, e2e cases, logs | n/a | Verify against code before trusting version notes |
 

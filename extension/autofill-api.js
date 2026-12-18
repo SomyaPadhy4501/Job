@@ -71,12 +71,65 @@
     const { agentAccounts: a } = await chrome.storage.session.get('agentAccounts');
     return !!a && a.until > Date.now() && Array.isArray(a.hosts) && a.hosts.includes(url.hostname.toLowerCase());
   }
+  // A key works if the board answers a light read with it (the resume list).
+  async function keyWorks(base, token) {
+    const res = await fetch(base + '/api/autofill/resumes', {
+      headers: { Authorization: 'Bearer ' + token },
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+    if (!res) return null; // unreachable: can't tell
+    return res.ok;
+  }
+  // One-click connect (1.32.0): the job board's own page, which you're
+  // signed in to, makes an autofill key and hands it over through
+  // board-version.js, so nothing is copied or pasted. Only the top frame of a
+  // tab on the board this extension is set up for (portalUrl) may ask; the
+  // page never gets a key back, only the start of the one it replaced (shown
+  // on the board's Settings anyway) so it can turn that one off.
+  // 1.32.2: a copy that isn't connected anywhere yet also takes the main
+  // board or one on this computer (a local dev board), and switches its board
+  // address there once the key works. A connected copy stays with its board.
+  const MAIN_BOARD = 'https://job-two-xi.vercel.app';
+  async function boardConnect(msg, sender, url) {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: MAIN_BOARD });
+    if (!sender.tab || sender.frameId !== 0) throw new Error('Unsupported site.');
+    const current = await credentials();
+    const own = url.origin === origin(portalUrl);
+    const local = url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+    if (!own && !(!current?.token && (url.origin === MAIN_BOARD || local))) throw new Error('Unsupported site.');
+    const held = current?.token && current.origin === url.origin ? current.token : '';
+    if (msg.type === 'autofill:boardStatus') {
+      // A key turned off on the board reads as not connected.
+      const works = held ? await keyWorks(url.origin, held) : false;
+      return { connected: works !== false && !!held };
+    }
+    const token = String(msg.token || '').trim();
+    if (!/^jbt_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('That isn’t a job board key.');
+    // Checked before it's kept: a bad key must never replace a working one.
+    const works = await keyWorks(url.origin, token);
+    if (works === null) throw new Error('Could not reach the job board. Try again in a moment.');
+    if (!works) throw new Error('The job board refused that key. Try again.');
+    await credentials({ origin: url.origin, token, binding: crypto.randomUUID() });
+    if (!own) await chrome.storage.local.set({ portalUrl: url.origin });
+    revision++;
+    await chrome.storage.session.remove(CACHE);
+    // An open side panel shows the account at once.
+    try {
+      chrome.runtime.sendMessage({ type: 'connection:changed' })?.catch?.(() => {});
+    } catch {}
+    return { replaced: held && held !== token ? held.slice(0, 10) : '' };
+  }
   async function handle(msg, sender) {
     if (sender.id !== chrome.runtime.id) throw new Error('Unsupported sender.');
     // The extension's own pages: the popup, and the resume preview tab.
     const isPopup = sender.url === popup || String(sender.url || '').startsWith(previewPage);
     if (!sender.url) throw new Error('Unsupported site.');
     const url = new URL(sender.url);
+    if (msg.type === 'autofill:boardStatus' || msg.type === 'autofill:boardConnect') return boardConnect(msg, sender, url);
     // Autofill runs on every https page (1.22.0); its script shows itself
     // only on what looks like an application, and fills only on your click.
     // Plain http and anything outside a tab may not ask.
@@ -242,7 +295,7 @@
     }
     const auth = await credentials();
     if (!auth?.token || auth.origin !== origin(portalUrl))
-      throw new Error('Connect the autofill token for this portal in the extension popup.');
+      throw new Error('Not connected to the job board yet. Open the board’s Autofill page and click Connect.');
     if (msg.binding && msg.binding !== auth.binding) throw new Error('Account changed. Reopen Autofill.');
     // `say`: show the portal's own error message (short, plain text), for
     // answers the user can act on ("Connect Gmail in Alerts & Connectors").
@@ -270,7 +323,7 @@
       if (optional && res.status === 404) return null;
       if (res.status === 401) {
         await chrome.storage.session.remove(CACHE);
-        throw new Error('Token rejected. Reconnect in the extension popup with a new token from the job board’s Autofill page.');
+        throw new Error('The job board turned this connection off. Open the board’s Autofill page and click Connect.');
       }
       if (!res.ok) {
         const said = say ? await res.json().then((d) => d?.error, () => null) : null;
@@ -580,7 +633,7 @@
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
     const auth = await credentials();
     if (!auth?.token || auth.origin !== origin(portalUrl))
-      throw new Error('Connect the autofill token in the popup to share listings.');
+      throw new Error('Not connected to the job board yet. Open the board’s Autofill page and click Connect, then share listings.');
     const total = { inserted: 0, updated: 0, rejected: 0, refused: 0 };
     // At most 200 rows and about 200 KB a request: the API takes 256 KB, and
     // Workday rows carry full descriptions.

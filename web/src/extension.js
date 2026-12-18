@@ -40,9 +40,44 @@ export function newerVersion(a, b) {
   return false;
 }
 
-export const isMac = () => /Mac/i.test(navigator.platform || navigator.userAgent);
+// This computer's system, and where its one-line commands are pasted.
+export function osName() {
+  const p = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+  if (/Mac/i.test(p)) return 'mac';
+  if (/Win/i.test(p)) return 'windows';
+  return 'linux';
+}
+export const isMac = () => osName() === 'mac';
+export const pasteInto = () => (osName() === 'windows' ? 'PowerShell' : 'Terminal');
 
-// The one-line update for this computer: Terminal on a Mac, PowerShell elsewhere.
+// A local dev server tells the scripts to download from itself; another
+// browser than Chrome is named.
+function scriptEnv(origin, browser = 'chrome') {
+  const local = /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
+  const env = { JOB_BOARD_SITE: local ? origin : '', JOB_BOARD_BROWSER: browser === 'chrome' ? '' : browser };
+  return Object.entries(env).filter(([, v]) => v);
+}
+const posix = (env, script) => `curl -fsSL ${script} | ${env.map(([k, v]) => `${k}=${v} `).join('')}bash`;
+const powershell = (env, script) => `${env.map(([k, v]) => `$env:${k}='${v}'; `).join('')}irm ${script} | iex`;
+
+// The one-line install (public/install-extension.*): downloads and unzips the
+// extension into Downloads/job-board-extension, puts that path on the
+// clipboard and opens the browser's extensions page. Mac and Linux share the
+// .sh; Windows gets the .ps1.
+export function installCommand(browser = 'chrome', origin = window.location.origin) {
+  const env = scriptEnv(origin, browser);
+  return osName() === 'windows'
+    ? powershell(env, `${origin}/install-extension.ps1`)
+    : posix(env, `${origin}/install-extension.sh`);
+}
+
+// The one-line update for this computer. Mac and Windows updaters find the
+// folder the browser loads it from; on Linux the installer updates its own
+// folder in place.
 export function updateCommand(origin = window.location.origin) {
-  return isMac() ? `curl -fsSL ${origin}/update-extension.sh | bash` : `irm ${origin}/update-extension.ps1 | iex`;
+  const env = scriptEnv(origin);
+  const os = osName();
+  if (os === 'windows') return powershell(env, `${origin}/update-extension.ps1`);
+  if (os === 'mac') return posix(env, `${origin}/update-extension.sh`);
+  return installCommand('chrome', origin);
 }

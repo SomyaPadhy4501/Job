@@ -212,14 +212,16 @@
 
     <section class="card" id="connectCard" hidden aria-labelledby="connect-title">
       <h2 id="connect-title">Connect your account</h2>
-      <p class="muted" style="margin-top:4px">Paste the token from the job board's Autofill page.</p>
-      <label for="autofillToken">Autofill token</label>
-      <input type="password" autocomplete="off" id="autofillToken" placeholder="jbt_…">
-      <details style="margin-top:8px">
-        <summary class="muted">Job board address</summary>
-        <input type="text" id="portalUrl" placeholder="https://job-two-xi.vercel.app" style="margin-top:6px">
+      <p class="muted" style="margin-top:4px">One click: the job board opens, and if you’re signed in there it connects this extension by itself.</p>
+      <button id="connectBoard" class="primary" style="margin-top:8px">Connect to the job board</button>
+      <details style="margin-top:10px">
+        <summary class="muted">Paste a key instead</summary>
+        <label for="autofillToken">Key from the board’s Autofill page</label>
+        <input type="password" autocomplete="off" id="autofillToken" placeholder="jbt_…">
+        <label for="portalUrl">Job board address</label>
+        <input type="text" id="portalUrl" placeholder="https://job-two-xi.vercel.app">
+        <button id="connect" style="margin-top:6px">Connect with this key</button>
       </details>
-      <button id="connect" class="primary">Connect</button>
       <p id="connectError" class="bad" role="alert" style="margin-top:8px"></p>
     </section>
 

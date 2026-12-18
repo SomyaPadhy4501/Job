@@ -24,15 +24,15 @@ export const ROLE_OPTIONS = [
   ['MOBILE', 'Mobile'],
 ];
 
-// '' leaves out senior roles (3+ years asked, or a senior title the posting
-// doesn't bring into range): the board's range before they were kept.
+// One plain ladder. '' (the default) leaves out senior roles: everything up to
+// mid-level, stated or not. The server still reads the old 'early' value
+// (bookmarks, saved alerts); useUrlFilters folds it into ''.
 export const LEVEL_OPTIONS = [
-  ['', 'Up to 2 yrs (not senior)'],
-  ['entry', 'Entry-level only'],
-  ['mid', 'Mid-level (1-2 YOE)'],
-  ['early', 'Entry or mid, stated'],
-  ['senior', 'Senior (3+ yrs)'],
-  ['any', 'Any level'],
+  ['', 'Entry & mid'],
+  ['entry', 'Entry / new grad'],
+  ['mid', 'Mid-level'],
+  ['senior', 'Senior'],
+  ['any', 'All levels'],
 ];
 
 export const COUNTRY_OPTIONS = [
@@ -47,23 +47,33 @@ export function shownTitle(job) {
 
 export const SPONSORSHIP_OPTIONS = [
   ['YES', 'Sponsors visas'],
-  ['ANY', 'Any sponsorship'],
+  ['ANY', 'Any'],
   ['NO', 'Does not sponsor'],
   ['UNKNOWN', 'Unknown'],
 ];
 
-export const RESTRICTION_OPTIONS = [
-  ['hide', 'Hidden'],
-  ['all', 'Shown'],
-  ['only', 'Only these'],
+// US board: what's hidden by default, as one pill. No-sponsorship,
+// citizens-only and clearance roles (restriction) and postings the AI check placed abroad (abroad) are
+// both hidden unless you ask to include them.
+export const INCLUDE_OPTIONS = [
+  ['hide', 'Nothing extra'],
+  ['restricted', 'No-sponsor & citizens-only'],
+  ['abroad', 'Outside the US'],
+  ['all', 'Both'],
 ];
 
-// US-board postings the AI check found are based outside the US.
-export const ABROAD_OPTIONS = [
-  ['hide', 'Hidden'],
-  ['all', 'Shown'],
-  ['only', 'Only these'],
-];
+export function includeOf({ restriction, abroad }) {
+  const r = restriction !== 'hide',
+    a = abroad !== 'hide';
+  return r && a ? 'all' : r ? 'restricted' : a ? 'abroad' : 'hide';
+}
+
+export function includeFilters(value) {
+  return {
+    restriction: value === 'restricted' || value === 'all' ? 'all' : 'hide',
+    abroad: value === 'abroad' || value === 'all' ? 'all' : 'hide',
+  };
+}
 
 export const SPONSORSHIP_LABEL = { YES: 'Sponsors', NO: 'No sponsorship', UNKNOWN: 'Sponsorship unknown' };
 

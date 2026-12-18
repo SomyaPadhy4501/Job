@@ -50,7 +50,7 @@ const EEO_LABELS = {
 export const BOARD_EMPTY = { role: '', level: '', sponsorship: '', restriction: '', view: '' };
 export const BOARD_OPTIONS = {
   role: [['', 'Any role type'], ['SWE', 'SWE / SDE'], ['MLE', 'ML Engineer'], ['AI', 'AI / Research'], ['DS', 'Data Scientist'], ['DATA_ENG', 'Data Engineer'], ['SRE', 'DevOps / SRE'], ['SECURITY', 'Security'], ['MOBILE', 'Mobile']],
-  level: [['', 'Any level (entry + mid)'], ['entry', 'Entry-level only'], ['mid', 'Mid-level (1-2 YOE)'], ['early', 'Entry or mid']],
+  level: [['', 'Entry & mid'], ['entry', 'Entry / new grad'], ['mid', 'Mid-level']],
   sponsorship: [['', 'Sponsors visas (confirmed)'], ['ANY', 'Any sponsorship'], ['NO', 'Sponsorship: NO'], ['UNKNOWN', 'Sponsorship: UNKNOWN']],
   restriction: [['', 'Hide no-sponsorship / ITAR / clearance'], ['all', 'Show all roles'], ['only', 'Only restricted roles']],
   view: [['', 'Group by company'], ['list', 'Flat list']],

@@ -528,3 +528,15 @@ details.qgroup[open] > summary h3::before { content: '▾'; }
 .alexa-code-form { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; display: block; }
 .alexa-code-form h3 { margin: 0 0 4px; }
 .alexa-code-form input { letter-spacing: 0.1em; text-transform: uppercase; max-width: 12em; }
+
+/* "Paste a key instead" under the one-click Connect (ConnectExtension.jsx). */
+.paste-key {
+  margin-top: 12px;
+}
+.paste-key > summary {
+  cursor: pointer;
+}
+
+/* Folded cards (Autofill: Workday sign-in, How to use it). */
+details.card > summary { cursor: pointer; }
+details.card[open] > summary { margin-bottom: 10px; }

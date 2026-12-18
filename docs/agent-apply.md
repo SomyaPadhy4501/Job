@@ -166,6 +166,15 @@ user's profile, and an extension token can't reach `/api/agent/*`. Each token
 belongs to one user; every query is scoped to that user, so another user's
 item id is simply not found.
 
+The board's Auto-apply page makes both of the PC agent's keys with one click
+("Connect the agent", 2026-12-17): the agent key above and an ordinary
+autofill key labelled "Apply agent’s browser". Both go into config.json
+(`agentToken`, `extensionToken`); the agent hands the second to its own
+browser's extension (`agentConnect` in `extension/agent-bridge.js`, agent
+1.6.0 / extension 1.32.0), so nothing is pasted there. The scopes stay apart:
+the agent's own requests still use only the agent key. Pressing it again turns
+the previous pair off.
+
 | Call | What it does |
 |---|---|
 | `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Logged as a `list` event. |

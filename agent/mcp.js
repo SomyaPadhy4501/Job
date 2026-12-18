@@ -46,7 +46,7 @@ const safe = (fn) => async (args) => {
   }
 };
 
-const NOT_CONNECTED = "The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.";
+const NOT_CONNECTED = "The extension in the agent browser isn't connected: on the board's Auto-apply page press Connect the agent and run the settings command it shows (or press Connect to the job board in the extension's side panel there). Then run again.";
 
 const server = new McpServer({ name: 'jobboard-agent', version: '1.5.12' });
 
@@ -79,7 +79,7 @@ server.registerTool(
     }
     const hints = [];
     if (out.queue.error) hints.push('Agent token missing or wrong: create one on the board (Auto-apply page) and save the config again.');
-    if (out.extension?.connected === false) hints.push("Connect the extension in the agent browser: open its side panel and paste an autofill token from the board's Settings.");
+    if (out.extension?.connected === false) hints.push("Connect the agent browser: on the board's Auto-apply page press Connect the agent and run the settings command it shows (or press Connect to the job board in the extension's side panel there).");
     return text(JSON.stringify(out) + (hints.length ? '\n' + hints.join('\n') : ''), out);
   })
 );

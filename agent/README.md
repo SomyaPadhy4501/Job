@@ -31,13 +31,13 @@ It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`,
 
 ## Set up (once)
 
-Most people should follow the board's **Auto-apply** page (`/auto-apply`). It has the download, and copy-paste commands with your token filled in.
+Most people should follow the board's **Auto-apply** page (`/auto-apply`). It has the download, and a copy-paste settings command with your keys filled in.
 
-1. **Agent token:** create one on the Auto-apply page. It can only reach `/api/agent/*`, which covers your queue, matches, statuses and Telegram notices. It can't read your profile, answers or resume files. Tailored resumes aren't on the server at all: the agent reads them from your tailored resumes folder (`tailoredFolder`, below).
+1. **Connect the agent:** one button on the Auto-apply page makes its two keys: `agentToken` (reaches only `/api/agent/*`: your queue, matches, statuses and Telegram notices; it can't read your profile, answers or resume files) and `extensionToken` (an autofill key for the extension in the agent's own browser, which the agent connects by itself, 1.6.0+). Pressing it again makes new keys and turns the old ones off. Tailored resumes aren't on the server at all: the agent reads them from your tailored resumes folder (`tailoredFolder`, below).
 2. **Config:** `%USERPROFILE%\.jobboard-agent\config.json` (on macOS or Linux, `~/.jobboard-agent/config.json`). See `config.example.json`.
 3. **Install:** `npm install`, then `npm run setup` to download the agent's Chromium.
 4. **Start:** `npm run watch`. When there's work, the agent's window opens.
-   - The first time, connect the extension in that window: open its side panel and paste an autofill token from the board's Autofill page.
+   - Its extension connects with `extensionToken`; nothing to paste. (Without one, press **Connect to the job board** in its side panel.)
    - The window keeps its own profile in `%USERPROFILE%\.jobboard-agent\chrome-profile`.
 5. **Optional:**
    - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.

@@ -97,7 +97,7 @@ async function showConnection() {
     $('ready').hidden = true;
     // The portal couldn't be reached (offline, a deploy, HTTP 5xx): say so
     // and offer Retry, instead of asking you to connect again.
-    if (!/^Connect the autofill token|^Token rejected|^Account changed|^Connection changed/.test(err.message)) {
+    if (!/^Not connected to the job board|^The job board turned this connection off|^Account changed|^Connection changed/.test(err.message)) {
       $('connectCard').hidden = true;
       $('portalErrorText').textContent = err.message;
       $('portalError').hidden = false;
@@ -108,7 +108,7 @@ async function showConnection() {
     $('connectCard').hidden = false;
     const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
     $('portalUrl').value = portalUrl;
-    if (!/^Connect the autofill token/.test(err.message)) $('connectError').textContent = err.message;
+    if (!/^Not connected to the job board/.test(err.message)) $('connectError').textContent = err.message;
     showReach();
     return;
   }
@@ -147,6 +147,20 @@ $('connect').onclick = () => {
   if (token) configure(token);
 };
 $('disconnect').onclick = () => configure('');
+// One-click connect: the board's Autofill page (signed in) makes a key and
+// hands it to the worker through board-version.js; the worker says when.
+$('connectBoard').onclick = async () => {
+  $('connectError').textContent = '';
+  const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
+  try {
+    await chrome.tabs.create({ url: new URL('/autofill?connect=1', portalUrl).href });
+  } catch {
+    $('connectError').textContent = 'The job board address isn’t valid. Paste a key instead, with the right address.';
+  }
+};
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'connection:changed') showConnection().then(showMoreJobs);
+});
 // The account's default resume is stored as '' so changing it on the site still applies.
 $('defaultResume').onchange = () => {
   const r = resumes.find((x) => x.id === $('defaultResume').value);

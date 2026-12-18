@@ -250,13 +250,30 @@ chrome.runtime.onStartup.addListener(async () => {
   await checkSchedule().catch(() => {});
 });
 
-chrome.runtime.onInstalled.addListener(async () => {
+// The board this copy was installed from (1.32.1): install-extension.sh/.ps1
+// leave board.json next to the extension, so a copy from a local or preview
+// board connects there instead of the main site. Read on first install only,
+// so it never overrides a board you chose. https, or http on this computer.
+async function installerBoard() {
+  try {
+    const r = await fetch(chrome.runtime.getURL('board.json'));
+    if (!r.ok) return '';
+    const u = new URL(String((await r.json()).portal || ''));
+    const local = u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname);
+    return u.protocol === 'https:' || local ? u.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
   // Write defaults for anything unset so the popup shows them, and merge in
   // starter boards added since the user's last update. Defaults only apply to
   // unset keys, so before this an existing install never got new ones (Apple
   // was missing after the 1.6 update). A board the user deleted stays deleted:
   // only boards never offered before are added.
   const s = await getSettings();
+  if (details?.reason === 'install') s.portalUrl = (await installerBoard()) || s.portalUrl;
   const offered = new Set(s.offeredBoards || []);
   const current = Array.isArray(s.boards) ? s.boards.filter((u) => !RETIRED_BOARDS.includes(u)) : [];
   const added = STARTER_BOARDS.filter((u) => !offered.has(u) && !current.includes(u));
@@ -269,6 +286,15 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.alarms.clear('workdayTick');
   await chrome.storage.local.remove(['workdayEnabled', 'workdayEveryHours', 'workdayLastRunAt', 'workdayRun', 'workdayTickUntil', 'workdayDescribed', 'workdayLast']);
   await scheduleAlarms();
+  // First install: open the board's Autofill page, which connects this
+  // extension in one click if you're signed in there (1.32.0). Not in a
+  // browser a program drives (the apply agent's, the test harness): the
+  // agent connects its own copy, and a stray tab would get in its way.
+  if (details?.reason === 'install' && !navigator.webdriver) {
+    try {
+      await chrome.tabs.create({ url: new URL('/autofill?connect=1', s.portalUrl || 'https://job-two-xi.vercel.app').href });
+    } catch {}
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender) => {

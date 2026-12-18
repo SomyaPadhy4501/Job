@@ -45,6 +45,14 @@ const DEFAULT_STATUS = 'open';
 // The board's two countries. Not a filter Reset clears: it picks which board
 // you're looking at, and the last one picked opens next time.
 export const COUNTRIES = ['US', 'DE'];
+
+// The level ladder (components/jobFormat.jsx LEVEL_OPTIONS). The old
+// 'early' ("entry or mid, stated") folds into '' (entry and mid), and an
+// unknown value reads as the default.
+const LEVELS = ['', 'entry', 'mid', 'senior', 'any'];
+export function normalizeLevel(v) {
+  return LEVELS.includes(v) ? v : '';
+}
 function savedCountry() {
   try {
     return localStorage.getItem('jb-country') === 'DE' ? 'DE' : 'US';
@@ -82,7 +90,7 @@ function readFromUrl() {
     sponsorship: p.get('sponsorship') || DEFAULT_SPONSORSHIP,
     visa: ['YES', 'NO', 'UNKNOWN'].includes(p.get('visa')) ? p.get('visa') : DEFAULT_VISA,
     role: p.get('role') || '',
-    level: p.get('level') || '',
+    level: normalizeLevel(p.get('level') || ''),
     source: p.get('source') || '',
     restriction: p.get('restriction') || DEFAULT_RESTRICTION,
     abroad: ABROAD.includes(p.get('abroad')) ? p.get('abroad') : DEFAULT_ABROAD,
@@ -159,7 +167,12 @@ function reducer(state, action) {
       return { ...state, limit: normalizeLimit(action.value), page: 1 };
     case 'defaults':
       // A person's saved board defaults, applied when the URL names no filter.
-      return { ...state, ...action.values, page: 1 };
+      return {
+        ...state,
+        ...action.values,
+        ...('level' in action.values ? { level: normalizeLevel(action.values.level) } : {}),
+        page: 1,
+      };
     case 'clamp':
       return { ...state, page: Math.min(Math.max(1, state.page), Math.max(1, action.max)) };
     default:
