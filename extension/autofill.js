@@ -1514,6 +1514,25 @@
           r.reason = 'The page cleared this after it was filled: check it';
         }
       }
+      // Resolve disclosure choices locally. They never need an AI draft.
+      for (const r of records) {
+        if (!active()) return;
+        if (r.group !== 'Needs you' || F.classify(r.d).kind !== 'eeo' ||
+            !['combo', 'select', 'radio'].includes(r.d.type)) continue;
+        const d = freshField(r);
+        if (!d.el?.isConnected || !adapter.blank(d)) continue;
+        const options = F.realOptions(await adapter.peekOptions(d, active).catch(() => []));
+        if (options.length < 2) {
+          if (d.type === 'combo') r.reason = 'The menu did not load. Try again or choose on the form';
+          continue;
+        }
+        r.options = options;
+        const answer = F.savedAnswer(d.label, data.answers, employer, true);
+        if (!answer || F.pick(options, r.values || []) >= 0) continue;
+        const saved = F.answerValues(d, answer);
+        if (F.pick(options, saved) >= 0 && await adapter.write(d, saved, null, active, { own: true }).catch(() => false))
+          Object.assign(r, { group: 'Filled', values: saved, reason: 'Your saved answer to this question' });
+      }
       let matching = null;
       try {
         if (active()) matching = await matchSaved(records, active, data.binding);
@@ -1680,7 +1699,7 @@
       // the category.
       options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && r.seen?.length ? r.seen : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
         .slice(0, 30)
-        .map((o) => F.clean(o).slice(0, 80)),
+        .map((o) => F.clean(o).slice(0, kind === 'eeo' ? 240 : 80)),
       // The row it's in, as the page numbers it ("Education 2").
       row: d.row?.name || '',
       // What a search list showed when nothing in it was taken: offered as

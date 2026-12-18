@@ -2,6 +2,10 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-18 (extension 1.32.3)
+- Merged onto `dev` (1.32.2): Workday disclosure menus are waited for, their choices kept for the queue, and exact saved answers retried locally (`savedAnswer(…, exactOnly)`). A protected-veteran answer alone doesn't establish military history. Tyson's gender and race/ethnicity wording is recognized and matched to explicit profile choices; the US country suffix is ignored, non-Hispanic qualifiers need an explicit No, and ambiguous options stop. EEO options keep up to 240 characters in the summary.
+- Auto-apply never takes over your window: `reveal` (a hidden search box listing nothing) brings the run window forward only with "Open auto-apply windows in front" ticked; otherwise it answers `{ shown: false }` and that box comes back as a question. Windows still open unfocused. New worker test; R-I5 updated in CODEX.md and CODEX-RULES.html.
+
 ### Done 2026-12-18 (one-command extension install)
 - `web/public/install-extension.sh` / `.ps1`: download the zip to a temp folder (always removed, so no zip is left), unzip into Downloads/job-board-extension (owner: never Documents), write `board.json` naming the board, copy the path to the clipboard, open the browser's extensions page. A run where a browser profile already loads that folder is an update and stops there; refuses a folder holding something else or a git checkout. `extension.js` `installCommand(browser)`; Autofill step 1 is now that command (zip link kept as fallback), step 2 the three clicks (Developer mode, Load unpacked, Cmd+Shift+G + paste).
 - macOS runs `curl | bash` with bash 3.2, which reads a UTF-8 byte after `$VAR` as part of the name (`SITE…` -> unbound variable): keep the scripts ASCII and write `${VAR}`. The page shows only the visitor's command (Terminal on a Mac, PowerShell elsewhere) for install and update, in short text.

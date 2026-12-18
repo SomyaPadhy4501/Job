@@ -346,9 +346,14 @@
       notify(run.id, 'Sign in to go on', jobName(run) + ': sign in yourself in the auto-apply window (click here to open it). It goes on by itself once you’re in.');
       return { ok: true };
     }
-    // A search box on the page lists nothing while its window is hidden:
-    // the window comes forward a few seconds, then yours goes back on top.
+    // A search box on the page lists nothing while its window is hidden.
+    // Your window is never taken over for it: only with "Open auto-apply
+    // windows in front" ticked does the window come forward a few seconds,
+    // then yours goes back on top. Otherwise that box comes back to you as a
+    // question.
     if (msg.stage === 'reveal') {
+      const { autoApplyForeground } = await chrome.storage.local.get({ autoApplyForeground: false });
+      if (autoApplyForeground !== true) return { shown: false };
       const yours = await chrome.windows.getLastFocused().catch(() => null);
       if (!(await chrome.windows.update(run.windowId, { focused: true }).catch(() => null))) return {};
       const ms = Math.min(Math.max(Number(msg.ms) || 6000, 2000), 10_000);

@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-"Job Board Capture", a Chrome MV3 extension (manifest 1.32.2, loaded unpacked, side panel UI). It (1) captures job listings careers pages load and posts them to the board's `/admin/ingest`, (2) fills job applications, sign-ups and emailed codes from the user's private profile, (3) runs Auto-apply (fill, stop, send summary for approval, submit only after the user approves on the board Queue page), and (4) bridges to the Mac tailor bridge and to the PC apply agent. It never presses final Submit without board approval (R-A1) and never solves CAPTCHAs (R-A3).
+"Job Board Capture", a Chrome MV3 extension (manifest 1.32.3, loaded unpacked, side panel UI). It (1) captures job listings careers pages load and posts them to the board's `/admin/ingest`, (2) fills job applications, sign-ups and emailed codes from the user's private profile, (3) runs Auto-apply (fill, stop, send summary for approval, submit only after the user approves on the board Queue page), and (4) bridges to the Mac tailor bridge and to the PC apply agent. It never presses final Submit without board approval (R-A1) and never solves CAPTCHAs (R-A3).
 
 ## How it fits
 - Talks to the portal (`portalUrl`, default `https://job-two-xi.vercel.app`): `/admin/ingest` (background.js), `/api/capture/jobs`, `/api/autofill/*` (profile, match, draft, queue, `autoapply/next`, find-code; via autofill-api.js), `/downloads/extension.json` (updates.js). Server side lives in `crates/api` (see `queue.rs` status authority, R-A5) and `web/`.
@@ -33,7 +33,7 @@ Every list starts with `application-pages.js` (defines `JobApplicationPages`); f
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.32.2; `key` | Never change `key` (R-G3); bump version on any change |
+| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.32.3; `key` | Never change `key` (R-G3); bump version on any change |
 | background.js | Service worker: dedupe + batch post of captured rows to `/admin/ingest`, capture log, daily/N-hour board opening, badge, side panel behaviour; on first install adopts the board named in `board.json` (left by `web/public/install-extension.*`; https or localhost only) and opens `<portal>/autofill?connect=1` (not when `navigator.webdriver`) | `chrome.runtime.onMessage` for `jobs`, `openBoards`; constants BATCH 500, BATCH_BYTES 2.5 MB, MAX_BOARDS 25 | `STARTER_BOARDS` list; imports all worker modules |
 | schedule.js | Pure run-schedule decisions | `Schedule.isDue`, `isDueEvery` (every N hours) | Tested in Node (extension-schedule) |
 | application-pages.js | Shared URL/host classifier for all contexts | `JobApplicationPages`: `ats, applySystem, privatePage, publicResponse, jobPage, aggregator, mailDomains, linkHosts, hostWithin, greenhouseBoard, signInHint, leaveField, pressTarget` | Loaded first everywhere; frozen API; `leaveField`/`pressTarget` encode R-I2/R-I4 |
@@ -70,7 +70,7 @@ Every list starts with `application-pages.js` (defines `JobApplicationPages`); f
 - icons/ — assets only, no context.md.
 
 ## Rules & gotchas
-- R-I1 load order above. R-I2 leave boxes with `focusout` via `leaveField`, never Enter/Tab. R-I3 isolated world cannot see web-component internals. R-I4 Workday quirks (click_filter overlay, `inputAlert`, phone national-only). R-I5 hidden windows may have empty pickers (`__jobReveal`). R-I6 reload mid-run must not strand jobs. R-I7 answer priority at fill.
+- R-I1 load order above. R-I2 leave boxes with `focusout` via `leaveField`, never Enter/Tab. R-I3 isolated world cannot see web-component internals. R-I4 Workday quirks (click_filter overlay, `inputAlert`, phone national-only). R-I5 hidden windows may have empty pickers; `__jobReveal` brings the window forward only with "Open auto-apply windows in front" ticked, else the box comes back as a question. R-I6 reload mid-run must not strand jobs. R-I7 answer priority at fill.
 - R-A1/A9 no unapproved submit; R-A2 never guess sponsorship/EEO/etc.; R-A3 no CAPTCHA; R-A5 status authority in `crates/api/src/queue.rs`; R-A6 never "Retry" a possibly-sent application; R-A7 never fill honeypot/hidden/password fields; R-A8 AI sends minimum redacted data.
 - R-J1 routing: ready-ATS jobs belong to extension auto-apply; R-J6 tailored resumes stay on device.
 - Same code runs in 4 contexts (worker, page, MAIN world, Node tests): keep pure modules free of `chrome.*` at load time.

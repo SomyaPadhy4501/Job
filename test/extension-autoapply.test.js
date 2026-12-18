@@ -194,6 +194,8 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       },
       remove: async (id) => calls.closed.push(id),
       update: async (id, props) => (calls.updated.push(JSON.parse(JSON.stringify({ id, props }))), {}),
+      // Your own window, the one in front before auto-apply opened its own.
+      getLastFocused: async () => ({ id: 1 }),
       onRemoved: { addListener: (fn) => (listeners.removed = fn) },
     },
     tabs: {
@@ -306,6 +308,25 @@ test('worker: when you sign in yourself, the window flashes and the notification
   await w.listeners.clicked('autoapply:' + ID);
   assert.deepEqual(w.calls.updated.at(-1), { id: 10, props: { focused: true } });
   assert.equal(w.calls.tabs.length, 0, 'not the Queue page');
+});
+
+test('worker: a search box hidden in the background never takes your window, unless auto-apply is set to open in front', async () => {
+  for (const autoApplyForeground of [false, true]) {
+    const w = worker({ autoApplyForeground, items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1111', company: 'Acme' }] });
+    await w.message({ type: 'autoapply:wake' }, BOARD_TAB);
+    await w.settle();
+    const page = { id: 'ext', tab: { id: 100 }, frameId: 0 };
+    const r = await w.message({ type: 'autoapply:report', id: ID, stage: 'reveal', ms: 8000 }, page);
+    await w.settle();
+    if (autoApplyForeground) {
+      assert.deepEqual(r, { shown: true });
+      assert.deepEqual(w.calls.updated.map((u) => u.id), [10, 1], 'brought forward, then yours back on top');
+    } else {
+      assert.deepEqual(r, { shown: false });
+      assert.deepEqual(w.calls.updated, [], 'no window was brought forward');
+    }
+    assert.equal((await w.run()).id, ID, 'the fill goes on either way');
+  }
 });
 
 test('worker: an approved job is submitted only after the page says it is pressing Submit, then confirmed', async () => {
