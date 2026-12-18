@@ -68,13 +68,11 @@ function vercelHeaders() {
 
 export default defineConfig({
   plugins: [react(), pdfjsAssets(), siglumWorker(), vercelHeaders()],
-  // Which Vercel environment built this ('production', 'preview', or '' locally),
-  // from which git branch, and that branch's fixed address (dev: the test site,
-  // docs/environments.md). Vercel sets all three at build time.
+  // Which Vercel environment built this ('production', 'preview', or '' locally)
+  // and from which git branch (dev: the test site, docs/environments.md).
   define: {
     __VERCEL_ENV__: JSON.stringify(process.env.VERCEL_ENV || ''),
     __GIT_BRANCH__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_REF || ''),
-    __BRANCH_HOST__: JSON.stringify(process.env.VERCEL_BRANCH_URL || ''),
     global: 'globalThis',
   },
   // Siglum (LaTeX engine) setup from its docs: its optional BLAKE3 entry

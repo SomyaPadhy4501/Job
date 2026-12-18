@@ -14,10 +14,9 @@ export const APP_ENV =
       : __VERCEL_ENV__ === 'preview' ? 'preview'
         : 'local';
 
-/// Google sign-in works only on addresses registered with the Google client:
-/// the real site, localhost, and the test site's fixed branch address.
+/// Google sign-in works only on addresses registered with the Google client.
+/// The test site isn't one: it links to the real site instead.
 export function signInWorksHere() {
   const host = window.location.hostname;
-  if (host === SITE_HOST || host === 'localhost' || host === '127.0.0.1') return true;
-  return APP_ENV === 'test' && host === __BRANCH_HOST__;
+  return host === SITE_HOST || host === 'localhost' || host === '127.0.0.1';
 }

@@ -3,7 +3,7 @@
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
 ### Done 2026-12-17 (test environment: `dev` branch, read-only)
-- `dev` is the test site (`job-git-dev-somyapadhy4501s-projects.vercel.app`): a Vercel Preview on production's database. Non-production builds show an amber `TEST SITE` (or blue `LOCAL`) tab and a `[TEST]`/`[LOCAL]` title; sign-in also works on the `dev` branch address once it is added to the Google client.
+- `dev` is the test site (`job-git-dev-somyapadhy4501s-projects.vercel.app`): a Vercel Preview on production's database. Non-production builds show an amber `TEST SITE` (or blue `LOCAL`) tab and a `[TEST]`/`[LOCAL]` title; Google sign-in is deliberately not registered for the `dev` address (owner's call): its sign-in card links to the real site.
 - Every non-production Vercel deploy is read-only (Preview has its own `DATA_KEYS` and bucket, so its writes would be unreadable to production): Rust `Config::read_only` + `http::read_only` (reads and sign-in/out only, no `/api/cron/*`), Node `api/index.js` (no `/admin/*` writes). `READ_ONLY=0|1` overrides. See `docs/environments.md`.
 - Verified: see the commit (Rust fmt/clippy/tests, web build, Node guard by hand). Not verified: the deployed test site itself (Vercel-protected preview).
 
