@@ -62,8 +62,9 @@ Extension (`extension/`)
 |---|---|---|
 | `extension-autofill-adapters.test.js` | Per-ATS autofill adapters (largest file, ~2.5k lines) | linkedom |
 | `extension-autofill-fields.test.js` | Field matching/answer rules (`autofill-fields.js`) | |
+| `extension-workday-disclosures.test.js` | Workday disclosure menus: waited for, choices kept for the queue, exact saved answers retried, protected-veteran answer alone not military history | |
 | `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling | vm |
-| `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run | R-A1, R-A3 |
+| `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run, a hidden search box takes no focus unless "in front" is on | R-A1, R-A3, R-I5 |
 | `extension-apply-flows.test.js` | `apply-flows.js` site rules vs live-markup fixtures; blocked sites | reads `blocked-sites.json` (R-B1) |
 | `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | fake timers |
 | `extension-capture-guard.test.js` | `hook.js` never captures on application pages (keeps copy of rules in step with `application-pages.js`) | |
@@ -79,6 +80,7 @@ Agent (`agent/lib/`)
 | File | What it covers | Notes |
 |---|---|---|
 | `agent-assist.test.mjs` | `agent/lib/assist.js` helpers and chrome.js source checks | |
+| `agent-navigation.test.mjs` | `agent/lib/navigation.js` control rules and route keys; `rules.js` Apply labels, job boards, sign-in providers, bot checks, Workday Security Check | |
 | `agent-lessons.test.mjs` | Per-site lessons and Queue replies (`lessons.js`) | temp HOME |
 | `agent-rules.test.mjs` | `agent/lib/rules.js` helpers, portal client pacing | temp HOME |
 | `agent-tailor.test.mjs` | Agent tailored-resume handling | HOME read at import; temp dir |
