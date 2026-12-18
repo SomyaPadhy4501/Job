@@ -37,6 +37,13 @@ function nodeFetch(url, { method = 'GET', headers = {}, body, signal } = {}) {
   });
 }
 
+// An Error carrying the HTTP status the retry logic and callers branch on.
+function httpError(message, status) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
 function send(url, init) {
   return NODE_HTTP_PLATFORMS.has(platformOf(url)) ? nodeFetch(url, init) : fetch(url, init);
 }
@@ -79,11 +86,7 @@ function requestInsecureJson(url, { method = 'GET', headers = {}, body } = {}) {
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const raw = Buffer.concat(chunks).toString('utf8');
-          if (res.statusCode === 404) {
-            const err = new Error(`Not found: ${url}`);
-            err.status = 404;
-            return reject(err);
-          }
+          if (res.statusCode === 404) return reject(httpError(`Not found: ${url}`, 404));
           if (res.statusCode >= 400) {
             return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
           }
@@ -224,14 +227,10 @@ async function fetchJson(
   let rateLimited = 0;
   for (let attempt = 0; attempt <= retries + rateLimited; attempt++) {
     if ((strikes.get(platform) || 0) >= GIVE_UP_AFTER) {
-      const err = new Error(`HTTP 429 for ${url} (${platform} rate-limited this run; gave up)`);
-      err.status = 429;
-      throw err;
+      throw httpError(`HTTP 429 for ${url} (${platform} rate-limited this run; gave up)`, 429);
     }
     if (pastDeadline(platform)) {
-      const err = new Error(`HTTP 429 for ${url} (${platform} rate-limited; out of run time)`);
-      err.status = 429;
-      throw err;
+      throw httpError(`HTTP 429 for ${url} (${platform} rate-limited; out of run time)`, 429);
     }
     await waitForCooldown(platform);
     await pace(platform);
@@ -253,27 +252,22 @@ async function fetchJson(
       }
       const res = await send(url, init);
       clearTimeout(t);
-      if (res.status === 404) {
-        const err = new Error(`Not found: ${url}`);
-        err.status = 404;
-        throw err;
-      }
+      if (res.status === 404) throw httpError(`Not found: ${url}`, 404);
       // Workday's Cloudflare also paces with a 303 (2026-12-05: 122 tenants
       // from a GitHub runner, while the same request from a home connection
       // got 200). The module doesn't follow redirects, and this isn't one to
       // follow: treat it as "too fast", like a 429 without Retry-After.
       if (res.status === 303 && NODE_HTTP_PLATFORMS.has(platform)) {
-        const err = new Error(`HTTP 303 for ${url} (redirected to ${res.headers.get('location') || 'nowhere'}; pacing)`);
-        err.status = 429;
+        const location = res.headers.get('location');
+        const err = httpError(`HTTP 303 for ${url} (redirected to ${location || 'nowhere'}; pacing)`, 429);
         if (!noted303.has(platform)) {
           noted303.add(platform);
-          console.warn(`[http] first 303 from ${platform}: location ${res.headers.get('location')}`);
+          console.warn(`[http] first 303 from ${platform}: location ${location}`);
         }
         throw err;
       }
       if (!res.ok) {
-        const err = new Error(`HTTP ${res.status} for ${url}`);
-        err.status = res.status;
+        const err = httpError(`HTTP ${res.status} for ${url}`, res.status);
         err.retryAfter = Number(res.headers.get('retry-after')) || 0;
         if (res.status === 429) await noteFirst429(platform, res);
         throw err;

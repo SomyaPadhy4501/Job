@@ -218,7 +218,7 @@ async function fetchCompany(company, { post, delayMs = PAGE_DELAY_MS } = {}) {
 
   // Two postings were listed on both sites on 2026-11-23, and both were years
   // old. A shared one would come through once under each employer.
-  return [...byId.values()].filter((p) => keep(p)).map((p) => mapPosting(p, company));
+  return [...byId.values()].filter(keep).map((p) => mapPosting(p, company));
 }
 
 module.exports = {

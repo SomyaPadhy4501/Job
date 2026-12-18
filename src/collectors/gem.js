@@ -13,13 +13,10 @@ const { fetchJson } = require('./http');
 // `slug` is the path segment in jobs.gem.com/{slug}.
 
 function buildLocation(j) {
-  const names = Array.isArray(j.offices) && j.offices.length
-    ? j.offices.map((o) => o.location?.name || o.name).filter(Boolean)
-    : [];
+  const names = Array.isArray(j.offices) ? j.offices.map((o) => o.location?.name || o.name).filter(Boolean) : [];
   const base = names.length ? names.join('; ') : j.location?.name || '';
-  return j.location_type === 'remote' && !/remote/i.test(base)
-    ? (base ? `${base}, Remote` : 'Remote')
-    : base;
+  if (j.location_type !== 'remote' || /remote/i.test(base)) return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 function mapPosting(j, { slug, displayName }) {

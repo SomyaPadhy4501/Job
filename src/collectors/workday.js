@@ -204,7 +204,11 @@ function pickCandidates(list) {
         (!CONFIG.filterSoftwareOnly || looksSoftware(j.title)) &&
         passesLevel(j.title, CONFIG.entryLevelMode || 'permissive')
     )
-    .sort((a, b) => levelRank(a.title) - levelRank(b.title) || postedAgeDays(a.postedOn) - postedAgeDays(b.postedOn));
+    .sort(
+      (a, b) =>
+        levelRank(a.title) - levelRank(b.title) ||
+        postedAgeDays(a.postedOn) - postedAgeDays(b.postedOn)
+    );
 }
 
 // Workday words recency as "Posted Today", "Posted Yesterday", "Posted 5 Days
@@ -217,7 +221,10 @@ function postedAgeDays(s) {
   const m = /(\d+)\+?\s+(hour|day|week|month)/.exec(t);
   if (!m) return 9999;
   const n = Number(m[1]);
-  return m[2] === 'hour' ? 0 : m[2] === 'day' ? n : m[2] === 'week' ? n * 7 : n * 30;
+  if (m[2] === 'hour') return 0;
+  if (m[2] === 'day') return n;
+  if (m[2] === 'week') return n * 7;
+  return n * 30;
 }
 
 function applyUrl({ tenant, wd, site }, externalPath) {

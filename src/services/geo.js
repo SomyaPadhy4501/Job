@@ -116,10 +116,11 @@ const US_STATE_CODES = new Set(
 );
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Longest first, so a name wins over a shorter one inside it ("south sudan", "sudan").
+const alternation = (list) => [...list].sort((a, b) => b.length - a.length).map(escape).join('|');
 // Whole words only, with letters outside ASCII ("são", "kraków") counted as
 // letters: \b alone treats "ã" as a boundary.
-const wordsRe = (list) =>
-  new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...list].sort((a, b) => b.length - a.length).map(escape).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+const wordsRe = (list) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternation(list)})(?![\\p{L}\\p{N}])`, 'iu');
 
 const COUNTRY_RE = wordsRe(COUNTRIES);
 const FOREIGN_PLACE_RE = wordsRe(FOREIGN_PLACES);
@@ -229,10 +230,8 @@ function officeVerdict(office) {
   // Before the state codes: "IN-HYD-SAR1" is India, not Indiana.
   const prefixed = prefixVerdict(office);
   if (prefixed) return prefixed;
-  const stateNamed = STATE_NAME_RE.test(o);
-  const unstated = o.replace(STATE_NAME_RE_G, ' ');
-  if (COUNTRY_RE.test(unstated) && !stateNamed && !hasStateCode(o)) return 'FOREIGN';
-  if (FOREIGN_PLACE_RE.test(o) && !stateNamed && !hasStateCode(o)) return 'FOREIGN';
+  if (STATE_NAME_RE.test(o) || hasStateCode(o)) return null;
+  if (COUNTRY_RE.test(o) || FOREIGN_PLACE_RE.test(o)) return 'FOREIGN';
   return null;
 }
 
@@ -250,7 +249,7 @@ const ABROAD_WORDS = [
   ...COUNTRIES, ...FOREIGN_PLACES, 'emea', 'apac', 'latam', 'latin america', 'south america', 'central america',
   'europe', 'the eu', 'asia', 'asia pacific',
 ];
-const ABROAD_GROUP = `(?:${[...ABROAD_WORDS].sort((a, b) => b.length - a.length).map(escape).join('|')})`;
+const ABROAD_GROUP = `(?:${alternation(ABROAD_WORDS)})`;
 const END = String.raw`(?![\p{L}\p{N}])`;
 const re = (s) => new RegExp(s, 'iu');
 // Statements about where this job or its holder is: "This role is based in

@@ -227,14 +227,18 @@ async function fetchCompany(company = {}) {
   };
   const rows = await fetchSearch(opts);
 
+  // Likely-in-range titles first (levelRank), then newest, so when detailMax
+  // bites it is senior-worded and older rows that keep only the short summary.
+  const byLevelThenNewest = (a, b) =>
+    levelRank(a.postingTitle) - levelRank(b.postingTitle) ||
+    String(b.postDateInGMT || '').localeCompare(String(a.postDateInGMT || ''));
+
   // Same two gates normalize applies, moved ahead of the per-job requests.
   const candidates = rows
     .filter((r) => !CONFIG.filterSoftwareOnly || looksSoftware(r.postingTitle))
     .filter((r) => passesLevel(r.postingTitle, CONFIG.entryLevelMode || 'permissive'))
-    .sort((a, b) => levelRank(a.postingTitle) - levelRank(b.postingTitle) || String(b.postDateInGMT || '').localeCompare(String(a.postDateInGMT || '')));
+    .sort(byLevelThenNewest);
 
-  // Likely-in-range titles first (levelRank), then newest, so when detailMax
-  // bites it is senior-worded and older rows that keep only the short summary.
   const toEnrich = candidates.slice(0, opts.detailMax);
   const details = await runWithConcurrency(toEnrich, opts.detailConcurrency, async (r) => {
     await sleep(opts.pageDelayMs);

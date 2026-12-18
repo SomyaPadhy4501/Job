@@ -55,8 +55,9 @@ function storedCountries({ source, location }) {
     if (parts.includes('US')) return ['US'];
     // "…, Berlin, BE, DE, Amsterdam, NH, NL…": one of the offices is in Germany.
     if (parts.includes('DE')) return ['DE'];
-    const code = (parts[parts.length - 1] || '').toLowerCase();
-    if (!/^[A-Z]{2}$/.test(parts[parts.length - 1] || '')) return undefined;
+    const last = parts[parts.length - 1] || '';
+    if (!/^[A-Z]{2}$/.test(last)) return undefined;
+    const code = last.toLowerCase();
     if (parts.length === 1 && ISO2.includes(code)) return ['abroad'];
     return FOREIGN_ONLY_ISO2.has(code) ? ['abroad'] : undefined;
   }

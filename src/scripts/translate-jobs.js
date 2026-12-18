@@ -149,12 +149,12 @@ async function main() {
       dropped++;
       continue;
     }
-    const row = byId.get(t.id);
+    const english = t.text_en || '';
     await db.save(t.id, {
       title_en: title || null,
-      description_en: t.text_en || '',
-      ...levels(title, t.text_en || ''),
-      ...visa(row, t.text_en || ''),
+      description_en: english,
+      ...levels(title, english),
+      ...visa(byId.get(t.id), english),
     });
     done++;
     if (done % 50 === 0) console.log(`  ${done} translated`);
