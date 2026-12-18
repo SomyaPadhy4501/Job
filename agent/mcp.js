@@ -48,7 +48,7 @@ const safe = (fn) => async (args) => {
 
 const NOT_CONNECTED = "The extension in the agent browser isn't connected: on the board's Auto-apply page press Connect the agent and run the settings command it shows (or press Connect to the job board in the extension's side panel there). Then run again.";
 
-const server = new McpServer({ name: 'jobboard-agent', version: '1.5.12' });
+const server = new McpServer({ name: 'jobboard-agent', version: '1.6.1' });
 
 server.registerTool(
   'agent_status',

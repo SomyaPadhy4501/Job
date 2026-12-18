@@ -80,6 +80,7 @@ Agent (`agent/lib/`)
 | File | What it covers | Notes |
 |---|---|---|
 | `agent-assist.test.mjs` | `agent/lib/assist.js` helpers and chrome.js source checks | |
+| `agent-navigation.test.mjs` | `agent/lib/navigation.js` control rules and route keys; `rules.js` Apply labels, job boards, sign-in providers, bot checks, Workday Security Check | |
 | `agent-lessons.test.mjs` | Per-site lessons and Queue replies (`lessons.js`) | temp HOME |
 | `agent-rules.test.mjs` | `agent/lib/rules.js` helpers, portal client pacing | temp HOME |
 | `agent-tailor.test.mjs` | Agent tailored-resume handling | HOME read at import; temp dir |

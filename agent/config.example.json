@@ -2,6 +2,7 @@
   "portalUrl": "https://job-two-xi.vercel.app",
   "agentToken": "the board's Auto-apply page fills this in (Connect the agent)",
   "extensionToken": "and this one, for the extension in the agent's browser",
+  "headless": true,
   "accounts": false,
   "drafts": true,
   "tailor": "",

@@ -105,7 +105,7 @@ async function pass() {
 }
 
 say(
-  `Apply agent watching your queue (accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${join(HOME, 'config.json')}. Ctrl+C stops it.`
+  `Apply agent watching your queue (${config.headless ? 'no window' : 'visible window'}, accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${join(HOME, 'config.json')}. Ctrl+C stops it.`
 );
 if (!config.agentToken) {
   say('No agentToken in config.json: create one on the board (Auto-apply page), then start this again.');

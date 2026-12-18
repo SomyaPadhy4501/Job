@@ -16,7 +16,8 @@ const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // A field the fill left open that the helper can do something with: one
 // where your own answer wasn't in the list (`intended`).
-export const helpable = (f) => !!clean(f?.intended);
+const PERSONAL = /\b(?:gender|sex|sexual|race|racial|ethnic\w*|hispanic|latino|veteran\w*|disabilit\w*|disabled|pronouns?|citizen\w*|visa|sponsor\w*|work authori\w*|legally|clearance|pay|salary|compensation|consent|agree|password|passcode|otp|verification code)\b/i;
+export const helpable = (f) => !!clean(f?.intended) && !PERSONAL.test(f.label) && !/^(password|file|checkbox)$/i.test(f.type);
 
 // Whether to ask: a page that won't move on, or open fields where your own
 // answer just wasn't worded as the list words it. Open questions only you
@@ -42,6 +43,7 @@ export function refusedBoxes(report) {
 export function stuckPage({ problem, url = '', report, errors = [], fieldErrors = [], buttons = [], tried = [] }) {
   const flagged = new Map(fieldErrors.map((e) => [clean(e.label).toLowerCase(), clean(e.error)]));
   const fields = (report?.fields || [])
+    .filter((f) => !PERSONAL.test(f.label) && f.type !== 'password')
     .filter((f) => f.required || f.group === 'Needs you' || flagged.has(clean(f.label).toLowerCase()))
     .slice(0, 40)
     .map((f) => ({
@@ -76,16 +78,19 @@ export function stepText(step) {
 // and come with a value; never a step already tried. Anything else: null.
 export function usable(step, page) {
   if (!step || typeof step !== 'object') return null;
-  if (page.tried.includes(stepText(step))) return null;
+  if (page.tried.some((t) => t.toLowerCase() === stepText(step).toLowerCase())) return null;
   if (step.type === 'click') {
     const b = clean(step.button);
     if (!b || FORBIDDEN.test(b) || !page.buttons.some((x) => x.toLowerCase() === b.toLowerCase())) return null;
     return { type: 'click', button: b, why: clean(step.why).slice(0, 300) };
   }
   if (step.type === 'choose') {
-    const field = page.fields.find((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    const matches = page.fields.filter((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    if (matches.length !== 1) return null;
+    const [field] = matches;
     const value = clean(step.value);
-    if (!field || !field.intended || !value) return null;
+    if (!helpable(field) || !value || value.length > 200) return null;
+    if (field.options?.length && !field.options.some((o) => clean(o).toLowerCase() === value.toLowerCase())) return null;
     return { type: 'choose', field: field.label, value, why: clean(step.why).slice(0, 300) };
   }
   return null;

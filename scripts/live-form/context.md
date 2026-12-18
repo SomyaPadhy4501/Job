@@ -19,6 +19,7 @@ Manual harness for checking the browser extension's autofill code against real, 
 | `dump.js` | Page-injected script: for each collected field, label, kind, options, element markup and nearby text (six wrappers up) to explain why a field was left alone | async IIFE; types/presses nothing | Run via `inspect.mjs <url> <out> - scripts/live-form/dump.js` |
 | `summary.mjs` | Prints totals and the problem rows from an inspect result (`all` shows every field) | `node scripts/live-form/summary.mjs <out.json> [all]` | Counts: from profile, test answers, left for you, failed, open menus, not collected, errors read |
 | `local-autoapply.mjs` | Real extension in a throwaway Chrome profile + local board + made-up test account, filling live postings in a background window up to "Approval needed" | `node scripts/live-form/local-autoapply.mjs <jobs.txt> <out.json> [noresume\|approve]` | `jobs.txt`: one `<name> <job link>` per line. Blocks every request carrying the made-up applicant or a file (uploads, submits, Next on multi-step), so no test data reaches a company; `approve` approves what reaches Approval needed to exercise the submit step, whose Submit request is still blocked |
+| `local-agent.mjs` | The apply agent from this checkout on the local board, headless (`--visible` for a window), watching a test account or `--email=` yours; test data and files blocked (every body for a real account), approvals never sent | `node scripts/live-form/local-agent.mjs [jobs.txt] [--email=…] [--visible] [--once]` | R-A4 |
 
 ## Subfolders
 none

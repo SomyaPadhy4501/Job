@@ -2,6 +2,14 @@
 
 The apply agent works your apply queue on your own computer.
 
+### Visual navigation on unfamiliar sites
+
+With `assist` enabled, the runner can ask the board's Gemini helper to open an application form, dismiss an obstructing dialog or advance to another section when normal navigation has no match. The helper receives a screenshot and visible control names. Screenshots can contain application details. Password and code screens are excluded, and the navigation request uses the site's origin without query parameters.
+
+The browser checks the proposed control again after the reply. It stops at duplicate or changed buttons, forbidden actions and challenges. Only verified navigation labels and a fingerprint of the job, page and controls are saved as routes in the local lessons file. During an approved send, the runner can reuse a verified route but cannot ask the model to pick a new one. Your Queue approval and the existing answer checks are still required.
+
+The agent runs without a window by default (`headless`), so it never takes over your screen. What needs a person comes to Needs you instead: a sign-in only you can do, an Apple ID or Google sign-in, and bot checks. Sites with bot checks (Cloudflare, DataDome) often refuse a browser without a window, and the agent never tries to get past them. Set `headless` to `false` for a window you can watch and sign in through.
+
 - **`npm run watch`**: the background runner (`run.js`). Every couple of minutes it looks at the queue and works each new `queued` item from start to finish. No Claude and no tokens are involved.
 - **Claude Code tools** (`mcp.js`, optional): the same work from a chat, for when you'd rather answer its questions there.
 
@@ -36,9 +44,9 @@ Most people should follow the board's **Auto-apply** page (`/auto-apply`). It ha
 1. **Connect the agent:** one button on the Auto-apply page makes its two keys: `agentToken` (reaches only `/api/agent/*`: your queue, matches, statuses and Telegram notices; it can't read your profile, answers or resume files) and `extensionToken` (an autofill key for the extension in the agent's own browser, which the agent connects by itself, 1.6.0+). Pressing it again makes new keys and turns the old ones off. Tailored resumes aren't on the server at all: the agent reads them from your tailored resumes folder (`tailoredFolder`, below).
 2. **Config:** `%USERPROFILE%\.jobboard-agent\config.json` (on macOS or Linux, `~/.jobboard-agent/config.json`). See `config.example.json`.
 3. **Install:** `npm install`, then `npm run setup` to download the agent's Chromium.
-4. **Start:** `npm run watch`. When there's work, the agent's window opens.
-   - Its extension connects with `extensionToken`; nothing to paste. (Without one, press **Connect to the job board** in its side panel.)
-   - The window keeps its own profile in `%USERPROFILE%\.jobboard-agent\chrome-profile`.
+4. **Start:** `npm run watch`. It works in the background with no window (`headless`).
+   - Its extension connects with `extensionToken`; nothing to paste. (Without one, set `headless` to `false` and press **Connect to the job board** in its side panel.)
+   - The browser keeps its own profile in `%USERPROFILE%\.jobboard-agent\chrome-profile`.
 5. **Optional:**
    - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.
    - In Claude Code: `claude mcp add --scope user jobboard-agent -- node "<this folder>\mcp.js"`.
@@ -53,6 +61,7 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 
 | Key | Default | Meaning |
 |---|---|---|
+| `headless` | `true` | No window: the agent never takes over the screen. `false`: a window you can watch, and sign in through yourself. |
 | `accounts` | `false` | Lets the extension sign in and create accounts on job sites with your saved job-site login. Off: those jobs come back as `needs_you`. |
 | `assist` | `true` | When a page won't go on, or a list doesn't word your answer the way you did, a screenshot of it goes to the board's Gemini, which names one step: the choice meaning your own answer, or a button to press (never Submit), or giving up. At most 3 tries a page; anything it picks is marked "Picked by AI" in the application you approve. `false`: those pages come to you. |
 | `drafts` | `true` | The AI writes answers to open questions; they're marked "Written by AI" in the application you approve, and you can change each one there. Questions only you can answer (sponsorship, EEO, pay…) are never drafted. `false`: open questions come to you empty. |

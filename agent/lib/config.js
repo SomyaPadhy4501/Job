@@ -77,8 +77,10 @@ export const DEFAULTS = {
   // the agent's profile (chrome://extensions, Developer mode, Load unpacked).
   browser: 'chromium',
   chromePath: '',
-  // Shown on screen so you can watch and step in; true only for tests.
-  headless: false,
+  // true: no window, so the agent never takes over the screen while you
+  // work. Anything that needs you (a sign-in only you can do, a bot check)
+  // comes to the Queue page instead. false: a window you can watch.
+  headless: true,
   profileDir: join(HOME, 'chrome-profile'),
   extensionDir: EXTENSION_DIR,
 };
