@@ -1,0 +1,50 @@
+# context.md — web/src/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+Source of the React 18 SPA: entry point, app shell/routing, the two API clients, session/account helpers, extension and device-storage bridges, theme, and the two global stylesheets. Feature code is split into `pages/` (routes), `components/` (UI), `hooks/` (data/filters) and `latex/` (resume tailoring/compiling).
+
+## How it fits
+- `index.html` -> `main.jsx` (QueryClientProvider, `App`, `InstallHint`, `Toasts`, registers `/sw.js` in production). A 401 from any private call clears private caches and shows the sign-in card.
+- Public job data: `api.js` -> `/jobs`, `/companies`, `/jobs/:id`, `/stats`. Private data: `account.js` `api()` -> Rust `/api/*` (same-origin cookie, `X-Requested-With: fetch` on writes). Session hint cookie `jb_li=1` avoids calling `/api/auth/me` for anonymous visitors.
+- Extension: `extension.js` reads `<html data-job-board-extension>` (set by `extension/board-version.js`) and `/downloads/extension.json`; `tailored-local.js` talks to the extension with `window.postMessage` (`job-board:tailored`, replies `job-board:tailored-reply`, needs extension >= 1.30.0).
+- Vite proxies `/api` -> :4100 and public routes -> :4000 in dev (`../vite.config.js`).
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| `main.jsx` | Mounts the app; shared `QueryClient` (staleTime 15 s, no retry on 4xx, refetchOnWindowFocus); redirects `*.vercel.app` previews to `SITE_HOST` in production; registers service worker | none (side effects) | Imports `styles.css` then `account.css`. `onError` handles 401 sign-out. |
+| `App.jsx` | Route table and auth wall: `/privacy` public, `/alexa/authorize` solo, signed-out -> `Landing`, `/` -> Board, others via `PAGES` (LatexEditor lazy) | default `App` | Not-found card for unknown paths. |
+| `router.jsx` | Tiny History-API router | `navigate(to)`, `usePath()`, `Link` | Board filters use `replaceState` on the query string, independent of path. Modified-click and non-left-click pass through. |
+| `api.js` | Client for public board routes | `fetchJobs`, `fetchCompanies`, `fetchJob`, `fetchStats`, `fetchJobCount` | `filterParams` builds the query (`country=DE` only when Germany; `ANY` sponsorship omitted). Validates payload shape. |
+| `account.js` | Client for `/api/*` private routes and session hooks | `ApiError`, `api()`, `apiBlob()`, `hasSessionHint`, `ME`, `useAccount`, `usePrivateQuery`, `useSignedIn`, `useSignOut`, `formatBytes`, `formatDate` | Sign-out removes `latex-draft:*` localStorage. New accounts go to `/welcome`. 413 message says 4 MB cap. |
+| `extension.js` | Installed vs shipped extension version helpers | `useLatestExtension`, `useInstalledExtension`, `newerVersion`, `isMac`, `updateCommand` | Needs extension >= 1.24.1 for the `<html>` attribute. |
+| `safe-url.js` | Validates outside values before use as links or API path parts | `webHref(raw)` (http/https only), `resumeId(raw)` (UUID or '') | Tested by `test/web-safe-url.test.mjs`. React 18 renders `javascript:` hrefs, so always wrap job links. |
+| `site.js` | Canonical host (`job-two-xi.vercel.app`) registered with Google sign-in | `SITE_HOST`, `signInWorksHere()` | Changing the host means re-registering the Google client. |
+| `theme.js` | Light/dark/system appearance store (`localStorage` `jb-appearance`), sets `data-appearance` | `MODE_LABEL`, `MODE_ICON`, `useAppearance` | Keep in step with `public/theme-boot.js`. Per browser, never the account. |
+| `story.js` | "Your story" prompt text and splitter of an assistant's reply into USER/SOUL/STORIES/NOTES | `STORY_PARTS`, `MAX_DOC` (12000), `MAX_TOTAL` (30000), `STORY_PROMPT`, `splitStory`, `length` | Limits mirror `crates/api/src/story.rs`. Tested by `test/web-story.test.mjs`. |
+| `tailored-local.js` | Device-only storage of tailored resumes (R-J6): picked folder (File System Access) or IndexedDB, `.tailored.json` sidecars, `local:<companyKey>` ids, extension sync | `FORMAT`, `SIDECAR`, `localId`, `safeName`, `makeEntry`, `parseEntry`, `checkPdf`, `folderStore`, `browserStore`, `savedFolder`, `chooseFolder`, `forgetFolder`, `locate`, `listAll`, `storeFor`, `download`, `extensionInstalled`, `extensionPut/Remove`, `syncExtension` | Max PDF 5 MB; one per company; agent reads the same folder (`agent/lib/tailor.js`). Tests: `test/tailored-local.test.mjs` (+ `fake-idb.mjs`). |
+| `styles.css` | Design tokens ("Paper" theme, `[data-appearance="dark"]` overrides) and board/base styles | CSS variables `--accent`, `--bg`, `--panel`, `--border`, `--text*`, ... | Every colour is defined here; components use tokens only (R-K4). |
+| `account.css` | Styles for account pages, menus, cards, forms, resumes, profile, settings | classes `.menu`, `.card`, ... | Reads tokens from `styles.css`. |
+
+## Subfolders
+- `pages/` — route components: `pages/context.md`
+- `components/` — shared UI: `components/context.md`
+- `hooks/` — jobs, filters, tracking: `hooks/context.md`
+- `latex/` — compiler + tailoring logic: `latex/context.md`
+
+## Rules & gotchas
+- R-K4: function components/hooks, TanStack Query via `account.js`, CSS tokens, no new hex in components, no Tailwind, no router library.
+- R-E7: no inline scripts/eval; external script only; CSP in `vercel.json`.
+- R-J6: tailored resumes never go to the server; `GET /api/me/tailored` is legacy listing only.
+- R-K2 (for extension-facing code): personal data never to `.sync`; the `postMessage` bridge checks `e.source === window` and same origin.
+- `__VERCEL_ENV__` is a Vite `define`, only valid in built/dev code via `vite.config.js`.
+- Do not call `/api/auth/me` when `jb_li` is absent: anonymous visits must not wake the database.
+
+## Change safely
+- Dev: `cd web && npm run dev`; build: `npm run build`. Node tests importing this folder: `test/web-safe-url.test.mjs`, `test/web-story.test.mjs`, `test/tailored-local.test.mjs`, `test/tailor-engine.test.mjs`, `test/resume-tailor.test.mjs`, `test/latex-from-profile.test.mjs`.
+- Changing the postMessage protocol in `tailored-local.js`: update `extension/board-version.js` / `extension/tailored-local.js` and `test/extension-tailored-local.test.mjs`.
+- Changing story limits: also `crates/api/src/story.rs`.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

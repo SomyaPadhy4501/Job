@@ -1,0 +1,101 @@
+# context.md — crates/api/src/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settings and daily caps), `AppState` (pool, keyring, storage, Google/Gmail verifiers, Gemini/Groq/embedder clients) and `router()`. Every other file is a handler module for one feature. Handlers authenticate, enforce quotas and status rules, call `db` for SQL and `accounts` for crypto/AI logic, and return JSON.
+
+## How it fits
+- Shared by `/api/server.rs` (Vercel) and `bin/dev.rs`. Callers: web (cookie), extension (`autofill` token), apply agent (`agent`), Muse (`muse`), Siri (`voice`), Alexa (`alexa`/Amazon signature), Telegram, cron.
+- Calls `db::*` (all SQL) and `accounts::*` (crypto, parsing, matching, AI bodies). Outbound HTTP via `reqwest` (Gemini/Groq/Cloudflare/Telegram/GitHub/Greenhouse/Lever/Ashby/Gmail/Google).
+- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
+
+## Route-group -> file map
+| Route group | Auth | File(s) |
+|---|---|---|
+| `/api/auth/{config,google,dev-login,me,logout,logout-all}` | public / session | `auth.rs` |
+| `/api/me/resumes*` (upload, file, reparse, history, latex, source) | session+CSRF | `resumes.rs` |
+| `/api/me/tailor`, `/tailor/evidence`, `/me/tailored` | session | `tailor.rs`, `stack_scout.rs` |
+| `/api/me/profile`, `/profile/import/{id}` | session | `profile.rs` |
+| `/api/me/answers*` | session | `answers.rs` |
+| `/api/me/tokens*`, `/me/export`, `DELETE /me` | session (+recent sign-in) | `account.rs` |
+| `/api/me/jobs/{id}/match`, `/match/choice`, `/jobs/fit`, `/resumes/{id}/jobs`, `/match/review` | session | `matching.rs`, `semantic.rs` |
+| `/api/me/jobs/{id}/ai-scores` | session | `ai_scores.rs` |
+| `/api/me/queue*`, `/me/agent-tokens` | session | `queue.rs` (+`links.rs`) |
+| `/api/me/alerts*`, `/api/me/chat*` | session | `alerts.rs`, `chat.rs` |
+| `/api/me/voice`, `/me/voice-tokens`, `/api/voice` | session / bearer `voice` | `voice.rs` (+`speech.rs`, `voice_ai.rs`) |
+| `/api/me/muse-tokens`, `/me/workday-muse`, `/api/mcp`, `/api/muse/resume` | session / bearer `muse` / signed link | `muse.rs` |
+| `/api/me/alexa*`, `/api/alexa`, `/alexa/token`, `/alexa/authorize` | session / Amazon-signed / OAuth | `alexa.rs`, `alexa_verify.rs` |
+| `/api/me/workday-login` | session | `workday_login.rs` |
+| `/api/me/story` | session | `story.rs` |
+| `/api/me/connectors*`, `/api/connectors/gmail/callback`, `/api/autofill/gmail*` | session / bearer `autofill` | `connectors.rs` |
+| `/api/autofill/{profile,resumes,resumes/{id}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
+| `/api/capture/jobs` | bearer `autofill` (opt-in sharing) | `capture.rs` |
+| `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
+| `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
+| `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
+| `/api/health`, `/api/health/db` | none | `lib.rs` |
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env` |
+| `error.rs` | `ApiError` -> JSON `{error, code}` with status | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
+| `http.rs` | Cookies, client IP, `JsonBody`, id parse, quota periods, CSRF layer | `csrf`, `set_cookie`, `cookie`, `client_ip`, `parse_id`, `today`, `this_month`, `attachment` | CSRF = `X-Requested-With: fetch` + same-site Origin (R-E5) |
+| `roles.rs` | Roles, deny by default | `Role`, `Owner` extractor (Google `sub` in `OWNER_SUBS`) | Tokens never grant Owner |
+| `auth.rs` | Google sign-in, sessions, rate limits | `Signed`, `session_layer`, `rate_limit`, `config`, `google_sign_in`, `dev_login`, `clear_cookies`, `SESSION_DAYS 30`, `ABSOLUTE_DAYS 90`, `REAUTH_MINUTES 10` | Cookie `__Host-jb_sid` when secure |
+| `account.rs` | Extension tokens, export, account deletion | `list_tokens`, `create_token`, `revoke_token`, `export`, `delete_account` | Need recent sign-in; export includes each feature's `export_json` |
+| `resumes.rs` | Upload/list/review/retag/default/delete/download/reparse, LaTeX source+save, history | `upload`, `parse_and_store`, `file_response`, `put_history`, `MAX_SOURCE_BYTES` | Quotas under user-row lock; type by bytes |
+| `profile.rs` | Encrypted profile with optimistic versioning (409) | `load`, `show`, `save`, `import`, `import_parsed` | `sources` records user vs resume |
+| `answers.rs` | Answer bank | `all`, `upsert`, `list`, `save`, `remove` | Used by Telegram/queue to save answers |
+| `answer_match.rs` | `POST /api/autofill/match-answers` | `match_answers`, `match_for`, `MATCHES_PER_DAY 300` | Model only names which saved answer fits (R-A8) |
+| `assist.rs` | `POST /api/agent/assist` stuck-page helper | `assist`, `ASSISTS_PER_DAY 200`, `MAX_SHOT_BYTES` | Screenshot never stored |
+| `autofill.rs` | Extension's read/write routes; `TokenUser` extractor | `SCOPE "autofill"`, `TokenUser`, `profile`, `resumes`, `resume_file`, `save_answers` | Cookies never read here |
+| `drafts.rs` | `POST /api/autofill/draft` AI-drafted answers (Groq -> Gemini) | `Settings`, `draft` | Drafts flagged for review; never submitted |
+| `ai_scores.rs` | AI resume scores per job, kept 30 d | `show`, `rescore`, `export_json` | Encrypted (`Field::AiScores`) |
+| `matching.rs` | Resume match endpoints (board, extension, agent), choice log | `for_board`, `for_agent`, `for_extension`, `choose_on_board`, `choose_in_extension`, `load_resumes`, `cron` | |
+| `semantic.rs` | Embeddings (Cloudflare/Gemini), pgvector search, AI review, embed cron | `Settings`, `Embedder`, `similarities`, `review`, `fit_for_list`, `jobs_for_resume`, `review_providers`, `forget_resume`, `cron` | Review chain Gemini -> Groq -> Cloudflare; embed cron answers `wait`/`capped` |
+| `board_check.rs` | `POST /api/cron/board-check` (CRON_SECRET) | `cron` | Uses `accounts::board_check` + `db::board_check` |
+| `queue.rs` | **Apply queue, status authority**, auto-apply, agent surface (~2400 lines) | `STATUSES`, `USER_TARGETS`, `SUBMIT_MOVES`, `EXTENSION_MOVES`, `AUTO_APPLY_READY/BLOCKED/KNOWN`, `AgentUser`, `add`, `list`, `approve`, `auto_next`, `auto_item`, `auto_result`, `agent_list/add/set/claim/summary/notify`, `for_extension`, `export_summaries`, `MAX_SUMMARY_BYTES` | R-A1/A5/J1/J2: see rules below |
+| `muse.rs` | Muse MCP server (JSON-RPC at `/api/mcp`), tokens, signed resume link, claim arbitration vs PC | `MUSE_SCOPE`, `MuseUser`, `create_token`, `mcp`, `resume_file`, `workday_setting`, tools `get_next_job`, `answer_fields`, `get_site_login`, `get_email_code`, `get_resume_link`, `report_submitted`, `report_result`, `release_job`, `queue_status` | `PC_FRESH_MINUTES 8`, `MUSE_CLAIM_MINUTES 30`, 800 calls/day; never gets profile/answer bank |
+| `voice.rs` | Voice conversation core (Siri + web box) | `VOICE_SCOPE`, `VoiceIn`, `Said`, `VoiceUser`, `siri`, `web`, `converse` | ~1870 lines; also used by Alexa |
+| `voice_ai.rs` | Groq intent/answer for voice, pace budgets | `Pace`, `understand`, `read_command`, `spoken_answer`, `models` | Falls back to `speech::parse` |
+| `speech.rs` | Rule-based spoken-sentence parser | `Intent`, `Ask`, `Window`, `Target`, `parse`, `ask_of` | STT-mistake tolerant ("cue them") |
+| `alexa.rs` | Alexa skill, OAuth account linking, interaction model | `ALEXA_SCOPE`, `Settings`, `skill`, `token`, `authorize`, `authorize_with_code`, `link_code`, `unlink`, `redirect_ok`, `interaction_model` | R-J9; real Alexa unverified |
+| `alexa_verify.rs` | Verifies Amazon signature/cert chain/timestamp | `check`, `cert_url_ok`, `timestamp_ok`, `MAX_SKEW_SECONDS 150` | Disable only via `ALEXA_VERIFY_REQUESTS` in tests; fixtures in `tests/fixtures/alexa` |
+| `alerts.rs` | Alert CRUD + alert run to Telegram | `Spec`, `Filters`, `list/create/update/remove/preview`, `run`, `MAX_ALERTS 10` | Alerts only `country='US' AND is_senior=0` (R-C3) |
+| `chat.rs` | Channel-agnostic chat commands (link, search, queue, answers) | `Channel`, `Incoming`, `Command`, `handle`, button constants | ~1200 lines |
+| `telegram.rs` | Telegram adapter: webhook, HTML/markup, agent notifications | `webhook`, `agent_update`, `agent_note`, `agent_message`, `SECRET_HEADER` | Secret-header checked |
+| `notify.rs` | Outbound Telegram send | `Settings`, `send_telegram(_html)`, `answer_callback`, `Sent` | No bot token => logs and no-ops |
+| `connectors.rs` | Gmail connector (OAuth+PKCE+OIDC), extension code/verify-link reads | `gmail_start`, `gmail_callback`, `gmail_disconnect(_one)`, `ext_status`, `ext_code`, `revoke_row`, `export_json`, `READS_PER_DAY 2000` | Read-only scope; up to 5 accounts (R-E9/J10) |
+| `capture.rs` | `POST /api/capture/jobs` shared listings | `share`, `clean_listing`, `MAX_PER_REQUEST 200` | Uses owner's collect token server-side only |
+| `form_schema.rs` | `GET /api/autofill/form-schema` from Greenhouse/Ashby public APIs | `form_schema`, `parse_target`, `greenhouse_fields`, `ashby_fields` | Only two fixed public APIs fetched |
+| `links.rs` | Pasted job links on Queue: clean, name via Greenhouse/Lever/Ashby | `clean_link`, `posting_api`, `names_for` | Nothing about the user sent out |
+| `story.rs` | `/api/me/story` | `load`, `for_drafts`, `show`, `save`, `remove`, `export_json` | |
+| `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, caps `TAILORS_PER_DAY 20` | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
+| `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
+| `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `login_of`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
+| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores, object deletions |
+
+## Subfolders
+- `bin/` -> `bin/context.md` (`dev.rs` local server)
+
+## Rules & gotchas
+- R-E3 no-store; R-E4 every `db::*` call passes `user_id`, "not found" for other users' ids; R-E5 token scopes strict and CSRF only on cookie routes.
+- R-A1/R-A5 status authority lives in `queue.rs`: extension only `EXTENSION_MOVES`; agent `PUT summary` -> `prepared`/`needs_you`, `submitting` only from `approved`, `submitted` only from `submitting` with the approved summary; nothing but the user sets `submitted_by_you`/`skipped`; every move incl. refused -> `apply_events`. Never weaken without owner approval (R-A9: human approval is the user's click).
+- Claim logic must change together: `queue.rs` (`for_auto_apply`, `AUTO_APPLY_READY`), `muse.rs` (`PC_FRESH_MINUTES`, claim), `db/src/claims.rs` (`on_auto_host`, `WORKDAY_HOSTS`), `web/src/pages/Queue.jsx`/extension routing (R-J1/J2).
+- `AUTO_APPLY_BLOCKED` is `include!("../../../blocked-sites.json")`: edit that file and run `node scripts/sync-blocked-sites.mjs` (R-B1/B5).
+- R-A8: AI sends minimum, redacted input and replies are validated (drafts/ai_scores/semantic/answer_match/assist). Daily caps default in `Config::default`; owners exempt from some caps.
+- Secrets/encryption: use `accounts::crypto::Field` bound to the right table/column; losing `DATA_KEYS` loses data (R-E2).
+- Alexa verification must stay on in prod (`ALEXA_VERIFY_REQUESTS`); health reports `alexa.verifiesRequests`.
+- Every `export_json` here feeds `/api/me/export`; add one when adding a new private data type, and delete it in `delete_account` flows.
+
+## Change safely
+```bash
+docker compose run --rm cargo test --workspace          # integration tests need DATABASE_URL (compose has it)
+docker compose run --rm --entrypoint sh cargo -c "rustup component add rustfmt clippy && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings"
+docker compose up -d api && curl http://127.0.0.1:4100/api/health
+```
+New endpoint checklist: handler here; `.route()` in `lib.rs` under the right group (cookie vs token); `Config` field + `from_env` + default if a limit/env; `db` query + migration if storage; test in `crates/api/tests/api.rs`; web `web/src/api.js` caller; CODEX §4.4 route table and `docs/agent-apply.md` for queue changes; extension/agent version bump if their contract changes.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

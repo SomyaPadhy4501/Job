@@ -1,0 +1,48 @@
+# context.md — web/src/pages/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+One React component per route of the app. `App.jsx` maps path -> page; every page except Privacy and AlexaAuthorize sits behind the sign-in wall (`RequireAuth` / `Landing`). Pages hold layout and data wiring; shared UI is in `../components/`, data hooks in `../hooks/`.
+
+## How it fits
+- Routing: `../App.jsx` `PAGES` table (`/resumes`, `/resumes/latex` lazy, `/profile`, `/settings`, `/autofill`, `/welcome`, `/alerts`, `/queue`, `/insights`, `/auto-apply`, `/siri`, `/alexa`); `/` = Board in a flush Shell; `/privacy` public; `/alexa/authorize` solo page; signed out = Landing. Nav labels live in `../components/Shell.jsx`.
+- Private data: `usePrivateQuery` / `api()` from `../account.js` -> Rust `/api/me/*` (CSRF header on writes). Board reads public `/jobs`, `/companies`, `/stats` via `../hooks/useJobs.js`.
+- Extension bridge: pages read `<html data-job-board-extension>` (`../extension.js`); `../tailored-local.js` talks to the extension by `postMessage`.
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| `Board.jsx` | Job board: URL filters, profile `board` defaults, grouped/flat list, pager, detail pane, status (saved/applied/skipped) | default `Board`; uses `/api/me/profile`, `/api/me/jobs/fit?ids=` | Selection/status/view kept out of the query cache key. US vs Germany (`country=DE`) use different visa filters. |
+| `Queue.jsx` | Apply queue: add from link/form, per-item status, review summary and Approve, NeedsForm for "needs you", agent/Muse labels | default `Queue`; `/api/me/queue`, `/api/me/queue/{id}` (+approve/events), `/api/me/workday-muse` | R-A1/R-A5: only the user's click approves; Submit sends exactly what was read. Auto-apply readiness uses `components/AutoApply.jsx`. |
+| `Resumes.jsx` | Resume upload/list/preview/reparse/replace, profile import, "Jobs that fit", tailored-resumes-on-this-computer manager and "Move to this computer" | default `Resumes`, `ResumesBody` (also embedded by Welcome) | R-J6: tailored resumes via `../tailored-local.js`; `GET /api/me/tailored` only lists legacy server copies. |
+| `LatexEditor.jsx` | `/resumes/latex[?id=]`: CodeMirror LaTeX editor, in-browser compile, PDF preview, save as resume; hosts TailorPanel | default (lazy-loaded); query `?tailor=<job>&from&mode&go&auto&template&fit` | Full-page-load only (own CSP). Drafts in `localStorage` `latex-draft:*` (cleared on sign-out). `?auto=` is the apply agent: reports on `<html data-tailor-state>`, result on `window.__jobTailored`. |
+| `Profile.jsx` | Autofill profile editor (contact, work auth, EEO, languages, certs, address search, board defaults, StoryEditor) | default `Profile`; exports `BOARD_EMPTY`, `BOARD_OPTIONS`, `BOARD_LABELS` | Saves send the version they started from; 409 on conflict. Unset yes/no stays unfilled (R-A2). |
+| `Welcome.jsx` | First-run wizard after first sign-in (resume, about you, board prefs, story, extension) | default `Welcome` | Imports `ResumesBody`, board option consts from Profile. Every step skippable. |
+| `Settings.jsx` | Extension tokens, saved answers bank, account actions (export/delete/sign-out all), admin usage | default `Settings`; exports `Tokens` (also used by Autofill) | Sensitive actions may answer `reauth` -> `ReauthNotice`. |
+| `Autofill.jsx` | Get/update the extension: zip download, load-unpacked steps, token, version status, Workday login | default `Autofill` | Zip/`extension.json` come from `scripts/pack-extension.mjs`. |
+| `AutoApply.jsx` | Set up the apply agent (tokens, config command, zip download, tailoring mode) and Muse (tokens, Workday-to-Muse) | default `AutoApply` | Routes `/api/me/agent-tokens`, `/muse-tokens`, `/workday-muse`. Zip built from `agent/`. |
+| `Alerts.jsx` | Alerts & Connectors: saved-search alerts to Telegram, Telegram link, Gmail connector | default `Alerts`; `/api/me/alerts`, `/api/me/chat(/telegram)` | Server refuses a new alert until Telegram is linked. |
+| `Siri.jsx` | Voice: try-it box, voice token, Siri Shortcut setup and AI prompts | default `Siri`; exports `Copy`, `Field` (reused by Alexa) | Uses `/api/me/voice`, `/api/me/voice-tokens`; Siri itself uses `/api/voice`. |
+| `Alexa.jsx` | User-only Alexa setup: link steps, link code, linked list | default `Alexa`; `/api/me/alexa(/link-code,/links/..)` | Skill creation is the owner's (docs/alexa.md), not shown. |
+| `AlexaAuthorize.jsx` | OAuth authorize page for Alexa Link Account (`/alexa/authorize?client_id&redirect_uri&state`), Allow/Cancel or code entry | default `AlexaAuthorize`; `/api/alexa/authorize`, `/api/me/alexa/authorize` | Solo page; Cancel only builds Alexa's own redirects. |
+| `Insights.jsx` | Stats page: board numbers (`/stats`) and the user's own pipeline from the queue | default `Insights` | Uses `useStats` from Shell, `useTracking`. |
+| `Landing.jsx` | Signed-out landing with SignIn | default `Landing` | |
+| `Privacy.jsx` | Static privacy policy (public route) | default `Privacy` | Must disclose data sent to AI/Meta (R-J4, CODEX); update when data flows change. |
+
+## Subfolders
+none (siblings: `../components/context.md`, `../hooks/context.md`, `../latex/context.md`)
+
+## Rules & gotchas
+- R-K4: function components, TanStack Query through `account.js`, CSS tokens (`var(--accent)`), `card` + `section-head` pattern; no new hex colours.
+- R-K1: user-facing text short, plain, curly apostrophes.
+- R-A1/R-A5/R-A9: approval UI must stay the user's click; never add a path that approves or marks submitted on the user's behalf.
+- R-E7: no inline scripts; LaTeX editor is the only page with a relaxed CSP and must be reached by a full page load (`<a href>`, not `Link`).
+- R-J6: never post tailored resumes to the server.
+- Hardcoded constant `AUTO_APPLY_VERSION` ('1.27.28') in `../components/AutoApply.jsx` is the minimum extension version Queue demands; it is not the current extension version (1.31.8).
+
+## Change safely
+- Run `cd web && npm run dev` (Rust API on :4100) and click through the page; `npm run build` must pass (catches import errors). No component tests exist; logic helpers are tested via `test/web-*.test.*` and `test/tailor*.test.mjs`.
+- New page: add to `App.jsx` `PAGES`, a nav entry in `components/Shell.jsx`, wrap in `RequireAuth`, add a row here. New route use: check the Rust route exists in `crates/api/src/lib.rs`.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

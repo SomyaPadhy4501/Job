@@ -1,0 +1,43 @@
+# context.md — agent/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.5.11). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; two front ends exist: a background runner and an MCP server for Claude Code.
+
+## How it fits
+- Calls the board's `/api/agent/*` (bearer `agentToken`, scope `agent`): queue list/add, claim (`POST /api/agent/queue/{id}/claim`), status moves, `PUT .../summary`, `assist` (stuck-page helper), `notify` (Telegram), jobs search/match. Client: `lib/portal.js` (paced 1 request / 30 s, R-G7).
+- Drives the extension (`../extension/agent-bridge.js`: `agentFill`, `agentSignIn`, `agentSummary`, `agentCheck`, `agentProbe`, `agentAccounts`, `agentStatus`) through Playwright `serviceWorker.evaluate` in `lib/chrome.js`. Extension dir found at `../extension` or `../job-board-extension`.
+- Normative flow: `docs/agent-apply.md`; rules R-A1..A9, R-J1..J3, CODEX.md §4.8. State lives in `~/.jobboard-agent` (config.json, results.json, lessons.json, runner.lock, agent.log, chrome-profile).
+- Separate from `../bridge/` (legacy Mac tailor bridge).
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| run.js | Background runner: every `watchIntervalMs` (2 min) polls queue, claims, runs `applyItem`, closes idle browser | `npm run watch`, `node run.js --once` | `runner.lock` in HOME enforces one runner; must not drive browser while mcp.js does |
+| mcp.js | MCP stdio server `jobboard-agent` for Claude Code | tools `agent_status, search_jobs, queue_list, queue_add, run_queue, answer_field, continue_item, send_approved, inspect_page`; prompt `apply_from_queue` | stdout reserved for protocol (console redirected to log); Claude cannot approve (R-A9); register with `claude mcp add --scope user jobboard-agent -- node <dir>/mcp.js` |
+| startup.js | Installs/removes run-at-login: Windows `.cmd` in Startup folder, macOS LaunchAgent `com.jobboard.agent` | `npm run startup:on` / `startup:off` | Touches nothing else |
+| config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
+| package.json | Package manifest, version, scripts | version 1.5.11; deps `@modelcontextprotocol/sdk`, `playwright-core`, `zod` | Bump on every agent change (R-G3); scripts: setup, start, watch, watch:once, startup:on/off |
+| package-lock.json | npm lockfile | n/a | Regenerate with npm, do not hand-edit |
+| README.md | User docs: setup, tools, lessons, e2e cases, logs | n/a | Verify against code before trusting version notes |
+
+## Subfolders
+- lib/ — the pipeline, browser driver, portal client, rules; see lib/context.md
+- checks/ — e2e harness and opt-in diagnosis scripts; see checks/context.md
+
+## Rules & gotchas
+- R-A1/R-A9: nothing is sent without the user's approval on the Queue page; agent never approves for the user. R-A3 never solve CAPTCHAs. R-A4 never submit a real application in testing.
+- R-A5: status authority is enforced server-side (`crates/api/src/queue.rs`): agent may set prepared/needs_you/submitting/submitted only from allowed states.
+- R-J1 routing: ready-ATS jobs go to extension auto-apply, not the agent. R-J2 one claim at a time (runner claims 20 min, 409 if Muse holds). R-J3 `accounts` config off means no sign-in; identity providers (Google, Apple, LinkedIn) never signed in.
+- R-G7 pacing: portal requests max one per 30 s; do not loop the live site.
+- R-J6 tailored resumes come from the user's `tailoredFolder` only, never from the server.
+- Version coupling: the agent needs a matching extension version (README: ext 1.31.8+ with agent 1.5.8+); `agent-bridge.js` contract changes require both bumps.
+- Config fields in the old auto-submit era (`mode`, `minScore`, ...) are gone; do not reintroduce.
+
+## Change safely
+- Unit tests: `node --test test/agent-*.test.mjs` (agent-assist, agent-lessons, agent-rules, agent-tailor). E2E on fake pages: `node agent/checks/e2e.mjs` (needs Chromium via `npm run setup`).
+- Bump `agent/package.json` (and `extension/manifest.json` if extension changed) per R-G3; the web build packs `job-board-agent.zip`.
+- Update `agent/README.md` and `docs/agent-apply.md` for behaviour changes; add HANDOFF Done entry (R-G8).
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

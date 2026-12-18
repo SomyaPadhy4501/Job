@@ -1,0 +1,38 @@
+# context.md — docs/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+Feature-level documentation that sits next to the code: how applications get filled and approved (the normative auto-apply/agent spec), how the owner sets up the Alexa skill, and how resume tailoring works. Tracked docs only; owner notes elsewhere (`AI-DRAFTS-FOR-SOMYA.md`, `GO-LIVE-AI-DRAFTS.md`) are not covered here. Repo-wide rules live in `../CODEX.md` and `../AGENTS.md`, not here.
+
+## How it fits
+- **Read by:** agents doing apply/queue/extension/agent work (start with `agent-apply.md`), the owner setting up Alexa, anyone touching tailoring.
+- **Refers to code in:** `extension/` (autoapply.js, board-version.js, tailored-local.js), `agent/` (runner, `lib/tailor.js`), `crates/api/src/{queue,alexa,alexa_verify,tailor,muse}.rs`, `crates/db`, `web/src/{latex,tailored-local.js,components,pages}`, `migrations/{018,023,025,026}`.
+- **Referenced by:** CODEX.md (§4.6 names `agent-apply.md` normative), AGENTS.md.
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| `agent-apply.md` | **Normative** spec for applying: the three workers (extension auto-apply, PC apply agent, Muse), who gets which job, the approval rule ("nothing submits an application the user didn't approve, exactly as approved"), queue statuses and interfaces, where human approval sits, auto-apply phases, Telegram flow, Muse while the computer is off, troubleshooting a queued application | Sections: The rule, The queue, The interface an agent uses, Where the human approval sits, Auto-apply, Telegram, Muse | Wins over any other description of apply behaviour (CODEX §4.6, R-A1, R-J1/J2). Routing enforced server-side (`queue::for_auto_apply`, `db::claims`). Update in the same change as any behaviour change |
+| `alexa.md` | Owner-only setup of the "Job Board" Alexa skill: apply migration 025, create `ALEXA_CLIENT_SECRET` in Vercel (never in GitHub), create the skill and account linking in the Alexa console, beta-test other people without Amazon review, troubleshooting | Sections 1 The board, 2 The skill, 3 Beta test, If something doesn't work | Ties to `crates/api/src/alexa.rs`, `alexa_verify.rs`, migration 025 (R-J9). Real Alexa end-to-end is still unverified per CODEX |
+| `alexa/interaction-model.json` | The skill's Alexa interaction model to paste/import in the Alexa developer console: invocation name `job board`, 24 intents (AMAZON built-ins plus TalkIntent, ShowIntent, QueueIntent, DetailsIntent, ... phrase intents) | JSON `interactionModel.languageModel` | Must match the intents handled in `crates/api/src/alexa.rs`/`voice.rs`; edit the two together. No own context.md (assets) |
+| `resume-tailoring.md` | How Honest/Aggressive resume tailoring works: tailored resumes are stored on the user's device only (never the server), the engine and truth check, reserved model, keyword score, one resume per company, what is sent where, limits (20 tailor runs/user/day), and a file map | Sections: Where tailored resumes are kept, The tailor engine, Modes, The truth check, What is sent where, Files | Dated 2026-12-09/10; backs R-J5 (truth check) and R-J6 (device-only storage). Its Files table is a code map: keep in sync when those files move |
+
+## Subfolders
+- `alexa/` — contains only `interaction-model.json` (listed above); no separate context.md (asset folder, excluded from `scripts/check-context.mjs`)
+
+## Rules & gotchas
+- R-A1: nothing submits without the user's approval of the exact summary, by any filler; R-A4 no real submissions in tests. `agent-apply.md` is the source of truth; if code and doc disagree, fix the doc in the same change (or raise it) rather than letting them drift.
+- R-E1/AGENTS #4: docs must never contain real secrets (`alexa.md` shows how to generate the Alexa secret straight to the clipboard; keep that pattern, never paste a value).
+- R-J6: do not document or implement server storage of tailored resumes; `tailored_resumes` (migration 018) is legacy.
+- No `context.md`-style docs here describe whole-repo architecture: that is CODEX.md. Keep docs here feature-scoped.
+- Version numbers (extension 1.31.8, agent 1.5.7 at index time) change often; prefer not to hardcode new ones in these docs.
+
+## Change safely
+```bash
+npm run check:context                 # folder context files up to date
+node --test test/tailored-local.test.mjs test/tailor-engine.test.mjs   # tests the tailoring doc references
+```
+Update alongside: CODEX.md/AGENTS.md pointers when a doc is added or renamed, and the Files table of this context.md.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

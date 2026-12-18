@@ -25,5 +25,15 @@ Non-negotiables in 20 seconds:
 6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
    Level from posting text, no per-employer exceptions.
 
+## Folder context (mandatory for every agent)
+
+Every code folder has a `context.md` (purpose, per-file table, gotchas, how to
+test). **Before you read or edit any file in a folder, read that folder's
+`context.md` first** — the nearest one above the file. Claude Code enforces this
+with a hook (`.claude/settings.json` → `scripts/context-guard.mjs`); Codex/Cursor/
+others must follow it by hand. When you add, rename or delete a file, update the
+Files table of that folder's `context.md` in the same commit, then run
+`npm run check:context` (also run in CI). New code folder ⇒ new `context.md`.
+
 Full rules, architecture, per-file index (470 files), recipes, run/test
 commands: **`CODEX.md`**. Human-readable version: **`CODEX-RULES.html`**.

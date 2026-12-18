@@ -1,0 +1,54 @@
+# context.md — web/src/components/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+Reusable UI pieces for the pages: the app frame, the board's toolbar/list/detail, auto-apply and tailoring panels, viewers for resumes, and small shared widgets (toasts, icons, pager). Components here are presentational or hold feature-local logic; route-level screens are in `../pages/`.
+
+## How it fits
+- Imported by `../pages/*` and `../main.jsx` (`InstallHint`, `Toasts`). `Shell` wraps every signed-in page (`../App.jsx`).
+- API calls (via `../account.js` `api()`): `/api/me/jobs/{id}/match`, `/match/review`, `/ai-scores`; `/api/me/queue`; `/api/me/tailor`, `/tailor/evidence`, `/tailored`; `/api/me/resumes(/{id}/source)`; `/api/me/answers`; `/api/me/workday-login`; `/api/me/story`; `/api/me/connectors(/gmail/...)`; `/api/auth/config|google|dev-login`.
+- Pure logic from `../latex/*` (tailoring) and `../tailored-local.js` (device storage, extension postMessage); filter/label constants from `jobFormat.jsx` are used by hooks and pages.
+
+## Files
+| File | What it does | Key exports / entry points | Notes |
+|---|---|---|---|
+| `Shell.jsx` | App frame: dark left rail grouped Find/Apply/You, collapsible (`jb-rail`), phone drawer, one-day update notice (`NOTICE.id`), user menu | default `Shell({children, flush, wide})`, `useStats()` (`/stats`), `ago(iso)` | Nav list defined at top; change `NOTICE.id` and text when shipping a notice. |
+| `BoardToolbar.jsx` | Search (debounced), filter pills/menus, country (US/DE) switch, status tabs | default `BoardToolbar({filters,onChange,onReset,stats,tracking})` | Filters are `useUrlFilters` shape. Visa/clearance filters are US-only. |
+| `JobList.jsx` | Left column: job cards or per-company groups, fit pill, empty/error states | `JobCard`, `CompanyGroup`, `ListState` | Shows AI fit (banded) else muted "~" rule estimate. |
+| `JobDetail.jsx` | Right pane: full job, user status actions, resume match (rule + embeddings + AI review), AI scores, tailor and auto-apply buttons, company's other roles | default `JobDetail`, `roleWords` | Largest component (~600 lines); match routes under `/api/me/jobs/{id}/`. |
+| `AiScores.jsx` | AI 0-100 score of each resume vs a job, with verdict/strengths/gaps; asked once per job | default `AiScores`, `useAiScores`, `scoresById` | Server caps (`AI_SCORES_PER_DAY`). |
+| `jobFormat.jsx` | Labels, option lists and formatting for job fields (role, level, country, sponsorship, clearance, abroad, German visa text) | `ROLE_LABEL`, `ROLE_OPTIONS`, `LEVEL_OPTIONS`, `COUNTRY_OPTIONS`, `SPONSORSHIP_OPTIONS/LABEL`, `RESTRICTION_*`, `ABROAD_OPTIONS`, `VISA_*_DE`, `shownTitle`, `restrictionLabel`, ... | Values must match what the server filters on. |
+| `Pager.jsx` | Page + page-size controls | default `Pager` | |
+| `AutoApply.jsx` | Client side of extension auto-apply: which ATS hosts are supported, waking/reaching the extension, start/open-and-fill, resume picker, status helpers | `AUTO_APPLY_VERSION`, `autoApplySupported(url)`, `wakeExtension`, `useExtensionReachable`, `openAndFill`, `useAutoApplyReady`, `AUTO_ACTIVE`, `isAuto`, `useStartAutoApply`, `useResumes`, `ResumeSelect`, `AutoApplyStart`, `ResumeChoice` | `READY` host list must equal `AUTO_APPLY_READY` in `crates/api/src/queue.rs` (R-J1). Imported by `hooks/useTracking.js` (hook -> component dependency). |
+| `NeedsForm.jsx` | Queue "Needs you" form: agent's questions, saved-answer prefill, optional job-site password; sends answers to the answer bank and requeues | default `NeedsForm`, `noteText`, `splitQuestion`, `formFor`, `savedForQuestion`, `currentAnswer` | R-A2: never guesses; answers are the user's own. |
+| `TailorPanel.jsx` | LaTeX editor's "tailor for a job" panel: base resume, reuse per company, AI rewrite, truth check, one-page fit, keyword score, save to device | default `TailorPanel` | R-J5/R-J6. Agent mode `?auto=` reports via `<html data-tailor-*>` and `window.__jobTailored`. Largest file (~760 lines). |
+| `TailorEngine.jsx` | Window showing the tailoring run (template/fit choice, preview, steps, keyword score); display only | default `TailorEngine`, `savedChoice`, `saveChoice`, `forgetChoice`, `previewLists` | `TailorPanel` runs the work. Remembers choice in `localStorage`. |
+| `ModePicker.jsx` | Mode dropdown (Honest/Aggressive) with hover/keyboard ⓘ tips; remembers last mode | default `ModePicker`, `InfoTip`, `TAILOR_OPTIONS`, `useTailorMode` | Options derive from `MODES` in `latex/tailor.js`. |
+| `PdfViewer.jsx` | pdf.js canvas renderer (worker same-origin, `isEvalSupported:false`) | default `PdfViewer({data,label})` | Needs `/pdfjs/cmaps` etc. (generated). R-E7. |
+| `DocxViewer.jsx` | Word resume rendered in a shadow root via `docx-preview`; images as data: URLs | default `DocxViewer({data})` | CSP allows data: images, not blob:. |
+| `GmailConnector.jsx` | Gmail accounts box (connect via server OAuth, up to `gmail.max`) | `GmailConnector` | Handles `?gmail=<result>` callback; shows only known result words. Server-held grant (CASA needed before public). |
+| `WorkdayLogin.jsx` | One Workday email+password for all Workday sites (write-only here) with generator and server-rule checks | default `WorkdayLogin`, `generatePassword`, `passwordProblem` | Never reads the password back. Rejection-sampled randomness. |
+| `StoryEditor.jsx` | Four story docs (USER/SOUL/STORIES/NOTES) editor with assistant prompt; `PUT /api/me/story` | default `StoryEditor` | Uses `../story.js`. Only drafting server reads them. |
+| `SignIn.jsx` | Google Identity Services sign-in (nonce cookie+token) or dev email sign-in locally | default `SignIn({title,reason,onDone})` | `/api/auth/config`, `/google`, `/dev-login`. |
+| `RequireAuth.jsx` | Gate: shows SignIn when signed out; `ReauthNotice` for fresh-sign-in-required errors | default `RequireAuth`, `ReauthNotice` | |
+| `ExtensionUpdate.jsx` | Banner when installed extension is older than the deployed one; copyable updater command | default `ExtensionUpdate` | Dismissal stored by version (`jb-extension-update-closed`). |
+| `InstallHint.jsx` | One-time "Add to Home Screen" hint for iPhone Safari | default `InstallHint` | Hidden when standalone or dismissed. |
+| `Toasts.jsx` | Toast stack (success/undo 5 s, errors persist) | default `Toasts`, `toast({msg,kind,action,onAction})`, `dismissToast` | Imperative module-level store. |
+| `Icon.jsx` | Small 16px line icons for the rail | default `Icon({name,size,className,title})` | Add new icon names here. |
+
+## Subfolders
+none
+
+## Rules & gotchas
+- R-K4: function components/hooks, TanStack Query via `account.js`, CSS tokens only (no new hex), `card section` + `section-head` pattern.
+- R-J5/R-J6 in TailorPanel/TailorEngine; R-A1/R-A2/R-A8 in NeedsForm and auto-apply bits; R-E7 in viewers (no eval, no inline script).
+- `AUTO_APPLY_VERSION` ('1.27.28') is a minimum-extension-version gate, not the current version.
+- Keep `READY` hosts in `AutoApply.jsx` identical to the server's `AUTO_APPLY_READY` and extension routing (R-J1).
+- Passwords (Workday, job-site) are write-only in the UI; never log or echo them.
+
+## Change safely
+- `cd web && npm run dev` and exercise the feature; `npm run build` for import errors. Related node tests: `test/tailor-engine.test.mjs`, `test/tailored-local.test.mjs`, `test/web-safe-url.test.mjs`, `test/web-story.test.mjs`; no component tests.
+- New component: add a row here. Changing a filter option list: update `hooks/useUrlFilters.js`, `src/api.js` and the Rust query parsing together.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.
