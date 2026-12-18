@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import {
-  ABROAD_OPTIONS,
   COUNTRY_OPTIONS,
+  INCLUDE_OPTIONS,
+  includeFilters,
+  includeOf,
   LEVEL_OPTIONS,
-  RESTRICTION_OPTIONS,
   ROLE_OPTIONS,
   SPONSORSHIP_OPTIONS,
   VISA_OPTIONS_DE,
@@ -40,7 +41,8 @@ function SearchPill({ value, onChange, placeholder, label }) {
 
 // One filter: a pill that opens a small menu. A narrowing choice paints the
 // pill green and gives it an ✕ that puts the filter back to its default.
-function Drop({ name, label, value, options, onChange, defaultValue, counts, open, setOpen, clearTo }) {
+// `off`: the values that read as "nothing chosen" (stay plain, no ✕).
+function Drop({ name, label, value, options, onChange, defaultValue, counts, open, setOpen, clearTo, off = ['', 'ANY', 'all'] }) {
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return;
@@ -54,8 +56,7 @@ function Drop({ name, label, value, options, onChange, defaultValue, counts, ope
     };
   }, [open]);
   const current = options.find(([v]) => v === value) || options[0];
-  // "On" means it narrows the list: not the empty / "any" choice.
-  const on = value !== '' && value !== 'ANY' && value !== 'all';
+  const on = !off.includes(value);
   const resetTo = clearTo ?? (defaultValue !== value ? defaultValue : '');
   return (
     <div className="drop" ref={ref}>
@@ -154,13 +155,23 @@ export default function BoardToolbar({ filters, onChange, onReset, stats, tracki
         {filters.country !== 'DE' && (
           <>
             <Drop {...common} name="sponsorship" label="Visa" value={filters.sponsorship} options={SPONSORSHIP_OPTIONS} onChange={set('sponsorship')} defaultValue="YES" clearTo="ANY" counts={stats ? bySponsor : null} open={open === 'sponsorship'} />
-            <Drop {...common} name="restriction" label="No-sponsor & citizens-only" value={filters.restriction} options={RESTRICTION_OPTIONS} onChange={set('restriction')} defaultValue="hide" clearTo="all" open={open === 'restriction'} />
-            <Drop {...common} name="abroad" label="Outside the US" value={filters.abroad} options={ABROAD_OPTIONS} onChange={set('abroad')} defaultValue="hide" clearTo="all" open={open === 'abroad'} />
+            <Drop
+              {...common}
+              name="include"
+              label="Include"
+              value={includeOf(filters)}
+              options={INCLUDE_OPTIONS}
+              onChange={(v) => Object.entries(includeFilters(v)).forEach(([k, x]) => onChange(k, x))}
+              defaultValue="hide"
+              clearTo="hide"
+              off={['hide']}
+              open={open === 'include'}
+            />
           </>
         )}
         <Drop {...common} name="source" label="Source" value={filters.source} options={sources} onChange={set('source')} defaultValue="" counts={stats ? bySource : null} open={open === 'source'} />
         {tracking.signedIn && (
-          <Drop {...common} name="status" label="Status" value={filters.status} options={statusOptions} onChange={set('status')} defaultValue="open" clearTo={filters.status === 'open' ? 'all' : 'open'} counts={statusCounts} open={open === 'status'} />
+          <Drop {...common} name="status" label="Status" value={filters.status} options={statusOptions} onChange={set('status')} defaultValue="open" clearTo="open" off={['open']} counts={statusCounts} open={open === 'status'} />
         )}
         {changed && (
           <button type="button" className="text-btn" onClick={onReset}>

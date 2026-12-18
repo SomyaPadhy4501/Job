@@ -76,6 +76,9 @@ function toBase64(bytes) {
   return btoa(s);
 }
 
+// Units as the tailor route takes them: the text is the unit's LaTeX.
+const forAi = (us) => us.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex }));
+
 const WHERE = {
   folder: (name) => `your “${name}” folder on this computer`,
   browser: () => 'this browser’s storage on this computer',
@@ -126,7 +129,8 @@ export default function TailorPanel({
 }) {
   const qc = useQueryClient();
   const [setup, setSetup] = useState({ status: 'loading' });
-  const [mode, setMode] = useState(modeOk(auto) || modeOk(initialMode) || 'honest');
+  const askedMode = modeOk(auto) || modeOk(initialMode) || 'honest';
+  const [mode, setMode] = useState(askedMode);
   const [run, setRun] = useState({ status: 'idle' });
   const [save, setSave] = useState({ status: 'idle' });
   const [choice, setChoice] = useState(() => {
@@ -161,11 +165,10 @@ export default function TailorPanel({
         const latex = list.resumes.filter((r) => r.hasSource && !onServer.some((t) => t.resumeId === r.id));
         const byScore = (match.resumes || []).map((r) => latex.find((l) => l.id === r.id)).filter(Boolean);
         const base = latex.find((r) => r.id === fromId) || byScore[0] || latex[0] || null;
-        const planMode = modeOk(auto) || modeOk(initialMode) || 'honest';
         // Reuse looks at this computer's first, then any left on the server.
-        let plan = tailorPlan({ job, queue: queue.items || [], tailored: local, mode: planMode });
+        let plan = tailorPlan({ job, queue: queue.items || [], tailored: local, mode: askedMode });
         if (plan.action !== 'reuse') {
-          const old = tailorPlan({ job, queue: queue.items || [], tailored: onServer, mode: planMode });
+          const old = tailorPlan({ job, queue: queue.items || [], tailored: onServer, mode: askedMode });
           if (old.action === 'reuse') plan = { ...old, onServer: true };
         }
         let baseSource = null;
@@ -227,6 +230,10 @@ export default function TailorPanel({
     setEngine((e) => ({ ...e, steps: e.steps.map((s) => (s.key === key ? { ...s, status, detail: detail ?? s.detail } : s)) }));
   }
   const later = (ms, fn) => timers.current.push(setTimeout(fn, ms));
+  const clearTimers = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+  };
 
   // The Tailor button: ask for the template and fit first, unless remembered.
   function begin() {
@@ -304,13 +311,12 @@ export default function TailorPanel({
           resumeId: base.id,
           mode: runMode,
           roles: plan.roles,
-          units: us.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex })),
+          units: forAi(us),
           bring: runMode === 'aggressive' ? bringable(start, ownEvidence) : [],
           keywords: job.keywords,
         },
       });
-      timers.current.forEach(clearTimeout);
-      timers.current = [];
+      clearTimers();
       step('job', 'done');
       if (r.mode === 'aggressive') {
         const s = r.stack;
@@ -364,7 +370,7 @@ export default function TailorPanel({
               mode: r.mode,
               task: 'shorten',
               cut: pages > 2 ? 0.35 : 0.2,
-              units: now.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex })),
+              units: forAi(now),
             },
           });
           let next = apply(src, s.units, []);
@@ -429,8 +435,7 @@ export default function TailorPanel({
       onTailored(tailored);
       onPhase?.('done');
     } catch (err) {
-      timers.current.forEach(clearTimeout);
-      timers.current = [];
+      clearTimers();
       setRun({ status: 'error', message: err.message });
       setEngine((e) => ({ ...e, phase: 'error', message: err.message, steps: e.steps.map((s) => (s.status === 'now' ? { ...s, status: 'fail' } : s)) }));
       onPhase?.('idle');

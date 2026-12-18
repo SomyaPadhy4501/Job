@@ -9,6 +9,7 @@ import { log } from './config.js';
 
 const CACHE_MS = 5 * 60_000;
 const TIMEOUT_MS = 30_000;
+const itemPath = (itemId) => '/api/agent/queue/' + encodeURIComponent(itemId);
 
 export class Portal {
   constructor(config, { fetchImpl = globalThis.fetch, now = Date.now, sleep } = {}) {
@@ -93,7 +94,7 @@ export class Portal {
   // questions: [{ label, required }] the application left for you (needs_you
   // only); the server shows them on the Queue page and in Telegram.
   setStatus(itemId, status, note, questions) {
-    return this.request('/api/agent/queue/' + encodeURIComponent(itemId), {
+    return this.request(itemPath(itemId), {
       method: 'POST',
       auth: true,
       body: { status, ...(note !== undefined ? { note } : {}), ...(questions?.length ? { questions } : {}) },
@@ -109,7 +110,7 @@ export class Portal {
   // page (the extension wrote it). Answers with the item: `prepared`
   // ("Approval needed"), or `needs_you` when a required question is empty.
   putSummary(itemId, summary) {
-    return this.request('/api/agent/queue/' + encodeURIComponent(itemId) + '/summary', { method: 'PUT', auth: true, body: { summary } });
+    return this.request(itemPath(itemId) + '/summary', { method: 'PUT', auth: true, body: { summary } });
   }
   // Takes a queued job before starting on it, so Muse (the cloud agent that
   // works the queue while this computer is off) never fills the same one.
@@ -117,7 +118,7 @@ export class Portal {
   // more; a board without claims (404) lets every job through.
   async claim(itemId) {
     try {
-      await this.request('/api/agent/queue/' + encodeURIComponent(itemId) + '/claim', { method: 'POST', auth: true, body: {} });
+      await this.request(itemPath(itemId) + '/claim', { method: 'POST', auth: true, body: {} });
       return { claimed: true };
     } catch (err) {
       if (err.status === 404) return { claimed: true };

@@ -101,7 +101,9 @@ function validate(result, description) {
     throw new Error('Evidence does not match the posting');
   }
   if ((reason === 'offered' || reason === 'refused') &&
-      /case.by.case|transfer[s -]+only|only.{0,30}transfer|may (?:be )?consider|subject to/i.test(quote)) reason = 'conditional';
+      /case.by.case|transfer[s -]+only|only.{0,30}transfer|may (?:be )?consider|subject to/i.test(quote)) {
+    reason = 'conditional';
+  }
   const decision = reason === 'offered' || reason === 'refused';
   if (decision && (!/sponsor|H-?1B|work visa|visa petition/i.test(quote) || /\?/.test(quote))) {
     throw new Error('Quote does not state a sponsorship decision');

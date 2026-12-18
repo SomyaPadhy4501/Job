@@ -38,6 +38,9 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Folder context.md files are complete
+        run: npm run check:context
+
       - name: Syntax-check Node.js sources
         run: |
           set -e

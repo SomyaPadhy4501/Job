@@ -1307,8 +1307,11 @@ test('Field of Study nothing in the list comes close to: what the list showed is
   };
   // Tempus's: no match shows the whole list from the top; one match is
   // taken by Workday itself on Enter.
-  const list = (q) =>
-    /^computer engineering$/i.test(q) ? ['Computer Engineering'] : /science/i.test(q) ? ['Political Science', 'Biology'] : ['Accounting', 'Actuarial Science', 'Advertising'];
+  const list = (q) => {
+    if (/^computer engineering$/i.test(q)) return ['Computer Engineering'];
+    if (/science/i.test(q)) return ['Political Science', 'Biology'];
+    return ['Accounting', 'Actuarial Science', 'Advertising'];
+  };
   input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
     searched.push(input.value);
@@ -1662,9 +1665,10 @@ function liveWorkdayPicker({ tree, picked = [], searchable = true, enterTakesLon
   input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !searchable || !input.value) return;
     const q = input.value.toLowerCase();
-    const found = Object.entries(tree).flatMap(([k, v]) =>
-      Array.isArray(v) ? v.filter((l) => l.toLowerCase().includes(q)).map((l) => ({ label: l, category: false, path: k })) : k.toLowerCase().includes(q) ? [{ label: k, category: false }] : []
-    );
+    const found = Object.entries(tree).flatMap(([k, v]) => {
+      if (Array.isArray(v)) return v.filter((l) => l.toLowerCase().includes(q)).map((l) => ({ label: l, category: false, path: k }));
+      return k.toLowerCase().includes(q) ? [{ label: k, category: false }] : [];
+    });
     show('§search', found);
     // Workday on Enter, with one result: takes it by itself (Vanguard's Skills).
     if (enterTakesLone && found.length === 1) {
@@ -1803,14 +1807,7 @@ test('Pinpoint (live, Confluence): an older react-select, named past what it sho
       '<select class="hide-at-sm-block" id="application_form[application][town]" hidden><option value="blank">Select...</option><option value="MA">Massachusetts</option></select></div>' +
       '</form>'
   );
-  // linkedom has no KeyboardEvent: one that carries its key.
-  window.KeyboardEvent = class extends window.Event {
-    constructor(type, init = {}) {
-      super(type, init);
-      this.key = init.key;
-    }
-  };
-  window.MouseEvent = window.MouseEvent || window.Event;
+  keyEvents(window);
   const input = document.querySelector('.react-select__input');
   // Opens on ArrowDown only (a press does nothing), like Pinpoint's.
   input.addEventListener('keydown', (e) => {

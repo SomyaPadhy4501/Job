@@ -168,14 +168,10 @@ async function fetchEightfold({
     enrichDescription(apiBase, domain, c.position.id)
   );
 
-  const out = [];
-  for (let i = 0; i < candidates.length; i++) {
-    const { position: p, title, lvl } = candidates[i];
+  return candidates.map(({ position: p, title, lvl }, i) => {
     const desc = typeof descriptions[i] === 'string' ? descriptions[i] : '';
-    out.push(mapPosition(p, { source, slug, displayName, title, lvl, description: desc }));
-  }
-
-  return out;
+    return mapPosition(p, { source, slug, displayName, title, lvl, description: desc });
+  });
 }
 
 // Pure field mapping, split out so it can be regression-tested without network

@@ -71,7 +71,6 @@ const SYNONYMS = {
   // Meta
   'facebook': 'meta',
   'facebook-inc': 'meta',
-  'facebook-inc': 'meta',
   'meta-platforms-inc': 'meta',
   'meta-platforms': 'meta',
   // Amazon
@@ -417,8 +416,6 @@ function buildSponsors(years) {
       const slugs = new Set();
       for (let slug of candidates) {
         if (!slug) continue;
-
-        // Apply synonym map if exists
         if (SYNONYMS[slug]) slug = SYNONYMS[slug];
 
         // Amazon: aggregate across all Amazon subsidiaries under 'amazon' prefix

@@ -1,0 +1,109 @@
+# context.md — test/
+> READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
+
+## Purpose
+The root JavaScript test suite (`node:test` + `node:assert/strict`, R-K3). It covers the Node collectors/services/API in `src/`, and also reaches across the repo: the Chrome extension (`extension/`), the apply agent (`agent/lib/`), the scraper targets (`scraper/src/targets/`), the web LaTeX/tailoring helpers (`web/src/`) and `vercel.json`. Everything runs offline with fake `fetch`, stub `chrome`/IndexedDB, linkedom pages or throwaway SQLite files; nothing calls real job sites or Google. Rust tests live in `crates/` and agent e2e in `agent/checks/`, not here.
+
+## How it fits
+- Run by `npm test` (`node --test`) and CI (`.github/workflows/ci.yml`, Node 22). Extension tests load extension scripts by `require` (UMD-style modules) or by reading source into a `vm` context with stub chrome APIs.
+- Fixtures are trimmed copies of real live responses/pages, dated in comments (R-H2: fixtures are not live proof).
+- Neighbouring folders under test: `src/*` (see their context.md), `extension/`, `agent/lib/`, `scraper/src/targets/`, `web/src/latex`, `web/src/*.js`, `scripts/` (discover-workday, refresh-h1b-data), `src/data/*.json`.
+
+## Files
+Collectors, HTTP and config (`src/collectors`, `src/config.js`)
+| File | What it covers | Notes |
+|---|---|---|
+| `collectors.test.js` | Field mapping for Getro, Eightfold, SmartRecruiters, Workday, Apple (largest collector test) | fake fetch |
+| `ats-collectors.test.js` | Workable, Recruitee, Pinpoint, Gem, BambooHR mapping | real-response fixtures |
+| `apple-uber-phenom.test.js` | Apple paging, Uber (Oracle HCM), and scraper Phenom target fixes of 2026-11-24 | also requires `scraper/src/targets/phenom` |
+| `bytedance.test.js` | TikTok/ByteDance collector, config entries, registry | |
+| `ibm.test.js` | IBM search-API mapping and paging | |
+| `jibe.test.js` | Jibe career-site collector, requests made | |
+| `jsearch.test.js` | JSearch collector, 429 handling, config cadence | |
+| `http-rate-limit.test.js` | `fetchJson` under a platform-wide 429, circuit breaker | |
+| `http-node-transport.test.js` | Node http(s) transport for Workday platforms vs local server | |
+| `workday-detail-budget.test.js` | Workday description requests skipped for old/already-described postings | |
+| `discover-workday.test.js` | `scripts/discover-workday.js` + `discoveredWorkday` in config | |
+| `scraper-google-meta.test.js` | Playwright Google/Meta target parsing (`scraper/`) | |
+| `builtin-resolve.test.js` | Built In link resolver (`scraper/src/targets/builtin-resolve.js`) and `fix-builtin-links` `plan` | |
+
+Services, rules and DB (`src/services`, `src/db`, `src/scripts`)
+| File | What it covers | Notes |
+|---|---|---|
+| `normalize.test.js` | `looksUS`, `normalizeJob`, URL canonicalizing, dedupe, role classification | |
+| `geo.test.js` | Location/country logic (`geo.js`), 2026-12-09 no-sponsorship/citizenship phrasings | |
+| `level.test.js` | `levelVerdict`/`passesLevel` from posting text; `prune-rejected` `reason` | R-C3/C4 |
+| `experience.test.js` | Years-of-experience extraction and max-YOE | |
+| `sponsorship.test.js` | H-1B lookup and `scripts/refresh-h1b-data.js` build; pins named employers | reads `src/data/h1b-sponsors.json` |
+| `sponsorship-phrasing.test.js` | Classifier text rules, aliases, threshold | |
+| `clearance.test.js` | Restriction classifier incl. "must NOT block" real postings | |
+| `dedupe.test.js` | In-batch dedupe, separate openings keep rows | |
+| `closed-jobs.test.js` | Closed-job planning (`closed.js`) with stubbed store/collectors via `require.cache` | |
+| `collect-robustness.test.js` | `collectAll` failing quietly (awaited run id, etc.) | stubs via `require.cache` |
+| `upsert-description.test.js` | SQLite `upsertJob` keeps stored description on empty re-fetch | throwaway SQLite |
+| `prune-rejected.test.js` | `prune-rejected` judging stored rows with structured countries | |
+| `ai-tags.test.js` | AI tag validation/classify, `tagJobs`, `modelOptions` | uses `tag-examples.json` |
+
+API and web config
+| File | What it covers | Notes |
+|---|---|---|
+| `api-security.test.js` | `src/api/server.js`: `/admin` token, query limits, no leaked errors | fake db via `require.cache` |
+| `companies-api.test.js` | `/companies` grouped view end to end | real SQLite temp file |
+| `web-headers.test.js` | `vercel.json` security headers/CSP (no inline scripts/eval) | R-E7 |
+| `web-safe-url.test.mjs` | `web/src/safe-url.js` (`webHref`, `resumeId`) | |
+| `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |
+| `tailored-local.test.mjs` | `web/src/tailored-local.js` (picked folder, browser store, agent-readable files) | uses `fake-idb.mjs` |
+| `latex-from-profile.test.mjs` | `web/src/latex/fromProfile.js` | |
+| `resume-tailor.test.mjs` | Tailor engine (`web/src/latex/tailor.js`) truth-check, restore, naming | R-J5 |
+| `tailor-engine.test.mjs` | Jake template, page fitting (`fit.js`), `tailor.js` apply/changes | |
+
+Extension (`extension/`)
+| File | What it covers | Notes |
+|---|---|---|
+| `extension-autofill-adapters.test.js` | Per-ATS autofill adapters (largest file, ~2.5k lines) | linkedom |
+| `extension-autofill-fields.test.js` | Field matching/answer rules (`autofill-fields.js`) | |
+| `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling | vm |
+| `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run | R-A1, R-A3 |
+| `extension-apply-flows.test.js` | `apply-flows.js` site rules vs live-markup fixtures; blocked sites | reads `blocked-sites.json` (R-B1) |
+| `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | fake timers |
+| `extension-capture-guard.test.js` | `hook.js` never captures on application pages (keeps copy of rules in step with `application-pages.js`) | |
+| `extension-extract.test.js` | Generic listing extractor `extract.js` / `job-extract.js` | fixtures from 2026-10-31 captures |
+| `extension-gmail.test.js` | `gmail.js` worker asks/trusts/links | |
+| `extension-saved-workauth.test.js` | Saved answer fills empty work-authorization fields | |
+| `extension-worked-at.test.js` | "Worked at" handling in `autofill-fields.js` | |
+| `extension-schedule.test.js` | `schedule.js` once-per-day run rule | |
+| `extension-tailored-local.test.mjs` | `tailored-local.js` in a vm with stub IndexedDB; PDFs only | uses `fake-idb.mjs` |
+| `extension-autofill-live.cjs` | Opt-in Playwright smoke test of the unchanged extension on local fake forms | Only runs with `--live` (guard at end of file); fake profile only, remote requests blocked (R-A4). |
+
+Agent (`agent/lib/`)
+| File | What it covers | Notes |
+|---|---|---|
+| `agent-assist.test.mjs` | `agent/lib/assist.js` helpers and chrome.js source checks | |
+| `agent-lessons.test.mjs` | Per-site lessons and Queue replies (`lessons.js`) | temp HOME |
+| `agent-rules.test.mjs` | `agent/lib/rules.js` helpers, portal client pacing | temp HOME |
+| `agent-tailor.test.mjs` | Agent tailored-resume handling | HOME read at import; temp dir |
+
+Fixtures / helpers (no tests)
+| File | What it is | Notes |
+|---|---|---|
+| `fake-idb.mjs` | In-memory IndexedDB + File System Access folder fakes | used by `tailored-local.test.mjs`, `extension-tailored-local.test.mjs` |
+| `tag-examples.json` | Labeled postings (company, title, url, location, description, `expected` role/specialty/reason/quote) | used by `ai-tags.test.js` and `npm run tags:mina` (`src/scripts/preview-tags.js`) |
+
+## Subfolders
+none
+
+## Rules & gotchas
+- R-K3: `node:test` + `assert/strict`, fake `chrome`/`fetch`, never real Google/job sites; test names state behaviour. R-H1: every fix gets a regression case; R-H2: fixtures are not live proof; R-A4: never submit a real application.
+- `node --test` with no args also picks up every `.js/.cjs/.mjs` inside `test/` (so `fake-idb.mjs` and `extension-autofill-live.cjs` are loaded; both are inert without tests/`--live`). Do not add top-level side effects to helpers.
+- Shared-state traps: `src/collectors/http.js` keeps rate-limit state (call `resetRateLimits()`) and `NODE_HTTP_PLATFORMS` (tests faking `fetch` `.clear()` it); several tests stub modules by writing `require.cache`, so require order matters.
+- `agent-*` tests set HOME to a temp dir before import; the agent reads HOME at import time.
+- Extension scripts are loaded in manifest order in real life (R-I1); `vm`-based tests must load `application-pages.js` first.
+- Tests span several top-level folders: renaming/moving a file in `extension/`, `agent/lib/`, `web/src/` or `scraper/` breaks imports here.
+
+## Change safely
+- All: `npm test`. One file: `node --test test/<file>`. Opt-in live smoke: `node test/extension-autofill-live.cjs --live` (needs scraper's Playwright Chromium).
+- Use Node 22 (R-G4). Also run Rust/agent suites if you changed those layers (`docker compose run --rm cargo test --workspace`, `node agent/checks/e2e.mjs`).
+- Add the test next to the area's file; name new extension tests `extension-*.test.js`, web `web-*`, agent `agent-*`.
+
+## Keep this current
+If you add, rename or delete a file in this folder, update the Files table in the same change. If you change what the folder is for, update Purpose.

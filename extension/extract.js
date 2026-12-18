@@ -60,7 +60,9 @@
   // Also unwraps LinkedIn-style text objects: { text: "Google" }.
   function str(v) {
     if (v && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string') return v.text.trim();
-    return typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
+    if (typeof v === 'string') return v.trim();
+    if (typeof v === 'number') return String(v);
+    return '';
   }
 
   // LinkedIn ids arrive as URNs: "urn:li:fsd_jobPosting:4012345678".
@@ -114,16 +116,9 @@
   // Anything unparseable → null, and the server stamps first-seen instead.
   function dateText(v) {
     if (v == null || v === '') return null;
-    if (typeof v === 'number') {
-      const ms = v < 1e12 ? v * 1000 : v;
-      const d = new Date(ms);
-      return Number.isFinite(d.getTime()) && d.getFullYear() > 2000 ? d.toISOString() : null;
-    }
-    if (typeof v === 'string') {
-      const d = new Date(v);
-      return Number.isFinite(d.getTime()) && d.getFullYear() > 2000 ? d.toISOString() : null;
-    }
-    return null;
+    if (typeof v !== 'number' && typeof v !== 'string') return null;
+    const d = new Date(typeof v === 'number' && v < 1e12 ? v * 1000 : v);
+    return Number.isFinite(d.getTime()) && d.getFullYear() > 2000 ? d.toISOString() : null;
   }
 
   function resolveUrl(v, base) {
@@ -187,13 +182,14 @@
       apply_url = u.toString();
     }
     const desc = pick(o, DESC_KEYS);
+    const host = new URL(ctx.pageUrl).hostname;
     // LinkedIn job cards carry the employer as primaryDescription and the
     // location as secondaryDescription; elsewhere those names mean other things.
-    const li = isSensitiveHost(new URL(ctx.pageUrl).hostname);
+    const li = isSensitiveHost(host);
     const company = o.company?.name || o.companyName || o.company_name || o.hiringOrganization?.name ||
       (li ? str(o.primaryDescription) : '') || ctx.company;
     return {
-      external_id: `${new URL(ctx.pageUrl).hostname}:${id || apply_url}`,
+      external_id: `${host}:${id || apply_url}`,
       company_name: str(company) || ctx.company || '',
       job_title,
       location: resolveLocation(o, ctx),

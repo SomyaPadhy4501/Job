@@ -27,6 +27,7 @@ use accounts::answer_match::{
 use accounts::answers::Scope;
 
 use crate::AppState;
+use crate::answers::AnswerView;
 use crate::autofill::TokenUser;
 use crate::error::ApiResult;
 use crate::http::JsonBody;
@@ -145,25 +146,40 @@ pub async fn match_for(
     }
     // The user's answers for every company, and this one's.
     let here = squash(company);
-    let saved: Vec<SavedAnswer> = crate::answers::all(state, user_id)
-        .await?
-        .into_iter()
+    let all = crate::answers::all(state, user_id).await?;
+    let usable: Vec<&AnswerView> = all
+        .iter()
         .filter(|a| {
             a.scope != Scope::Company || {
                 let theirs = squash(&a.company);
                 !theirs.is_empty() && theirs == here
             }
         })
+        .collect();
+    let saved: Vec<SavedAnswer> = usable
+        .iter()
         .map(|a| SavedAnswer {
-            question: a.question,
-            answer: a.answer,
+            question: a.question.clone(),
+            answer: a.answer.clone(),
         })
         .collect();
+    // Saved questions the answer index finds under other wording, best
+    // first (none without it).
+    let near: Vec<usize> = if saved.is_empty() {
+        Vec::new()
+    } else {
+        let labels: Vec<String> = left.iter().map(|q| q.label.clone()).collect();
+        crate::answer_index::nearest(state, user_id, &all, &labels)
+            .await
+            .iter()
+            .filter_map(|id| usable.iter().position(|a| a.id == *id))
+            .collect()
+    };
     // What your profile says first (every fact in it: a start date, how you
     // heard, relocation, travel, work authorization…), then your saved
     // answers, the most related first.
     let mut answered = answer_match::profile_facts(&profile);
-    answered.extend(candidates(&saved, &left));
+    answered.extend(candidates(&saved, &left, &near));
     if answered.is_empty() && left.iter().all(|q| q.intended.is_empty()) {
         return Ok(out);
     }

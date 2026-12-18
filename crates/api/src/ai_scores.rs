@@ -21,7 +21,7 @@ use uuid::Uuid;
 use accounts::crypto::Field;
 use accounts::gemini::GeminiError;
 use accounts::scoring::{self, JobIn, MAX_RESUMES, ResumeIn, Scored};
-use accounts::token::sha256;
+use accounts::token::{hex, sha256};
 
 use crate::AppState;
 use crate::auth::Signed;
@@ -179,10 +179,7 @@ fn fingerprint(description: &str, resumes: &[db::Resume]) -> String {
         .collect();
     parts.sort();
     let joined = format!("{}\n{}", parts.join(","), description);
-    sha256(joined.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&sha256(joined.as_bytes()))
 }
 
 fn from_json(v: Value) -> Option<Scored> {

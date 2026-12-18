@@ -26,6 +26,10 @@ const EXTENSION_DIR = findExtension();
 export const DEFAULTS = {
   portalUrl: 'https://job-two-xi.vercel.app',
   agentToken: '',
+  // The autofill key for the extension in the agent's own browser, made with
+  // the agent key on the board's Auto-apply page: the agent connects that
+  // browser itself, so nothing is pasted there. '': connect it by hand.
+  extensionToken: '',
   // Nothing is ever sent before you approve it: every application the
   // agent fills waits on the Queue page ("Approval needed"), where you read
   // it, change any answer and press Submit; then the agent sends exactly
@@ -92,6 +96,7 @@ function fromFile() {
 const ENV = {
   portalUrl: 'JOBBOARD_PORTAL',
   agentToken: 'JOBBOARD_AGENT_TOKEN',
+  extensionToken: 'JOBBOARD_EXTENSION_TOKEN',
   browser: 'JOBBOARD_BROWSER',
   chromePath: 'JOBBOARD_CHROME_PATH',
   profileDir: 'JOBBOARD_PROFILE_DIR',

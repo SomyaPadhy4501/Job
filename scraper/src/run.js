@@ -46,10 +46,7 @@ async function runAll({ targets = CONFIG.targets } = {}) {
   const started = Date.now();
   log.info('run.start', { targets });
   const results = [];
-  for (const slug of targets) {
-    const r = await runOneTarget(slug);
-    results.push(r);
-  }
+  for (const slug of targets) results.push(await runOneTarget(slug));
   const totalInserted = results.reduce((a, b) => a + (b.inserted || 0), 0);
   const totalUpdated = results.reduce((a, b) => a + (b.updated || 0), 0);
   log.info('run.done', {

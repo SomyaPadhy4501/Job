@@ -29,7 +29,6 @@ function decodeEntities(s) {
   return String(s)
     .replace(/&#x2F;/gi, '/')
     .replace(/&#x27;/gi, "'")
-    .replace(/&#x2f;/gi, '/')
     .replace(/&#x3a;/gi, ':')
     .replace(/&#x3d;/gi, '=')
     .replace(/&#x3f;/gi, '?')
@@ -88,11 +87,10 @@ function extractRole(segments) {
     // Singularize trailing "Engineers/Developers/Scientists/Researchers" so
     // normalize.js::classifyRole (which uses `\bengineer\b` etc. with a hard
     // word boundary) can match. "Product engineers" -> "Product engineer".
-    const title = m[0]
+    return m[0]
       .replace(/\s+/g, ' ')
       .replace(/\b(engineer|developer|scientist|researcher)s\b/i, '$1')
       .trim();
-    return title;
   }
   return '';
 }

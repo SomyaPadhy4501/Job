@@ -5,7 +5,7 @@
 // Nothing else may ever reach stdout, so console output goes to the log file.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   VERSION, RESUMES_DIR, APPLICATIONS_DIR, STATE_DIR, SKILL_FILE, RUN_PATH, HOME, findClaude, log,
 } from './lib/paths.js';
@@ -13,7 +13,6 @@ import {
   startTailor, startAnswers, readStatus, cancel, active, setCurrentJob, currentJob,
 } from './lib/jobs.js';
 import { loadApplication, findApplications, recentApplications, resolveAppDir, formAnswers } from './lib/apps.js';
-import { spawnSync } from 'node:child_process';
 
 export const EXTENSION_ID = 'deleknoaeibijjmfngfobapnpbekhcel';
 const MAX_FILE = 700 * 1024;
@@ -33,6 +32,13 @@ function send(obj) {
 // ---------- helpers ----------
 
 const fail = (error, message, extra = {}) => ({ ok: false, error, message, ...extra });
+
+const notReady = (app) => fail('not_servable', `This application isn't ready to send: ${app.notServable.join('; ')}`, { notServable: app.notServable });
+
+function requestStatus(msg) {
+  const st = readStatus(msg.id);
+  return st ? { ok: true, status: st } : fail('not_found', 'No such request.');
+}
 
 function appFrom(msg) {
   const id = msg.app || msg.application || msg.folder;
@@ -91,10 +97,7 @@ const handlers = {
     return startTailor({ ...(msg.job || {}) }, { note: msg.note, force: !!msg.force });
   },
 
-  'tailor.status'(msg) {
-    const st = readStatus(msg.id);
-    return st ? { ok: true, status: st } : fail('not_found', 'No such request.');
-  },
+  'tailor.status': requestStatus,
 
   'tailor.cancel'(msg) {
     return cancel(msg.id);
@@ -117,8 +120,10 @@ const handlers = {
   'file.get'(msg) {
     const app = appFrom(msg);
     if (!app) return fail('no_application', 'No such application folder.');
-    if (!app.servable) return fail('not_servable', `This application isn't ready to send: ${app.notServable.join('; ')}`, { notServable: app.notServable });
-    const name = msg.kind === 'cover' ? app.files.cover : msg.kind === 'resume' || !msg.kind ? app.files.resume : null;
+    if (!app.servable) return notReady(app);
+    let name = null;
+    if (msg.kind === 'cover') name = app.files.cover;
+    else if (msg.kind === 'resume' || !msg.kind) name = app.files.resume;
     if (!name) return fail('no_file', `No ${msg.kind || 'resume'} PDF in this folder.`);
     const file = safeFile(app, name);
     if (!file) return fail('bad_path', 'That file is outside the application folder.');
@@ -135,7 +140,7 @@ const handlers = {
     const KINDS = { cover: 'coverText', coverText: 'coverText', formAnswers: 'formAnswers', answers: 'formAnswers', report: 'report', jd: 'jd', chances: 'chances' };
     const key = KINDS[msg.kind];
     if (!key) return fail('bad_kind', 'kind must be cover, formAnswers, report, jd or chances.');
-    if ((key === 'coverText' || key === 'formAnswers') && !app.servable) return fail('not_servable', `This application isn't ready to send: ${app.notServable.join('; ')}`, { notServable: app.notServable });
+    if ((key === 'coverText' || key === 'formAnswers') && !app.servable) return notReady(app);
     const name = app.files[key];
     if (!name) return fail('no_file', `No ${msg.kind} file in this folder.`);
     const file = safeFile(app, name);
@@ -149,9 +154,10 @@ const handlers = {
     if (kind === 'claude') {
       const app = appFrom(msg);
       const job = currentJob()?.job;
+      const about = job?.title ? ` (${job.title}${job.company ? ` at ${job.company}` : ''})` : '';
       const q = msg.q || (app
         ? `Let's go over my tailored application in "Applications/${app.id}" (report.md, Needs your OK, the flags).`
-        : `/tailor-resume Use the jobboard MCP tool current_job for the job I have open${job?.title ? ` (${job.title}${job.company ? ` at ${job.company}` : ''})` : ''}.`);
+        : `/tailor-resume Use the jobboard MCP tool current_job for the job I have open${about}.`);
       openPath(claudeLink(q));
       return { ok: true, opened: 'claude' };
     }
@@ -207,10 +213,7 @@ const handlers = {
     return { ok: true, app: app.id, status: 'Applied', changed: true, committed: commit.status === 0 };
   },
 
-  'answers.status'(msg) {
-    const st = readStatus(msg.id);
-    return st ? { ok: true, status: st } : fail('not_found', 'No such request.');
-  },
+  'answers.status': requestStatus,
 };
 
 async function handle(msg) {

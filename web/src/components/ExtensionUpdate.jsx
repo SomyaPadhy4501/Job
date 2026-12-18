@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { isMac, newerVersion, updateCommand, useInstalledExtension, useLatestExtension } from '../extension.js';
+import { usePath } from '../router.jsx';
+import { newerVersion, pasteInto, updateCommand, useInstalledExtension, useLatestExtension } from '../extension.js';
 
 // The banner across the top of the board when the extension in this browser
 // is older than the one this deploy ships: the command to paste, with a copy
-// button. Closing it hides it until the next version.
+// button. Closing it hides it until the next version. Not on the Autofill
+// page, which shows the same notice itself.
 
 const KEY = 'jb-extension-update-closed';
 
@@ -18,7 +20,8 @@ export default function ExtensionUpdate() {
     }
   });
   const [copied, setCopied] = useState(false);
-  if (!have || !latest || !newerVersion(latest, have) || closed === latest) return null;
+  const path = usePath();
+  if (path === '/autofill' || !have || !latest || !newerVersion(latest, have) || closed === latest) return null;
   const cmd = updateCommand();
   const close = () => {
     setClosed(latest);
@@ -36,7 +39,7 @@ export default function ExtensionUpdate() {
   return (
     <div className="prompt-banner ext-update" role="status">
       <span className="ext-update-text">
-        <strong>Extension {latest} is out</strong> (you have {have}). Paste this into {isMac() ? 'Terminal' : 'PowerShell'}:
+        <strong>Extension {latest} is out</strong> (you have {have}). Paste this into {pasteInto()}:
         <code>{cmd}</code>
       </span>
       <span className="prompt-actions">

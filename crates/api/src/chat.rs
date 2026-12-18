@@ -766,6 +766,18 @@ async fn answer_prompt(
             "That question has changed. Send /queue to see the new ones.".into(),
         ));
     };
+    wait_for_answer(pool, user_id, channel, item_id, n).await?;
+    Ok(Tapped::Reply(prompt(&item, q)))
+}
+
+/// The user's next message on `channel` answers question `n` of the item.
+async fn wait_for_answer(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+    channel: Channel,
+    item_id: Uuid,
+    n: i32,
+) -> ApiResult<()> {
     db::chat::put_pending(
         pool,
         user_id,
@@ -777,7 +789,7 @@ async fn answer_prompt(
         OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
     )
     .await?;
-    Ok(Tapped::Reply(prompt(&item, q)))
+    Ok(())
 }
 
 fn prompt(item: &db::queue::QueueRow, q: &queue::Question) -> Reply {
@@ -849,17 +861,7 @@ async fn save_answer(
             other => return Err(other),
         };
         // Ask again.
-        db::chat::put_pending(
-            pool,
-            user_id,
-            channel.as_str(),
-            &Pending::Answer {
-                item_id,
-                question: n,
-            },
-            OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
-        )
-        .await?;
+        wait_for_answer(pool, user_id, channel, item_id, n).await?;
         return Ok(format!("Not saved: {why}").into());
     }
     q.answered = true;
@@ -868,17 +870,7 @@ async fn save_answer(
     }
     queue::save_questions(state, user_id, item_id, &questions).await?;
     let next = queue::next_question(&questions).unwrap_or(0);
-    db::chat::put_pending(
-        pool,
-        user_id,
-        channel.as_str(),
-        &Pending::Answer {
-            item_id,
-            question: next as i32,
-        },
-        OffsetDateTime::now_utc() + Duration::minutes(PENDING_MINUTES),
-    )
-    .await?;
+    wait_for_answer(pool, user_id, channel, item_id, next as i32).await?;
     let mut reply = prompt(&item, &questions[next]);
     reply.head = format!("Saved to your answers. Next question.\n\n{}", reply.head);
     Ok(reply)

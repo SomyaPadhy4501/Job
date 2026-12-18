@@ -35,14 +35,6 @@ function saveResult(r) {
   writeFileSync(RESULTS, JSON.stringify(Object.fromEntries(kept.map((x) => [x.itemId, x])), null, 1));
 }
 
-const host = (u) => {
-  try {
-    return new URL(u).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
-};
-
 // Every page's fields as one report for the rules.
 function combine(pages, stop) {
   const last = pages[pages.length - 1];
@@ -112,7 +104,7 @@ const STOPS = {
     a?.why ||
     `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or sign in yourself.`,
   failed: (a) =>
-    `Sign-in needed: the sign-in step didn't finish on ${a?.host || host(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
+    `Sign-in needed: the sign-in step didn't finish on ${a?.host || hostOf(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
   draft_steps: () => 'A draft opened midway through. I could not verify the earlier steps. Open it to review them yourself.',
   no_form: () => 'No application form opened from this link. Open it and apply yourself.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
@@ -196,7 +188,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   // A direct link that showed no form on this site before: the posting.
   const firstUrl = lessons.postingFirst(site) ? postingUrl : direct;
   const signIn = lessons.signInPlan(site, reply);
-  const hosts = accounts && signIn === 'try' && host(firstUrl) ? [host(firstUrl)] : [];
+  const hosts = accounts && signIn === 'try' && hostOf(firstUrl) ? [hostOf(firstUrl)] : [];
   try {
     // Sending: the server knows it's on its way (a stop turns it to "needs you").
     if (sending) await portal.setStatus(item.id, 'submitting', 'Sending the application you approved.');
@@ -224,7 +216,8 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
         reach.stop === 'held' ? heldNote(a.host || site, lessons.get(site)) : (STOPS[reach.stop] || (() => reach.stop))(a);
       if (reach.stop !== 'held' && reach.stop !== 'closed' && reach.stop !== 'applied') lessons.problem(site, note);
       const closeTab = reach.stop === 'closed' || reach.stop === 'applied';
-      return finish({ outcome: 'needs_you', note: sending ? `Not sent: ${note}` : note, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', sending ? `Not sent: ${note}` : note);
+      const told = sending ? `Not sent: ${note}` : note;
+      return finish({ outcome: 'needs_you', note: told, url: browser.current().url(), ats: null, pages: 0, closeTab }, 'needs_you', told);
     }
     if (reach.signedIn) lessons.signInWorked(site, reach.signedIn.by);
     if (reach.fellBack && firstUrl !== postingUrl) lessons.update(site, { postingFirst: true });
@@ -244,8 +237,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const flagged = all.stop === 'stuck' && all.fields?.length;
       // A flagged field the extension also left open keeps what it offered.
       const openAs = (f) => (all.open || []).find((o) => clean(o.label || o.name || '') === clean(f.label)) || f;
-      const questions =
-        all.stop === 'needs_you' ? openQuestions(all.open) : flagged ? openQuestions(all.fields.map(openAs)).map((q) => ({ ...q, required: true })) : [];
+      let questions = [];
+      if (all.stop === 'needs_you') questions = openQuestions(all.open);
+      else if (flagged) questions = openQuestions(all.fields.map(openAs)).map((q) => ({ ...q, required: true }));
       // Why each was left (the extension's reason): "Not in your profile",
       // or "Not in this list: choose one of its options" when the site's
       // list didn't take your wording.
@@ -254,13 +248,15 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const uploadNote = uploads.length
         ? 'Check the attachment and try again. ' + uploads.map((f) => [questionOf(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
         : '';
-      const note =
-        uploadNote && !questions.length ? uploadNote :
-        all.stop === 'needs_you'
-          ? `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000)
-          : flagged
-            ? `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000)
-            : (STOPS[all.stop] || (() => all.stop))(all);
+      const stopNote = () => {
+        if (uploadNote && !questions.length) return uploadNote;
+        if (all.stop === 'needs_you')
+          return `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000);
+        if (flagged)
+          return `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000);
+        return (STOPS[all.stop] || (() => all.stop))(all);
+      };
+      const note = stopNote();
       if (all.stop !== 'needs_you') lessons.problem(site, note);
       // What the stuck-page helper made of it, when it gave up.
       const said = all.helper ? ` The AI helper: ${clean(all.helper).slice(0, 200)}` : '';
@@ -294,7 +290,12 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   } catch (err) {
     log('item error', item.id, err?.stack || err);
     const note = `The agent hit an error: ${clean(err?.message).slice(0, 300)}`;
-    return finish({ outcome: 'error', note: sending ? `Not sent. ${note}` : note, url: (() => { try { return browser.current().url(); } catch { return ''; } })() }, 'needs_you', sending ? `Not sent. ${note}` : note);
+    const told = sending ? `Not sent. ${note}` : note;
+    let url = '';
+    try {
+      url = browser.current().url();
+    } catch {}
+    return finish({ outcome: 'error', note: told, url }, 'needs_you', told);
   } finally {
     await browser.allowAccounts([]).catch(() => {});
   }

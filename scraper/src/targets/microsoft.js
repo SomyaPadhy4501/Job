@@ -22,16 +22,19 @@ function matches(url, method) {
   return method === 'GET' && url.includes('/api/pcsx/search');
 }
 
+function locationText(p) {
+  if (Array.isArray(p.standardizedLocations) && p.standardizedLocations.length) {
+    return p.standardizedLocations.join(', ');
+  }
+  if (Array.isArray(p.locations)) return p.locations.join(', ');
+  return p.locations || '';
+}
+
 function extract(data) {
   const positions = Array.isArray(data?.data?.positions) ? data.data.positions : [];
   return positions.map((p) => {
     const id = p.id || p.displayJobId || p.atsJobId;
-    const loc =
-      Array.isArray(p.standardizedLocations) && p.standardizedLocations.length
-        ? p.standardizedLocations.join(', ')
-        : Array.isArray(p.locations)
-        ? p.locations.join(', ')
-        : p.locations || '';
+    const loc = locationText(p);
     // Trailing ISO country code of each "City, Region, CC" entry. Joined into
     // `loc`, "IN" and "IL" read as Indiana and Illinois — see locationOf in
     // src/collectors/pcsx.js. normalizeJob prefers these over the string.

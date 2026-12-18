@@ -59,6 +59,11 @@ async function fetchText(url, { retries = 1 } = {}) {
   }
 }
 
+// Every <loc> value in the document, trimmed but still XML-escaped.
+function locValues(xml) {
+  return (xml.match(/<loc>\s*([^<]+?)\s*<\/loc>/g) || []).map((l) => l.replace(/<\/?loc>/g, '').trim());
+}
+
 // Job URLs from a sitemap, each with its <lastmod> when the site gives one.
 function extractSitemapEntries(xml, jobPath) {
   const blocks = xml.match(/<url>[\s\S]*?<\/url>/g);
@@ -67,10 +72,7 @@ function extractSitemapEntries(xml, jobPath) {
         url: (b.match(/<loc>\s*([^<]+?)\s*<\/loc>/) || [])[1] || '',
         lastmod: (b.match(/<lastmod>\s*([^<]+?)\s*<\/lastmod>/) || [])[1] || null,
       }))
-    : (xml.match(/<loc>\s*([^<]+?)\s*<\/loc>/g) || []).map((l) => ({
-        url: l.replace(/<\/?loc>/g, '').trim(),
-        lastmod: null,
-      }));
+    : locValues(xml).map((url) => ({ url, lastmod: null }));
   return entries
     .map((e) => ({ ...e, url: e.url.replace(/&amp;/g, '&') }))
     .filter((e) => e.url.includes(jobPath));
@@ -81,9 +83,7 @@ function extractSitemapEntries(xml, jobPath) {
 async function sitemapEntries(sitemapUrl, jobPath) {
   const xml = await fetchText(sitemapUrl);
   if (!/<sitemapindex[\s>]/i.test(xml)) return extractSitemapEntries(xml, jobPath);
-  const children = (xml.match(/<loc>\s*([^<]+?)\s*<\/loc>/g) || []).map((l) =>
-    l.replace(/<\/?loc>/g, '').trim().replace(/&amp;/g, '&'),
-  );
+  const children = locValues(xml).map((l) => l.replace(/&amp;/g, '&'));
   const out = [];
   for (const child of children) out.push(...extractSitemapEntries(await fetchText(child), jobPath));
   return out;
@@ -101,8 +101,15 @@ function isFresh(lastmod, retentionDays) {
   return !Number.isFinite(t) || t >= Date.now() - retentionDays * 86_400_000;
 }
 
-// Pull the first JobPosting object out of the page's JSON-LD blocks. Handles
-// both a bare object and an @graph array, which sites use interchangeably.
+// A JSON-LD block holds a bare object, an array, or an @graph array; sites use
+// them interchangeably.
+function ldNodes(data) {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data['@graph'])) return data['@graph'];
+  return [data];
+}
+
+// Pull the first JobPosting object out of the page's JSON-LD blocks.
 function extractJobPosting(html) {
   const blocks = html.match(
     /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
@@ -116,12 +123,7 @@ function extractJobPosting(html) {
     } catch {
       continue; // a malformed block on one page shouldn't kill the run
     }
-    const candidates = Array.isArray(data)
-      ? data
-      : Array.isArray(data['@graph'])
-        ? data['@graph']
-        : [data];
-    for (const c of candidates) {
+    for (const c of ldNodes(data)) {
       if (c && c['@type'] === 'JobPosting') return c;
     }
   }

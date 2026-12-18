@@ -9,7 +9,6 @@ import { join } from 'node:path';
 // The agent logs to its home folder: a temporary one, never yours.
 process.env.JOBBOARD_AGENT_HOME = mkdtempSync(join(tmpdir(), 'agent-rules-'));
 const { applicationUrl, atsOf } = await import('../agent/lib/rules.js');
-const { DEFAULTS } = await import('../agent/lib/config.js');
 const { Portal } = await import('../agent/lib/portal.js');
 
 test('application addresses and systems', () => {

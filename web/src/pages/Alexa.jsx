@@ -200,7 +200,7 @@ function AlexaPage() {
 
       <p className="muted small">
         Alexa can read new jobs and your queue, add to your queue, pass your answers to the apply agent and pause your
-        alerts. It can't read your profile, resumes or saved answers. Unlink it above, or revoke its token in{' '}
+        alerts. It can't read your profile, resumes or saved answers. Unlink it above, or disconnect it in{' '}
         <Link to="/settings">Settings</Link>.
       </p>
     </>

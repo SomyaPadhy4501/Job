@@ -126,6 +126,24 @@ function sample(samples, key, row) {
   list.push(`#${row.id} ${row.company_name} | ${row.job_title} | ${m ? m[0].trim() : '(no text)'}`);
   samples.set(key, list);
 }
+
+// Counts each field change under a "from->to" key. With `samples`, also keeps
+// the deciding words of rows the change newly hides.
+function tally(transitions, row, next, samples) {
+  const bump = (key) => transitions.set(key, (transitions.get(key) || 0) + 1);
+  if (next.sponsorship !== row.sponsorship) bump(`sponsorship ${row.sponsorship}->${next.sponsorship}`);
+  const cur = row.restriction || '';
+  if (next.restriction !== cur) {
+    const key = `${cur || "''"}->${next.restriction || "''"}`;
+    bump(key);
+    if (samples && DISQUALIFYING.has(next.restriction)) sample(samples, key, row);
+  }
+  if (next.yoe_min !== row.yoe_min) {
+    const yoe = (n) => (n < 0 ? 'none' : n);
+    bump(`yoe ${yoe(row.yoe_min)}->${yoe(next.yoe_min)}`);
+  }
+}
+
 function printSamples(samples) {
   for (const [key, list] of samples) {
     console.log(`\nSample ${key}:`);
@@ -181,20 +199,7 @@ async function runPg() {
       for (const r of rows) {
         const next = derive(r);
         if (!changed(r, next)) continue;
-        if (next.sponsorship !== r.sponsorship) {
-          const key = `sponsorship ${r.sponsorship}->${next.sponsorship}`;
-          transitions.set(key, (transitions.get(key) || 0) + 1);
-        }
-        const cur = r.restriction || '';
-        if (next.restriction !== cur) {
-          const key = `${cur || "''"}->${next.restriction || "''"}`;
-          transitions.set(key, (transitions.get(key) || 0) + 1);
-          if (DISQUALIFYING.has(next.restriction)) sample(samples, key, r);
-        }
-        if (next.yoe_min !== r.yoe_min) {
-          const key = `yoe ${r.yoe_min < 0 ? 'none' : r.yoe_min}->${next.yoe_min < 0 ? 'none' : next.yoe_min}`;
-          transitions.set(key, (transitions.get(key) || 0) + 1);
-        }
+        tally(transitions, r, next, samples);
         toUpdate.push({ id: r.id, next });
       }
     }
@@ -276,19 +281,7 @@ function runSqlite() {
     for (const r of rows) {
       const next = derive(r);
       if (!changed(r, next)) continue;
-      if (next.sponsorship !== r.sponsorship) {
-        const key = `sponsorship ${r.sponsorship}->${next.sponsorship}`;
-        transitions.set(key, (transitions.get(key) || 0) + 1);
-      }
-      const cur = r.restriction || '';
-      if (next.restriction !== cur) {
-        const key = `${cur || "''"}->${next.restriction || "''"}`;
-        transitions.set(key, (transitions.get(key) || 0) + 1);
-      }
-      if (next.yoe_min !== r.yoe_min) {
-        const key = `yoe ${r.yoe_min < 0 ? 'none' : r.yoe_min}->${next.yoe_min < 0 ? 'none' : next.yoe_min}`;
-        transitions.set(key, (transitions.get(key) || 0) + 1);
-      }
+      tally(transitions, r, next);
       toUpdate.push({ id: r.id, next });
     }
   }

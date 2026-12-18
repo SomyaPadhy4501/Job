@@ -33,6 +33,13 @@ if (process.env.REQUIRE_DATABASE_URL === '1' && !process.env.DATABASE_URL) {
   process.exit(1);
 }
 
+// --source wins over --cadence; neither means every scheduled source (null).
+function pickCompanies(source, cadence) {
+  if (source) return COMPANIES.filter((c) => c.source === source);
+  if (cadence) return COMPANIES.filter((c) => c.cadence === cadence);
+  return null;
+}
+
 // A run where no company answered (network down, every source blocked) is a
 // failure, not an empty success.
 function failureOf(result) {
@@ -45,9 +52,7 @@ function failureOf(result) {
     const argv = process.argv.slice(2);
     const source = argValue(argv, '--source');
     const cadence = argValue(argv, '--cadence');
-    let companies = source
-      ? COMPANIES.filter((c) => c.source === source)
-      : cadence ? COMPANIES.filter((c) => c.cadence === cadence) : null;
+    let companies = pickCompanies(source, cadence);
     // Workday paces GitHub's runners, so a run reaches about half its
     // employers before FETCH_MINUTES; alternating the starting half by 3-hour
     // slot means each is fetched at least every other run.

@@ -313,6 +313,13 @@ function argStr(name) {
   return i > 0 ? process.argv[i + 1] : null;
 }
 
+// What --verify found for one site, as the tail of its config comment.
+function checkNote(c) {
+  if (!c || c.blocked) return '';
+  if (c.error) return `, ${c.error}`;
+  return `, ${c.total} "software engineer" postings (${c.us}/20 US)`;
+}
+
 async function main() {
   const crawls = arg('--crawls', 3);
   const minApprovals = arg('--min', 3);
@@ -397,9 +404,7 @@ async function main() {
       const site = m.sites[0].site;
       const fields = `source: 'workday', slug: '${m.tenant}-${site.toLowerCase()}', tenant: '${m.tenant}', wd: '${m.wd}', site: '${q(site)}', displayName: '${q(m.displayName)}'`;
       const others = m.sites.slice(1, 4).map((s) => s.site);
-      const c = m.check;
-      const checked = !c ? '' : c.blocked ? '' : c.error ? `, ${c.error}` : `, ${c.total} "software engineer" postings (${c.us}/20 US)`;
-      console.log(`  { ${fields} },  // ${m.approvals} approvals (${m.sponsor}), ${m.sites[0].urls} crawled URLs${checked}${others.length ? `; other sites: ${others.join(', ')}` : ''}`);
+      console.log(`  { ${fields} },  // ${m.approvals} approvals (${m.sponsor}), ${m.sites[0].urls} crawled URLs${checkNote(m.check)}${others.length ? `; other sites: ${others.join(', ')}` : ''}`);
     }
   }
 }

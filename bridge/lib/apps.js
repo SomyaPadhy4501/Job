@@ -384,10 +384,16 @@ function reqIdsIn(u) {
   return out;
 }
 
+const normReq = (id) => String(id).toUpperCase().replace(/[-_]/g, '');
+
+// One company name starts with the other ("Acme" and "Acme Labs").
+const sameCompany = (a, b) => a === b || a.startsWith(b) || b.startsWith(a);
+
 export function findApplications(job = {}, { limit = 5 } = {}) {
   const index = readIndex();
   const wantUrl = job.url ? normUrl(job.url) : null;
-  const wantReq = new Set([...(job.reqId ? [String(job.reqId).toUpperCase().replace(/[-_]/g, '')] : []), ...reqIdsIn(job.url)]);
+  const wantReq = new Set([...(job.reqId ? [normReq(job.reqId)] : []), ...reqIdsIn(job.url)]);
+  const wantCompany = norm(job.company);
   const out = [];
   for (const dir of appDirs()) {
     const app = loadApplication(dir);
@@ -396,10 +402,11 @@ export function findApplications(job = {}, { limit = 5 } = {}) {
     const urls = [app.link, rec?.job?.url].filter(Boolean);
     let match = null;
     let score = 0;
-    const appReq = app.reqId ? String(app.reqId).toUpperCase().replace(/[-_]/g, '') : null;
+    const appReq = app.reqId ? normReq(app.reqId) : null;
+    const appCompany = norm(app.company);
     if (appReq && wantReq.has(appReq)) { match = 'req'; score = 3; }
     else if (wantUrl && urls.some((u) => normUrl(u) === wantUrl)) { match = 'url'; score = 3; }
-    else if (job.company && norm(job.company) && norm(app.company) && (norm(app.company) === norm(job.company) || norm(app.company).startsWith(norm(job.company)) || norm(job.company).startsWith(norm(app.company)))) {
+    else if (wantCompany && appCompany && sameCompany(appCompany, wantCompany)) {
       const o = Math.max(overlap(job.title, app.roleTitle), overlap(job.title, app.role));
       if (o >= 0.6) { match = 'title'; score = 1 + o; }
     }

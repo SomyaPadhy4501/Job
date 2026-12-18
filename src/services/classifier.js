@@ -182,10 +182,10 @@ let _h1bCache = null;
 function getH1bCache() {
   if (_h1bCache) return _h1bCache;
   const filePath = path.resolve(__dirname, '../data/h1b-sponsors.json');
-  if (!fs.existsSync(filePath)) return (_h1bCache = {});
   try {
     _h1bCache = JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch {
+    // Missing or unreadable file: no USCIS signal, every lookup reads 0.
     _h1bCache = {};
   }
   return _h1bCache;
@@ -206,9 +206,9 @@ function getPrefixCache() {
   _prefixCache = new Map();
   for (const [key, rec] of Object.entries(getH1bCache())) {
     const parts = key.split('-');
+    const n = rec.approvals_last_2fy || 0;
     for (let i = 2; i < parts.length; i++) {
       const p = parts.slice(0, i).join('-');
-      const n = rec.approvals_last_2fy || 0;
       if (n > (_prefixCache.get(p) || 0)) _prefixCache.set(p, n);
     }
   }

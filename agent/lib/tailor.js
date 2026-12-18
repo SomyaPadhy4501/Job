@@ -79,7 +79,8 @@ export function safeFileName(name) {
     .trim()
     .replace(/[. ]+$/, '')
     .slice(0, 150);
-  return s ? (/\.pdf$/i.test(s) ? s : `${s}.pdf`) : 'Tailored resume.pdf';
+  if (!s) return 'Tailored resume.pdf';
+  return /\.pdf$/i.test(s) ? s : `${s}.pdf`;
 }
 
 /** The tailored resume for this company in `list` ({ companyKey, ... }), or null. */

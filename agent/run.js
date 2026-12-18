@@ -84,7 +84,9 @@ async function pass() {
   if (!status.connected) {
     await warn(
       'connect',
-      "The Job Board extension in the apply agent's browser isn't connected, so the queue is waiting. In that browser window open the extension's side panel and paste an autofill token from the board's Settings."
+      "The queue is waiting: the Job Board extension in the agent's browser isn't connected" +
+        (status.connectError === 'refused' ? ' (the board turned its key off)' : '') +
+        ". On the board's Auto-apply page press Connect the agent, run the settings command it shows, and start the agent again. (Or in that browser open the extension's side panel and press Connect to the job board.)"
     );
     return 0;
   }
@@ -103,7 +105,7 @@ async function pass() {
 }
 
 say(
-  `Apply agent watching your queue (accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${HOME}\\config.json. Ctrl+C stops it.`
+  `Apply agent watching your queue (accounts ${config.accounts ? 'on' : 'off'}, AI drafts ${config.drafts !== false ? 'on' : 'off'}, every ${Math.round(config.watchIntervalMs / 1000)} s). Settings: ${join(HOME, 'config.json')}. Ctrl+C stops it.`
 );
 if (!config.agentToken) {
   say('No agentToken in config.json: create one on the board (Auto-apply page), then start this again.');

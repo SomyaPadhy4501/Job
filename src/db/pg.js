@@ -46,11 +46,6 @@ function now() {
   return new Date().toISOString();
 }
 
-/**
- * Upsert a single normalised job row.
- * `client` is an optional pg.PoolClient for use inside a transaction.
- * Returns { inserted: 0|1, updated: 0|1 }.
- */
 // Upserts the role's job_history row (src/db/reposts.js) and returns its
 // repost count and first sighting, which the jobs row copies.
 async function trackHistory(db, job, isNew) {
@@ -71,6 +66,11 @@ async function trackHistory(db, job, isNew) {
   return rows[0];
 }
 
+/**
+ * Upsert a single normalised job row.
+ * `client` is an optional pg.PoolClient for use inside a transaction.
+ * Returns { inserted: 0|1, updated: 0|1 }.
+ */
 async function upsertJob(job, client) {
   const db = client || getPool();
 
@@ -319,8 +319,6 @@ async function deleteByApplyUrls(urls) {
   return n;
 }
 
-// Stored rows of one source's companies, for closed-job detection
-// (src/services/closed.js). Needs migrations/006_missed_runs.sql.
 // Apply links of a source's jobs that already have a description, so a
 // collector can skip re-reading them (upsert keeps a stored description when
 // a run brings none).
@@ -332,6 +330,8 @@ async function describedApplyUrls(source) {
   return new Set(rows.map((r) => r.apply_url));
 }
 
+// Stored rows of one source's companies, for closed-job detection
+// (src/services/closed.js). Needs migrations/006_missed_runs.sql.
 async function jobsForCompanies(source, names) {
   const { rows } = await getPool().query(
     `SELECT id, company_name, apply_url, last_seen_at, missed_runs
@@ -468,18 +468,13 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
 
 async function queryJobs(filters) {
   const { limit, offset } = filters;
-  let { where, params, idx } = buildWhere(filters);
+  const { where, params, idx } = buildWhere(filters);
 
-  // COUNT query (same params, no limit/offset)
   const { rows: [{ c }] } = await getPool().query(
     `SELECT COUNT(*)::int AS c FROM jobs ${where}`,
     params,
   );
 
-  // Data query
-  const dataParams = [...params, limit, offset];
-  const limitIdx = idx++;
-  const offsetIdx = idx++;
   const { rows } = await getPool().query(
     `SELECT id, source, company_name, job_title, location, apply_url,
             date_posted, sponsorship, role_type, category, restriction, yoe_min,
@@ -495,8 +490,8 @@ async function queryJobs(filters) {
         COALESCE(date_posted, first_seen_at) DESC,
         first_seen_at DESC,
         id DESC
-      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
-    dataParams,
+      LIMIT $${idx} OFFSET $${idx + 1}`,
+    [...params, limit, offset],
   );
 
   return { total: c, rows };
@@ -507,13 +502,11 @@ async function queryJobs(filters) {
 // posts something new, same as the flat list's newest-first order.
 async function queryCompanies(filters) {
   const { limit, offset } = filters;
-  let { where, params, idx } = buildWhere(filters);
+  const { where, params, idx } = buildWhere(filters);
   const { rows: [{ c }] } = await getPool().query(
     `SELECT COUNT(DISTINCT company_name)::int AS c FROM jobs ${where}`,
     params,
   );
-  const limitIdx = idx++;
-  const offsetIdx = idx++;
   const { rows } = await getPool().query(
     `SELECT company_name,
             COUNT(*)::int AS roles,
@@ -524,7 +517,7 @@ async function queryCompanies(filters) {
        ${where}
       GROUP BY company_name
       ORDER BY MAX(COALESCE(date_posted, first_seen_at)) DESC, MAX(first_seen_at) DESC, company_name
-      LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      LIMIT $${idx} OFFSET $${idx + 1}`,
     [...params, limit, offset],
   );
   return { total: c, rows };

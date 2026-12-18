@@ -145,7 +145,11 @@ async function fetchList({ pageDelayMs }) {
       break;
     }
     if (!parsed || !parsed.rows.length) break;
-    for (const r of parsed.rows) if (r?.Id && r.Title && !byId.has(String(r.Id))) byId.set(String(r.Id), r);
+    for (const r of parsed.rows) {
+      if (!r?.Id || !r.Title) continue;
+      const id = String(r.Id);
+      if (!byId.has(id)) byId.set(id, r);
+    }
     if (parsed.total) total = parsed.total;
     if (parsed.rows.length < PAGE_SIZE || byId.size >= total) break;
   }

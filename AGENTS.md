@@ -14,7 +14,8 @@ Non-negotiables in 20 seconds:
    and never both claim one job (PC first).
 2. Never LinkedIn/Indeed/Glassdoor (or wellfound/startup.jobs/iCIMS/
    workatastartup); check robots.txt before adding any source.
-3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB.
+3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB (sole
+   exception: the optional Pinecone answer index, R-D2).
    Collectors in GitHub Actions only; Playwright never on Vercel.
 4. Secrets only in Vercel env — never in GitHub Actions, never in git. Losing
    `DATA_KEYS` loses all encrypted user data. Tailored resumes live on users'
@@ -24,6 +25,16 @@ Non-negotiables in 20 seconds:
    Stage named files only; check `git status` — uncommitted work is the owner's.
 6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
    Level from posting text, no per-employer exceptions.
+
+## Folder context (mandatory for every agent)
+
+Every code folder has a `context.md` (purpose, per-file table, gotchas, how to
+test). **Before you read or edit any file in a folder, read that folder's
+`context.md` first** — the nearest one above the file. Claude Code enforces this
+with a hook (`.claude/settings.json` → `scripts/context-guard.mjs`); Codex/Cursor/
+others must follow it by hand. When you add, rename or delete a file, update the
+Files table of that folder's `context.md` in the same commit, then run
+`npm run check:context` (also run in CI). New code folder ⇒ new `context.md`.
 
 Full rules, architecture, per-file index (470 files), recipes, run/test
 commands: **`CODEX.md`**. Human-readable version: **`CODEX-RULES.html`**.

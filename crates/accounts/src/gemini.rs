@@ -386,10 +386,10 @@ impl GeminiClient {
             return Err(GeminiError::Busy(429));
         }
         let body = embed_body(model, inputs, dims);
-        let got = match self.call(model, "batchEmbedContents", &body, timeout).await {
-            Ok(reply) => parse_embeddings(&reply, inputs.len(), dims),
-            Err(e) => Err(e),
-        };
+        let got = self
+            .call(model, "batchEmbedContents", &body, timeout)
+            .await
+            .and_then(|reply| parse_embeddings(&reply, inputs.len(), dims));
         match got {
             Ok(vectors) => {
                 eprintln!("gemini: {model}: embedded {}", vectors.len());
@@ -580,7 +580,7 @@ fn live_error(e: &tokio_tungstenite::tungstenite::Error) -> GeminiError {
     use tokio_tungstenite::tungstenite::Error;
     match e {
         Error::Http(res) => match res.status().as_u16() {
-            429 | 503 | 504 => GeminiError::Busy(res.status().as_u16()),
+            code @ (429 | 503 | 504) => GeminiError::Busy(code),
             code => GeminiError::Refused(code),
         },
         Error::ConnectionClosed | Error::AlreadyClosed => GeminiError::BadResponse,

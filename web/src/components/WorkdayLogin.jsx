@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, formatDate, useAccount, usePrivateQuery } from '../account.js';
+import { api, useAccount, usePrivateQuery } from '../account.js';
 
 // One Workday email and password for every company's Workday site. The
 // extension reads them (GET /api/autofill/workday-login) to sign in and to
@@ -48,13 +48,15 @@ export default function WorkdayLogin() {
   const { data, isLoading, error } = usePrivateQuery(KEY, '/api/me/workday-login');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
   const { data: me } = useAccount();
+  // Folded to one line: what's saved, open to change it.
+  const status = isLoading ? '' : data?.set ? `✓ ${data.email}` : 'Not set';
   return (
-    <section className="card section">
-      <h3>Workday accounts</h3>
+    <details className="card section">
+      <summary>
+        <strong>Workday sign-in</strong> <span className="muted small">· {status}</span>
+      </summary>
       <p className="muted small">
-        One email and password for every company's Workday site. The extension signs you in with them, and fills them in
-        when a company needs a new account (you still tick "I agree" and click <strong>Create Account</strong>). Stored
-        encrypted; this page never shows the password again.
+        One email and password the extension uses on every company's Workday site. Stored encrypted, never shown again.
       </p>
       {isLoading || profile.isLoading ? (
         <div className="skeleton skeleton-row" />
@@ -63,7 +65,7 @@ export default function WorkdayLogin() {
       ) : (
         <WorkdayForm saved={data} suggested={profile.data?.profile?.contact?.email || me?.user?.email || ''} />
       )}
-    </section>
+    </details>
   );
 }
 
@@ -126,18 +128,13 @@ function WorkdayForm({ saved, suggested }) {
   const busy = save.isPending || remove.isPending;
   return (
     <form onSubmit={submit}>
-      {saved.set && (
-        <p className="success small" role="status">
-          ✓ Saved on {formatDate(saved.updatedAt)} for {saved.email}
-        </p>
-      )}
       <div className="form-grid">
         <label className="field field-wide">
-          <span>Workday email</span>
+          <span>Email</span>
           <input type="email" autoComplete="email" maxLength={254} required value={email} onChange={(e) => setEmail(e.target.value)} />
         </label>
         <label className="field">
-          <span>{saved.set ? 'New password (leave blank to keep it)' : 'Password'}</span>
+          <span>{saved.set ? 'New password (blank keeps it)' : 'Password (12+, mixed)'}</span>
           <input
             type="password"
             autoComplete="new-password"
@@ -163,12 +160,10 @@ function WorkdayForm({ saved, suggested }) {
           />
         </label>
       </div>
-      <p className="muted small">12 or more characters with upper and lower case letters, a number and a symbol.</p>
       {generated && (
         <div className="token-once">
           <p>
-            <strong>Generated password.</strong> Copy it if you want it in your password manager; it won't be shown
-            after you save.
+            <strong>Generated.</strong> Copy it now if you want it; it isn't shown after you save.
           </p>
           <code>{generated}</code>
           <button

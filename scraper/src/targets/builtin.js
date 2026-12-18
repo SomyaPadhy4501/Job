@@ -16,8 +16,7 @@
 //     <a href="/job/{slug}/{numeric-id}" data-id="job-card-title">{title}</a>
 //     {company}\n{title}\n{posted_text}\n{modality}\n{city, ST, USA}\n[Easy Apply]\n{salary}\n{level}
 //
-// We scope to four cities the user asked about: Boston, NYC, San Francisco,
-// Los Angeles. The role classifier in normalize.js handles non-CS rejection
+// We scope to the US tech hubs in CITIES below. The role classifier in normalize.js handles non-CS rejection
 // downstream, so we don't try to filter at URL-param level (BuiltIn's
 // `?categories=Dev+%2B+Engineering` filter is unreliable).
 
@@ -42,7 +41,7 @@ const CITIES = [
   { label: 'Miami',         city: 'Miami',         state: 'Florida' },
 ];
 const PAGE_SIZE = 26; // observed
-const MAX_PAGES_PER_CITY = 4; // ~100 cards/city × 4 cities = ~400 rows pre-filter
+const MAX_PAGES_PER_CITY = 4; // ~100 cards per city, pre-filter
 
 function searchUrl(city, state, page) {
   const params = new URLSearchParams({

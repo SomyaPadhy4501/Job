@@ -163,17 +163,18 @@ async function collectAll({ companies = SCHEDULED_COMPANIES } = {}) {
   const normalized = [];
   const expiredUrls = [];
   const cutoff = Date.now() - CONFIG.retentionDays * 86_400_000;
+  const normalizeOptions = {
+    filterUSOnly: CONFIG.filterUSOnly,
+    filterSoftwareOnly: CONFIG.filterSoftwareOnly,
+    entryLevelMode: CONFIG.entryLevelMode,
+    retentionDays: CONFIG.retentionDays,
+  };
   for (const raw of rawJobs) {
     const posted = parseDateToIso(raw.date_posted);
     if (posted && new Date(posted).getTime() < cutoff && raw.apply_url) {
       expiredUrls.push(stripTracking(raw.apply_url));
     }
-    const n = normalizeJob(raw, {
-      filterUSOnly: CONFIG.filterUSOnly,
-      filterSoftwareOnly: CONFIG.filterSoftwareOnly,
-      entryLevelMode: CONFIG.entryLevelMode,
-      retentionDays: CONFIG.retentionDays,
-    });
+    const n = normalizeJob(raw, normalizeOptions);
     if (n) normalized.push(n);
   }
 

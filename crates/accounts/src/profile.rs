@@ -287,14 +287,15 @@ type Check = Result<(), ProfileError>;
 
 fn line(field: &str, value: &mut String, max: usize) -> Check {
     *value = clean_line(value);
-    if value.chars().count() > max {
-        return Err(ProfileError::TooLong(field.to_owned(), max));
-    }
-    Ok(())
+    at_most(field, value, max)
 }
 
 fn paragraph(field: &str, value: &mut String, max: usize) -> Check {
     *value = clean_text(value);
+    at_most(field, value, max)
+}
+
+fn at_most(field: &str, value: &str, max: usize) -> Check {
     if value.chars().count() > max {
         return Err(ProfileError::TooLong(field.to_owned(), max));
     }
@@ -331,10 +332,10 @@ fn month(field: &str, value: &mut String) -> Check {
 fn month_or_day(field: &str, value: &mut String) -> Check {
     *value = clean_line(value);
     if value.len() == 10 {
-        let format = time::macros::format_description!("[year]-[month]-[day]");
-        return match time::Date::parse(value, &format) {
-            Ok(_) => Ok(()),
-            Err(_) => Err(ProfileError::BadDate(field.to_owned(), "2026-05")),
+        return if calendar_day(value) {
+            Ok(())
+        } else {
+            Err(ProfileError::BadDate(field.to_owned(), "2026-05"))
         };
     }
     month(field, value)
@@ -343,14 +344,17 @@ fn month_or_day(field: &str, value: &mut String) -> Check {
 /// "" or a real calendar date "YYYY-MM-DD".
 fn day(field: &str, value: &mut String) -> Check {
     *value = clean_line(value);
-    if value.is_empty() {
-        return Ok(());
+    if value.is_empty() || calendar_day(value) {
+        Ok(())
+    } else {
+        Err(ProfileError::BadDate(field.to_owned(), "2026-06-01"))
     }
+}
+
+/// A real calendar date "YYYY-MM-DD".
+fn calendar_day(value: &str) -> bool {
     let format = time::macros::format_description!("[year]-[month]-[day]");
-    match time::Date::parse(value, &format) {
-        Ok(_) => Ok(()),
-        Err(_) => Err(ProfileError::BadDate(field.to_owned(), "2026-06-01")),
-    }
+    time::Date::parse(value, &format).is_ok()
 }
 
 /// "" or an http(s) URL; a bare "github.com/jane" gets https:// added. Other
@@ -503,8 +507,7 @@ impl Profile {
 
         let mut seen = std::collections::HashSet::new();
         let mut skills = Vec::new();
-        for s in std::mem::take(&mut self.skills) {
-            let mut s = s;
+        for mut s in std::mem::take(&mut self.skills) {
             line("Skill", &mut s, 60)?;
             if !s.is_empty() && seen.insert(s.to_lowercase()) {
                 skills.push(s);

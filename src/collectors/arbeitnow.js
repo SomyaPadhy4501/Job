@@ -31,7 +31,8 @@ async function fetchCompany(company = {}) {
     for (const j of rows) {
       const location = String(j.location || '').trim();
       if (!looksGermany(location)) continue;
-      if (!looksSoftware(j.title || '', 'arbeitnow') && !/entwickl|informatik|software|daten/i.test(j.title || '')) continue;
+      const title = j.title || '';
+      if (!looksSoftware(title, 'arbeitnow') && !/entwickl|informatik|software|daten/i.test(title)) continue;
       out.push({
         source: 'arbeitnow',
         external_id: j.slug,

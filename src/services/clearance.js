@@ -163,11 +163,7 @@ function classifyRestriction(text) {
   // 1. Hard clearance requirement. Both a clearance noun and requirement
   //    phrasing must be present, so "we handle top-secret customer data" in a
   //    product blurb doesn't trip it.
-  if (CLEARANCE_TERMS.test(t)) {
-    for (const p of CLEARANCE_REQUIRED) {
-      if (p.test(t)) return 'CLEARANCE';
-    }
-  }
+  if (CLEARANCE_TERMS.test(t) && CLEARANCE_REQUIRED.some((p) => p.test(t))) return 'CLEARANCE';
 
   // 2. ITAR / export control that restricts who may hold the role.
   const usPersonReq = US_PERSON_REQUIRED.some((p) => p.test(t));
@@ -188,11 +184,7 @@ function classifyRestriction(text) {
   if (exportFraming) return 'EXPORT_ADVISORY';
 
   // 5. Clearance named but not required.
-  if (CLEARANCE_TERMS.test(t)) {
-    for (const p of CLEARANCE_PREFERRED_PATTERNS) {
-      if (p.test(t)) return 'CLEARANCE_PREFERRED';
-    }
-  }
+  if (CLEARANCE_TERMS.test(t) && CLEARANCE_PREFERRED_PATTERNS.some((p) => p.test(t))) return 'CLEARANCE_PREFERRED';
 
   return '';
 }

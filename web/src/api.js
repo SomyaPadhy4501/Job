@@ -42,22 +42,23 @@ function filterParams({
   return params.toString();
 }
 
-export async function fetchJobs(filters = {}) {
-  const payload = await httpJson(`/jobs?${filterParams(filters)}`);
+// A paged list route: { data: [...], pagination }.
+async function fetchList(route, filters) {
+  const payload = await httpJson(`${route}?${filterParams(filters)}`);
   if (!payload || !Array.isArray(payload.data) || !payload.pagination) {
-    throw new Error('Malformed /jobs response');
+    throw new Error(`Malformed ${route} response`);
   }
   return payload;
+}
+
+export async function fetchJobs(filters = {}) {
+  return fetchList('/jobs', filters);
 }
 
 // One row per company: { company_name, roles, latest_posted, latest_seen,
 // sponsors, job? } — `job` is present when roles === 1.
 export async function fetchCompanies(filters = {}) {
-  const payload = await httpJson(`/companies?${filterParams(filters)}`);
-  if (!payload || !Array.isArray(payload.data) || !payload.pagination) {
-    throw new Error('Malformed /companies response');
-  }
-  return payload;
+  return fetchList('/companies', filters);
 }
 
 // One job by id (a deep link, or a saved job off the current page).

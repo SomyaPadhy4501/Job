@@ -26,7 +26,8 @@ function buildLocation(item) {
   const parts = [loc.city, loc.state || loc.province, loc.country].filter(Boolean);
   const base = parts.join(', ');
   const remote = item.isRemote || /remote/i.test(String(item.locationType || ''));
-  return remote ? (base ? `${base}, Remote` : 'Remote') : base;
+  if (!remote) return base;
+  return base ? `${base}, Remote` : 'Remote';
 }
 
 function mapPosting(item, { slug, displayName, detail }) {

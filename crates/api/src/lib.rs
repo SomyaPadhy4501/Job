@@ -41,6 +41,7 @@ pub mod ai_scores;
 pub mod alerts;
 pub mod alexa;
 pub mod alexa_verify;
+pub mod answer_index;
 pub mod answer_match;
 pub mod answers;
 pub mod assist;
@@ -81,6 +82,7 @@ use accounts::gemini::GeminiClient;
 use accounts::gmail::GmailClient;
 use accounts::google::GoogleVerifier;
 use accounts::groq::GroqClient;
+use accounts::pinecone::PineconeClient;
 use accounts::storage::Storage;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
@@ -164,6 +166,11 @@ pub struct Config {
     pub look_up_links: bool,
     /// The Alexa skill: its account-linking client and skill id.
     pub alexa: alexa::Settings,
+    /// Pinecone answer-index operations per day, all users together
+    /// (`ANSWER_INDEX_OPS_PER_DAY`): each document written and each question
+    /// searched is one. 5,000 a day keeps a month inside Pinecone Starter's
+    /// free read/write units and embedding tokens.
+    pub answer_index_ops_per_day: i64,
 }
 
 impl Default for Config {
@@ -197,6 +204,7 @@ impl Default for Config {
             look_up_links: true,
             ai_scores_per_day: 60,
             alexa: alexa::Settings::default(),
+            answer_index_ops_per_day: 5000,
         }
     }
 }
@@ -281,6 +289,10 @@ impl Config {
             look_up_links: d.look_up_links,
             ai_scores_per_day: env_int("AI_SCORES_PER_DAY", d.ai_scores_per_day),
             alexa: alexa::Settings::from_env(),
+            answer_index_ops_per_day: env_int(
+                "ANSWER_INDEX_OPS_PER_DAY",
+                d.answer_index_ops_per_day,
+            ),
         }
     }
 
@@ -322,6 +334,9 @@ pub struct Inner {
     /// The AI resume match's embeddings; `None` with neither a Cloudflare
     /// token nor a Gemini key.
     pub embedder: Option<semantic::Embedder>,
+    /// Finds saved answers asked in other words (Pinecone); `None`
+    /// without `PINECONE_INDEX_HOST`/`PINECONE_API_KEY`: word overlap only.
+    pub answer_index: Option<PineconeClient>,
 }
 
 #[derive(Clone)]
@@ -361,7 +376,16 @@ impl AppState {
             gemini,
             groq,
             embedder,
+            answer_index: None,
         }))
+    }
+
+    /// Turns on the Pinecone answer index. Call before the state is shared.
+    pub fn with_answer_index(mut self, client: PineconeClient) -> Self {
+        let inner =
+            Arc::get_mut(&mut self.0).expect("with_answer_index before the state is shared");
+        inner.answer_index = Some(client);
+        self
     }
 
     /// Turns on the Gmail connector. Call before the state is shared.
@@ -392,7 +416,10 @@ impl AppState {
         }
         let google = GoogleVerifier::new(std::env::var("GOOGLE_CLIENT_ID").ok());
         let gmail = GmailClient::from_env(&config.notify.site_url);
-        let state = Self::new(db, keys, Storage::from_env(), google, config);
+        let mut state = Self::new(db, keys, Storage::from_env(), google, config);
+        if let Some(index) = PineconeClient::from_env() {
+            state = state.with_answer_index(index);
+        }
         match gmail {
             Some(client) => {
                 let ids = GoogleVerifier::new(Some(client.client_id().to_owned()));
@@ -661,6 +688,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "draftProviders": providers,
         "aiMatch": state.embedder.as_ref().map(|e| e.provider()),
         "reviewProviders": semantic::review_providers(&state),
+        "answerIndex": state.answer_index.is_some(),
         "alexa": {
             "verifiesRequests": state.config.alexa.verify_requests,
             "skillIdSet": state.config.alexa.skill_id.is_some(),

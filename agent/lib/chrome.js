@@ -4,8 +4,9 @@
 // it stays that way between runs.
 //
 // The extension does the filling (agentFill in extension/agent-bridge.js);
-// this file opens pages, reads what's on them, and presses Submit only when
-// mcp.js says every rule passed and the run is allowed to submit.
+// this file opens pages, reads what's on them, and presses Submit only for
+// sendApproved in pipeline.js: an application the user approved on the
+// Queue page, once every step checks out against what they approved.
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -85,6 +86,12 @@ const SIGN_IN_STOPS = {
 };
 const CONFIRMED =
   /thank(s| you)[^.]{0,40}(appl|interest|submitt)|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)/i;
+
+// Whether `url` is the page's own address or one of its frames' (ignoring #).
+function fromThisPage(page, url) {
+  const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
+  return ours.has(String(url).split('#')[0]);
+}
 
 function chromiumPath() {
   // Playwright's own Chromium (`npm run setup` in the agent folder installs
@@ -203,7 +210,27 @@ export class Browser {
 
   async status() {
     const sw = await this.worker();
-    return sw.evaluate(() => globalThis.agentStatus());
+    let st = await sw.evaluate(() => globalThis.agentStatus());
+    // The settings carry a key for this browser's extension (the board's
+    // Auto-apply page writes it): connect with it instead of asking for a paste.
+    const key = String(this.config.extensionToken || '');
+    // Also when it holds another key: making new ones on the board turns the
+    // old ones off.
+    // A key the board refused isn't tried again until the settings change.
+    if (/^jbt_/.test(key) && this.refusedKey !== key && (!st.connected || (st.keyStart && st.keyStart !== key.slice(0, 10)))) {
+      const r = await sw
+        .evaluate((a) => (globalThis.agentConnect ? globalThis.agentConnect(a) : { ok: false, error: 'old_extension' }), {
+          token: key,
+          portalUrl: this.config.portalUrl,
+        })
+        .catch(() => null);
+      if (r?.ok) st = await sw.evaluate(() => globalThis.agentStatus());
+      else if (r?.error) {
+        st.connectError = r.error;
+        if (r.error === 'refused' || r.error === 'bad_key') this.refusedKey = key;
+      }
+    }
+    return st;
   }
 
   // A tab per queue item (`key`), kept open so a filled form waits for you;
@@ -286,8 +313,6 @@ export class Browser {
     return '';
   }
 
-  // `summary`: also collect this step's items for the approval summary
-  // (`page`: the step, from 0).
   // A tailored resume from the folder, handed to the extension so the fill
   // can attach it ("local:<company key>"; extension/tailored-local.js).
   async putTailored({ entry, base64 }) {
@@ -295,6 +320,8 @@ export class Browser {
     return sw.evaluate((a) => (globalThis.agentPutTailored ? globalThis.agentPutTailored(a) : { ok: false, error: 'the extension is older than 1.30.0' }), { entry, base64 });
   }
 
+  // `summary`: also collect this step's items for the approval summary
+  // (`page`: the step, from 0).
   async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [] } = {}) {
     const page = this.current();
     const sw = await this.worker();
@@ -315,11 +342,8 @@ export class Browser {
     // The questions waiting for you that it couldn't take, and why.
     if (report?.matching?.skipped?.length) log('matching', `skipped ${report.matching.skipped.join('; ')}`);
     // The report must come from this page (or a frame inside it).
-    if (report?.ok) {
-      const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
-      if (!ours.has(String(report.url).split('#')[0]))
-        return { ok: false, error: 'wrong_tab', message: `The fill answered from ${report.url}, not the agent's page.` };
-    }
+    if (report?.ok && !fromThisPage(page, report.url))
+      return { ok: false, error: 'wrong_tab', message: `The fill answered from ${report.url}, not the agent's page.` };
     return report;
   }
 
@@ -521,10 +545,7 @@ export class Browser {
     for (;;) {
       await page.bringToFront().catch(() => {});
       const r = await sw.evaluate((a) => globalThis.agentProbe(a), { url: page.url() }).catch(() => null);
-      if (r?.ok) {
-        const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
-        if (ours.has(String(r.url).split('#')[0])) return r;
-      }
+      if (r?.ok && fromThisPage(page, r.url)) return r;
       if (Date.now() >= until) return null;
       await page.waitForTimeout(1000);
     }

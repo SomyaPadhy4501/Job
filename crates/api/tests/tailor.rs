@@ -60,6 +60,14 @@ async fn fake_gemini() -> (String, Seen, Answer) {
     (format!("http://{addr}"), seen, answer)
 }
 
+/// The last request the fake Gemini got, and the prompt (JSON) inside it.
+fn last_request(seen: &Seen) -> (Value, Value) {
+    let sent = seen.lock().unwrap().last().cloned().unwrap();
+    let prompt =
+        serde_json::from_str(sent["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    (sent, prompt)
+}
+
 fn app(gemini: &str) -> Option<TestApp> {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is unset; skipping tailoring tests");
@@ -341,12 +349,7 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
         json!([{ "id": "u1", "text": "Built a Java payments service" }])
     );
     assert_eq!(r["order"], json!(["u2", "u1"]));
-    let sent = seen.lock().unwrap().last().cloned().unwrap();
-    let prompt = sent["contents"][0]["parts"][0]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let prompt: Value = serde_json::from_str(&prompt).unwrap();
+    let (_, prompt) = last_request(&seen);
     assert_eq!(prompt["mode"], "honest");
     assert_eq!(prompt["job"]["otherRoles"], json!(["Platform Engineer"]));
     assert_eq!(prompt["bring"], json!([]), "Honest brings nothing forward");
@@ -366,9 +369,7 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
         )
         .await;
     assert_eq!(res.json()["mode"], "aggressive", "{}", res.text());
-    let sent = seen.lock().unwrap().last().cloned().unwrap();
-    let prompt: Value =
-        serde_json::from_str(sent["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
+    let (sent, prompt) = last_request(&seen);
     assert_eq!(prompt["bring"], json!(["Kubernetes"]));
     assert_eq!(
         prompt["keywords"],
@@ -393,15 +394,13 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
         .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text());
     assert_eq!(res.json()["cut"], json!(0.3));
-    let sent = seen.lock().unwrap().last().cloned().unwrap();
+    let (sent, prompt) = last_request(&seen);
     assert!(
         sent["systemInstruction"]["parts"][0]["text"]
             .as_str()
             .unwrap()
             .starts_with("You shorten")
     );
-    let prompt: Value =
-        serde_json::from_str(sent["contents"][0]["parts"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(prompt["cut"], json!(0.3));
     assert!(prompt.get("job").is_none(), "{prompt}");
     let body = json!({ "jobId": job, "resumeId": base, "mode": "honest", "task": "rewrite-all", "units": units });

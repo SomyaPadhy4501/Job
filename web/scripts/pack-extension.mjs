@@ -1,14 +1,14 @@
 // Zips the Chrome extension (../../extension) into the site's static files, so
 // the Autofill page can offer it as a download that always matches this build:
 //   web/public/downloads/job-board-extension.zip
-//   web/public/downloads/extension.json   { version, bytes, files, builtAt }
+//   web/public/downloads/extension.json   { name, version, bytes, files, autofill, folder }
 // and the apply agent (../../agent, the MCP server for Claude Code) for the
 // Auto-apply page, without its node_modules and tests:
 //   web/public/downloads/job-board-agent.zip
 //   web/public/downloads/agent.json       { version, bytes, files, folder }
 //
-// Runs before `vite build` (see package.json). EXTENSION_DIR overrides the
-// source folder. No dependencies: a small ZIP writer over node:zlib.
+// Runs before `vite build` (see package.json). EXTENSION_DIR and AGENT_DIR
+// override the source folders. No dependencies: a small ZIP writer over node:zlib.
 
 import '../../scripts/sync-blocked-sites.mjs';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -29,6 +29,14 @@ function files(dir, skip = []) {
       const path = join(dir, name);
       return statSync(path).isDirectory() ? files(path, skip) : [path];
     });
+}
+
+// Every file under `dir` as a zip entry inside `folder/`.
+function entriesFrom(dir, folder, skip) {
+  return files(dir, skip).map((path) => ({
+    name: folder + '/' + relative(dir, path).split('\\').join('/'),
+    data: readFileSync(path),
+  }));
 }
 
 // CRC-32 (zlib.crc32 exists from Node 22.2; this table is the fallback).
@@ -94,12 +102,8 @@ function zip(entries) {
   return Buffer.concat([...locals, centralBuf, end]);
 }
 
-const paths = files(source);
 const manifest = JSON.parse(readFileSync(join(source, 'manifest.json'), 'utf8'));
-const entries = paths.map((path) => ({
-  name: FOLDER + '/' + relative(source, path).split('\\').join('/'),
-  data: readFileSync(path),
-}));
+const entries = entriesFrom(source, FOLDER);
 const archive = zip(entries);
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'job-board-extension.zip'), archive);
@@ -124,10 +128,7 @@ console.log(`packed ${entries.length} files from ${source} → downloads/job-boa
 // extension there by itself (agent/lib/config.js).
 const agentSource = resolve(process.env.AGENT_DIR || join(here, '../../agent'));
 const AGENT_FOLDER = 'job-board-agent';
-const agentEntries = files(agentSource, ['node_modules', 'checks']).map((path) => ({
-  name: AGENT_FOLDER + '/' + relative(agentSource, path).split('\\').join('/'),
-  data: readFileSync(path),
-}));
+const agentEntries = entriesFrom(agentSource, AGENT_FOLDER, ['node_modules', 'checks']);
 const agentArchive = zip(agentEntries);
 const agentPackage = JSON.parse(readFileSync(join(agentSource, 'package.json'), 'utf8'));
 writeFileSync(join(out, 'job-board-agent.zip'), agentArchive);

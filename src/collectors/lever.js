@@ -12,8 +12,7 @@ async function fetchCompany({ slug, displayName }) {
     // Lever has several location fields; prefer the human-readable one.
     const loc =
       p.categories?.location ||
-      (Array.isArray(p.categories?.allLocations) ? p.categories.allLocations.join(', ') : '') ||
-      '';
+      (Array.isArray(p.categories?.allLocations) ? p.categories.allLocations.join(', ') : '');
 
     // Combine HTML body + list sections for a richer description the classifier can scan.
     const listsHtml = Array.isArray(p.lists)

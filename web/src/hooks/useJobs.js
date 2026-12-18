@@ -36,12 +36,15 @@ export function useCompanies(filters, { enabled = true } = {}) {
 // company's own rows.
 export function useCompanyRoles(filters, companies) {
   return useQueries({
-    queries: companies.map((company) => ({
-      queryKey: ['jobs', { ...filters, company, page: 1, limit: 200 }],
-      queryFn: () => fetchJobs({ ...filters, company, page: 1, limit: 200 }),
-      refetchInterval: 60_000, // an open group picks up new roles on its own
-      select: (d) => d.data.filter((r) => r.company_name === company),
-    })),
+    queries: companies.map((company) => {
+      const companyFilters = { ...filters, company, page: 1, limit: 200 };
+      return {
+        queryKey: ['jobs', companyFilters],
+        queryFn: () => fetchJobs(companyFilters),
+        refetchInterval: 60_000, // an open group picks up new roles on its own
+        select: (d) => d.data.filter((r) => r.company_name === company),
+      };
+    }),
   });
 }
 

@@ -16,11 +16,7 @@
   if (location.origin !== board && !local) return;
   document.documentElement.dataset.jobBoardExtension = chrome.runtime.getManifest().version;
   window.dispatchEvent(new Event('job-board-extension'));
-  // Auto-apply (autoapply.js): the board's Queue page says there's work (a
-  // job queued, or one you approved). Only a nudge: it carries nothing, and
-  // the worker asks the board itself what to do.
-  // "Open and fill" carries only a queue item's id: the worker asks the
-  // board where that job is.
+  const QUEUE_ID = /^[0-9a-f-]{36}$/i;
   let last = 0;
   async function tailored(data) {
     const rid = String(data.rid || '').slice(0, 64);
@@ -42,6 +38,19 @@
       answer({ ok: false, error: String(err?.message || err).slice(0, 200) });
     }
   }
+  async function connect(data) {
+    const rid = String(data.rid || '').slice(0, 64);
+    const answer = (r) => window.postMessage({ type: 'job-board:connect-reply', rid, ...r }, location.origin);
+    if (!rid || !chrome.runtime?.id) return;
+    try {
+      const r = await chrome.runtime.sendMessage(
+        data.token ? { type: 'autofill:boardConnect', token: String(data.token).slice(0, 100) } : { type: 'autofill:boardStatus' }
+      );
+      answer(r?.ok ? { ok: true, ...r.data } : { ok: false, error: r?.error || 'failed' });
+    } catch (err) {
+      answer({ ok: false, error: String(err?.message || err).slice(0, 200) });
+    }
+  }
   window.addEventListener('message', (e) => {
     if (e.source !== window || e.origin !== location.origin) return;
     const type = e.data?.type;
@@ -59,11 +68,23 @@
       tailored(e.data);
       return;
     }
+    // One-click connect (1.32.0): is this extension connected to the board,
+    // and the board page's fresh autofill key to keep. The worker checks this
+    // tab is the board it's set up for; the reply carries no key.
+    if (type === 'job-board:connect') {
+      connect(e.data);
+      return;
+    }
+    // Auto-apply (autoapply.js): the board's Queue page says there's work (a
+    // job queued, or one you approved). Only a nudge: it carries nothing, and
+    // the worker asks the board itself what to do.
+    // "Open and fill" carries only a queue item's id: the worker asks the
+    // board where that job is.
     if (type !== 'job-board:auto-apply' && type !== 'job-board:auto-apply-open') return;
     const id = String(e.data.id || '');
-    if (type === 'job-board:auto-apply-open' && !/^[0-9a-f-]{36}$/i.test(id)) return;
+    if (type === 'job-board:auto-apply-open' && !QUEUE_ID.test(id)) return;
     // You pressed Retry (or Fill again, Approve) on this job: always passed on.
-    const fresh = type === 'job-board:auto-apply' && /^[0-9a-f-]{36}$/i.test(String(e.data.fresh || '')) ? String(e.data.fresh) : '';
+    const fresh = type === 'job-board:auto-apply' && QUEUE_ID.test(String(e.data.fresh || '')) ? String(e.data.fresh) : '';
     if (!fresh && Date.now() - last < 1500) return;
     last = Date.now();
     try {
