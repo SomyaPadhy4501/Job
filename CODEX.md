@@ -94,7 +94,7 @@ Keep claim exclusivity, human approval, resume accuracy, private data boundaries
 
 | ID | Rule |
 |---|---|
-| R-E1 | **Never commit secrets** (`.env`, tokens, keys, `*.pem`; Gmail OAuth *client ID* is public). `DATA_KEYS`/storage keys: **Vercel env (Sensitive) only — never GitHub Actions** (it also holds `DATABASE_URL`). Previews get own Neon branch/keys/bucket. |
+| R-E1 | **Never commit secrets** (`.env`, tokens, keys, `*.pem`; Gmail OAuth *client ID* is public). `DATA_KEYS`/storage keys: **Vercel env (Sensitive) only — never GitHub Actions** (it also holds `DATABASE_URL`). Previews get own Neon branch/keys/bucket: the `dev` branch is the test site (Neon branch `dev`, Actions secret `DEV_DATABASE_URL` for `migrate.yml target=dev` only, `docs/environments.md`). |
 | R-E2 | **Losing `DATA_KEYS` loses all encrypted data.** Rotate `1:<old>,2:<new>`; `DATA_KEY_CURRENT` picks write version. Local/public test key (`compose.yaml`, `testing.rs`) never in prod. |
 | R-E3 | **Nothing under `/api/*` is ever cached:** `Cache-Control: private, no-store` on every Rust response. Only public Node routes may edge-cache (30 s). |
 | R-E4 | **AES-256-GCM bound to table+column+owner+key-version**, deflated JSON (`crates/accounts/src/crypto.rs`). Every query user-scoped; other user's ID = “not found”. Resume embeddings encrypted like resume text; job embeddings are plaintext (public data, re-derived). |
@@ -285,6 +285,8 @@ npm test                                      # Node 22 for collector tests (R-G
 cd agent && npm install && npm run setup && npm run watch   # apply agent (own Chromium)
 node agent/checks/e2e.mjs                     # agent e2e on fake pages
 ```
+
+Environments (local / test = `dev` branch / production = `main`), the amber TEST banner and the test site's one-time setup: `docs/environments.md`.
 
 Deploy check: `/api/health` (Rust: database/encryption/storage/google/gmail/drafts/aiMatch/reviewProviders/alexa) **and** `/health` (Node) both green; extension `/downloads/extension.json` version bumped.
 

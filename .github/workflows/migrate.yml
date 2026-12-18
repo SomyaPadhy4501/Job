@@ -14,6 +14,13 @@ name: migrate
 #
 # `verify` mode applies nothing and just prints the current jobs schema — use it
 # to check the state of the database before and after.
+#
+# `target` picks the database: production (secret DATABASE_URL) or dev, the
+# test site's own Neon branch (secret DEV_DATABASE_URL; docs/environments.md).
+# A dev run refuses to start without DEV_DATABASE_URL, or when it is the same
+# URL as production, so it can never fall back to the real database.
+# `scrub-dev` (dev only) empties every account table after branching the dev
+# database off production: the test site must hold no real user's data.
 
 on:
   workflow_dispatch:
@@ -26,14 +33,38 @@ on:
         options:
           - 'verify'
           - 'apply'
+          - 'scrub-dev'
+      target:
+        description: 'Which database: production, or dev (the test site).'
+        required: true
+        default: 'production'
+        type: choice
+        options:
+          - 'production'
+          - 'dev'
 
 jobs:
   migrate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TARGET: ${{ inputs.target }}
+      MODE: ${{ inputs.mode }}
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Check target
+        env:
+          PROD_URL: ${{ secrets.DATABASE_URL }}
+          DEV_URL: ${{ secrets.DEV_DATABASE_URL }}
+        run: |
+          echo "mode=$MODE target=$TARGET"
+          if [ "$TARGET" = dev ]; then
+            [ -n "$DEV_URL" ] || { echo "::error::DEV_DATABASE_URL secret is not set"; exit 1; }
+            [ "$DEV_URL" != "$PROD_URL" ] || { echo "::error::DEV_DATABASE_URL is the production database"; exit 1; }
+          fi
+          [ "$MODE" != scrub-dev ] || [ "$TARGET" = dev ] || { echo "::error::scrub-dev only runs with target dev"; exit 1; }
 
       - name: Install postgresql-client
         run: |
@@ -42,14 +73,14 @@ jobs:
 
       - name: Schema before
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ inputs.target == 'dev' && secrets.DEV_DATABASE_URL || secrets.DATABASE_URL }}
         run: |
           psql "$DATABASE_URL" -c "\d jobs" || true
 
       - name: Apply migrations
-        if: ${{ github.event.inputs.mode == 'apply' }}
+        if: ${{ inputs.mode == 'apply' }}
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ inputs.target == 'dev' && secrets.DEV_DATABASE_URL || secrets.DATABASE_URL }}
         run: |
           set -e
           for f in migrations/*.sql; do
@@ -57,10 +88,23 @@ jobs:
             psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
           done
 
-      - name: Schema after
-        if: ${{ github.event.inputs.mode == 'apply' }}
+      - name: Scrub account data (dev only)
+        if: ${{ inputs.mode == 'scrub-dev' && inputs.target == 'dev' }}
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.DEV_DATABASE_URL }}
+        run: |
+          # Every account table hangs off users (ON DELETE CASCADE), so
+          # TRUNCATE ... CASCADE reaches them all; the other three hold user
+          # ids or storage keys without a foreign key. Jobs stay.
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "
+            TRUNCATE users, usage_counters, audit_events, object_deletions CASCADE;"
+          psql "$DATABASE_URL" -t -c "SELECT 'users left: ' || count(*) FROM users;
+                                      SELECT 'jobs kept: ' || count(*) FROM jobs;"
+
+      - name: Schema after
+        if: ${{ inputs.mode == 'apply' }}
+        env:
+          DATABASE_URL: ${{ inputs.target == 'dev' && secrets.DEV_DATABASE_URL || secrets.DATABASE_URL }}
         run: |
           psql "$DATABASE_URL" -c "\d jobs"
           echo "--- column presence check ---"

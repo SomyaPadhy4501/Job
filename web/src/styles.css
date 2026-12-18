@@ -599,6 +599,16 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .bar-muted { background: var(--border-strong); }
 .bar-value { font-size: 12px; min-width: 80px; text-align: right; }
 
+/* Which environment this is, on every non-production build (components/EnvBanner.jsx).
+   Fixed and click-through, so it never moves or covers a control. */
+.env-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 70; pointer-events: none;
+  padding: 3px 12px; border-radius: 0 0 var(--radius-sm) var(--radius-sm); border: 1px solid; border-top: 0;
+  font: 600 11px/1.4 var(--sans); letter-spacing: 0.04em; white-space: nowrap; box-shadow: var(--shadow-sm);
+}
+.env-test { background: var(--unknown-bg); color: var(--unknown-fg); border-color: var(--unknown-fg); }
+.env-preview, .env-local { background: var(--mid-bg); color: var(--mid-fg); border-color: var(--mid-fg); }
+
 /* "Add to Home Screen" tip for iPhone Safari (components/InstallHint.jsx). */
 .install-hint {
   position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 50;
