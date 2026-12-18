@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "code-simplifier": {
+      "commit": "c6bfe453920f579a497019f3b03e8adbf182c32d",
+      "computedHash": "5d7c3f26d04fda382c378cbf1447037ef53a3ef929dd4e09d72005861d8e6a59",
+      "skillPath": "skills/code-simplifier/SKILL.md",
+      "source": "getsentry/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
