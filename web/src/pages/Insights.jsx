@@ -36,6 +36,12 @@ function Tile({ label, value, note }) {
   );
 }
 
+function runLine(run) {
+  if (!run) return 'Jobs are collected every 2 hours.';
+  if (!run.finished_at) return `A collect is running now (started ${ago(run.started_at)})`;
+  return `Last collect finished ${ago(run.finished_at)} · ${run.jobs_inserted} new, ${run.jobs_updated} updated`;
+}
+
 export default function Insights() {
   const { data, isLoading, error } = useStats();
   const tracking = useTracking();
@@ -47,13 +53,7 @@ export default function Insights() {
     <>
       <div className="page-head">
         <h2 className="page-title">Stats</h2>
-        <p className="page-sub">
-          {run
-            ? run.finished_at
-              ? `Last collect finished ${ago(run.finished_at)} · ${run.jobs_inserted} new, ${run.jobs_updated} updated`
-              : `A collect is running now (started ${ago(run.started_at)})`
-            : 'Jobs are collected every 2 hours.'}
-        </p>
+        <p className="page-sub">{runLine(run)}</p>
       </div>
       {error && <p className="error">{error.message}</p>}
       <div className="tiles">

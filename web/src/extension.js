@@ -30,9 +30,13 @@ export function useInstalledExtension() {
 }
 
 export function newerVersion(a, b) {
-  const x = String(a).split('.').map(Number),
-    y = String(b).split('.').map(Number);
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const p = x[i] || 0;
+    const q = y[i] || 0;
+    if (p !== q) return p > q;
+  }
   return false;
 }
 

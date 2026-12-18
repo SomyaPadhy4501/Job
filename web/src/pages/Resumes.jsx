@@ -61,10 +61,11 @@ export function ResumesBody() {
   const tailoredBy = new Map((tailoredQ.data?.tailored || []).map((t) => [t.resumeId, t]));
   const resumes = data.resumes.filter((r) => !tailoredBy.has(r.id));
   const tailored = data.resumes.filter((r) => tailoredBy.has(r.id));
+  const full = resumes.length >= limits.maxResumes;
   return (
     <>
       {storage ? (
-        <UploadCard limits={limits} full={resumes.length >= limits.maxResumes} />
+        <UploadCard limits={limits} full={full} />
       ) : (
         <div className="card notice">Resume uploads aren't available on this server yet.</div>
       )}
@@ -72,7 +73,7 @@ export function ResumesBody() {
         <div className="card latex-cta">
           <h3>Write one in LaTeX</h3>
           {/* A full page load: only the editor's page may run the compiler. */}
-          <a className="btn btn-small" href="/resumes/latex" aria-disabled={resumes.length >= limits.maxResumes}>
+          <a className="btn btn-small" href="/resumes/latex" aria-disabled={full}>
             New LaTeX resume
           </a>
         </div>
@@ -179,6 +180,7 @@ function LocalTailored({ onServer }) {
   if (error) return <div className="card error">{error.message}</div>;
   const { items } = data;
   const folder = place.folder;
+  const actionError = pick.error || allow.error || stopUsing.error;
   return (
     <section className="tailored-collection">
       <h3>Tailored resumes</h3>
@@ -216,7 +218,7 @@ function LocalTailored({ onServer }) {
         {synced && !synced.ok && synced.error === 'no_answer' && (
           <p className="muted">Update the extension to 1.30.0 or later so Autofill can attach these.</p>
         )}
-        {(pick.error || allow.error || stopUsing.error) && <p className="error">{(pick.error || allow.error || stopUsing.error).message}</p>}
+        {actionError && <p className="error">{actionError.message}</p>}
         {note && <p className="success">{note}</p>}
       </div>
       {onServer.length > 0 && <MoveFromServer onServer={onServer} place={place} local={items} onMoved={refresh} />}
@@ -331,8 +333,8 @@ function MoveFromServer({ onServer, place, local, onMoved }) {
   const move = useMutation({
     mutationFn: async () => {
       const here = new Set(local.map((e) => e.companyKey));
-      const moved = [],
-        kept = [];
+      const moved = [];
+      const kept = [];
       for (const { resume, tailored } of onServer) {
         const entry = makeEntry({
           company: tailored.company,
@@ -365,10 +367,11 @@ function MoveFromServer({ onServer, place, local, onMoved }) {
     },
     onSuccess: setResult,
   });
+  const one = onServer.length === 1;
   return (
     <div className="card notice small">
       <p>
-        {onServer.length === 1 ? 'One tailored resume is' : `${onServer.length} tailored resumes are`} still saved on the server, from
+        {one ? 'One tailored resume is' : `${onServer.length} tailored resumes are`} still saved on the server, from
         before they moved to your computer: {onServer.map((o) => o.resume.title).join(', ')}.
       </p>
       <p>
@@ -377,7 +380,7 @@ function MoveFromServer({ onServer, place, local, onMoved }) {
           disabled={move.isPending}
           onClick={() =>
             window.confirm(
-              `Copy ${onServer.length === 1 ? 'it' : 'them'} to ${store.where === 'folder' ? `your “${store.name}” folder` : 'this browser’s storage'}, then delete ${onServer.length === 1 ? 'it' : 'them'} from the server?`
+              `Copy ${one ? 'it' : 'them'} to ${store.where === 'folder' ? `your “${store.name}” folder` : 'this browser’s storage'}, then delete ${one ? 'it' : 'them'} from the server?`
             ) && move.mutate()
           }
         >

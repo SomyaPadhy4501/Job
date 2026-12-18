@@ -338,7 +338,7 @@ function Editor() {
       {draftOffer && (
         <div className="notice">
           You have unsaved changes on this device.{' '}
-          <button className="btn btn-small" onClick={() => { if (view.current) view.current.dispatch({ changes: { from: 0, to: view.current.state.doc.length, insert: draftOffer } }); else start(draftOffer); setDraftOffer(null); }}>
+          <button className="btn btn-small" onClick={() => { replaceDoc(draftOffer); setDraftOffer(null); }}>
             Restore them
           </button>{' '}
           <button className="btn btn-small btn-ghost" onClick={() => { writeDraft(draftKey(userId, resumeId), null); setDraftOffer(null); }}>

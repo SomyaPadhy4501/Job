@@ -266,8 +266,7 @@ function AccountActions() {
 
 function Usage() {
   const { data, error } = usePrivateQuery(['usage'], '/api/admin/usage');
-  if (error) return null;
-  if (!data) return null;
+  if (error || !data) return null;
   const u = data.usage;
   return (
     <section className="card section">

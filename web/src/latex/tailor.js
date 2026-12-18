@@ -326,6 +326,16 @@ export function cleanUnit(text) {
     .slice(0, MAX_UNIT_CHARS);
 }
 
+// Units grouped by list (one job's bullets, or a skills block), in document order.
+function byList(us) {
+  const m = new Map();
+  for (const u of us) {
+    if (!m.has(u.list)) m.set(u.list, []);
+    m.get(u.list).push(u);
+  }
+  return [...m.values()];
+}
+
 /**
  * The source with the AI's rewrites put in. `rewrites`: [{ id, text }] (LaTeX
  * for that unit); `order`: unit ids, best first, applied within each list
@@ -342,12 +352,7 @@ export function apply(src, rewrites = [], order = []) {
   const text = new Map(us.map((u) => [u.id, byId.get(u.id) ?? u.latex]));
   // Within each list, the units' texts in the order asked for.
   const placed = new Map();
-  const lists = new Map();
-  for (const u of us) {
-    if (!lists.has(u.list)) lists.set(u.list, []);
-    lists.get(u.list).push(u);
-  }
-  for (const members of lists.values()) {
+  for (const members of byList(us)) {
     const sorted = members
       .map((u, i) => ({ u, i }))
       .sort((a, b) => (rank.get(a.u.id) ?? 1e6 + a.i) - (rank.get(b.u.id) ?? 1e6 + b.i));
@@ -426,12 +431,12 @@ const NUMBER_WORDS = new Set(
     ' '
   )
 );
-// Capitalized words that say nothing new on their own.
 // Capitalized or code-like words that claim nothing on their own.
 const HARMLESS = new Set(
   'i a an the e.g i.e etc vs api apis ui ux sdk sdks cli os db dbs qa crud orm http https url urls cpu gpu ram io mvp poc kpi kpis sla slas b2b b2c saas'.split(' ')
 );
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 const cleanWord = (w) => w.replace(/^[^\w.$#+]+|[^\w+#%]+$/g, '');
 
 function words(text) {
@@ -467,7 +472,7 @@ export function claims(text) {
   // Several-word names first ("Spring Boot" isn't also "Spring").
   let rest = t;
   for (const [phrase, canon] of PHRASES) {
-    const re = new RegExp(`(?<![A-Za-z0-9])${phrase.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?![A-Za-z0-9])`, 'gi');
+    const re = new RegExp(`(?<![A-Za-z0-9])${escapeRe(phrase)}(?![A-Za-z0-9])`, 'gi');
     if (rest.search(re) >= 0) {
       tech.add(canon);
       rest = rest.replace(re, ' , ');
@@ -643,14 +648,6 @@ export function check({ base, tailored, evidence = {}, mode = 'honest', stack = 
   const b = units(base);
   const t = units(tailored);
   const baseCommands = union(LATEX_ALLOWED, ...b.map((u) => commandsIn(u.latex)));
-  const byList = (us) => {
-    const m = new Map();
-    for (const u of us) {
-      if (!m.has(u.list)) m.set(u.list, []);
-      m.get(u.list).push(u);
-    }
-    return [...m.values()];
-  };
   const bLists = byList(b);
   const tLists = byList(t);
   const doc = claims(b.map((u) => u.text).join(' . ') + ' . ' + plain(base.slice(...bodyRange(base))));
@@ -814,7 +811,7 @@ export function bringable(base, evidence = {}) {
 // ---------------------------------------------------------------------------
 // Keyword score and what changed
 
-const lookFor = (name) => new RegExp(`(?<![A-Za-z0-9])${String(name).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}(?![A-Za-z0-9+#])`, 'i');
+const lookFor = (name) => new RegExp(`(?<![A-Za-z0-9])${escapeRe(String(name))}(?![A-Za-z0-9+#])`, 'i');
 
 /**
  * How many of the job's keywords (the server match's `job.keywords`:
@@ -855,16 +852,8 @@ export function keywordScore(keywords = [], latex = '') {
  * that anyway).
  */
 export function changes(base, tailored) {
-  const group = (us) => {
-    const m = new Map();
-    for (const u of us) {
-      if (!m.has(u.list)) m.set(u.list, []);
-      m.get(u.list).push(u);
-    }
-    return [...m.values()];
-  };
-  const bl = group(units(base));
-  const tl = group(units(tailored));
+  const bl = byList(units(base));
+  const tl = byList(units(tailored));
   if (bl.length !== tl.length || bl.some((l, i) => tl[i].length > l.length)) return null;
   const norm = (s) => s.replace(/\s+/g, ' ').trim();
   return bl

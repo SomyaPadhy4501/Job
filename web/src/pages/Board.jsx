@@ -86,7 +86,7 @@ export default function Board() {
   // Expanded companies, closed again whenever the filters change.
   const [openCompanies, setOpenCompanies] = useState([]);
   useEffect(() => setOpenCompanies([]), [scopeKey, filters.page, grouped]);
-  const roleQueries = useCompanyRoles({ ...query, page: undefined, limit: undefined }, openCompanies);
+  const roleQueries = useCompanyRoles(scope, openCompanies);
   const rolesOf = (company) => {
     const i = openCompanies.indexOf(company);
     return i < 0 ? undefined : roleQueries[i];
@@ -260,17 +260,16 @@ export default function Board() {
     tracking.signedIn ? `${tracking.counts.applied} applied` : null,
   ].filter(Boolean);
 
-  const countLine = personal
-    ? `${personalRows.length} ${STATUS_LABEL[filters.status].toLowerCase()}`
-    : grouped
-      ? active.data
-        ? `${groups.length} of ${active.data.pagination.total.toLocaleString()} companies · page ${filters.page}`
-        : ' '
-      : jobsQuery.data
-        ? `${listRows.length} shown · ${total?.toLocaleString()} matching`
-        : ' ';
+  let countLine = ' ';
+  if (personal) countLine = `${personalRows.length} ${STATUS_LABEL[filters.status].toLowerCase()}`;
+  else if (grouped) {
+    if (active.data) countLine = `${groups.length} of ${active.data.pagination.total.toLocaleString()} companies · page ${filters.page}`;
+  } else if (jobsQuery.data) countLine = `${listRows.length} shown · ${total?.toLocaleString()} matching`;
 
   const loading = personal ? personalJobs.some((q) => q.isLoading) && !personalRows.length : active.isLoading;
+  let empty = !listRows.length;
+  if (personal) empty = !personalRows.length;
+  else if (grouped) empty = !groups.length;
 
   return (
     <div className={`board${filters.job ? ' has-selection' : ''}`}>
@@ -315,7 +314,7 @@ export default function Board() {
           </div>
           <div className="list-scroll">
             {personal && <p className="list-note muted small">Your {STATUS_LABEL[filters.status].toLowerCase()} jobs, newest first. The board's filters don't apply here.</p>}
-            {loading || active.error || (!personal && !(grouped ? groups.length : listRows.length)) || (personal && !personalRows.length) ? (
+            {loading || active.error || empty ? (
               <ListState
                 error={personal ? null : active.error}
                 isLoading={loading}

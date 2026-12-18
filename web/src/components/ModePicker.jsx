@@ -61,6 +61,7 @@ export default function ModePicker({ options, value, onChange, disabled = false,
   const items = useRef([]);
   const id = useId();
   const current = options.find((o) => o.key === value) || options[0];
+  const placeTips = () => setTipsRight((root.current?.getBoundingClientRect().left ?? 0) < TIP_ROOM);
 
   // A click anywhere else closes it.
   useEffect(() => {
@@ -112,13 +113,13 @@ export default function ModePicker({ options, value, onChange, disabled = false,
         aria-controls={open ? id : undefined}
         disabled={disabled}
         onClick={() => {
-          setTipsRight((root.current?.getBoundingClientRect().left ?? 0) < TIP_ROOM);
+          placeTips();
           setOpen((o) => !o);
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setTipsRight((root.current?.getBoundingClientRect().left ?? 0) < TIP_ROOM);
+            placeTips();
             setOpen(true);
           }
         }}

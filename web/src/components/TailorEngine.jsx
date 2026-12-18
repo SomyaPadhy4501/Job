@@ -130,11 +130,13 @@ function ScoreRing({ before, after, label }) {
   );
 }
 
+const STEP_MARK = { done: '✓', fail: '!', skip: '–' };
+
 function Step({ step }) {
   return (
     <li className={`engine-step is-${step.status}${step.agent ? ' is-agent' : ''}`}>
       <span className="engine-step-mark" aria-hidden="true">
-        {step.status === 'done' ? '✓' : step.status === 'fail' ? '!' : step.status === 'skip' ? '–' : ''}
+        {STEP_MARK[step.status] || ''}
       </span>
       <div>
         <p className="engine-step-label">

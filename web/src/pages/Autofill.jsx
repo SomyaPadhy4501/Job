@@ -84,6 +84,8 @@ function AutofillPage() {
   const browser = browserName();
   const extensionsUrl = `${browser}://extensions`;
   const origin = window.location.origin;
+  const updateWindows = `irm ${origin}/update-extension.ps1 | iex`;
+  const updateMac = `curl -fsSL ${origin}/update-extension.sh | bash`;
   const hasResume = resumes.data?.resumes?.length > 0;
   const hasProfile = (profile.data?.version ?? 0) > 0;
 
@@ -215,13 +217,13 @@ function AutofillPage() {
         </p>
         <p className="muted small">Windows (PowerShell):</p>
         <div className="copy-row">
-          <code>{`irm ${origin}/update-extension.ps1 | iex`}</code>
-          <Copy value={`irm ${origin}/update-extension.ps1 | iex`} />
+          <code>{updateWindows}</code>
+          <Copy value={updateWindows} />
         </div>
         <p className="muted small">Mac (Terminal):</p>
         <div className="copy-row">
-          <code>{`curl -fsSL ${origin}/update-extension.sh | bash`}</code>
-          <Copy value={`curl -fsSL ${origin}/update-extension.sh | bash`} />
+          <code>{updateMac}</code>
+          <Copy value={updateMac} />
         </div>
         <p className="muted small">
           A copy loaded straight from a git checkout of this project is left alone: run <code>git pull</code> there and

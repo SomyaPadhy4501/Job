@@ -152,21 +152,24 @@ function TalkBox() {
                 <p>{(m.jobs?.length ? m.text.split('\n')[0] : m.text) || m.speech}</p>
                 {m.jobs?.length > 0 && (
                   <ol className="talk-jobs">
-                    {m.jobs.map((j) => (
-                      <li key={j.id} value={j.n}>
-                        {webHref(j.url) ? (
-                          <a href={webHref(j.url)} target="_blank" rel="noopener noreferrer">
-                            {j.title}
-                          </a>
-                        ) : (
-                          j.title
-                        )}{' '}
-                        <span className="muted">
-                          · {j.company}
-                          {j.place ? ` · ${j.place}` : ''}
-                        </span>
-                      </li>
-                    ))}
+                    {m.jobs.map((j) => {
+                      const href = webHref(j.url);
+                      return (
+                        <li key={j.id} value={j.n}>
+                          {href ? (
+                            <a href={href} target="_blank" rel="noopener noreferrer">
+                              {j.title}
+                            </a>
+                          ) : (
+                            j.title
+                          )}{' '}
+                          <span className="muted">
+                            · {j.company}
+                            {j.place ? ` · ${j.place}` : ''}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ol>
                 )}
                 {m.jobs?.length > 0 && m.text.includes('\n\n') && (

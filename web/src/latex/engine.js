@@ -124,8 +124,10 @@ export function firstError(result) {
   const bang = /^! (.+)$/m.exec(log);
   const at = /^l\.(\d+)/m.exec(log);
   // "Emergency stop" only says TeX gave up; the log's "!" line says why.
-  if (bang && (!fromError || /emergency stop|fatal error/i.test(fromError[2])))
-    return { line: fromError ? Number(fromError[1]) : at ? Number(at[1]) : null, message: bang[1].trim() };
+  if (bang && (!fromError || /emergency stop|fatal error/i.test(fromError[2]))) {
+    const line = fromError || at;
+    return { line: line ? Number(line[1]) : null, message: bang[1].trim() };
+  }
   if (fromError) return { line: Number(fromError[1]), message: fromError[2].trim() };
   return text ? { line: null, message: text } : null;
 }

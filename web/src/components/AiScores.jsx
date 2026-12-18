@@ -25,7 +25,12 @@ export function scoresById(data) {
   return new Map((data?.scores ?? []).filter((s) => s.score != null).map((s) => [s.resumeId, s.score]));
 }
 
-const tier = (s) => (s >= 80 ? 'strong' : s >= 65 ? 'good' : s >= 50 ? 'fair' : 'weak');
+function tier(s) {
+  if (s >= 80) return 'strong';
+  if (s >= 65) return 'good';
+  if (s >= 50) return 'fair';
+  return 'weak';
+}
 
 export default function AiScores({ job }) {
   const { data: account } = useAccount();

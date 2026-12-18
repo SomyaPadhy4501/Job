@@ -11,6 +11,7 @@ import { MAX_DOC, MAX_TOTAL, STORY_PARTS, STORY_PROMPT, length, splitStory } fro
 
 const KEY = ['story'];
 const EMPTY = { user: '', soul: '', stories: '', notes: '' };
+const storyOf = (d) => ({ user: d.user, soul: d.soul, stories: d.stories, notes: d.notes });
 
 export default function StoryEditor() {
   const qc = useQueryClient();
@@ -21,7 +22,7 @@ export default function StoryEditor() {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    if (data) setDraft({ user: data.user, soul: data.soul, stories: data.stories, notes: data.notes });
+    if (data) setDraft(storyOf(data));
   }, [data]);
 
   const save = useMutation({
@@ -32,7 +33,7 @@ export default function StoryEditor() {
     },
   });
 
-  const stored = data ? { user: data.user, soul: data.soul, stories: data.stories, notes: data.notes } : EMPTY;
+  const stored = data ? storyOf(data) : EMPTY;
   const dirty = draft && JSON.stringify(draft) !== JSON.stringify(stored);
   const total = draft ? Object.values(draft).reduce((n, s) => n + length(s), 0) : 0;
   const tooLong = draft && (total > MAX_TOTAL || Object.values(draft).some((s) => length(s) > MAX_DOC));
