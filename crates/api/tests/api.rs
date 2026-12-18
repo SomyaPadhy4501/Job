@@ -9487,3 +9487,46 @@ async fn read_only_server_signs_in_but_changes_nothing() {
     let out = b.json(Method::POST, "/api/auth/logout", json!({})).await;
     assert_eq!(out.status, StatusCode::OK);
 }
+
+/// The test site offers email-only sign-in to separate `dev:` accounts. A
+/// server without it (production, sharing the database) refuses their
+/// sessions, so a test-site cookie can't be used on the real site.
+#[tokio::test]
+async fn test_site_dev_accounts_never_work_on_production() {
+    let Some(test_site) = app_with(|c| {
+        c.read_only = true;
+        c.dev_login = true;
+    }) else {
+        return;
+    };
+    let mut b = Browser::new(&test_site);
+    assert_eq!(b.get("/api/auth/config").await.json()["devLogin"], true);
+    let email = format!("{}@example.com", unique("anyone"));
+    let res = b
+        .json(
+            Method::POST,
+            "/api/auth/dev-login",
+            json!({ "email": email }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert_eq!(b.get("/api/auth/me").await.json()["user"]["email"], email);
+    let saved = b
+        .json(Method::PUT, "/api/me/answers", json!({"answers": []}))
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+
+    let production = app().unwrap();
+    let mut stolen = Browser::new(&production);
+    stolen.jar = b.jar.clone();
+    assert!(stolen.get("/api/auth/me").await.json()["user"].is_null());
+    assert_eq!(
+        stolen.get("/api/me/profile").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}

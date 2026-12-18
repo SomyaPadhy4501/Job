@@ -8,7 +8,7 @@
 | Banner on the page | blue `LOCAL · dev server`, tab title `[LOCAL]` | amber `TEST SITE · dev branch · real data, read-only`, tab title `[TEST]` | none |
 | Database | Docker Postgres on :5433 (`compose.yaml`) | **production's**, read-only | production's |
 | Job listings | read from production (`BOARD_API`) | production's, live | live, collected every 3 h |
-| Accounts | your local test accounts, everything works | no sign-in (links to the real site); API refuses changes | everything works |
+| Sign-in | Google, or any email (local `dev:` account) | **any email** → a separate `dev:` test account, read-only; no Google | Google only; `dev:` accounts refused |
 | Collectors, cron, alerts | not run | not run (Vercel runs crons on production only) | GitHub Actions + Vercel cron |
 
 The banner comes from `web/src/components/EnvBanner.jsx`; `web/src/site.js`
@@ -27,8 +27,7 @@ finished code.
 So every Vercel deployment that isn't production refuses changes:
 
 - **Rust API** (`/api/*`, `crates/api/src/http.rs` `read_only`): only GET, HEAD
-  and OPTIONS get through, plus signing in and out (unused on the test site:
-  Google sign-in isn't registered for its address). Every `/api/cron/*` route is
+  and OPTIONS get through, plus signing in and out. Every `/api/cron/*` route is
   refused, whatever its method. A refused request gets 403 with a message saying
   this is the test site. `/api/health` and `/api/auth/config` report
   `readOnly: true`.
@@ -41,10 +40,25 @@ So every Vercel deployment that isn't production refuses changes:
 set `READ_ONLY=0` on a preview while it shares production's database and has
 its own keys.
 
-Google sign-in is deliberately not set up for the test site's address, so the
-sign-in card there links to the real site instead. Signed out, the test site
-shows the landing page and the public routes (`/jobs`, `/stats`, `/api/health`)
-with real data. Anything behind sign-in: test it locally.
+## Signing in on the test site
+
+Google sign-in is deliberately not set up for the test site's address. Instead
+the sign-in card offers **any email**: type one and you're in, as a separate
+test account (`google_sub` `dev:<email>`, the same email-only sign-in the local
+dev server has). It is never the real account with that email, and anyone
+typing the same email gets the same test account, so put nothing private in it
+(it can't save anything anyway: read-only). Signed in, you see the real board
+with real jobs and the account pages empty.
+
+The test site shares production's database, sessions included, so production
+refuses every `dev:` account (`auth::session_layer`: a server without
+`Config::dev_login` drops their sessions). A cookie from the test site never
+works on the real site. `dev_login` is on exactly when `read_only` is, and
+`/api/auth/dev-login` answers 404 on any Vercel deploy that isn't read-only.
+
+`dev:` accounts do add rows to production's `users` table (they count toward
+`MAX_USERS`); delete them there if they pile up:
+`DELETE FROM users WHERE google_sub LIKE 'dev:%';` (cascades to their sessions).
 
 ## Day to day
 

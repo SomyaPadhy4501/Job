@@ -114,6 +114,10 @@ pub fn clear_cookies(state: &AppState) -> [(header::HeaderName, String); 2] {
     ]
 }
 
+/// `google_sub` of accounts made by the email-only sign-in. Google's own
+/// subs are digits, so the two never meet.
+pub const DEV_SUB_PREFIX: &str = "dev:";
+
 /// Looks up the session cookie, if any, and puts [`Signed`] on the request.
 /// Extends the session (and its cookie) at most once a day.
 pub async fn session_layer(
@@ -131,6 +135,13 @@ pub async fn session_layer(
         } else {
             let hash = sha256(token.as_bytes());
             match db::session_user(pool, &hash).await {
+                // A `dev:` account (email-only sign-in) only counts where
+                // that sign-in is on: never on production.
+                Ok(Some((_, user)))
+                    if user.google_sub.starts_with(DEV_SUB_PREFIX) && !state.config.dev_login =>
+                {
+                    extra_cookies.extend(clear_cookies(&state).map(|(_, v)| v));
+                }
                 Ok(Some((session, user))) => {
                     let now = OffsetDateTime::now_utc();
                     if now - session.last_seen_at > Duration::days(1) {
@@ -305,7 +316,9 @@ pub async fn dev_login(
     headers: HeaderMap,
     JsonBody(body): JsonBody<DevLoginBody>,
 ) -> ApiResult<Response> {
-    if !state.config.dev_login || std::env::var_os("VERCEL").is_some() {
+    // On Vercel only a read-only deploy (the test site) offers it.
+    let on_vercel = std::env::var_os("VERCEL").is_some();
+    if !state.config.dev_login || (on_vercel && !state.config.read_only) {
         return Err(ApiError::NotFound);
     }
     let email = body.email.trim().to_lowercase();
@@ -317,12 +330,11 @@ pub async fn dev_login(
     } else {
         body.name
     };
-    let is_new = db::user_by_sub(state.pool()?, &format!("dev:{email}"))
-        .await?
-        .is_none();
+    let sub = format!("{DEV_SUB_PREFIX}{email}");
+    let is_new = db::user_by_sub(state.pool()?, &sub).await?.is_none();
     let user = db::upsert_user(
         state.pool()?,
-        &format!("dev:{email}"),
+        &sub,
         &email,
         &accounts::clean_line(&name),
         "",

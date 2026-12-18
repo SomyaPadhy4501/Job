@@ -111,8 +111,11 @@ pub struct Config {
     pub max_users: Option<i64>,
     /// `Secure` cookies with the `__Host-` prefix. On whenever `VERCEL` is set.
     pub secure_cookies: bool,
-    /// `POST /api/auth/dev-login`: only the local dev binary turns this on, and
-    /// never when `VERCEL` is set.
+    /// `POST /api/auth/dev-login`: email-only sign-in to a separate `dev:`
+    /// account. On in the local dev binary and on read-only Vercel deploys (the
+    /// test site); never on production. A server without it refuses sessions
+    /// of `dev:` accounts, so one made on the test site can't be used on the
+    /// real site (they share the database).
     pub dev_login: bool,
     /// Vercel Cron sends `Authorization: Bearer $CRON_SECRET`.
     pub cron_secret: Option<String>,
@@ -237,18 +240,19 @@ impl Config {
         let d = Config::default();
         let on_vercel = std::env::var_os("VERCEL").is_some();
         let max_users = env_int("MAX_USERS", d.max_users.unwrap_or(0));
+        let read_only = read_only_from_env();
         Self {
             signups_open: env_flag("SIGNUPS_OPEN"),
             signup_allowlist: env_list("SIGNUP_ALLOWLIST"),
             owner_subs: env_list("OWNER_SUBS"),
             max_users: (max_users > 0).then_some(max_users),
             secure_cookies: on_vercel || env_flag("COOKIE_SECURE"),
-            dev_login: false,
+            dev_login: read_only,
             cron_secret: std::env::var("CRON_SECRET")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| s.len() >= 16),
-            read_only: read_only_from_env(),
+            read_only,
             max_resumes: env_int("MAX_RESUMES", d.max_resumes),
             max_user_bytes: env_int("MAX_USER_BYTES", d.max_user_bytes),
             uploads_per_day: env_int("UPLOADS_PER_DAY", d.uploads_per_day),

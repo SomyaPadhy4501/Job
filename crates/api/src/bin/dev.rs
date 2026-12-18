@@ -4,8 +4,8 @@
 //!
 //! Unlike the Vercel function, this binary turns on
 //! `POST /api/auth/dev-login`, so the web app can be tried without a Google
-//! client id. Set `DEV_LOGIN=0` to turn it off. It is refused whenever
-//! `VERCEL` is set.
+//! client id. Set `DEV_LOGIN=0` to turn it off. On Vercel it exists only on
+//! read-only deploys (the test site, `Config::dev_login`).
 
 #[tokio::main]
 async fn main() {
