@@ -45,6 +45,8 @@ const safe = (fn) => async (args) => {
   }
 };
 
+const NOT_CONNECTED = "The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.";
+
 const server = new McpServer({ name: 'jobboard-agent', version: '1.5.11' });
 
 server.registerTool(
@@ -161,7 +163,7 @@ server.registerTool(
     const todo = item_ids?.length ? open.filter((i) => item_ids.includes(i.id)) : open.filter((i) => i.status === 'queued').slice(0, limit);
     if (!todo.length) return text('Nothing to do: no queued items' + (item_ids?.length ? ' with those ids' : '') + '.');
     const st = await browser.status();
-    if (!st.connected) return text("The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.");
+    if (!st.connected) return text(NOT_CONNECTED);
     const out = [];
     for (const item of todo) {
       if (item.status === 'queued') {
@@ -228,7 +230,7 @@ server.registerTool(
     const approved = (q.items || []).filter((i) => i.status === 'approved' && (!item_ids?.length || item_ids.includes(i.id)));
     if (!approved.length) return text('Nothing approved to send. The user approves applications on the Queue page.');
     const st = await browser.status();
-    if (!st.connected) return text("The extension in the agent browser isn't connected: open its side panel there and paste an autofill token from the board's Settings. Then run again.");
+    if (!st.connected) return text(NOT_CONNECTED);
     const out = [];
     for (const item of approved) {
       const claim = await portal.claim(item.id);

@@ -86,6 +86,12 @@ const SIGN_IN_STOPS = {
 const CONFIRMED =
   /thank(s| you)[^.]{0,40}(appl|interest|submitt)|application (has been |was )?(submitted|received|sent)|we('ve| have) received your application|successfully (submitted|applied)/i;
 
+// Whether `url` is the page's own address or one of its frames' (ignoring #).
+function fromThisPage(page, url) {
+  const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
+  return ours.has(String(url).split('#')[0]);
+}
+
 function chromiumPath() {
   // Playwright's own Chromium (`npm run setup` in the agent folder installs
   // it; the repo's scraper install of the same version works too).
@@ -286,8 +292,6 @@ export class Browser {
     return '';
   }
 
-  // `summary`: also collect this step's items for the approval summary
-  // (`page`: the step, from 0).
   // A tailored resume from the folder, handed to the extension so the fill
   // can attach it ("local:<company key>"; extension/tailored-local.js).
   async putTailored({ entry, base64 }) {
@@ -295,6 +299,8 @@ export class Browser {
     return sw.evaluate((a) => (globalThis.agentPutTailored ? globalThis.agentPutTailored(a) : { ok: false, error: 'the extension is older than 1.30.0' }), { entry, base64 });
   }
 
+  // `summary`: also collect this step's items for the approval summary
+  // (`page`: the step, from 0).
   async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [] } = {}) {
     const page = this.current();
     const sw = await this.worker();
@@ -315,11 +321,8 @@ export class Browser {
     // The questions waiting for you that it couldn't take, and why.
     if (report?.matching?.skipped?.length) log('matching', `skipped ${report.matching.skipped.join('; ')}`);
     // The report must come from this page (or a frame inside it).
-    if (report?.ok) {
-      const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
-      if (!ours.has(String(report.url).split('#')[0]))
-        return { ok: false, error: 'wrong_tab', message: `The fill answered from ${report.url}, not the agent's page.` };
-    }
+    if (report?.ok && !fromThisPage(page, report.url))
+      return { ok: false, error: 'wrong_tab', message: `The fill answered from ${report.url}, not the agent's page.` };
     return report;
   }
 
@@ -521,10 +524,7 @@ export class Browser {
     for (;;) {
       await page.bringToFront().catch(() => {});
       const r = await sw.evaluate((a) => globalThis.agentProbe(a), { url: page.url() }).catch(() => null);
-      if (r?.ok) {
-        const ours = new Set([page.url(), ...page.frames().map((f) => f.url())].map((u) => u.split('#')[0]));
-        if (ours.has(String(r.url).split('#')[0])) return r;
-      }
+      if (r?.ok && fromThisPage(page, r.url)) return r;
       if (Date.now() >= until) return null;
       await page.waitForTimeout(1000);
     }
