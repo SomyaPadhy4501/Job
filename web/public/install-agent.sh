@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Installs and starts the Job Board apply agent (macOS or Linux).
+#
+#   curl -fsSL https://job-two-xi.vercel.app/install-agent.sh | JOB_BOARD_AGENT_KEY=jbt_... JOB_BOARD_EXTENSION_KEY=jbt_... bash
+#
+# The board's Auto-apply page hands out that line with both keys filled in
+# (Set up the agent). It downloads the agent into ~/Downloads/job-board-agent
+# and the extension beside it (the agent's own browser loads that copy),
+# runs the agent's npm install and npm run setup (its packages come from
+# npm, its browser from Playwright's download server, as with the manual
+# steps), writes ~/.jobboard-agent/config.json (other settings there are
+# kept), and starts the agent now and whenever you log in. Running it again
+# updates everything in place. Needs Node.js 20 or newer.
+# JOB_BOARD_SITE picks another job board, JOB_BOARD_DIR another folder,
+# JOB_BOARD_ACCOUNTS (true/false) whether it signs in to job sites,
+# JOB_BOARD_TAILOR (off/ask/honest/aggressive) resume tailoring,
+# JOB_BOARD_HEADLESS (true/false) whether it runs without a window,
+# JOBBOARD_AGENT_HOME the settings folder, JOB_BOARD_NO_START=1 installs
+# without starting it. The keys go only into config.json.
+# Keep this file ASCII and write ${VAR}: macOS runs it with bash 3.2.
+set -euo pipefail
+SITE="${JOB_BOARD_SITE:-https://job-two-xi.vercel.app}"
+DIR="${JOB_BOARD_DIR:-$HOME/Downloads/job-board-agent}"
+EXT_DIR="$(dirname "${DIR}")/job-board-extension"
+AGENT_HOME="${JOBBOARD_AGENT_HOME:-$HOME/.jobboard-agent}"
+KEY='^jbt_[A-Za-z0-9_-]{43}$'
+
+case "${SITE}" in
+  https://* | http://localhost:* | http://127.0.0.1:*) ;;
+  *) echo "JOB_BOARD_SITE must start with https:// (or be localhost)."; exit 1 ;;
+esac
+if ! printf '%s' "${JOB_BOARD_AGENT_KEY:-}" | grep -Eq "${KEY}" || ! printf '%s' "${JOB_BOARD_EXTENSION_KEY:-}" | grep -Eq "${KEY}"; then
+  echo "Copy the command from the board's Auto-apply page (Set up the agent): it carries your keys."
+  exit 1
+fi
+has() { command -v "$1" >/dev/null 2>&1; }
+major=0
+if has node; then major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"; fi
+if [ "${major}" -lt 20 ]; then
+  echo "The agent needs Node.js 20 or newer. Install it from https://nodejs.org, then run this again."
+  exit 1
+fi
+
+is_agent() { [ -f "$1/package.json" ] && grep -q '"name": *"jobboard-agent"' "$1/package.json"; }
+is_extension() { [ -f "$1/manifest.json" ] && grep -q '"name": *"Job Board Capture"' "$1/manifest.json"; }
+# Never write over a folder that holds something else, or a git checkout.
+guard() {
+  if [ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ] && ! "$2" "$1"; then
+    echo "$1 already exists and isn't the $3. Nothing was changed."
+    exit 1
+  fi
+  if [ -d "$1" ] && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "$1 is inside a git checkout. Nothing was changed."
+    exit 1
+  fi
+}
+guard "${DIR}" is_agent agent
+guard "${EXT_DIR}" is_extension extension
+
+# A running agent holds its files: stop it (it starts again below).
+if [ -f "${AGENT_HOME}/runner.lock" ]; then
+  pid="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid' "${AGENT_HOME}/runner.lock" 2>/dev/null || true)"
+  if [ -n "${pid}" ] && ps -p "${pid}" -o command= 2>/dev/null | grep -q 'run\.js'; then
+    kill "${pid}" 2>/dev/null || true
+    echo "Stopped the running agent."
+  fi
+fi
+
+# Download and unzip in a temporary folder that is always removed. The
+# agent's packages (node_modules) are kept across updates.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+install_folder() { # zip name, target folder, check, name to keep
+  rm -rf "${tmp}/out"
+  mkdir -p "${tmp}/out"
+  curl -fsSL "${SITE}/downloads/$1" -o "${tmp}/download.zip"
+  if has unzip; then
+    unzip -q "${tmp}/download.zip" -d "${tmp}/out"
+  else
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${tmp}/download.zip" "${tmp}/out"
+  fi
+  src=""
+  for d in "${tmp}"/out/*/; do src="${d%/}"; break; done
+  if [ -z "${src}" ] || ! "$3" "${src}"; then
+    echo "The download ($1) isn't what it should be. Nothing was changed."
+    exit 1
+  fi
+  mkdir -p "$2"
+  for f in "$2"/* "$2"/.[!.]*; do
+    [ -e "${f}" ] || continue
+    [ "$(basename "${f}")" = "$4" ] && continue
+    rm -rf "${f}"
+  done
+  cp -R "${src}"/. "$2"/
+}
+echo "Downloading from ${SITE} ..."
+install_folder job-board-agent.zip "${DIR}" is_agent node_modules
+install_folder job-board-extension.zip "${EXT_DIR}" is_extension "-"
+printf '{"portal":"%s"}\n' "${SITE}" > "${EXT_DIR}/board.json"
+
+echo "Installing (a minute or two; its browser is about 150 MB the first time) ..."
+if ! (cd "${DIR}" && npm install --omit=dev --no-audit --no-fund --loglevel=error >/dev/null); then
+  echo "npm install failed. Run npm install in ${DIR} to see why."
+  exit 1
+fi
+if ! (cd "${DIR}" && npm run setup --silent >/dev/null); then
+  echo "The agent's browser didn't install. Run npm run setup in ${DIR} to see why."
+  exit 1
+fi
+
+# Settings: the keys and choices from the board; any other setting stays.
+mkdir -p "${AGENT_HOME}"
+JOB_BOARD_SITE="${SITE}" JOB_BOARD_EXT_DIR="${EXT_DIR}" node -e '
+const fs = require("fs");
+const file = process.argv[1];
+let c = {};
+try { c = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch {}
+const e = process.env;
+c.portalUrl = e.JOB_BOARD_SITE;
+c.agentToken = e.JOB_BOARD_AGENT_KEY;
+c.extensionToken = e.JOB_BOARD_EXTENSION_KEY;
+c.extensionDir = e.JOB_BOARD_EXT_DIR;
+c.accounts = e.JOB_BOARD_ACCOUNTS !== "false";
+if (/^(true|false)$/.test(e.JOB_BOARD_HEADLESS || "")) c.headless = e.JOB_BOARD_HEADLESS === "true";
+if (/^(off|ask|honest|aggressive)$/.test(e.JOB_BOARD_TAILOR || "")) c.tailor = e.JOB_BOARD_TAILOR;
+else if (!("tailor" in c)) c.tailor = "off";
+if (!("drafts" in c)) c.drafts = true;
+fs.writeFileSync(file, JSON.stringify(c, null, 2) + "\n", { mode: 0o600 });
+' "${AGENT_HOME}/config.json"
+
+if [ "${JOB_BOARD_NO_START:-}" = 1 ]; then
+  echo "Done: ${DIR}"
+  exit 0
+fi
+(cd "${DIR}" && node startup.js on)
+(cd "${DIR}" && nohup node run.js >>"${AGENT_HOME}/watch.out" 2>&1 &)
+echo "Done: the apply agent is running in the background and starts whenever you log in."
+echo "To stop it for good: npm run startup:off in ${DIR}, or disconnect it in the board's Settings."

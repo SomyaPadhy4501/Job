@@ -2,6 +2,11 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-18 (Auto-apply page: one command, like Autofill)
+- `/auto-apply` cut from 558 to ~260 lines: a missing resume/profile line only when missing, a status card for Greenhouse-type jobs (the extension in this browser), and "Set up the agent", which makes both agent keys and shows one install command (`agentInstallCommand` in `web/src/extension.js`) with folded Options (sign-ins, no window, tailoring). Muse and How it works are folded.
+- New `web/public/install-agent.ps1` / `.sh`: Node 20+ check, agent into Downloads/job-board-agent with the extension beside it, `npm install` + `npm run setup`, merges `config.json` (keys, choices; other settings kept), stops a running runner, starts it now and at sign-in. The `.ps1` runs in its own scope so `irm | iex` leaves nothing in the session.
+- Verified on Windows PowerShell 5.1: fresh install, update (packages kept, settings kept), both refusals, and the page's flow end to end (keys made on the local board, installed, the agent connected its own extension headless and worked a queued job). The `.sh` ran under Git Bash, not on macOS. Web build and 7 web tests pass.
+
 ### Done 2026-12-18 (extension 1.32.3)
 - Merged onto `dev` (1.32.2): Workday disclosure menus are waited for, their choices kept for the queue, and exact saved answers retried locally (`savedAnswer(…, exactOnly)`). A protected-veteran answer alone doesn't establish military history. Tyson's gender and race/ethnicity wording is recognized and matched to explicit profile choices; the US country suffix is ignored, non-Hispanic qualifiers need an explicit No, and ambiguous options stop. EEO options keep up to 240 characters in the summary.
 - Auto-apply never takes over your window: `reveal` (a hidden search box listing nothing) brings the run window forward only with "Open auto-apply windows in front" ticked; otherwise it answers `{ shown: false }` and that box comes back as a question. Windows still open unfocused. New worker test; R-I5 updated in CODEX.md and CODEX-RULES.html.
