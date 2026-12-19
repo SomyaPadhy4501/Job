@@ -873,13 +873,23 @@ pub async fn review(
         return Ok(Json(json!({ "status": "none" })));
     }
 
-    let key = {
+    // What the review was made from: the job and the picked resumes, taken
+    // by id so a reshuffle of the rule ranking (skill weights move hourly,
+    // meaning arrives later) still finds the saved review. Reviews saved
+    // before this used the ranking order; those are still accepted.
+    let key_of = |by_id: bool| {
+        let mut parts: Vec<&(Uuid, ReviewResume)> = picked.iter().collect();
+        if by_id {
+            parts.sort_by_key(|(id, _)| *id);
+        }
         let mut made_of = format!("{}\n{}\n", job.job_title, target.description);
-        for (id, r) in &picked {
+        for (id, r) in parts {
             made_of.push_str(&format!("{id}\n{}\n", r.text));
         }
         semantic::fingerprint(&format!("review-{}", match_review::VERSION), &made_of)
     };
+    let key = key_of(true);
+    let ranked_key = key_of(false);
     let cached = db::semantic::review(pool, user_id, job.id)
         .await
         .map_err(|e| {
@@ -890,7 +900,7 @@ pub async fn review(
             keys.decrypt_json::<CachedReview>(Field::MatchReview, &user_id, &enc)
                 .ok()
         })
-        .filter(|c| c.key == key);
+        .filter(|c| c.key == key || c.key == ranked_key);
     if let Some(c) = cached {
         return Ok(Json(review_body(&c, &scored.loaded, true)));
     }
