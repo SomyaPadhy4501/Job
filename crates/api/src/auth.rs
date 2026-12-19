@@ -224,7 +224,7 @@ fn google_error(e: GoogleError) -> ApiError {
             ApiError::Unavailable("Google sign-in isn't configured on this server.".into())
         }
         GoogleError::KeysUnavailable(why) => {
-            eprintln!("google keys: {why}");
+            tracing::warn!("google keys: {why}");
             ApiError::Unavailable("Google sign-in is unavailable. Try again shortly.".into())
         }
         GoogleError::EmailUnverified => {

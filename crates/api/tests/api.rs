@@ -9374,3 +9374,41 @@ async fn alexa_without_a_secret_links_nobody_and_refuses_other_skills() {
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn browser_error_reports_are_taken_signed_out_and_bounded() {
+    let Some(app) = app() else { return };
+    let mut b = Browser::new(&app);
+    let one = json!({ "kind": "error", "message": "TypeError: x is undefined", "page": "/queue?token=abc" });
+    let res = b
+        .json(
+            Method::POST,
+            "/api/telemetry/browser",
+            json!({ "errors": [one] }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "no sign-in needed");
+
+    let many: Vec<Value> = (0..11).map(|_| one.clone()).collect();
+    let res = b
+        .json(
+            Method::POST,
+            "/api/telemetry/browser",
+            json!({ "errors": many }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "at most 10 per report");
+}
+
+#[tokio::test]
+async fn an_api_error_still_answers_json_through_the_trace_layer() {
+    let Some(app) = app() else { return };
+    let mut b = Browser::new(&app);
+    // The trace middleware wraps every route, the fallback included.
+    let res = b.get("/api/no-such-route").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(res.json()["code"], "not_found");
+    let res = b.get("/api/me/profile").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(res.json()["code"], "unauthorized");
+}

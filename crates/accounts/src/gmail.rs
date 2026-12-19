@@ -202,7 +202,7 @@ impl GmailClient {
             || redirect.starts_with("http://localhost:")
             || redirect.starts_with("http://127.0.0.1:");
         if !ok {
-            eprintln!("GMAIL_REDIRECT_URI must be https (or http on localhost); Gmail is off");
+            tracing::warn!("GMAIL_REDIRECT_URI must be https (or http on localhost); Gmail is off");
             return None;
         }
         Some(Self::new(id, secret, redirect, Endpoints::default()))

@@ -139,7 +139,7 @@ fn model_list(value: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for m in value.split(',').map(str::trim).filter(|m| !m.is_empty()) {
         if !gemini::valid_model(m) {
-            eprintln!("drafts: {m:?} isn't a model id; skipped");
+            tracing::warn!("drafts: {m:?} isn't a model id; skipped");
         } else if !out.iter().any(|o| o == m) && out.len() < MAX_MODELS {
             out.push(m.to_owned());
         }
@@ -189,14 +189,14 @@ impl Settings {
             groq_model: match env_opt("GROQ_MODEL") {
                 Some(m) if groq::valid_model(&m) && m != tailor_model => m,
                 Some(m) if m == tailor_model => {
-                    eprintln!(
+                    tracing::warn!(
                         "drafts: GROQ_MODEL {m:?} is reserved for resume tailoring; using {}",
                         d.groq_model
                     );
                     d.groq_model
                 }
                 Some(m) => {
-                    eprintln!(
+                    tracing::warn!(
                         "drafts: GROQ_MODEL {m:?} isn't a model id; using {}",
                         d.groq_model
                     );
@@ -299,7 +299,7 @@ async fn generate(
         {
             Ok(done) => return Ok(done),
             Err(e) if state.groq.is_none() => return Err(e),
-            Err(e) => eprintln!("draft: gemini: {e}; trying Groq for the choices"),
+            Err(e) => tracing::warn!("draft: gemini: {e}; trying Groq for the choices"),
         }
         if let Some(groq) = &state.groq {
             let body = drafting::chat_body(&settings.groq_model, materials, asked);
@@ -321,9 +321,9 @@ async fn generate(
             Ok(raw) if drafting::readable(&raw) || state.gemini.is_none() => {
                 return Ok((format!("groq:{}", settings.groq_model), raw));
             }
-            Ok(_) => eprintln!("draft: groq: answer wasn't the JSON asked for; trying Gemini"),
+            Ok(_) => tracing::warn!("draft: groq: answer wasn't the JSON asked for; trying Gemini"),
             Err(e) if state.gemini.is_none() => return Err(e),
-            Err(e) => eprintln!("draft: groq: {e}; trying Gemini"),
+            Err(e) => tracing::warn!("draft: groq: {e}; trying Gemini"),
         }
     }
     let gemini = state
@@ -535,13 +535,13 @@ pub async fn draft(
             ));
         }
         Err(GeminiError::TimedOut) => {
-            eprintln!("draft: Gemini took too long");
+            tracing::warn!("draft: Gemini took too long");
             return Err(ApiError::Unavailable(
                 "The AI took too long this time. Try again in a minute.".into(),
             ));
         }
         Err(err) => {
-            eprintln!("draft: {err}");
+            tracing::error!("draft: {err}");
             return Err(ApiError::Unavailable(
                 "AI drafts aren't working right now. Try again later.".into(),
             ));
@@ -624,7 +624,7 @@ pub(crate) async fn research_company(
         None
     };
     if let Some(notes) = from_board {
-        eprintln!("draft: company notes from its careers board");
+        tracing::info!("draft: company notes from its careers board");
         remember(key, Some(notes.clone()));
         return Some(notes);
     }
@@ -638,7 +638,7 @@ pub(crate) async fn research_company(
     {
         Ok((model, raw)) => {
             let notes = drafting::research_notes(&raw);
-            eprintln!(
+            tracing::info!(
                 "draft: company research by {model}: {}",
                 if notes.is_some() {
                     "found"
@@ -650,7 +650,7 @@ pub(crate) async fn research_company(
         }
         Err(e) => {
             // Out of quota or overloaded: don't ask again for every draft.
-            eprintln!("draft: company research failed: {e}; not asking again for 10 minutes");
+            tracing::warn!("draft: company research failed: {e}; not asking again for 10 minutes");
             remember_for(key, None, RESEARCH_FAILED_FOR);
             return None;
         }

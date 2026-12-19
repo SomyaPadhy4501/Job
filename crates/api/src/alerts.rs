@@ -549,7 +549,7 @@ pub async fn run(State(state): State<AppState>, headers: HeaderMap) -> ApiResult
     for row in db::alerts::due_alerts(pool, RUN_BATCH).await? {
         // One alert's failure (a key that can't decrypt it) doesn't stop the rest.
         if let Err(e) = run_one(&state, &row, now, &mut stats).await {
-            eprintln!("alerts: alert run failed: {e:?}");
+            tracing::error!("alerts: alert run failed: {e:?}");
         }
     }
     stats.remaining = db::alerts::count_due(pool).await?;

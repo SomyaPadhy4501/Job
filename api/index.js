@@ -8,6 +8,8 @@
  * Static frontend (web/dist/) is served by Vercel's CDN directly; the
  * express.static() call in server.js is a no-op in this environment.
  */
+// First, before express and pg load, so their instrumentation applies.
+require('../src/telemetry').init('jobboard-node-api');
 const { createApp } = require('../src/api/server');
 
 module.exports = createApp();

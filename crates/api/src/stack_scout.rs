@@ -118,7 +118,7 @@ async fn get(path: &str, deadline: Instant) -> Option<Value> {
     }
     let res = req.send().await.ok()?;
     if !res.status().is_success() {
-        eprintln!("stack scout: GitHub HTTP {}", res.status().as_u16());
+        tracing::warn!("stack scout: GitHub HTTP {}", res.status().as_u16());
         return None;
     }
     res.json().await.ok()
@@ -317,7 +317,7 @@ pub async fn scout(company: &str, budget: Duration) -> Option<Stack> {
         None => None,
     }
     .filter(|s| !s.is_empty());
-    eprintln!(
+    tracing::info!(
         "stack scout: {}",
         match &found {
             Some(s) => format!(

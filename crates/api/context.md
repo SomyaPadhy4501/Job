@@ -5,7 +5,7 @@
 Crate root of `api`: the HTTP layer of the Rust backend (Axum 0.8). It is a library (`api::router`, `api::AppState`, `api::Config`) shared by the Vercel function and a local dev binary, plus integration tests. Handlers live in `src/`; this folder holds the manifest and the `tests/` dir.
 
 ## How it fits
-- Top layer (accounts -> db -> api). Depends on `accounts`, `db`, axum (multipart), sqlx, reqwest, tower-http, jiff (Alexa time zones), rustls-webpki/pki-types/webpki-roots (Alexa signature verification). Dev-deps: `accounts` with feature `test-util`, tower `util`, url.
+- Top layer (accounts -> db -> api). Depends on `accounts`, `db`, axum (multipart), sqlx, reqwest, tower-http (catch-panic), tracing + OpenTelemetry (`opentelemetry*`, `tracing-opentelemetry`, `tracing-subscriber`; see `src/telemetry.rs`), jiff (Alexa time zones), rustls-webpki/pki-types/webpki-roots (Alexa signature verification). Dev-deps: `accounts` with feature `test-util`, tower `util`, url.
 - Binaries: `[[bin]] dev` = `src/bin/dev.rs` (local server, port 4100). The deployed entry is **not** here: it is `/api/server.rs` in the repo root package `jobboard-functions`, which calls `api::router(api::AppState::from_env())`; `vercel.json` rewrites `/api/:path*` to it (30 s max).
 - Callers of the HTTP surface: `web/` (cookie), `extension/` (token `autofill`), `agent/` (token `agent`), Muse (token `muse` via `/api/mcp`), Siri shortcut (`voice`), Alexa, Telegram, Vercel Cron / GitHub Actions (cron secrets).
 

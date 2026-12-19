@@ -18,6 +18,7 @@ const {
 } = require('../db');
 const aiTagger = require('./ai-tagger');
 const log = require('../logger');
+const telemetry = require('../telemetry');
 
 async function runWithConcurrency(items, limit, worker) {
   const out = [];
@@ -32,17 +33,26 @@ async function runWithConcurrency(items, limit, worker) {
   return out;
 }
 
-async function fetchCompanySafe(company) {
-  const collector = getCollector(company.source);
-  if (!collector) {
-    return { company, ok: false, jobs: [], error: `Unknown source: ${company.source}` };
-  }
-  try {
-    const jobs = await collector.fetchCompany(company);
-    return { company, ok: true, jobs };
-  } catch (err) {
-    return { company, ok: false, jobs: [], error: err.message || String(err) };
-  }
+// One span per company fetched (`collect greenhouse`, with the slug), so a
+// failing source shows on the dashboard with its error and stack.
+function fetchCompanySafe(company) {
+  const attributes = { 'collector.source': company.source, 'collector.company': company.slug || company.name || '' };
+  return telemetry.withSpan(`collect ${company.source}`, attributes, async (span) => {
+    const collector = getCollector(company.source);
+    if (!collector) {
+      const error = `Unknown source: ${company.source}`;
+      telemetry.fail(span, new Error(error));
+      return { company, ok: false, jobs: [], error };
+    }
+    try {
+      const jobs = await collector.fetchCompany(company);
+      span.setAttribute('collector.jobs', jobs.length);
+      return { company, ok: true, jobs };
+    } catch (err) {
+      telemetry.fail(span, err);
+      return { company, ok: false, jobs: [], error: err.message || String(err) };
+    }
+  });
 }
 
 // Closed postings (src/services/closed.js). Runs after the upsert, so this
@@ -85,7 +95,26 @@ async function closeMissing(results, since, runId) {
   }
 }
 
-async function collectAll({ companies = SCHEDULED_COMPANIES } = {}) {
+// A whole run is one trace (`collection`), with a child span per company.
+function collectAll({ companies = SCHEDULED_COMPANIES } = {}) {
+  return telemetry.withSpan('collection', { 'collection.companies': companies.length }, async (span) => {
+    const result = await runCollection(companies);
+    span.setAttributes({
+      'collection.run_id': String(result.runId ?? ''),
+      'collection.companies_ok': result.companiesOk,
+      'collection.companies_failed': result.companiesFail,
+      'collection.inserted': result.inserted,
+      'collection.updated': result.updated,
+      'collection.kept': result.kept,
+    });
+    if (result.companiesOk === 0 && companies.length) {
+      telemetry.fail(span, new Error('no company could be fetched'));
+    }
+    return result;
+  });
+}
+
+async function runCollection(companies) {
   // The Postgres store is async and the SQLite one isn't; await works for both.
   // Without it the run id was a Promise, and prune / finishRun raced the
   // process exit in GitHub Actions.

@@ -460,7 +460,7 @@ pub async fn token(
             "Too many token requests today.",
         ),
         Err(e) => {
-            eprintln!("alexa token: {e:?}");
+            tracing::error!("alexa token: {e:?}");
             oauth_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
@@ -580,7 +580,7 @@ pub async fn skill(
     if s.verify_requests {
         let stamp = req["request"]["timestamp"].as_str().unwrap_or("");
         if let Err(why) = crate::alexa_verify::check(&state.http, &headers, &body, stamp).await {
-            eprintln!("alexa: refused a request: {why}");
+            tracing::warn!("alexa: refused a request: {why}");
             return StatusCode::BAD_REQUEST.into_response();
         }
     }
@@ -591,7 +591,7 @@ pub async fn skill(
             .or_else(|| req["session"]["application"]["applicationId"].as_str())
             .unwrap_or("");
         if from != skill_id {
-            eprintln!("alexa: refused a request from another skill");
+            tracing::warn!("alexa: refused a request from another skill");
             return StatusCode::BAD_REQUEST.into_response();
         }
     }
@@ -613,7 +613,7 @@ pub async fn skill(
         Ok(Some(user)) => user,
         Ok(None) => return link_first(),
         Err(e) => {
-            eprintln!("alexa: {e:?}");
+            tracing::error!("alexa: {e:?}");
             return answer(
                 &voice::ended("Sorry, the job board had a problem. Try again in a minute."),
                 &attributes,
@@ -656,7 +656,7 @@ pub async fn skill(
             Ok(Err(ApiError::TooMany(why))) => voice::ended(why),
             Ok(Err(ApiError::BadRequest(why) | ApiError::Forbidden(why))) => voice::say(why),
             Ok(Err(e)) => {
-                eprintln!("alexa: {e:?}");
+                tracing::error!("alexa: {e:?}");
                 voice::ended("Sorry, the job board had a problem. Try again in a minute.")
             }
             Err(_) => voice::say(

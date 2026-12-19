@@ -161,7 +161,7 @@ impl CloudflareClient {
             }
             let got = match self.run(model, part, dims, left).await {
                 Err(GeminiError::Refused(400)) if part.len() > 1 => {
-                    eprintln!(
+                    tracing::warn!(
                         "cloudflare: {model}: refused {} texts; sending them in halves",
                         part.len()
                     );
@@ -171,7 +171,7 @@ impl CloudflareClient {
                     continue;
                 }
                 Err(GeminiError::Refused(400)) if part[0].chars().count() > SHORT_TEXT_CHARS => {
-                    eprintln!("cloudflare: {model}: refused one text; sending it cut short");
+                    tracing::warn!("cloudflare: {model}: refused one text; sending it cut short");
                     let short = [crate::truncate_chars(&part[0], SHORT_TEXT_CHARS).to_owned()];
                     let left = deadline.saturating_duration_since(Instant::now());
                     self.run(model, &short, dims, left).await
@@ -181,13 +181,13 @@ impl CloudflareClient {
             match got {
                 Ok(vectors) => out.extend(vectors),
                 Err(e) => {
-                    eprintln!("cloudflare: {model}: embed: {e}");
+                    tracing::warn!("cloudflare: {model}: embed: {e}");
                     self.rest(&e);
                     return Err(e);
                 }
             }
         }
-        eprintln!("cloudflare: {model}: embedded {}", out.len());
+        tracing::info!("cloudflare: {model}: embedded {}", out.len());
         Ok(out)
     }
 
@@ -219,7 +219,7 @@ impl CloudflareClient {
             .await
             .inspect_err(|e| self.rest(e))?;
         let text = parse_chat(&reply)?;
-        eprintln!("cloudflare: {model}: answered, {} chars", text.len());
+        tracing::info!("cloudflare: {model}: answered, {} chars", text.len());
         Ok(text)
     }
 
@@ -263,7 +263,7 @@ impl CloudflareClient {
                 .and_then(|v| v.pointer("/errors/0/code")?.as_u64())
                 .map(|c| format!(" code {c}"))
                 .unwrap_or_default();
-            eprintln!("cloudflare: {model}: HTTP {status}{code}");
+            tracing::warn!("cloudflare: {model}: HTTP {status}{code}");
             return Err(match status {
                 429 | 503 | 504 => GeminiError::Busy(status),
                 s if s >= 500 => GeminiError::Unavailable(format!("HTTP {s}")),

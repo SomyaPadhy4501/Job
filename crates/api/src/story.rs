@@ -48,7 +48,7 @@ pub async fn for_drafts(state: &AppState, user_id: Uuid) -> Option<Story> {
         Ok(Some((story, _))) if !story.is_empty() => Some(story),
         Ok(_) => None,
         Err(e) => {
-            eprintln!("draft: story unavailable: {e:?}");
+            tracing::error!("draft: story unavailable: {e:?}");
             None
         }
     }

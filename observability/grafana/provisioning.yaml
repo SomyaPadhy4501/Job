@@ -1,0 +1,11 @@
+# Loads jobboard.json into the local Grafana of the `lgtm` service in
+# compose.yaml (grafana/otel-lgtm). Grafana Cloud doesn't use this file:
+# there the dashboard is imported by hand (observability/README.md).
+apiVersion: 1
+
+providers:
+  - name: "Job board"
+    type: file
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/jobboard
+      foldersFromFilesStructure: false

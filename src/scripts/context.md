@@ -12,7 +12,7 @@ Command-line entry points for the Node side: the one-shot collect run used by Gi
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `collect-once.js` | One-shot `collectAll`; `--source <name>` (includes `cadence: daily` entries), `--cadence <name>`, `--rotate` (alternate half of list per 3-h slot), `FETCH_MINUTES` deadline via `setDeadline` | CLI (`npm run collect`) | `REQUIRE_DATABASE_URL=1` (set in Actions) aborts when no `DATABASE_URL`, so a run can't silently write to a throwaway SQLite. R-G6. |
+| `collect-once.js` | One-shot `collectAll` (telemetry `init('jobboard-collector')` first, `shutdown()` before exit so spans/logs are sent); `--source <name>` (includes `cadence: daily` entries), `--cadence <name>`, `--rotate` (alternate half of list per 3-h slot), `FETCH_MINUTES` deadline via `setDeadline` | CLI (`npm run collect`) | `REQUIRE_DATABASE_URL=1` (set in Actions) aborts when no `DATABASE_URL`, so a run can't silently write to a throwaway SQLite. R-G6. |
 | `init-db.js` | Creates/opens SQLite and prints tables | CLI (`npm run init-db`) | SQLite only (uses `.prepare`). |
 | `backfill-derived.js` | Recomputes sponsorship, restriction, `yoe_min`, entry/mid flags from stored text; `--apply`, `--country DE` | CLI (`npm run backfill-derived`) | Both backends. Idempotent (pure function of stored text). Run after ANY rule change (R-H4); preview dry-run first. |
 | `reclassify-sponsorship.js` | Re-runs only the sponsorship classifier on all Neon rows | CLI (`npm run reclassify`) | Postgres only. Refuses `--apply` if `AI_TAGGING=true`. Older/narrower than backfill-derived. |

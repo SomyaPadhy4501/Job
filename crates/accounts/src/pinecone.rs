@@ -218,7 +218,9 @@ impl PineconeClient {
             return None;
         }
         let Some(host) = valid_host(&host) else {
-            eprintln!("PINECONE_INDEX_HOST isn't a Pinecone index host; answer search stays off");
+            tracing::warn!(
+                "PINECONE_INDEX_HOST isn't a Pinecone index host; answer search stays off"
+            );
             return None;
         };
         Some(Self::new(host, key))
@@ -276,7 +278,7 @@ impl PineconeClient {
             },
         };
         if let Err(e) = &result {
-            eprintln!("pinecone {action}: {e}");
+            tracing::warn!("pinecone {action}: {e}");
             self.rest(e);
         }
         result

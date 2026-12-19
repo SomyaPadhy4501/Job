@@ -4,6 +4,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { navigate } from './router.jsx';
+import { tracedFetch } from './telemetry.js';
 
 export class ApiError extends Error {
   constructor(message, status, code) {
@@ -15,7 +16,8 @@ export class ApiError extends Error {
 
 async function reach(path, init) {
   try {
-    return await fetch(path, init);
+    // Reports 5xx/network failures with the server's trace id (telemetry.js).
+    return await tracedFetch(path, init);
   } catch {
     throw new ApiError("Couldn't reach the server. Check your connection.", 0, 'network');
   }

@@ -136,14 +136,14 @@ impl Settings {
         let cf_account = env_opt("CF_ACCOUNT_ID").filter(|a| {
             let ok = cloudflare::valid_account(a);
             if !ok {
-                eprintln!("CF_ACCOUNT_ID isn't a Cloudflare account id; not using Cloudflare");
+                tracing::warn!("CF_ACCOUNT_ID isn't a Cloudflare account id; not using Cloudflare");
             }
             ok
         });
         let cf_model = match env_opt("CF_EMBED_MODEL") {
             Some(m) if cloudflare::valid_model(&m) => m,
             Some(m) => {
-                eprintln!(
+                tracing::warn!(
                     "CF_EMBED_MODEL {m:?} isn't a model id; using {}",
                     d.cf_model
                 );
@@ -154,7 +154,7 @@ impl Settings {
         let cf_review_model = match env_opt("CF_REVIEW_MODEL") {
             Some(m) if cloudflare::valid_model(&m) => m,
             Some(m) => {
-                eprintln!(
+                tracing::warn!(
                     "CF_REVIEW_MODEL {m:?} isn't a model id; using {}",
                     d.cf_review_model
                 );
@@ -165,7 +165,7 @@ impl Settings {
         let gemini_model = match env_opt("GEMINI_EMBED_MODEL") {
             Some(m) if gemini::valid_model(&m) => m,
             Some(m) => {
-                eprintln!(
+                tracing::warn!(
                     "GEMINI_EMBED_MODEL {m:?} isn't a model id; using {}",
                     d.gemini_model
                 );
@@ -299,7 +299,7 @@ async fn count_use(state: &AppState, embedder: &Embedder, inputs: &[EmbedInput])
     let Ok(pool) = state.pool() else { return };
     let (bucket, _, used) = embedder.cron_cap(inputs);
     if let Err(e) = db::bump_counter(pool, "global", bucket, &crate::http::today(), used).await {
-        eprintln!("embed counter: {e}");
+        tracing::warn!("embed counter: {e}");
     }
 }
 
@@ -377,7 +377,7 @@ async fn save_resume_vector(
     };
     let enc = keys.encrypt_json(Field::ResumeEmbedding, &user_id, &stored);
     if let Err(e) = db::semantic::set_resume_vector(pool, user_id, side.id, Some(&enc)).await {
-        eprintln!("resume vector not stored: {e}");
+        tracing::warn!("resume vector not stored: {e}");
     }
 }
 
@@ -386,7 +386,7 @@ async fn save_job_vector(state: &AppState, model: &str, job_id: i32, vector: &[f
     if let Err(e) =
         db::semantic::set_job_vector(pool, job_id, model, &semantic::literal(vector)).await
     {
-        eprintln!("job vector not stored: {e}");
+        tracing::warn!("job vector not stored: {e}");
     }
 }
 
@@ -419,7 +419,7 @@ pub async fn similarities(
     match try_similarities(state, user_id, profile, job, loaded).await {
         Ok(sims) => sims,
         Err(e) => {
-            eprintln!("semantic match skipped: {e:?}");
+            tracing::warn!("semantic match skipped: {e:?}");
             HashMap::new()
         }
     }
@@ -515,10 +515,10 @@ pub async fn forget_resume(state: &AppState, user_id: Uuid, resume_id: Option<Uu
     if let Some(id) = resume_id
         && let Err(e) = db::semantic::set_resume_vector(pool, user_id, id, None).await
     {
-        eprintln!("resume vector not cleared: {e}");
+        tracing::warn!("resume vector not cleared: {e}");
     }
     if let Err(e) = db::semantic::clear_reviews(pool, user_id).await {
-        eprintln!("match reviews not cleared: {e}");
+        tracing::warn!("match reviews not cleared: {e}");
     }
 }
 
@@ -702,7 +702,7 @@ async fn meaning_ranks(state: &AppState, user_id: Uuid, job_id: i32) -> HashMap<
                     }
                     Ok(None) => continue,
                     Err(e) => {
-                        eprintln!("meaning rank: {e}");
+                        tracing::warn!("meaning rank: {e}");
                         continue;
                     }
                 }
@@ -754,7 +754,7 @@ async fn ask_review(
     let checked = |model: String, raw: &str, last: &mut GeminiError| {
         let got = match_review::read_reply(raw, resumes).map(|r| (model.clone(), r));
         if got.is_none() {
-            eprintln!("match review: {model}: answer wasn't the JSON asked for");
+            tracing::warn!("match review: {model}: answer wasn't the JSON asked for");
             *last = GeminiError::BadResponse;
         }
         got
@@ -778,7 +778,7 @@ async fn ask_review(
                 }
             }
             Err(e) => {
-                eprintln!("match review: gemini: {e}");
+                tracing::warn!("match review: gemini: {e}");
                 last = e;
             }
         }
@@ -801,7 +801,7 @@ async fn ask_review(
                 }
             }
             Err(e) => {
-                eprintln!("match review: groq: {e}");
+                tracing::warn!("match review: groq: {e}");
                 last = e;
             }
         }
@@ -819,7 +819,7 @@ async fn ask_review(
                 }
             }
             Err(e) => {
-                eprintln!("match review: cloudflare: {e}");
+                tracing::warn!("match review: cloudflare: {e}");
                 last = e;
             }
         }
@@ -883,7 +883,7 @@ pub async fn review(
     let cached = db::semantic::review(pool, user_id, job.id)
         .await
         .map_err(|e| {
-            eprintln!("match review cache: {e}");
+            tracing::warn!("match review cache: {e}");
             ApiError::Unavailable(NO_TABLES.into())
         })?
         .and_then(|enc| {
@@ -927,7 +927,7 @@ pub async fn review(
     let (model, review) = ask_review(&state, &prompt, &resumes, started)
         .await
         .map_err(|e| {
-            eprintln!("match review: every provider failed; last: {e}");
+            tracing::error!("match review: every provider failed; last: {e}");
             busy(&e)
         })?;
 
@@ -965,7 +965,7 @@ pub async fn review(
     };
     let enc = keys.encrypt_json(Field::MatchReview, &user_id, &c);
     if let Err(e) = db::semantic::set_review(pool, user_id, job.id, &enc).await {
-        eprintln!("match review not cached: {e}");
+        tracing::warn!("match review not cached: {e}");
     }
     Ok(Json(review_body(&c, &scored.loaded, false)))
 }
@@ -1127,7 +1127,7 @@ pub async fn jobs_for_resume(
         })?;
 
     let no_tables = |e: ApiError| {
-        eprintln!("jobs for resume: {e:?}");
+        tracing::error!("jobs for resume: {e:?}");
         ApiError::Unavailable(NO_TABLES.into())
     };
     let vector = match stored_vectors(&state, user_id)

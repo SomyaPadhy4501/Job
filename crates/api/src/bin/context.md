@@ -6,7 +6,7 @@ The local development server for the `/api` router. It is not deployed; producti
 
 ## How it fits
 - Declared in `crates/api/Cargo.toml` as `[[bin]] name = "dev"`. Run with `cargo run -p api --bin dev` or `docker compose up -d api` (port 4100, `API_ADDR` overrides).
-- Builds `api::Config::from_env()`, then sets `dev_login = true` unless `VERCEL` is set or `DEV_LOGIN=0`, and `signups_open = true` unless `SIGNUPS_OPEN` is set, then serves `api::router(AppState::from_env_with(config))` with `axum::serve`.
+- Calls `api::telemetry::init("jobboard-api")` first (stderr logging; OTLP export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set), then builds `api::Config::from_env()`, then sets `dev_login = true` unless `VERCEL` is set or `DEV_LOGIN=0`, and `signups_open = true` unless `SIGNUPS_OPEN` is set, then serves `api::router(AppState::from_env_with(config))` with `axum::serve`.
 - The Vite dev server (`web/vite.config.js`, `cd web && npm run dev`, :5173) proxies `/api` here.
 
 ## Files

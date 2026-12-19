@@ -7,7 +7,8 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 ## How it fits
 - Shared by `/api/server.rs` (Vercel) and `bin/dev.rs`. Callers: web (cookie), extension (`autofill` token), apply agent (`agent`), Muse (`muse`), Siri (`voice`), Alexa (`alexa`/Amazon signature), Telegram, cron.
 - Calls `db::*` (all SQL) and `accounts::*` (crypto, parsing, matching, AI bodies). Outbound HTTP via `reqwest` (Gemini/Groq/Cloudflare/Telegram/GitHub/Greenhouse/Lever/Ashby/Gmail/Google).
-- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
+- Logging: use `tracing::{info,warn,error}!`, not `eprintln!` (only `telemetry.rs` uses `eprintln!`, before a subscriber exists). An `error!` inside a request marks its trace failed.
+- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: `telemetry::trace_request` (outermost) and `CatchPanicLayer`, 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
 
 ## Route-group -> file map
 | Route group | Auth | File(s) |
@@ -34,12 +35,14 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
 | `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
 | `/api/health`, `/api/health/db` | none | `lib.rs` |
+| `/api/telemetry/browser` | none (60 reports/min per instance) | `telemetry.rs` |
 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
 | `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env` |
-| `error.rs` | `ApiError` -> JSON `{error, code}` with status | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
+| `error.rs` | `ApiError` -> JSON `{error, code}` with status; tags the response with `telemetry::ErrorCode` | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
+| `telemetry.rs` | OpenTelemetry: `tracing` subscriber (stderr + OTLP logs with file:line), a server span per request (`trace_request` middleware, honours `traceparent`, answers `x-trace-id`), `http.server.request.duration`, one `http.server_error` log per 5xx, panic hook + `CatchPanicLayer` handler, flush-before-answer on Vercel, browser error intake | `init`, `trace_request`, `panic_response`, `browser`, `ErrorCode`, `TRACE_HEADER`, `MAX_BROWSER_BODY` | Exports only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; route templates only, never bodies/ids/IPs (R-A8). Sends through workspace reqwest 0.12 (no aws-lc). Dashboard field names: `observability/grafana/context.md` |
 | `http.rs` | Cookies, client IP, `JsonBody`, id parse, quota periods, CSRF layer | `csrf`, `set_cookie`, `cookie`, `client_ip`, `parse_id`, `today`, `this_month`, `attachment` | CSRF = `X-Requested-With: fetch` + same-site Origin (R-E5) |
 | `roles.rs` | Roles, deny by default | `Role`, `Owner` extractor (Google `sub` in `OWNER_SUBS`) | Tokens never grant Owner |
 | `auth.rs` | Google sign-in, sessions, rate limits | `Signed`, `session_layer`, `rate_limit`, `config`, `google_sign_in`, `dev_login`, `clear_cookies`, `SESSION_DAYS 30`, `ABSOLUTE_DAYS 90`, `REAUTH_MINUTES 10` | Cookie `__Host-jb_sid` when secure |

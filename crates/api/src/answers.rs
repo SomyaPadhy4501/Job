@@ -47,7 +47,7 @@ pub async fn all(state: &AppState, user_id: Uuid) -> ApiResult<Vec<AnswerView>> 
                 company: e.company,
                 updated_at: row.updated_at,
             }),
-            Err(err) => eprintln!("answer {} unreadable: {err}", row.id),
+            Err(err) => tracing::error!("answer {} unreadable: {err}", row.id),
         }
     }
     Ok(out)

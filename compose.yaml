@@ -13,6 +13,14 @@
 #
 # The Node backend uses none of this: it still runs on SQLite, or on
 # DATABASE_URL, as before.
+#
+# Telemetry, locally (observability/README.md): the `lgtm` service is Grafana
+# with Tempo (traces), Loki (logs) and Prometheus (metrics) behind one OTLP
+# receiver, with the job board dashboard already loaded.
+#
+#   docker compose up -d lgtm                         # Grafana on :3000 (LGTM_GRAFANA_PORT)
+#   API_OTLP_ENDPOINT=http://lgtm:4318 docker compose up -d api
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 npm start
 
 x-rust: &rust
   image: rust:1.96-slim-bookworm
@@ -89,6 +97,9 @@ services:
       # index with integrated embedding on the field `question`.
       PINECONE_API_KEY: ${PINECONE_API_KEY:-}
       PINECONE_INDEX_HOST: ${PINECONE_INDEX_HOST:-}
+      # OpenTelemetry (crates/api/src/telemetry.rs): off unless set, e.g.
+      # API_OTLP_ENDPOINT=http://lgtm:4318 to send to the lgtm service below.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${API_OTLP_ENDPOINT:-}
       # The test suites share this database and count their drafts against the
       # same server-wide daily cap, so locally it's high (production: 200).
       DRAFTS_PER_DAY: ${DRAFTS_PER_DAY:-10000}
@@ -99,6 +110,21 @@ services:
       - cargo-registry:/usr/local/cargo/registry
       - cargo-target:/target
       - blobs:/blobs
+
+  lgtm:
+    # Grafana + Tempo + Loki + Prometheus + an OTLP receiver in one container,
+    # for trying the telemetry and the dashboard without Grafana Cloud.
+    # Grafana: http://localhost:3000 (admin/admin). OTLP/HTTP: :4318.
+    # Either port taken? LGTM_GRAFANA_PORT / LGTM_OTLP_PORT move them.
+    image: grafana/otel-lgtm:0.44.0
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/jobboard/jobboard.json
+    ports:
+      - "127.0.0.1:${LGTM_GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${LGTM_OTLP_PORT:-4318}:4318"
+    volumes:
+      - ./observability/grafana/jobboard.json:/otel-lgtm/grafana/conf/provisioning/dashboards/jobboard/jobboard.json:ro
+      - ./observability/grafana/provisioning.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/jobboard.yaml:ro
 
 volumes:
   pgdata:

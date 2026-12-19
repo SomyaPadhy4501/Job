@@ -224,13 +224,13 @@ pub async fn share(
         .send()
         .await
         .map_err(|e| {
-            eprintln!("share: ingest unreachable: {e}");
+            tracing::warn!("share: ingest unreachable: {e}");
             ApiError::Unavailable("The job board couldn't take listings right now.".into())
         })?;
     let status = res.status();
     let result: Value = res.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        eprintln!("share: ingest answered {status}");
+        tracing::warn!("share: ingest answered {status}");
         return Err(ApiError::Unavailable(
             "The job board couldn't take listings right now.".into(),
         ));

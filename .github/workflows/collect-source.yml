@@ -35,6 +35,9 @@ jobs:
           SOURCE:               ${{ inputs.source }}
           DATABASE_URL:         ${{ secrets.DATABASE_URL }}
           REQUIRE_DATABASE_URL: '1'
+          # Optional OpenTelemetry export (src/telemetry.js); unset = off.
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
           FETCH_MINUTES:        '15'
           FILTER_US:            'true'
           FILTER_SOFTWARE:      'true'

@@ -70,6 +70,7 @@ pub mod stack_scout;
 pub mod story;
 pub mod tailor;
 pub mod telegram;
+pub mod telemetry;
 pub mod voice;
 pub mod voice_ai;
 pub mod workday_login;
@@ -90,6 +91,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::error::ApiError;
@@ -390,7 +392,7 @@ impl AppState {
         });
         let keys = Keyring::from_env();
         if let Err(e) = &keys {
-            eprintln!("DATA_KEYS: {e}; account data routes will answer 503");
+            tracing::error!("DATA_KEYS: {e}; account data routes will answer 503");
         }
         let google = GoogleVerifier::new(std::env::var("GOOGLE_CLIENT_ID").ok());
         let gmail = GmailClient::from_env(&config.notify.site_url);
@@ -624,10 +626,19 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/health/db", get(health_db))
         .route("/api/cron/cleanup", get(housekeeping::cleanup))
+        // The web app's error reports (public: errors happen signed out too).
+        .route(
+            "/api/telemetry/browser",
+            post(telemetry::browser).layer(DefaultBodyLimit::max(telemetry::MAX_BROWSER_BODY)),
+        )
         .merge(cookie_routes)
         .merge(token_routes)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
+        // A panic answers 500 (and is logged with its location) instead of
+        // dropping the connection; then every request becomes a trace.
+        .layer(CatchPanicLayer::custom(telemetry::panic_response))
+        .layer(middleware::from_fn(telemetry::trace_request))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
@@ -683,7 +694,7 @@ async fn health_db(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     {
         Ok(jobs) => (StatusCode::OK, Json(json!({ "ok": true, "jobs": jobs }))),
         Err(err) => {
-            eprintln!("health_db: {err}");
+            tracing::error!("health_db: {err}");
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "ok": false, "error": "database unavailable" })),

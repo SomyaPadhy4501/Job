@@ -159,7 +159,7 @@ pub async fn tailored_ids(state: &AppState, user_id: Uuid) -> HashSet<Uuid> {
         Ok(ids) => ids.into_iter().collect(),
         Err(db::DbError::NotMigrated) => HashSet::new(),
         Err(e) => {
-            eprintln!("tailored resumes not read: {e}");
+            tracing::warn!("tailored resumes not read: {e}");
             HashSet::new()
         }
     }
@@ -686,10 +686,12 @@ async fn generate(
             Ok(raw) => match read_reply(&raw, ids) {
                 Some(rewrite) => return Ok((format!("groq:{model}"), rewrite)),
                 None if state.gemini.is_none() => return Err(GeminiError::BadResponse),
-                None => eprintln!("tailor: groq: answer wasn't the JSON asked for; trying Gemini"),
+                None => {
+                    tracing::warn!("tailor: groq: answer wasn't the JSON asked for; trying Gemini")
+                }
             },
             Err(e) if state.gemini.is_none() => return Err(e),
-            Err(e) => eprintln!("tailor: groq: {e}; trying Gemini"),
+            Err(e) => tracing::warn!("tailor: groq: {e}; trying Gemini"),
         }
     }
     let gemini = state
@@ -717,7 +719,7 @@ fn ai_error(err: GeminiError) -> ApiError {
             ApiError::Unavailable("The AI took too long this time. Try again in a minute.".into())
         }
         err => {
-            eprintln!("tailor: {err}");
+            tracing::error!("tailor: {err}");
             ApiError::Unavailable("AI tailoring isn't working right now. Try again later.".into())
         }
     }

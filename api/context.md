@@ -5,7 +5,7 @@
 Vercel function entry points at the repo root. Vercel builds each file under `api/` into a serverless function. There are two runtimes here: `server.rs` (Rust, all `/api/*`) and `index.js` (Node Express app for `/health /stats /jobs /companies /admin/*`).
 
 ## How it fits
-- `server.rs`: root package `jobboard-functions` (`/Cargo.toml`: `[[bin]] name="server" path="api/server.rs"`, `autobins=false`) depends on `crates/api`. It wraps `api::router(api::AppState::from_env())` in `VercelLayer` via `vercel_runtime::run`. `vercel.json`: `functions."api/server.rs".maxDuration = 30`; rewrite `/api/:path*` -> `/api/server` (the router keeps the original path, so routes are written `/api/...`).
+- `server.rs`: root package `jobboard-functions` (`/Cargo.toml`: `[[bin]] name="server" path="api/server.rs"`, `autobins=false`) depends on `crates/api`. It calls `api::telemetry::init("jobboard-api")`, then wraps `api::router(api::AppState::from_env())` in `VercelLayer` via `vercel_runtime::run`. `vercel.json`: `functions."api/server.rs".maxDuration = 30`; rewrite `/api/:path*` -> `/api/server` (the router keeps the original path, so routes are written `/api/...`).
 - `index.js`: exports `createApp()` from `src/api/server.js` (Node API). `vercel.json` rewrites `/health`, `/stats`, `/jobs`, `/jobs/:path*`, `/companies`, `/admin/:path*` to `/api/index`. Static frontend (`web/dist/`) is served by the CDN.
 - Local dev does not use these: Rust uses `cargo run -p api --bin dev`, Node uses `npm start`.
 
@@ -13,7 +13,7 @@ Vercel function entry points at the repo root. Vercel builds each file under `ap
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
 | `server.rs` | Vercel Rust function: layers `VercelLayer` over `api::router` | `#[tokio::main] async fn main() -> Result<(), vercel_runtime::Error>` | Only 14 lines; all logic is in `crates/api`. Config/secrets come from Vercel env (R-E1) via `Config::from_env` / `AppState::from_env` |
-| `index.js` | Vercel Node function: `module.exports = createApp()` | Express app from `../src/api/server` | Public routes edge-cached 30 s (R-E3 applies only to `/api/*` Rust routes); no `.rs` code here |
+| `index.js` | Vercel Node function: `src/telemetry.js` `init('jobboard-node-api')` first (before express/pg load), then `module.exports = createApp()` | Express app from `../src/api/server` | Public routes edge-cached 30 s (R-E3 applies only to `/api/*` Rust routes); no `.rs` code here |
 
 ## Subfolders
 none

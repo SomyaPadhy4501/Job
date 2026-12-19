@@ -118,7 +118,7 @@ pub async fn answer_callback(state: &AppState, tap_id: &str, text: &str) -> Sent
 async fn call_telegram(state: &AppState, method: &str, body: Value) -> Sent {
     let s = &state.config.notify;
     let Some(token) = &s.telegram_bot_token else {
-        eprintln!("alerts: TELEGRAM_BOT_TOKEN is unset; Telegram {method} skipped");
+        tracing::warn!("alerts: TELEGRAM_BOT_TOKEN is unset; Telegram {method} skipped");
         return Sent::Skipped;
     };
     let call = state
@@ -129,18 +129,18 @@ async fn call_telegram(state: &AppState, method: &str, body: Value) -> Sent {
     let res = match tokio::time::timeout(std::time::Duration::from_secs(8), call).await {
         Ok(res) => res,
         Err(_) => {
-            eprintln!("alerts: Telegram timed out");
+            tracing::warn!("alerts: Telegram timed out");
             return Sent::Failed;
         }
     };
     match res {
         Ok(r) if r.status().is_success() => Sent::Yes,
         Ok(r) => {
-            eprintln!("alerts: Telegram answered {}", r.status().as_u16());
+            tracing::warn!("alerts: Telegram answered {}", r.status().as_u16());
             Sent::Failed
         }
         Err(_) => {
-            eprintln!("alerts: Telegram unreachable");
+            tracing::warn!("alerts: Telegram unreachable");
             Sent::Failed
         }
     }

@@ -53,7 +53,7 @@ async fn take(state: &AppState, n: usize) -> bool {
             .is_ok(),
         Ok(_) => false,
         Err(e) => {
-            eprintln!("answer index: counter: {e}");
+            tracing::warn!("answer index: counter: {e}");
             false
         }
     }
@@ -67,7 +67,7 @@ async fn shift(state: &AppState, user_id: Uuid, by: i64) {
         && let Err(e) =
             db::bump_counter(pool, &subject(user_id), BUCKET, FINGERPRINT_PERIOD, by).await
     {
-        eprintln!("answer index: fingerprint: {e}");
+        tracing::warn!("answer index: fingerprint: {e}");
     }
 }
 
@@ -131,7 +131,7 @@ async fn in_step(
     let stored = match db::get_counter(pool, &subject(user_id), BUCKET, FINGERPRINT_PERIOD).await {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("answer index: fingerprint: {e}");
+            tracing::warn!("answer index: fingerprint: {e}");
             return false;
         }
     };

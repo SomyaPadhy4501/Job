@@ -106,7 +106,7 @@ async fn answer(state: &AppState, chat_id: i64, text: &str) -> Reply {
         Ok(reply) => reply,
         Err(ApiError::TooMany(why)) => why.into(),
         Err(e) => {
-            eprintln!("telegram: command failed: {e:?}");
+            tracing::error!("telegram: command failed: {e:?}");
             "Something went wrong. Try again in a minute.".into()
         }
     }
@@ -148,7 +148,7 @@ async fn button_tap(state: &AppState, tap: &Value) -> Value {
         }
         Err(ApiError::TooMany(why)) => notice(&why),
         Err(e) => {
-            eprintln!("telegram: tap failed: {e:?}");
+            tracing::error!("telegram: tap failed: {e:?}");
             notice("Something went wrong. Try again in a minute.")
         }
     }
@@ -342,12 +342,12 @@ pub async fn agent_update(state: &AppState, user_id: Uuid, row: &db::queue::Queu
         Ok(Some(id)) => id,
         Ok(None) => return,
         Err(e) => {
-            eprintln!("telegram: agent update skipped: {e:?}");
+            tracing::warn!("telegram: agent update skipped: {e:?}");
             return;
         }
     };
     let Ok((note, questions)) = readable(state, user_id, row) else {
-        eprintln!("telegram: agent update for item {} unreadable", row.id);
+        tracing::warn!("telegram: agent update for item {} unreadable", row.id);
         return;
     };
     let (text, markup) = agent_message(
@@ -363,7 +363,7 @@ pub async fn agent_update(state: &AppState, user_id: Uuid, row: &db::queue::Queu
         },
     );
     if notify::send_telegram_html(state, &chat_id, &text, Some(markup)).await == Sent::Failed {
-        eprintln!("telegram: agent update for item {} not sent", row.id);
+        tracing::warn!("telegram: agent update for item {} not sent", row.id);
     }
 }
 

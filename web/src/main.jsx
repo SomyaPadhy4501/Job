@@ -9,6 +9,10 @@ import { ME } from './account.js';
 import './styles.css';
 import './account.css';
 import { SITE_HOST } from './site.js';
+import { startErrorReporting } from './telemetry.js';
+
+// Uncaught errors and failed server calls go to the dashboard (telemetry.js).
+startErrorReporting();
 
 // Every Vercel deploy also gets its own one-off address. Google sign-in only
 // works on the real one, so production builds send visitors there.

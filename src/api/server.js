@@ -9,6 +9,7 @@ const { jobsCache } = require('./cache');
 const { collectAll } = require('../services/collect');
 const { ingestRows } = require('../services/ingest');
 const log = require('../logger');
+const telemetry = require('../telemetry');
 
 // Free-text filters longer than this are cut: nothing real is this long, and
 // an unbounded value makes the LIKE scan and the cache key arbitrarily large.
@@ -22,6 +23,7 @@ const text = (v) => String(v ?? '').trim().slice(0, MAX_FILTER_CHARS);
 // exits on the unhandled rejection. Answer 500 with no details instead.
 const safe = (handler) => (req, res, next) =>
   Promise.resolve(handler(req, res, next)).catch((err) => {
+    telemetry.recordException(err);
     log.error('http.error', { path: req.path, error: err.message });
     if (!res.headersSent) res.status(500).json({ error: 'Something went wrong.' });
   });
@@ -106,6 +108,8 @@ function parsePage(req) {
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  // On Vercel, send buffered spans/logs once a response is out (no-op otherwise).
+  app.use(telemetry.flushAfterResponse);
   // 8MB ceiling — a full Playwright scrape of 4 big sites rarely exceeds 2-3MB JSON.
   app.use(express.json({ limit: '8mb' }));
 
@@ -216,6 +220,7 @@ function createApp() {
       log.info('ingest.ok', { source, received: result.received, inserted: result.inserted, updated: result.updated, rejected: result.rejected });
       res.json(result);
     } catch (err) {
+      telemetry.recordException(err);
       log.error('ingest.error', { source, error: err.message });
       res.status(500).json({ ok: false, error: 'Ingest failed. See the server log.' });
     }
@@ -228,6 +233,7 @@ function createApp() {
       jobsCache.clear();
       res.json({ ok: true, result });
     } catch (err) {
+      telemetry.recordException(err);
       log.error('collect.error', { error: err.message });
       res.status(500).json({ ok: false, error: 'Collect failed. See the server log.' });
     }

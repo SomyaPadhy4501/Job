@@ -122,7 +122,7 @@ pub async fn assist(
                     answered = Some((model, step));
                 }
             }
-            Err(e) => eprintln!("assist: gemini: {e}"),
+            Err(e) => tracing::warn!("assist: gemini: {e}"),
         }
     }
     let Some((model, step)) = answered else {
