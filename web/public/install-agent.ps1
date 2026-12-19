@@ -1,9 +1,12 @@
 # Installs and starts the Job Board apply agent (Windows).
 #
-#   $env:JOB_BOARD_AGENT_KEY='jbt_...'; $env:JOB_BOARD_EXTENSION_KEY='jbt_...'; irm https://job-two-xi.vercel.app/install-agent.ps1 | iex
+#   irm https://job-two-xi.vercel.app/install-agent.ps1 | iex
 #
-# The board's Auto-apply page hands out that line with both keys filled in
-# (Set up the agent). It downloads the agent into Downloads\job-board-agent
+# The board's Auto-apply page hands out that line; it carries no keys. The
+# script pairs with the board first: it opens /auto-apply?pair=<code> in your
+# browser, where you press Connect, and collects the agent's two keys itself
+# once you have (POST /api/agent/pair, /api/agent/pair/claim). Meanwhile it
+# downloads the agent into Downloads\job-board-agent
 # and the extension beside it (the agent's own browser loads that copy),
 # runs the agent's npm install and npm run setup (its packages come from
 # npm, its browser from Playwright's download server, as with the manual
@@ -15,7 +18,8 @@
 # JOB_BOARD_TAILOR (off/ask/honest/aggressive) resume tailoring,
 # JOB_BOARD_HEADLESS (true/false) whether it runs without a window,
 # JOBBOARD_AGENT_HOME the settings folder, JOB_BOARD_NO_START=1 installs
-# without starting it. The keys go only into config.json.
+# without starting it. JOB_BOARD_AGENT_KEY and JOB_BOARD_EXTENSION_KEY, when
+# both are set, are used instead of pairing. The keys go only into config.json.
 
 # Its own scope: irm | iex runs a script in your session, and nothing here
 # (variables, error preference) should stay behind in it.
@@ -30,9 +34,6 @@ $keyPattern = '^jbt_[A-Za-z0-9_-]{43}$'
 
 if ($site -notmatch '^(https://|http://localhost:|http://127\.0\.0\.1:)') {
   Write-Host 'JOB_BOARD_SITE must start with https:// (or be localhost).'; return
-}
-if ("$env:JOB_BOARD_AGENT_KEY" -notmatch $keyPattern -or "$env:JOB_BOARD_EXTENSION_KEY" -notmatch $keyPattern) {
-  Write-Host "Copy the command from the board's Auto-apply page (Set up the agent): it carries your keys."; return
 }
 $major = 0
 if (Get-Command node -ErrorAction SilentlyContinue) { try { $major = [int]((& node -v) -replace '^v(\d+).*$', '$1') } catch {} }
@@ -87,6 +88,20 @@ function Install-Folder($zipName, $target, $test, $keep) {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
+# Pairing: the board makes the keys once you press Connect on its page, so
+# they never pass through the command or the clipboard.
+$agentKey = "$env:JOB_BOARD_AGENT_KEY"
+$extensionKey = "$env:JOB_BOARD_EXTENSION_KEY"
+$pair = $null
+if ($agentKey -notmatch $keyPattern -or $extensionKey -notmatch $keyPattern) {
+  try { $pair = Invoke-RestMethod "$site/api/agent/pair" -Method Post -ContentType 'application/json' -Body '{}' }
+  catch { Write-Host "The job board couldn't start pairing. Try again in a minute."; return }
+  $approve = "$site/auto-apply?pair=$($pair.code)"
+  Write-Host "Connect this computer on the job board: $approve"
+  Write-Host "(code $($pair.code); the page opens by itself)"
+  try { Start-Process $approve } catch {}
+}
+
 Write-Host "Downloading from $site ..."
 Install-Folder 'job-board-agent.zip' $dir ${function:Test-Agent} 'node_modules'
 Install-Folder 'job-board-extension.zip' $extDir ${function:Test-Extension} ''
@@ -103,6 +118,34 @@ try {
   Pop-Location
 }
 
+if ($pair) {
+  Write-Host 'Waiting for you to press Connect on the job board ...'
+  $until = (Get-Date).AddMinutes([int]$pair.minutes)
+  $keys = $null
+  while (-not $keys) {
+    try {
+      $r = Invoke-WebRequest "$site/api/agent/pair/claim" -Method Post -ContentType 'application/json' -Body (@{ secret = $pair.secret } | ConvertTo-Json -Compress) -UseBasicParsing
+      if ($r.StatusCode -eq 200) { $keys = $r.Content | ConvertFrom-Json }
+    } catch {
+      $status = 0
+      if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      if ($status -eq 404) { Write-Host 'The pairing expired. Run the command again.'; return }
+      if ($status -eq 403 -or $status -eq 429) {
+        $why = 'The job board refused.'
+        try { $why = ($_.ErrorDetails.Message | ConvertFrom-Json).error } catch {}
+        Write-Host $why; return
+      }
+    }
+    if (-not $keys) {
+      if ((Get-Date) -gt $until) { Write-Host 'Nobody pressed Connect in time. Run the command again.'; return }
+      Start-Sleep -Seconds 3
+    }
+  }
+  $agentKey = $keys.agent
+  $extensionKey = $keys.extension
+  Write-Host 'Connected.'
+}
+
 # Settings: the keys and choices from the board; any other setting stays.
 New-Item -ItemType Directory -Force $agentHome | Out-Null
 $configPath = Join-Path $agentHome 'config.json'
@@ -111,8 +154,8 @@ if (Test-Path $configPath) {
   try { (Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $config[$_.Name] = $_.Value } } catch {}
 }
 $config['portalUrl'] = $site
-$config['agentToken'] = $env:JOB_BOARD_AGENT_KEY
-$config['extensionToken'] = $env:JOB_BOARD_EXTENSION_KEY
+$config['agentToken'] = $agentKey
+$config['extensionToken'] = $extensionKey
 $config['extensionDir'] = $extDir
 $config['accounts'] = "$env:JOB_BOARD_ACCOUNTS" -ne 'false'
 if ($env:JOB_BOARD_HEADLESS -match '^(true|false)$') { $config['headless'] = $env:JOB_BOARD_HEADLESS -eq 'true' }

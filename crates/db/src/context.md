@@ -25,6 +25,7 @@ All SQL of the backend, one module per table family. Functions are `async fn nam
 | `story.rs` | "Your story" docs (migration 014) | `UserStory`, `story`, `put_story`, `delete_story` | Encrypted blob + saved date |
 | `tailored.rs` | Legacy server list of tailored resumes (migration 018) | `Tailored`, `list`, `for_company`, `get`, `ids`, `NewTailored`, `insert` | Legacy only: tailored resumes live on devices (R-J6) |
 | `voice.rs` | Voice session memory (migration 017) plus read helpers for voice | `VoiceSession`, `session`, `save_session`, `answered_within`, `end_session`, `delete_expired`, `jobs_by_ids`, `job_postings`, `agent_last_seen`, `queue_counts`, `recent_changes` | Shared by Siri, web voice and Alexa |
+| `pairing.rs` | Agent installer pairing (migration 027): pending pairings by hashed code and secret | `create`, `approve`, `Claim` (`Gone`/`Waiting`/`Approved(user)`), `claim` (deletes on approval or expiry), `delete_expired` | No keys stored; approval sets `user_id`; claim is once |
 | `alexa.rs` | Alexa account linking (migration 025): codes and linked accounts | `CodeKind`, `create_code`, `take_code`, `drop_link_codes`, `Link`, `list_links`, `create_link`, `refreshing`, `renew_link`, `unlink`, `delete_expired` | Only hashes of codes/refresh tokens stored; access token is an `api_tokens` row scope `alexa` |
 | `workday.rs` | Workday login blob (migration 010) | `WorkdayLogin`, `workday_login`, `put_workday_login`, `delete_workday_login` | Encrypted; only date in clear (R-E10) |
 

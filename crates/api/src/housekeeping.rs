@@ -69,10 +69,15 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
         eprintln!("ai scores sweep: {e:?}");
         0
     });
+    // Agent pairings (migration 027) nobody finished.
+    let pairings = db::pairing::delete_expired(pool).await.unwrap_or_else(|e| {
+        eprintln!("pairing cleanup: {e:?}");
+        0
+    });
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
         "matching": matching, "voiceSessions": voice, "summariesDeleted": summaries, "aiScoresDeleted": ai_scores,
-        "alexaCodesDeleted": alexa_codes,
+        "alexaCodesDeleted": alexa_codes, "pairingsDeleted": pairings,
     })))
 }
 

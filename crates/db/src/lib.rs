@@ -23,6 +23,7 @@ pub mod chat;
 pub mod claims;
 pub mod connectors;
 pub mod matching;
+pub mod pairing;
 pub mod queue;
 pub mod semantic;
 pub mod story;

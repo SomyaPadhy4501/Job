@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Installs and starts the Job Board apply agent (macOS or Linux).
 #
-#   curl -fsSL https://job-two-xi.vercel.app/install-agent.sh | JOB_BOARD_AGENT_KEY=jbt_... JOB_BOARD_EXTENSION_KEY=jbt_... bash
+#   curl -fsSL https://job-two-xi.vercel.app/install-agent.sh | bash
 #
-# The board's Auto-apply page hands out that line with both keys filled in
-# (Set up the agent). It downloads the agent into ~/Downloads/job-board-agent
+# The board's Auto-apply page hands out that line; it carries no keys. The
+# script pairs with the board first: it opens /auto-apply?pair=<code> in your
+# browser, where you press Connect, and collects the agent's two keys itself
+# once you have (POST /api/agent/pair, /api/agent/pair/claim). Meanwhile it
+# downloads the agent into ~/Downloads/job-board-agent
 # and the extension beside it (the agent's own browser loads that copy),
 # runs the agent's npm install and npm run setup (its packages come from
 # npm, its browser from Playwright's download server, as with the manual
@@ -16,7 +19,8 @@
 # JOB_BOARD_TAILOR (off/ask/honest/aggressive) resume tailoring,
 # JOB_BOARD_HEADLESS (true/false) whether it runs without a window,
 # JOBBOARD_AGENT_HOME the settings folder, JOB_BOARD_NO_START=1 installs
-# without starting it. The keys go only into config.json.
+# without starting it. JOB_BOARD_AGENT_KEY and JOB_BOARD_EXTENSION_KEY, when
+# both are set, are used instead of pairing. The keys go only into config.json.
 # Keep this file ASCII and write ${VAR}: macOS runs it with bash 3.2.
 set -euo pipefail
 SITE="${JOB_BOARD_SITE:-https://job-two-xi.vercel.app}"
@@ -29,10 +33,6 @@ case "${SITE}" in
   https://* | http://localhost:* | http://127.0.0.1:*) ;;
   *) echo "JOB_BOARD_SITE must start with https:// (or be localhost)."; exit 1 ;;
 esac
-if ! printf '%s' "${JOB_BOARD_AGENT_KEY:-}" | grep -Eq "${KEY}" || ! printf '%s' "${JOB_BOARD_EXTENSION_KEY:-}" | grep -Eq "${KEY}"; then
-  echo "Copy the command from the board's Auto-apply page (Set up the agent): it carries your keys."
-  exit 1
-fi
 has() { command -v "$1" >/dev/null 2>&1; }
 major=0
 if has node; then major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"; fi
@@ -93,6 +93,28 @@ install_folder() { # zip name, target folder, check, name to keep
   done
   cp -R "${src}"/. "$2"/
 }
+# Pairing: the board makes the keys once you press Connect on its page, so
+# they never pass through the command or the clipboard.
+json_field() { node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => process.stdout.write(String(JSON.parse(s)[process.argv[1]] ?? "")))' "$1"; }
+AGENT_KEY="${JOB_BOARD_AGENT_KEY:-}"
+EXT_KEY="${JOB_BOARD_EXTENSION_KEY:-}"
+pair_secret=""
+if ! printf '%s' "${AGENT_KEY}" | grep -Eq "${KEY}" || ! printf '%s' "${EXT_KEY}" | grep -Eq "${KEY}"; then
+  if ! pair="$(curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' "${SITE}/api/agent/pair")"; then
+    echo "The job board couldn't start pairing. Try again in a minute."
+    exit 1
+  fi
+  code="$(printf '%s' "${pair}" | json_field code)"
+  pair_secret="$(printf '%s' "${pair}" | json_field secret)"
+  minutes="$(printf '%s' "${pair}" | json_field minutes)"
+  approve="${SITE}/auto-apply?pair=${code}"
+  echo "Connect this computer on the job board: ${approve}"
+  echo "(code ${code}; the page opens by itself)"
+  if has open; then open "${approve}" >/dev/null 2>&1 || true
+  elif has xdg-open; then xdg-open "${approve}" >/dev/null 2>&1 || true
+  fi
+fi
+
 echo "Downloading from ${SITE} ..."
 install_folder job-board-agent.zip "${DIR}" is_agent node_modules
 install_folder job-board-extension.zip "${EXT_DIR}" is_extension "-"
@@ -108,9 +130,31 @@ if ! (cd "${DIR}" && npm run setup --silent >/dev/null); then
   exit 1
 fi
 
+if [ -n "${pair_secret}" ]; then
+  echo "Waiting for you to press Connect on the job board ..."
+  deadline=$(( $(date +%s) + ${minutes:-15} * 60 ))
+  while :; do
+    status="$(curl -sS -o "${tmp}/claim.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"secret\":\"${pair_secret}\"}" "${SITE}/api/agent/pair/claim" 2>/dev/null || echo 000)"
+    case "${status}" in
+      200) break ;;
+      404) echo "The pairing expired. Run the command again."; exit 1 ;;
+      403 | 429) json_field error < "${tmp}/claim.json" || echo "The job board refused."; echo; exit 1 ;;
+    esac
+    if [ "$(date +%s)" -ge "${deadline}" ]; then
+      echo "Nobody pressed Connect in time. Run the command again."
+      exit 1
+    fi
+    sleep 3
+  done
+  AGENT_KEY="$(json_field agent < "${tmp}/claim.json")"
+  EXT_KEY="$(json_field extension < "${tmp}/claim.json")"
+  rm -f "${tmp}/claim.json"
+  echo "Connected."
+fi
+
 # Settings: the keys and choices from the board; any other setting stays.
 mkdir -p "${AGENT_HOME}"
-JOB_BOARD_SITE="${SITE}" JOB_BOARD_EXT_DIR="${EXT_DIR}" node -e '
+JOB_BOARD_AGENT_KEY="${AGENT_KEY}" JOB_BOARD_EXTENSION_KEY="${EXT_KEY}" JOB_BOARD_SITE="${SITE}" JOB_BOARD_EXT_DIR="${EXT_DIR}" node -e '
 const fs = require("fs");
 const file = process.argv[1];
 let c = {};
