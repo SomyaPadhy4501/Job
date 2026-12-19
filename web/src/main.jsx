@@ -5,7 +5,8 @@ import App from './App.jsx';
 import InstallHint from './components/InstallHint.jsx';
 import Toasts from './components/Toasts.jsx';
 import './theme.js';
-import { ME } from './account.js';
+import { ME, onApiWrite } from './account.js';
+import { MATCH_INPUTS, matchInputsChanged } from './hooks/useMatchReview.js';
 import './styles.css';
 import './account.css';
 import { SITE_HOST } from './site.js';
@@ -46,6 +47,11 @@ const queryClient = new QueryClient({
       retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 4000),
     },
   },
+});
+
+// A resume or profile change makes the saved match scores stale.
+onApiWrite((path) => {
+  if (MATCH_INPUTS.test(path)) matchInputsChanged(queryClient);
 });
 
 createRoot(document.getElementById('root')).render(

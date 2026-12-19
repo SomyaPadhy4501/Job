@@ -23,6 +23,15 @@ async function reach(path, init) {
   }
 }
 
+// Told after every successful write (path, method), so caches built from
+// what was written can be refreshed (main.jsx: resume and profile changes
+// refresh the match scores).
+const writeListeners = new Set();
+export function onApiWrite(fn) {
+  writeListeners.add(fn);
+  return () => writeListeners.delete(fn);
+}
+
 export async function api(path, { method = 'GET', body, form, headers = {} } = {}) {
   const init = { method, credentials: 'same-origin', cache: 'no-store', headers: { ...headers } };
   if (method !== 'GET') init.headers['X-Requested-With'] = 'fetch';
@@ -33,7 +42,10 @@ export async function api(path, { method = 'GET', body, form, headers = {} } = {
     init.body = JSON.stringify(body);
   }
   const res = await reach(path, init);
-  if (res.status === 204) return null;
+  if (res.status === 204) {
+    if (method !== 'GET') for (const fn of writeListeners) fn(path, method);
+    return null;
+  }
   const text = await res.text().catch(() => '');
   let data = null;
   try {
@@ -47,6 +59,7 @@ export async function api(path, { method = 'GET', body, form, headers = {} } = {
       (res.status === 413 ? 'That file is too large (4 MB at most).' : `Request failed (${res.status}).`);
     throw new ApiError(message, res.status, data?.code);
   }
+  if (method !== 'GET') for (const fn of writeListeners) fn(path, method);
   return data;
 }
 

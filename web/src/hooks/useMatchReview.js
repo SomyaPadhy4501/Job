@@ -25,9 +25,21 @@ export function useMatchReview(jobId, enabled = true) {
   return useQuery({ ...reviewQuery(jobId), enabled: enabled && Number.isInteger(jobId) });
 }
 
-// Set once a prefetch hits a limit or an error (AI off, daily cap, AI
-// busy): no more background reviews until the page is reloaded.
+// Set when a prefetch finds AI match off or the daily cap reached: no more
+// background reviews until the page is reloaded or what they're made from
+// changes (matchInputsChanged). Other errors (AI busy) end only that run.
 let prefetchStopped = false;
+
+// Writes that change what a review is made from: the resumes (upload, edit,
+// delete, reparse) and the profile (AI match on/off, sponsorship, contact
+// details redacted from the prompt). The server forgets saved reviews when a
+// resume changes; the page's copies have to go too.
+export const MATCH_INPUTS = /^\/api\/me\/(resumes|profile)(\/|$|\?)/;
+
+export function matchInputsChanged(qc) {
+  prefetchStopped = false;
+  for (const key of ['match-review', 'match', 'job-fit', 'ai-scores']) qc.invalidateQueries({ queryKey: [key] });
+}
 
 // Asks, one at a time, for the reviews of the open job and the next
 // REVIEW_AHEAD jobs in `list` that have no saved AI score yet (`fits`:
@@ -57,8 +69,8 @@ export function usePrefetchReviews({ list, openId, fits, enabled }) {
             break;
           }
           if (r?.status === 'ok' && !r.cached) fresh = true;
-        } catch {
-          prefetchStopped = true;
+        } catch (e) {
+          if (e?.status === 429) prefetchStopped = true;
           break;
         }
       }

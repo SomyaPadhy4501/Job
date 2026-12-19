@@ -95,7 +95,7 @@ function reviewPick(q) {
 // The review's reasons. Its score is the card's main score (MatchCard),
 // which also shows that it's on its way.
 function AiReview({ q }) {
-  if (q.isLoading) return null;
+  if (q.isFetching && !q.data) return null;
   if (q.error) {
     return (
       <div className="ai-review">
@@ -210,7 +210,9 @@ function MatchCard({ job, data, review }) {
   // Until the AI's score is in, no number: the rule score would only be
   // replaced a moment later. It leads only when there's no AI score to wait
   // for (AI match off, no readable resume, the AI failed).
-  const waiting = aiOn && !pick && review.isLoading;
+  // (isFetching, not isLoading: a failed review asked again on reopening
+  // isn't "loading" in TanStack v5, and the old error would flash.)
+  const waiting = aiOn && !pick && review.isFetching && !review.data;
   // A new review changes this job's score on the list.
   const qc = useQueryClient();
   const fresh = review.data?.status === 'ok' && !review.data.cached;
