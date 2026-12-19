@@ -2,6 +2,10 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-18 (JS test suite 71 s -> 8 s, no test removed)
+- `npm test` spent 67 s in `extension-autofill-adapters.test.js` and 15 s in `extension-account-signin.test.js`: the adapters wait by the clock for search results (5-9 s a search, 30 s in a Workday picker) and the sign-in helper's timers ran in real time. Both files now run time faster (20x / 50x), every timer and the clock scaled alike; `TEST_SPEED=1` runs the adapters file in real time. No extension code changed. Added the test-case-reducer skill (`.claude/skills/test-case-reducer`, for shrinking a failing test).
+- Verified: `npm test` 629/629 in 8 s wall (Node 25 locally); 24 parallel runs of the adapters file and 12 of the sign-in file under load, no failures; timing mutations in `autofill-adapters.js` caught the same at 20x and real time (4/4 failing, same misses). Not changed: Rust tests (CI test step 48 s, no sleeps, mostly compile; not run here, Docker down).
+
 ### Done 2026-12-18 (one-command extension install)
 - `web/public/install-extension.sh` / `.ps1`: download the zip to a temp folder (always removed, so no zip is left), unzip into Downloads/job-board-extension (owner: never Documents), write `board.json` naming the board, copy the path to the clipboard, open the browser's extensions page. A run where a browser profile already loads that folder is an update and stops there; refuses a folder holding something else or a git checkout. `extension.js` `installCommand(browser)`; Autofill step 1 is now that command (zip link kept as fallback), step 2 the three clicks (Developer mode, Load unpacked, Cmd+Shift+G + paste).
 - macOS runs `curl | bash` with bash 3.2, which reads a UTF-8 byte after `$VAR` as part of the name (`SITE…` -> unbound variable): keep the scripts ASCII and write `${VAR}`. The page shows only the visitor's command (Terminal on a Mac, PowerShell elsewhere) for install and update, in short text.

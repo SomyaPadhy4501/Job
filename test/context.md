@@ -60,12 +60,12 @@ API and web config
 Extension (`extension/`)
 | File | What it covers | Notes |
 |---|---|---|
-| `extension-autofill-adapters.test.js` | Per-ATS autofill adapters (largest file, ~2.5k lines) | linkedom |
+| `extension-autofill-adapters.test.js` | Per-ATS autofill adapters (largest file, ~2.5k lines) | linkedom; time runs 20x fast (patched `setTimeout`/`Date.now`, `TEST_SPEED=1` for real time) |
 | `extension-autofill-fields.test.js` | Field matching/answer rules (`autofill-fields.js`) | |
 | `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling | vm |
 | `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run | R-A1, R-A3 |
 | `extension-apply-flows.test.js` | `apply-flows.js` site rules vs live-markup fixtures; blocked sites | reads `blocked-sites.json` (R-B1) |
-| `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | fake timers |
+| `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | vm; its `Date` and timers run 50x fast, timers unref'd |
 | `extension-capture-guard.test.js` | `hook.js` never captures on application pages (keeps copy of rules in step with `application-pages.js`) | |
 | `extension-extract.test.js` | Generic listing extractor `extract.js` / `job-extract.js` | fixtures from 2026-10-31 captures |
 | `extension-gmail.test.js` | `gmail.js` worker asks/trusts/links | |
@@ -95,6 +95,7 @@ none
 ## Rules & gotchas
 - R-K3: `node:test` + `assert/strict`, fake `chrome`/`fetch`, never real Google/job sites; test names state behaviour. R-H1: every fix gets a regression case; R-H2: fixtures are not live proof; R-A4: never submit a real application.
 - `node --test` with no args also picks up every `.js/.cjs/.mjs` inside `test/` (so `fake-idb.mjs` and `extension-autofill-live.cjs` are loaded; both are inert without tests/`--live`). Do not add top-level side effects to helpers.
+- Speed: the whole suite should stay well under a minute. A test that waits on real timers (an adapter's search budget, a sign-in wait) speeds the clock up instead of shortening the code's waits; scale every timer alike so their order holds.
 - Shared-state traps: `src/collectors/http.js` keeps rate-limit state (call `resetRateLimits()`) and `NODE_HTTP_PLATFORMS` (tests faking `fetch` `.clear()` it); several tests stub modules by writing `require.cache`, so require order matters.
 - `agent-*` tests set HOME to a temp dir before import; the agent reads HOME at import time.
 - Extension scripts are loaded in manifest order in real life (R-I1); `vm`-based tests must load `application-pages.js` first.

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "BOARD_API=https://job-two-xi.vercel.app npm --prefix web run dev"],
+      "port": 5173
+    }
+  ]
+}

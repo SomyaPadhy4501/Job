@@ -31,9 +31,12 @@ function page(html, { known = false, kept = null, onPress = () => {} } = {}) {
   const store = new Map();
   const sent = [];
   const start = RealDate.now();
-  // Time runs 50x fast, so the 10-second wait for the site's answer is short.
+  // Time runs 50x fast, so the 10-second wait for the site's answer is short:
+  // the helper's clock and its timers alike. Its timers don't keep the test
+  // process alive once the tests are done (a your-turn wait lasts 8 minutes).
+  const SPEED = 50;
   const FastDate = class extends RealDate {
-    static now() { return start + (RealDate.now() - start) * 50; }
+    static now() { return start + (RealDate.now() - start) * SPEED; }
   };
   const sandbox = {
     document,
@@ -42,9 +45,9 @@ function page(html, { known = false, kept = null, onPress = () => {} } = {}) {
     Event: win.Event,
     MouseEvent: win.Event,
     Date: FastDate,
-    setTimeout,
+    setTimeout: (fn, ms = 0, ...args) => setTimeout(fn, ms / SPEED, ...args).unref(),
     clearTimeout,
-    setInterval,
+    setInterval: (fn, ms = 0, ...args) => setInterval(fn, ms / SPEED, ...args).unref(),
     clearInterval,
     MutationObserver: class { observe() {} },
     sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
