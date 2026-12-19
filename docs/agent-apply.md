@@ -166,14 +166,20 @@ user's profile, and an extension token can't reach `/api/agent/*`. Each token
 belongs to one user; every query is scoped to that user, so another user's
 item id is simply not found.
 
-The board's Auto-apply page makes both of the PC agent's keys with one click
-("Connect the agent", 2026-12-17): the agent key above and an ordinary
-autofill key labelled "Apply agent’s browser". Both go into config.json
-(`agentToken`, `extensionToken`); the agent hands the second to its own
-browser's extension (`agentConnect` in `extension/agent-bridge.js`, agent
-1.6.0 / extension 1.32.0), so nothing is pasted there. The scopes stay apart:
-the agent's own requests still use only the agent key. Pressing it again turns
-the previous pair off.
+The PC agent gets both of its keys by pairing (2026-12-18, migration 027),
+so the install command on the Auto-apply page carries none: the agent key
+above and an ordinary autofill key labelled "Apply agent’s browser". The
+installer (`web/public/install-agent.*`) asks `POST /api/agent/pair` for a
+short code and a secret, opens `/auto-apply?pair=<code>`, where the signed-in
+user presses Connect (`POST /api/me/agent-pair`, a recent sign-in), and
+trades its secret once for both keys (`POST /api/agent/pair/claim`). Only
+hashes of the code and the secret are stored, for 15 minutes; the keys are
+made at that claim, never stored. Both go into config.json (`agentToken`,
+`extensionToken`); the agent hands the second to its own browser's extension
+(`agentConnect` in `extension/agent-bridge.js`, agent 1.6.0 / extension
+1.32.0), so nothing is pasted there. The scopes stay apart: the agent's own
+requests still use only the agent key. Pairing again turns the previous pair
+off, once there is room for the new one.
 
 | Call | What it does |
 |---|---|

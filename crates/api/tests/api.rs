@@ -9465,3 +9465,132 @@ async fn test_site_dev_accounts_never_work_on_production() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+// ---------------------------------------------------------------------------
+// Pairing the apply agent (migration 027): its install command carries no
+// keys. The installer gets a code and a secret, the user approves the code,
+// the installer trades the secret for both keys once.
+
+#[tokio::test]
+async fn agent_installer_pairs_and_collects_its_keys_once() {
+    let Some(app) = app() else { return };
+    // The installer: no cookie, no key, no CSRF header.
+    let mut installer = Browser::new(&app);
+    installer.csrf = false;
+    let started = installer
+        .json(Method::POST, "/api/agent/pair", json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::CREATED);
+    let code = started.json()["code"].as_str().unwrap().to_owned();
+    let secret = started.json()["secret"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 9, "ABCD-EFGH");
+    let claim = |s: &str| json!({ "secret": s });
+    // Not approved yet: it waits.
+    let res = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED);
+    // A made-up or malformed secret is unknown.
+    for bad in ["A".repeat(43), "short".to_owned()] {
+        let res = installer
+            .json(Method::POST, "/api/agent/pair/claim", claim(&bad))
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    // Alice, signed in, with an older agent key; Bob with his own.
+    let mut alice = Browser::new(&app);
+    alice.sign_in().await;
+    let old = agent_token(&mut alice).await;
+    let mut bob = Browser::new(&app);
+    bob.sign_in().await;
+    let bobs = agent_token(&mut bob).await;
+    // The approval is a cookie route: no CSRF header, refused.
+    alice.csrf = false;
+    let res = alice
+        .json(Method::POST, "/api/me/agent-pair", json!({ "code": code }))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    alice.csrf = true;
+    // A wrong code isn't approved; the code as shown, any case, is; once.
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/me/agent-pair",
+            json!({ "code": "ZZZZ-ZZZZ" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/me/agent-pair",
+            json!({ "code": code.to_lowercase() }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = bob
+        .json(Method::POST, "/api/me/agent-pair", json!({ "code": code }))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "already approved");
+
+    // The installer collects both keys, once.
+    let keys = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(keys.status, StatusCode::OK);
+    let agent = keys.json()["agent"].as_str().unwrap().to_owned();
+    let extension = keys.json()["extension"].as_str().unwrap().to_owned();
+    let res = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "a secret works once");
+
+    // Each key reaches its own routes only, as Alice.
+    let mut a_agent = bearer_browser(&app, &agent);
+    assert_eq!(a_agent.get("/api/agent/queue").await.status, StatusCode::OK);
+    assert_eq!(
+        a_agent.get("/api/autofill/resumes").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut a_ext = bearer_browser(&app, &extension);
+    assert_eq!(
+        a_ext.get("/api/autofill/resumes").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        a_ext.get("/api/agent/queue").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Alice's older agent key is off; Bob's is untouched.
+    assert_eq!(
+        bearer_browser(&app, &old)
+            .get("/api/agent/queue")
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        bearer_browser(&app, &bobs)
+            .get("/api/agent/queue")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // Settings lists one agent and its browser, as the page names them.
+    let tokens = ok_json(&alice.get("/api/me/tokens").await)["tokens"].clone();
+    let labels: Vec<&str> = tokens
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels.iter().filter(|l| **l == "Apply agent").count(), 1);
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|l| **l == "Apply agent\u{2019}s browser")
+            .count(),
+        1
+    );
+}

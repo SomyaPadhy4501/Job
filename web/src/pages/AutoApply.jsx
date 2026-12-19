@@ -5,7 +5,7 @@ import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import ModePicker from '../components/ModePicker.jsx';
 import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
-import { AGENT_BROWSER, kindOf, retireKeys } from '../connections.js';
+import { kindOf, retireKeys } from '../connections.js';
 import { agentInstallCommand, osName, pasteInto, useInstalledExtension } from '../extension.js';
 
 // Auto-apply, kept as short as the Autofill page. Greenhouse-type jobs are the
@@ -47,55 +47,30 @@ const TAILOR_CHOICES = [
   ...['honest', 'aggressive'].map((key) => ({ key, label: MODES[key].label, tip: MODES[key].tip })),
 ];
 
-// One click makes both keys the agent needs: its own (queue and statuses
-// only, scope `agent`) and one for the extension in its browser (an autofill
-// key named AGENT_BROWSER). They go straight into the install command, never
-// shown alone. The agent's older keys are turned off, so setting it up again
-// never piles them up.
+// The install command carries no keys: the installer pairs with the board
+// (crates/api/src/pairing.rs) and opens this page with ?pair=<code>, where
+// PairApproval's Connect lets it collect the agent's two keys itself.
 function AgentSetup() {
-  const qc = useQueryClient();
-  const [keys, setKeys] = useState(null);
   const [accounts, setAccounts] = useState(true);
   const [headless, setHeadless] = useState(true);
   const [tailor, setTailor] = useState('off');
-  const create = useMutation({
-    mutationFn: async () => {
-      const agent = await api('/api/me/agent-tokens', { method: 'POST', body: { label: 'Apply agent' } });
-      const extension = await api('/api/me/tokens', { method: 'POST', body: { label: AGENT_BROWSER } });
-      await retireKeys((t) => kindOf(t) === 'agent', agent.info.id);
-      await retireKeys((t) => kindOf(t) === 'autofill' && t.label === AGENT_BROWSER, extension.info.id);
-      return { agent: agent.token, extension: extension.token };
-    },
-    onSuccess: setKeys,
-    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
-  });
-  const command = keys && agentInstallCommand({ ...keys, accounts, tailor, headless });
+  const command = agentInstallCommand({ accounts, tailor, headless });
   return (
     <section className="card section">
       <h3>Every other site</h3>
       <p className="muted small">Workday, Oracle, company sites and more, by the apply agent on your computer.</p>
-      {keys ? (
-        <>
-          <p className="muted small">Paste into {pasteInto()}:</p>
-          <div className="copy-row">
-            <code>{command}</code>
-            <Copy value={command} />
-          </div>
-          <p className="muted small">
-            It installs the agent and starts it, now and whenever you sign in. Needs{' '}
-            <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">
-              Node.js
-            </a>{' '}
-            20 or newer.
-          </p>
-        </>
-      ) : (
-        <button className="btn" disabled={create.isPending} onClick={() => create.mutate()}>
-          {create.isPending ? 'Setting up…' : 'Set up the agent'}
-        </button>
-      )}
-      <ReauthNotice error={create.error} onDone={() => create.mutate()} />
-      {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
+      <p className="muted small">Paste into {pasteInto()}:</p>
+      <div className="copy-row">
+        <code>{command}</code>
+        <Copy value={command} />
+      </div>
+      <p className="muted small">
+        It opens this page to connect, installs the agent and starts it, now and whenever you sign in. Needs{' '}
+        <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">
+          Node.js
+        </a>{' '}
+        20 or newer.
+      </p>
       <details>
         <summary className="muted small">Options</summary>
         <label className="check-row">
@@ -111,6 +86,41 @@ function AgentSetup() {
           <ModePicker label="Tailoring" options={TAILOR_CHOICES} value={tailor} onChange={setTailor} />
         </div>
       </details>
+    </section>
+  );
+}
+
+// The installer opened this page with ?pair=<code>: one click lets it
+// collect the agent's keys (POST /api/me/agent-pair). Needs a recent sign-in,
+// like making keys. The code leaves the address once it's used.
+function PairApproval({ code }) {
+  const qc = useQueryClient();
+  const approve = useMutation({
+    mutationFn: () => api('/api/me/agent-pair', { method: 'POST', body: { code } }),
+    onSuccess: () => {
+      const u = new URL(window.location.href);
+      u.searchParams.delete('pair');
+      window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
+  });
+  return (
+    <section className="card section">
+      <h3>Connect this computer?</h3>
+      {approve.isSuccess ? (
+        <p>✓ Connected. The installer carries on by itself.</p>
+      ) : (
+        <>
+          <p className="muted small">
+            Code <strong>{code}</strong>. Connect only if you just ran the install command on your computer.
+          </p>
+          <button className="btn" disabled={approve.isPending} onClick={() => approve.mutate()}>
+            {approve.isPending ? 'Connecting…' : 'Connect'}
+          </button>
+        </>
+      )}
+      <ReauthNotice error={approve.error} onDone={() => approve.mutate()} />
+      {approve.error && approve.error.code !== 'reauth' && <p className="error">{approve.error.message}</p>}
     </section>
   );
 }
@@ -205,6 +215,7 @@ function AutoApplyPage() {
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
   const have = useInstalledExtension();
+  const [pair] = useState(() => new URLSearchParams(window.location.search).get('pair'));
   const folder = osName() === 'windows' ? '$PWD\\mcp.js' : '$PWD/mcp.js';
   const missing = [
     resumes.data && !resumes.data.resumes?.length && <Link key="r" to="/resumes">upload a resume</Link>,
@@ -218,6 +229,8 @@ function AutoApplyPage() {
           Jobs in your <Link to="/queue">queue</Link> are filled for you. Nothing is sent until you approve it.
         </p>
       </div>
+
+      {pair && <PairApproval code={pair} />}
 
       {missing.length > 0 && (
         <p className="notice">First, {missing.reduce((acc, el, i) => (i ? [...acc, ' and ', el] : [el]), [])}.</p>

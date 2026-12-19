@@ -18,7 +18,10 @@
 //!   for approval; sending only what the user approved) and match scores
 //!   with the job's text and the picked resume's text
 //!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
-//!   short note to the user's linked Telegram chat (20 a day).
+//!   short note to the user's linked Telegram chat (20 a day). The agent's
+//!   installer gets its keys by pairing (`pairing.rs`): `POST /api/agent/pair`
+//!   and `/api/agent/pair/claim` (no key yet), approved by the user with
+//!   `POST /api/me/agent-pair`.
 //! - `/api/me/tailor`, `/api/me/tailored`: resume tailoring (`tailor.rs`,
 //!   docs/resume-tailoring.md): Honest or Aggressive rewrites of bullet and
 //!   skills text. The tailored resume is kept on the user's computer, never
@@ -60,6 +63,7 @@ pub mod links;
 pub mod matching;
 pub mod muse;
 pub mod notify;
+pub mod pairing;
 pub mod profile;
 pub mod queue;
 pub mod resumes;
@@ -523,6 +527,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/queue/{id}/summary", get(queue::summary))
         .route("/api/me/queue/{id}/approve", post(queue::approve))
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
+        // Approving an agent installer's pairing code (migration 027).
+        .route("/api/me/agent-pair", post(pairing::approve))
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
         .route("/api/me/muse-tokens", post(muse::create_token))
@@ -627,6 +633,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
+        // The agent installer pairing: no key yet, its own secret (pairing.rs).
+        .route("/api/agent/pair", post(pairing::start))
+        .route("/api/agent/pair/claim", post(pairing::claim))
         // Muse (Meta's cloud agent): an MCP server, and its resume links.
         .route("/api/mcp", post(muse::mcp).get(muse::mcp_get))
         .route("/api/muse/resume", get(muse::resume_file))

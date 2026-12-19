@@ -2,6 +2,11 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-19 (agent pairing: no keys in the install command)
+- The Auto-apply page's command carries no keys. `install-agent.*` asks `POST /api/agent/pair` for a short code and a secret, opens `/auto-apply?pair=<code>`, installs meanwhile, and polls `POST /api/agent/pair/claim`; the page's "Connect this computer?" (`POST /api/me/agent-pair`, recent sign-in) approves it, and the claim returns both keys once. Only hashes of code and secret are stored (migration **027** `agent_pairings`, 15 min); keys are made at claim time. Older agent keys are turned off only once there is room for the new pair. Keys passed as `JOB_BOARD_AGENT_KEY`/`JOB_BOARD_EXTENSION_KEY` still skip pairing. Daily cleanup deletes expired pairings.
+- **Apply migration 027 before deploying** (migrate.yml verify, then apply).
+- Verified locally: migration applied twice, `cargo fmt`, new integration test `agent_installer_pairs_and_collects_its_keys_once`, curl smoke test, and a live run (keyless installer, Connect on the page, keys collected, each key limited to its own routes). Docker had hung for 18 hours; restarted (stale `docker-secrets-engine\engine.sock` moved aside).
+
 ### Done 2026-12-18 (Auto-apply page: one command, like Autofill)
 - `/auto-apply` cut from 558 to ~260 lines: a missing resume/profile line only when missing, a status card for Greenhouse-type jobs (the extension in this browser), and "Set up the agent", which makes both agent keys and shows one install command (`agentInstallCommand` in `web/src/extension.js`) with folded Options (sign-ins, no window, tailoring). Muse and How it works are folded.
 - New `web/public/install-agent.ps1` / `.sh`: Node 20+ check, agent into Downloads/job-board-agent with the extension beside it, `npm install` + `npm run setup`, merges `config.json` (keys, choices; other settings kept), stops a running runner, starts it now and at sign-in. The `.ps1` runs in its own scope so `irm | iex` leaves nothing in the session.

@@ -31,6 +31,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/autofill/{profile,resumes,resumes/{id}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
 | `/api/capture/jobs` | bearer `autofill` (opt-in sharing) | `capture.rs` |
 | `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
+| `/api/agent/pair`, `/api/agent/pair/claim` (no key yet), `/api/me/agent-pair` | per-IP limits / installer secret / session+CSRF+recent | `pairing.rs` |
 | `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
 | `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
 | `/api/health`, `/api/health/db` | none | `lib.rs` |
@@ -57,6 +58,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `semantic.rs` | Embeddings (Cloudflare/Gemini), pgvector search, AI review, embed cron | `Settings`, `Embedder`, `similarities`, `review`, `fit_for_list`, `jobs_for_resume`, `review_providers`, `forget_resume`, `cron` | Review chain Gemini -> Groq -> Cloudflare; embed cron answers `wait`/`capped` |
 | `board_check.rs` | `POST /api/cron/board-check` (CRON_SECRET) | `cron` | Uses `accounts::board_check` + `db::board_check` |
 | `queue.rs` | **Apply queue, status authority**, auto-apply, agent surface (~2400 lines) | `STATUSES`, `USER_TARGETS`, `SUBMIT_MOVES`, `EXTENSION_MOVES`, `AUTO_APPLY_READY/BLOCKED/KNOWN`, `AgentUser`, `add`, `list`, `approve`, `auto_next`, `auto_item`, `auto_result`, `agent_list/add/set/claim/summary/notify`, `for_extension`, `export_summaries`, `MAX_SUMMARY_BYTES` | R-A1/A5/J1/J2: see rules below |
+| `pairing.rs` | Agent installer pairing: `start` (code + secret, 15 min, 20/IP/day), `approve` (signed-in, recent, 20/user/day), `claim` (202 waiting, 200 once with the agent key + `AGENT_BROWSER` autofill key, 404 gone; turns off older agent keys only once there is room) | `start`, `approve`, `claim`, `PAIR_MINUTES`, `AGENT_BROWSER` | Migration 027; label must match `web/src/connections.js` |
 | `muse.rs` | Muse MCP server (JSON-RPC at `/api/mcp`), tokens, signed resume link, claim arbitration vs PC | `MUSE_SCOPE`, `MuseUser`, `create_token`, `mcp`, `resume_file`, `workday_setting`, tools `get_next_job`, `answer_fields`, `get_site_login`, `get_email_code`, `get_resume_link`, `report_submitted`, `report_result`, `release_job`, `queue_status` | `PC_FRESH_MINUTES 8`, `MUSE_CLAIM_MINUTES 30`, 800 calls/day; never gets profile/answer bank |
 | `voice.rs` | Voice conversation core (Siri + web box) | `VOICE_SCOPE`, `VoiceIn`, `Said`, `VoiceUser`, `siri`, `web`, `converse` | ~1870 lines; also used by Alexa |
 | `voice_ai.rs` | Groq intent/answer for voice, pace budgets | `Pace`, `understand`, `read_command`, `spoken_answer`, `models` | Falls back to `speech::parse` |
@@ -75,7 +77,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, caps `TAILORS_PER_DAY 20` | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
 | `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
 | `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `login_of`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
-| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores, object deletions |
+| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores, object deletions, expired agent pairings |
 
 ## Subfolders
 - `bin/` -> `bin/context.md` (`dev.rs` local server)
