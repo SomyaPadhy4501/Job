@@ -9,6 +9,7 @@ dashboard. The instrumentation itself lives with the code it watches:
 collectors), `web/src/telemetry.js` (browser errors).
 
 ## How it fits
+- **Nothing here is required.** The owner's built-in error page (`/settings/errors`, `crates/api/src/errors.rs`, table `error_log`) works with no setup; OTLP/Grafana is optional extra.
 - Data flows over OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT` (+ `OTEL_EXPORTER_OTLP_HEADERS`): Vercel env for both APIs, optional GitHub secrets for the collectors. Unset = nothing exported.
 - `compose.yaml` service `lgtm` mounts `grafana/jobboard.json` and `grafana/provisioning.yaml` so local Grafana opens on the dashboard.
 

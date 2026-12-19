@@ -53,6 +53,7 @@ pub mod chat;
 pub mod connectors;
 pub mod drafts;
 pub mod error;
+pub mod errors;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
@@ -164,6 +165,10 @@ pub struct Config {
     /// searched is one. 5,000 a day keeps a month inside Pinecone Starter's
     /// free read/write units and embedding tokens.
     pub answer_index_ops_per_day: i64,
+    /// Error rows one function instance keeps per minute for the owner's
+    /// error page (`errors.rs`); the rest are dropped. Not from the
+    /// environment: tests raise it so a busy suite can't crowd out a check.
+    pub error_rows_per_minute: u32,
 }
 
 impl Default for Config {
@@ -197,6 +202,7 @@ impl Default for Config {
             ai_scores_per_day: 60,
             alexa: alexa::Settings::default(),
             answer_index_ops_per_day: 5000,
+            error_rows_per_minute: 120,
         }
     }
 }
@@ -273,6 +279,7 @@ impl Config {
                 "ANSWER_INDEX_OPS_PER_DAY",
                 d.answer_index_ops_per_day,
             ),
+            error_rows_per_minute: d.error_rows_per_minute,
         }
     }
 
@@ -470,6 +477,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/export", get(account::export))
         .route("/api/me", delete(account::delete_account))
         .route("/api/admin/usage", get(housekeeping::usage))
+        .route("/api/admin/errors", get(errors::list))
         .route("/api/me/alerts", get(alerts::list).post(alerts::create))
         .route(
             "/api/me/alerts/{id}",
@@ -638,7 +646,10 @@ pub fn router(state: AppState) -> Router {
         // A panic answers 500 (and is logged with its location) instead of
         // dropping the connection; then every request becomes a trace.
         .layer(CatchPanicLayer::custom(telemetry::panic_response))
-        .layer(middleware::from_fn(telemetry::trace_request))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            telemetry::trace_request,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),

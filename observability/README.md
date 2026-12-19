@@ -14,6 +14,21 @@ that leads to it.
 Nothing is exported unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set; without it the
 code behaves as before (logs to stderr/stdout only).
 
+## You don't have to set any of this up
+
+The owner's error page works with nothing to set up: **Settings → Usage
+(owner only) → Errors**, or `/settings/errors`. The Rust API keeps its 5xx
+answers, panics and `tracing::error!` lines (with route, status, error code,
+file:line and trace id) and the web app's error reports in the Neon table
+`error_log` (migration 027), 30 days. It groups like errors, and a trace id
+links a browser report to the server error it hit. Only the owner
+(`OWNER_SUBS`) can read it; the server answers 404 to anyone else. Code:
+`crates/api/src/errors.rs`, `web/src/pages/Errors.jsx`.
+
+Everything below (Grafana Cloud, the dashboard) is optional extra: latency
+charts, Node API and collector traces. Leave the variables unset and nothing
+is sent anywhere.
+
 ## Production: Grafana Cloud (free, no card)
 
 Owner's call 2026-12-18 (R-D2 exception, like Pinecone): Grafana Cloud's free

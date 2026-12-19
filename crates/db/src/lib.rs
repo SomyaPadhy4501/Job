@@ -22,6 +22,7 @@ pub mod board_check;
 pub mod chat;
 pub mod claims;
 pub mod connectors;
+pub mod errors;
 pub mod matching;
 pub mod queue;
 pub mod semantic;

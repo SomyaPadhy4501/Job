@@ -10,6 +10,10 @@
 //! - The web app's own errors arrive at `POST /api/telemetry/browser` and are
 //!   logged the same way (target `browser`).
 //!
+//! Errors are also kept in Postgres for the owner's error page, with nothing
+//! to set up (`errors.rs`): `trace_request` captures each request's error
+//! events and 5xx, and `browser` stores the web app's reports.
+//!
 //! Everything goes over OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT` with
 //! `OTEL_EXPORTER_OTLP_HEADERS` (Grafana Cloud in production, the `lgtm`
 //! service of compose.yaml locally). Without an endpoint nothing is exported
@@ -25,7 +29,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -51,7 +55,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
+use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::errors::{self, NewError};
 use crate::http::JsonBody;
 
 /// What is logged when `RUST_LOG` is unset. Library chatter stays out.
@@ -135,6 +141,7 @@ pub fn init(service: &'static str) {
         .with(stderr)
         .with(spans)
         .with(logs)
+        .with(errors::CaptureLayer)
         .try_init();
 
     // A panic is logged with where it happened, inside the request's trace
@@ -258,8 +265,10 @@ fn now_ms() -> u64 {
 
 /// Middleware: runs the request inside a server span (route template, status,
 /// error code, time taken), continuing a caller's trace when it sends a W3C
-/// `traceparent` header, and answers with the trace id in `x-trace-id`.
-pub async fn trace_request(req: Request, next: Next) -> Response {
+/// `traceparent` header, and answers with the trace id in `x-trace-id`
+/// (a random one when nothing is exported, so the error page can still link a
+/// browser report to the server's row). Keeps the request's errors (`errors`).
+pub async fn trace_request(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = req.method().as_str().to_owned();
     let route = req
@@ -279,8 +288,13 @@ pub async fn trace_request(req: Request, next: Next) -> Response {
         let _ = span.set_parent(parent);
     }
     let trace_id = span.context().span().span_context().trace_id();
+    let trace_id = if trace_id == TraceId::INVALID {
+        uuid::Uuid::new_v4().simple().to_string()
+    } else {
+        trace_id.to_string()
+    };
 
-    let mut res = next.run(req).instrument(span.clone()).await;
+    let (mut res, caught) = errors::capturing(next.run(req).instrument(span.clone())).await;
 
     let status = res.status();
     let code = res.extensions().get::<ErrorCode>().map(|c| c.0);
@@ -308,14 +322,14 @@ pub async fn trace_request(req: Request, next: Next) -> Response {
     // The span ends here, so a flush below includes it.
     drop(span);
 
+    let rows = errors::rows_for_request(&method, &route, status.as_u16(), code, &trace_id, caught);
+    errors::store(&state, rows).await;
+    if let Ok(v) = HeaderValue::from_str(&trace_id) {
+        res.headers_mut().insert(TRACE_HEADER, v);
+    }
     let Some(e) = exporting() else {
         return res;
     };
-    if trace_id != TraceId::INVALID
-        && let Ok(v) = HeaderValue::from_str(&trace_id.to_string())
-    {
-        res.headers_mut().insert(TRACE_HEADER, v);
-    }
     let mut attrs = vec![
         KeyValue::new("http.request.method", method),
         KeyValue::new("http.route", route),
@@ -472,8 +486,12 @@ fn hex_id(s: &str) -> Option<&str> {
 }
 
 /// Logs each error the web app sends as an OTel log record (target `browser`,
-/// level error), so browser failures sit next to server ones on the dashboard.
-pub async fn browser(JsonBody(report): JsonBody<BrowserReport>) -> ApiResult<StatusCode> {
+/// level error), so browser failures sit next to server ones on the dashboard,
+/// and keeps it for the owner's error page (`errors`).
+pub async fn browser(
+    State(state): State<AppState>,
+    JsonBody(report): JsonBody<BrowserReport>,
+) -> ApiResult<StatusCode> {
     if report.errors.len() > MAX_ERRORS_PER_REPORT {
         return Err(ApiError::bad("Too many errors in one report."));
     }
@@ -502,7 +520,63 @@ pub async fn browser(JsonBody(report): JsonBody<BrowserReport>) -> ApiResult<Sta
             cut(&e.message, MAX_MESSAGE)
         );
     }
+    let rows = report.errors.iter().map(browser_row).collect();
+    errors::store(&state, rows).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Where a browser error happened: a failed call is grouped by the route it
+/// called (with the page as its location); anything else by the page, with
+/// the script position (or the stack's first frame) as its location.
+fn browser_row(e: &BrowserError) -> NewError {
+    let kind = match e.kind.as_str() {
+        k @ ("error" | "rejection" | "fetch" | "react") => k,
+        _ => "error",
+    };
+    let page = errors::route_shape(path_only(e.page.as_deref().unwrap_or("")));
+    let (route, location) = if kind == "fetch" {
+        let called = errors::route_shape(path_only(e.route.as_deref().unwrap_or("")));
+        (
+            called,
+            if page.is_empty() {
+                page
+            } else {
+                format!("on {page}")
+            },
+        )
+    } else {
+        let source = path_only(e.source.as_deref().unwrap_or(""));
+        let location = if source.is_empty() {
+            e.stack
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("at ") || l.contains('@'))
+                .map(|l| path_only(l).to_owned())
+                .unwrap_or_default()
+        } else {
+            format!("{source}:{}:{}", e.line.unwrap_or(0), e.column.unwrap_or(0))
+        };
+        (page, location)
+    };
+    NewError {
+        source: "browser",
+        kind: kind.into(),
+        method: String::new(),
+        route: cut(&route, 300).to_owned(),
+        status: i32::from(e.status.unwrap_or(0)),
+        code: String::new(),
+        location: errors::scrub(&location),
+        message: errors::scrub(&e.message),
+        trace_id: e
+            .trace_id
+            .as_deref()
+            .and_then(hex_id)
+            .unwrap_or("")
+            .to_owned(),
+        release: cut(e.release.as_deref().unwrap_or(""), 40).to_owned(),
+    }
 }
 
 #[cfg(test)]

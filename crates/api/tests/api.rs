@@ -1979,6 +1979,129 @@ async fn owner_routes_deny_everyone_else() {
     );
 }
 
+/// The owner's error page (`GET /api/admin/errors`, migration 027): only the
+/// owner reads it; a 5xx and a browser report are kept with where they
+/// happened, and the trace id links the two.
+#[tokio::test]
+async fn error_page_is_owner_only_and_maps_errors_to_where_they_happen() {
+    let owner_sub = unique("owner");
+    let allow = owner_sub.clone();
+    let Some(app) = app_with(move |c| {
+        c.owner_subs = vec![allow];
+        c.error_rows_per_minute = u32::MAX;
+    }) else {
+        return;
+    };
+    let mut owner = Browser::new(&app);
+    assert_eq!(owner.sign_in_as(&owner_sub).await.status, StatusCode::OK);
+    let page = owner.get("/api/admin/errors").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.json()["groups"].is_array());
+    assert_eq!(page.json()["keptDays"], 30);
+
+    // Everyone else: a signed-in user doesn't learn the page exists, signed
+    // out is 401, and no token is ever the owner.
+    let mut user = Browser::new(&app);
+    user.sign_in().await;
+    assert_eq!(
+        user.get("/api/admin/errors").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        user.get("/api/admin/errors?days=abc").await.status,
+        StatusCode::NOT_FOUND,
+        "the owner check comes before reading the query"
+    );
+    let mut anon = Browser::new(&app);
+    assert_eq!(
+        anon.get("/api/admin/errors").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut ext = Browser::new(&app);
+    ext.bearer = Some(autofill_token(&mut owner).await);
+    ext.csrf = false;
+    assert_eq!(
+        ext.get("/api/admin/errors").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A 5xx is kept with its route template, status, code and trace id.
+    let res = ext
+        .json(
+            Method::POST,
+            "/api/capture/jobs",
+            json!({ "pageUrl": "https://www.tesla.com/", "jobs": [] }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    let trace = res.headers["x-trace-id"].to_str().unwrap().to_owned();
+    assert_eq!(trace.len(), 32, "every answer names its trace");
+
+    // The web app reports the failed call with that trace id.
+    let message = "TypeError: queue failed";
+    let report = json!({ "errors": [{
+        "kind": "fetch", "message": message, "page": "/queue?token=secret",
+        "route": "/api/me/queue/42?x=1", "status": 503, "traceId": trace,
+    }]});
+    let res = anon
+        .json(Method::POST, "/api/telemetry/browser", report)
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    let page = owner
+        .get(&format!("/api/admin/errors?trace={trace}"))
+        .await
+        .json();
+    let recent = page["recent"].as_array().unwrap();
+    let server = recent
+        .iter()
+        .find(|r| r["source"] == "server")
+        .expect("server row");
+    assert_eq!(server["kind"], "5xx");
+    assert_eq!(server["method"], "POST");
+    assert_eq!(server["route"], "/api/capture/jobs");
+    assert_eq!(server["status"], 503);
+    assert_eq!(server["code"], "unavailable");
+    let browser = recent
+        .iter()
+        .find(|r| r["source"] == "browser")
+        .expect("browser row");
+    assert_eq!(browser["kind"], "fetch");
+    assert_eq!(
+        browser["route"], "/api/me/queue/{id}",
+        "ids and query dropped"
+    );
+    assert_eq!(browser["location"], "on /queue", "page path only");
+    assert!(
+        browser["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError: queue failed")
+    );
+    assert!(!page.to_string().contains("secret"));
+
+    // Its group is listed, and its occurrences can be read by fingerprint.
+    let group = browser["fingerprint"].as_str().unwrap();
+    let page = owner
+        .get(&format!("/api/admin/errors?group={group}"))
+        .await
+        .json();
+    assert!(
+        page["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["fingerprint"] == group && g["count"].as_i64() >= Some(1))
+    );
+    assert!(
+        page["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["fingerprint"] == group)
+    );
+}
+
 /// Session and nonce cookies: HttpOnly, SameSite=Strict, `__Host-` + Secure in
 /// production; signing in again replaces the old session.
 #[tokio::test]

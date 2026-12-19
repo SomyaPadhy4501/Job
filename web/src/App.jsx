@@ -14,6 +14,7 @@ import AutoApply from './pages/AutoApply.jsx';
 import Siri from './pages/Siri.jsx';
 import Alexa from './pages/Alexa.jsx';
 import AlexaAuthorize from './pages/AlexaAuthorize.jsx';
+import Errors from './pages/Errors.jsx';
 import Shell from './components/Shell.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
@@ -34,6 +35,8 @@ const PAGES = {
   '/auto-apply': AutoApply,
   '/siri': Siri,
   '/alexa': Alexa,
+  // Owner only: the server answers 404 to anyone else.
+  '/settings/errors': Errors,
 };
 
 const Loading = () => (

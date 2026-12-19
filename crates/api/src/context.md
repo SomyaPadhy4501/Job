@@ -8,7 +8,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 - Shared by `/api/server.rs` (Vercel) and `bin/dev.rs`. Callers: web (cookie), extension (`autofill` token), apply agent (`agent`), Muse (`muse`), Siri (`voice`), Alexa (`alexa`/Amazon signature), Telegram, cron.
 - Calls `db::*` (all SQL) and `accounts::*` (crypto, parsing, matching, AI bodies). Outbound HTTP via `reqwest` (Gemini/Groq/Cloudflare/Telegram/GitHub/Greenhouse/Lever/Ashby/Gmail/Google).
 - Logging: use `tracing::{info,warn,error}!`, not `eprintln!` (only `telemetry.rs` uses `eprintln!`, before a subscriber exists). An `error!` inside a request marks its trace failed.
-- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: `telemetry::trace_request` (outermost) and `CatchPanicLayer`, 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
+- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: `telemetry::trace_request` (outermost, `from_fn_with_state`: it writes errors to `error_log`) and `CatchPanicLayer`, 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
 
 ## Route-group -> file map
 | Route group | Auth | File(s) |
@@ -34,15 +34,17 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
 | `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
 | `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
+| `/api/admin/errors` | owner (404 else, 401 signed out) | `errors.rs` |
 | `/api/health`, `/api/health/db` | none | `lib.rs` |
-| `/api/telemetry/browser` | none (60 reports/min per instance) | `telemetry.rs` |
+| `/api/telemetry/browser` | none (60 reports/min per instance) | `telemetry.rs` (stores via `errors.rs`) |
 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
 | `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env` |
 | `error.rs` | `ApiError` -> JSON `{error, code}` with status; tags the response with `telemetry::ErrorCode` | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
-| `telemetry.rs` | OpenTelemetry: `tracing` subscriber (stderr + OTLP logs with file:line), a server span per request (`trace_request` middleware, honours `traceparent`, answers `x-trace-id`), `http.server.request.duration`, one `http.server_error` log per 5xx, panic hook + `CatchPanicLayer` handler, flush-before-answer on Vercel, browser error intake | `init`, `trace_request`, `panic_response`, `browser`, `ErrorCode`, `TRACE_HEADER`, `MAX_BROWSER_BODY` | Exports only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; route templates only, never bodies/ids/IPs (R-A8). Sends through workspace reqwest 0.12 (no aws-lc). Dashboard field names: `observability/grafana/context.md` |
+| `telemetry.rs` | OpenTelemetry: `tracing` subscriber (stderr + OTLP logs with file:line), a server span per request (`trace_request` middleware, honours `traceparent`, answers `x-trace-id`), `http.server.request.duration`, one `http.server_error` log per 5xx, panic hook + `CatchPanicLayer` handler, flush-before-answer on Vercel, browser error intake | `init`, `trace_request`, `panic_response`, `browser`, `ErrorCode`, `TRACE_HEADER`, `MAX_BROWSER_BODY` | Exports only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the owner's error page in `errors.rs` needs nothing); `x-trace-id` is always sent (random id when not exporting); route templates only, never bodies/ids/IPs (R-A8). Sends through workspace reqwest 0.12 (no aws-lc). Dashboard field names: `observability/grafana/context.md` |
+| `errors.rs` | The owner's error page with nothing to set up: `CaptureLayer` (tracing layer, installed by `telemetry::init`) copies a request's ERROR events (file:line, panic location) into a task-local buffer (`capturing`, run by `trace_request`); `rows_for_request` turns a 5xx + events into rows; `store` writes them to `error_log` (best effort, 1 s timeout, `Config::error_rows_per_minute` per instance); `scrub` blanks URL paths, e-mails, token-like runs; `route_shape` turns ids into `{id}`; `list` = `GET /api/admin/errors?days&group&trace` | `CaptureLayer`, `capturing`, `rows_for_request`, `store`, `scrub`, `route_shape`, `list`, `KEEP_DAYS 30`, `KEEP_ROWS 50000` | Works with OTel off. Only events inside a request are kept (not spawned tasks). Never store a user id/IP/body (R-A8); the store failure logs at `warn`, never `error` (would capture itself) |
 | `http.rs` | Cookies, client IP, `JsonBody`, id parse, quota periods, CSRF layer | `csrf`, `set_cookie`, `cookie`, `client_ip`, `parse_id`, `today`, `this_month`, `attachment` | CSRF = `X-Requested-With: fetch` + same-site Origin (R-E5) |
 | `roles.rs` | Roles, deny by default | `Role`, `Owner` extractor (Google `sub` in `OWNER_SUBS`) | Tokens never grant Owner |
 | `auth.rs` | Google sign-in, sessions, rate limits | `Signed`, `session_layer`, `rate_limit`, `config`, `google_sign_in`, `dev_login`, `clear_cookies`, `SESSION_DAYS 30`, `ABSOLUTE_DAYS 90`, `REAUTH_MINUTES 10` | Cookie `__Host-jb_sid` when secure |
@@ -78,7 +80,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, caps `TAILORS_PER_DAY 20` | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
 | `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
 | `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `login_of`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
-| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores, object deletions |
+| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores/error log, object deletions |
 
 ## Subfolders
 - `bin/` -> `bin/context.md` (`dev.rs` local server)
