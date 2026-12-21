@@ -392,6 +392,16 @@
     }
   }
   // From board-version.js, and only on the job board's own pages.
+  // The apply agent's own browser has no board page to say there's work, so
+  // without this it looked only every 5 minutes, once to fill and again to
+  // send. The agent calls it through DevTools, like agent-bridge.js's
+  // functions (no page or message reaches a worker global), when the board
+  // tells it auto-apply has jobs. `running`: a job is in progress here.
+  root.agentAutoApplyWake = async () => {
+    tick({ wake: true }).catch(() => {});
+    return { ok: true, running: !!(await current()) };
+  };
+
   async function fromBoard(sender) {
     const page = new URL(sender.url || 'about:blank');
     const local = page.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(page.hostname);

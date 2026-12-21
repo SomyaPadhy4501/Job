@@ -69,13 +69,27 @@ async function warn(key, text) {
   await portal.notify(text).catch((err) => log('notify failed', err.message));
 }
 
+// The next look comes sooner (busyIntervalMs) while something is on the
+// move: auto-apply jobs under way, or applications waiting on you since
+// less than half an hour (your approval or answer may come any moment).
+let busy = false;
+const RECENT_MS = 30 * 60_000;
+
 async function pass() {
   const q = await portal.queue();
   // Applications you approved go first (sent now), then queued ones (filled
   // for your approval).
   const items = q.items || [];
+  // Auto-apply's jobs (Greenhouse, Lever, Ashby…), as counts only: the
+  // extension in this browser does them, and no board page here wakes it.
+  const auto = q.autoApply || {};
+  busy =
+    auto.moving > 0 ||
+    items.some((i) => ['prepared', 'needs_you'].includes(i.status) && Date.now() - Date.parse(i.updatedAt) < RECENT_MS);
+  // Its windows aren't the agent's tabs: the browser stays open for them.
+  if (auto.moving > 0 && browser.context) browser.lastUsed = Date.now();
   const todo = [...items.filter((i) => i.status === 'approved'), ...items.filter((i) => i.status === 'queued')].slice(0, config.maxPerPass);
-  if (!todo.length) return 0;
+  if (!todo.length && !(auto.ready > 0)) return 0;
   if (lockHolder()) {
     say('Claude Code is using the agent browser; the queue waits.');
     return 0;
@@ -91,6 +105,11 @@ async function pass() {
     return 0;
   }
   warned = '';
+  if (auto.ready > 0) {
+    const r = await browser.wakeAutoApply().catch((err) => ({ ok: false, error: err?.message }));
+    if (r?.ok) say(`Auto-apply: ${auto.ready} job${auto.ready === 1 ? '' : 's'} for this browser's extension${r.running ? ' (one in progress)' : ''}.`);
+    else log('auto-apply wake failed', r?.error);
+  }
   for (const item of todo) {
     const claim = await portal.claim(item.id);
     if (!claim.claimed) {
@@ -133,7 +152,7 @@ for (;;) {
     await browser.close();
     say('Browser closed (nothing to do).');
   }
-  await sleep(config.watchIntervalMs);
+  await sleep(busy ? Math.min(config.watchIntervalMs, config.busyIntervalMs) : config.watchIntervalMs);
 }
 await browser.close();
 process.exit(0);

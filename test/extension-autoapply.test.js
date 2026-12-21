@@ -241,7 +241,7 @@ function worker({ items = [], pageAnswers = () => ({ accepted: true }), autoAppl
       if (async !== true) setImmediate(() => resolve(undefined));
     });
   const settle = () => new Promise((r) => setTimeout(r, 30));
-  return { chrome, calls, listeners, message, settle, run: async () => (await chrome.storage.local.get('autoApplyRun')).autoApplyRun };
+  return { chrome, calls, listeners, message, settle, global: sandbox, run: async () => (await chrome.storage.local.get('autoApplyRun')).autoApplyRun };
 }
 const BOARD_TAB = { id: 'ext', url: 'https://board.example/queue', tab: { id: 1 } };
 const ID = '00000000-0000-4000-8000-000000000001';
@@ -377,6 +377,26 @@ test('worker: a CAPTCHA after Submit leaves the window open for you; a stop on t
   await w.settle();
   assert.equal(w.calls.results[1].outcome, 'needs_you');
   assert.deepEqual(w.calls.closed, [11]);
+});
+
+test('worker: the apply agent wakes its own browser\'s auto-apply at once, not at the next 5-minute look', async () => {
+  const w = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1111', company: 'Acme' }] });
+  // Just polled, nothing awake: on its own it wouldn't ask the board now.
+  await w.chrome.storage.local.set({ autoApplyLastPoll: Date.now(), autoApplyAwakeUntil: 0 });
+  await w.listeners.alarm({ name: 'autoApply' });
+  await w.settle();
+  assert.equal(w.calls.opened.length, 0);
+  assert.deepEqual({ ...(await w.global.agentAutoApplyWake()) }, { ok: true, running: false });
+  await w.settle();
+  assert.deepEqual(w.calls.opened.map((o) => [o.url, o.focused]), [['https://jobs.lever.co/acme/1111/apply', false]]);
+  assert.equal((await w.global.agentAutoApplyWake()).running, true, 'the job in progress is reported, and no second one starts');
+  await w.settle();
+  assert.equal(w.calls.opened.length, 1);
+  // Turned off in the extension, the agent's wake asks the board for nothing.
+  const off = worker({ items: [{ id: ID, task: 'fill', url: 'https://jobs.lever.co/acme/1' }], autoApply: false });
+  await off.global.agentAutoApplyWake();
+  await off.settle();
+  assert.equal(off.calls.opened.length, 0);
 });
 
 test('worker: closing the window ends the job; turned off, it asks the board for nothing', async () => {

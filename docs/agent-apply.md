@@ -183,7 +183,7 @@ off, once there is room for the new one.
 
 | Call | What it does |
 |---|---|
-| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Logged as a `list` event. |
+| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Also `autoApply: {ready, moving}`, counts only (never which jobs): `ready` is what `POST /api/autofill/autoapply/next` would hand out now, `moving` the auto-apply jobs under way or waiting on the user for under 30 minutes. With `ready` the runner wakes the extension in its own browser (`agentAutoApplyWake`), which has no board page to nudge it; while either count, or one of its own items waiting on the user for under 30 minutes, is above zero it looks every `busyIntervalMs` (30 s) instead of every 2 minutes. Logged as a `list` event. |
 | `POST /api/agent/queue` `{"jobId": 123}` or `{"url": "…"}` | Adds a board job to the queue (201 new, 200 already there). |
 | `PUT /api/agent/queue/{id}/summary` `{"summary": {...}}` | Everything the agent filled, in auto-apply's summary format (the extension in its browser writes it): `prepared` ("Approval needed") or `needs_you` when a required question is empty. Only from `queued`, `prepared` or `needs_you`, never for auto-apply's jobs. Sent to Telegram. |
 | `POST /api/agent/queue/{id}` `{"status": "needs_you" \| "submitting" \| "submitted", "note": "…", "questions": [{"label", "required"}]}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitting` only from `approved`; `submitted` only from `submitting` and only while the stored summary is the approved one; `needs_you` from an open status or `submitting`. With `needs_you`, `questions` (at most 10, encrypted) are the form's open questions; the queue read returns them. Any other move answers 403 and is logged as `refused`. Each move is sent to the user's Telegram chat. |
@@ -258,7 +258,9 @@ and sent with its next fill.
 In the extension (`extension/autoapply.js`, the auto-apply half of
 `extension/autofill.js`): one job at a time; the worker asks the board right
 after the board's own page nudges it (`job-board:auto-apply` through
-`board-version.js`) and otherwise every 30 minutes. A submit run fills the
+`board-version.js`) or, in the apply agent's own browser, right after the
+runner wakes it (`agentAutoApplyWake`, when the board counts auto-apply jobs
+waiting), and otherwise every 5 minutes. A submit run fills the
 form again without AI, types the approved answers into boxes the fill left
 empty, then stops unless every field holds what was approved and no new
 required question appeared; it ticks only the required agreements listed in

@@ -7646,6 +7646,67 @@ async fn add_to_queue_is_enough_for_auto_apply_on_a_ready_system() {
 }
 
 #[tokio::test]
+async fn the_agent_hears_how_many_auto_apply_jobs_wait_but_never_which() {
+    let Some(app) = app_with(|c| c.auto_apply_per_day = 1) else {
+        return;
+    };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let agent = agent_token(&mut web).await;
+    let mut pc = bearer_browser(&app, &agent);
+    let counts = |listed: &Value| {
+        (
+            listed["autoApply"]["ready"].as_i64().unwrap(),
+            listed["autoApply"]["moving"].as_i64().unwrap(),
+        )
+    };
+    let listed = pc.get("/api/agent/queue").await.json();
+    assert_eq!(counts(&listed), (0, 0), "{listed}");
+
+    // A Greenhouse job queued: one for the extension to take, while the
+    // agent's list still shows nothing about it.
+    let company = unique("Wakeful");
+    let ready = insert_greenhouse_job(&app.pool, &company).await;
+    let item = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": ready }))
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = pc.get("/api/agent/queue").await;
+    let text = String::from_utf8_lossy(&listed.body).to_string();
+    assert_eq!(counts(&listed.json()), (1, 1), "{text}");
+    assert!(
+        !text.contains(&item) && !text.contains(&company) && !text.contains("greenhouse"),
+        "{text}"
+    );
+
+    // The extension takes it: nothing more to hand out, one under way.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.json()["item"]["id"], item.as_str());
+    assert_eq!(counts(&pc.get("/api/agent/queue").await.json()), (0, 1));
+
+    // Over the day's limit (1 here) another ready job waits for tomorrow:
+    // neither ready nor under way, so nothing is woken for it.
+    let second = insert_greenhouse_job(&app.pool, &unique("Tomorrow")).await;
+    web.json(Method::POST, "/api/me/queue", json!({ "jobId": second }))
+        .await;
+    assert_eq!(counts(&pc.get("/api/agent/queue").await.json()), (0, 1));
+
+    // Another user's agent hears nothing of them.
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let other = agent_token(&mut b).await;
+    let listed = bearer_browser(&app, &other)
+        .get("/api/agent/queue")
+        .await
+        .json();
+    assert_eq!(counts(&listed), (0, 0), "{listed}");
+}
+
+#[tokio::test]
 async fn auto_apply_fills_waits_for_approval_and_submits_only_what_was_approved() {
     let Some(app) = app() else { return };
     let (mut web, mut ext) = auto_user(&app).await;

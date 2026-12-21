@@ -1893,10 +1893,30 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
         .copied()
         .chain(["submitting", "submitted"])
         .collect();
+    let (ready, moving) = auto_apply_counts(&state, &who.user).await?;
     Ok(Json(json!({
         "items": items_json(&state, user_id, &mine)?,
         "maySet": may_set,
+        // Auto-apply's jobs, as counts only: the agent wakes the extension in
+        // its own browser for them, since no board page there does.
+        "autoApply": { "ready": ready, "moving": moving },
     })))
+}
+
+/// `(ready, moving)` for [`db::queue::auto_apply_counts`], with the same
+/// daily-limit rule as [`auto_next`] (owners aren't counted).
+async fn auto_apply_counts(state: &AppState, user: &db::User) -> ApiResult<(i64, i64)> {
+    let pool = state.pool()?;
+    let adopt = Role::of(&state.config, user) == Role::Owner
+        || db::get_counter(
+            pool,
+            &format!("user:{}", user.id),
+            "autoapply",
+            &crate::http::today(),
+        )
+        .await?
+            < state.config.auto_apply_per_day;
+    Ok(db::queue::auto_apply_counts(pool, user.id, AUTO_APPLY_READY, adopt).await?)
 }
 
 /// `POST /api/agent/queue` `{jobId}` or `{url}`: the agent queues a job it

@@ -232,6 +232,15 @@ export class Browser {
     return st;
   }
 
+  // Auto-apply in this browser's extension: asked to look for its jobs now
+  // (the board said there are some) instead of at its next 5-minute look.
+  // `running`: one is in progress. An older extension without it says so.
+  async wakeAutoApply() {
+    const sw = await this.worker();
+    this.lastUsed = Date.now();
+    return sw.evaluate(() => (globalThis.agentAutoApplyWake ? globalThis.agentAutoApplyWake() : { ok: false, error: 'old_extension' }));
+  }
+
   // A tab per queue item (`key`), kept open so a filled form waits for you;
   // other tabs (yours) are left alone. At most 12 item tabs: the oldest goes.
   async open(url, key = this.key) {

@@ -45,6 +45,11 @@ export const DEFAULTS = {
   // and how long the browser stays open with nothing to do.
   watchIntervalMs: 120_000,
   idleCloseMs: 10 * 60_000,
+  // How often it looks while something is on the move: auto-apply jobs the
+  // extension in its browser is doing, or applications that started waiting
+  // for your approval or answer in the last half hour. A live board still
+  // gets at most one request per 30 s (minIntervalMs).
+  busyIntervalMs: 30_000,
   // Applications one runner pass works on before looking at the queue again.
   maxPerPass: 10,
   // "honest" or "aggressive": a company without a tailored resume gets one

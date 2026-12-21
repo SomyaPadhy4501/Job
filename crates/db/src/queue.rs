@@ -382,6 +382,40 @@ pub async fn claim_next(
     Ok(None)
 }
 
+/// What auto-apply in the extension has to do for a user, as counts only:
+/// the apply agent may not see those jobs, but its own browser's extension
+/// does them, and the agent wakes it when there are any. `ready`: jobs
+/// [`claim_next`] would hand out now (same stages, same `adopt` rule);
+/// `moving`: auto-apply jobs being worked on, or waiting on the user since
+/// less than half an hour (an answer or an approval may come any moment).
+pub async fn auto_apply_counts(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    auto_hosts: &[&str],
+    adopt: bool,
+) -> Result<(i64, i64)> {
+    let on_host = crate::claims::on_auto_host("$2");
+    let counts: (i64, i64) = sqlx::query_as(&format!(
+        "SELECT
+             count(*) FILTER (WHERE (status IN ('approved', 'queued') AND auto_apply)
+                 OR ($3 AND status = 'queued' AND NOT auto_apply AND {on_host}
+                     AND (claimed_until IS NULL OR claimed_until < now()))),
+             count(*) FILTER (WHERE (auto_apply OR {on_host})
+                 AND (status IN ('filling', 'approved', 'submitting')
+                      OR (status = 'queued' AND (auto_apply OR $3))
+                      OR (status IN ('prepared', 'needs_you')
+                          AND updated_at > now() - interval '30 minutes')))
+         FROM apply_queue
+         WHERE user_id = $1 AND $2::TEXT[] IS NOT NULL"
+    ))
+    .bind(user_id)
+    .bind(auto_hosts)
+    .bind(adopt)
+    .fetch_one(db)
+    .await?;
+    Ok(counts)
+}
+
 /// The encrypted summary and its hash.
 pub async fn summary_of(
     db: impl PgExecutor<'_>,

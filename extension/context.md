@@ -33,7 +33,7 @@ Every list starts with `application-pages.js` (defines `JobApplicationPages`); f
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.32.3; `key` | Never change `key` (R-G3); bump version on any change |
+| manifest.json | MV3 manifest, permissions, content-script order, side panel | version 1.32.4; `key` | Never change `key` (R-G3); bump version on any change |
 | background.js | Service worker: dedupe + batch post of captured rows to `/admin/ingest`, capture log, daily/N-hour board opening, badge, side panel behaviour; on first install adopts the board named in `board.json` (left by `web/public/install-extension.*`; https or localhost only) and opens `<portal>/autofill?connect=1` (not when `navigator.webdriver`) | `chrome.runtime.onMessage` for `jobs`, `openBoards`; constants BATCH 500, BATCH_BYTES 2.5 MB, MAX_BOARDS 25 | `STARTER_BOARDS` list; imports all worker modules |
 | schedule.js | Pure run-schedule decisions | `Schedule.isDue`, `isDueEvery` (every N hours) | Tested in Node (extension-schedule) |
 | application-pages.js | Shared URL/host classifier for all contexts | `JobApplicationPages`: `ats, applySystem, privatePage, publicResponse, jobPage, aggregator, mailDomains, linkHosts, hostWithin, greenhouseBoard, signInHint, leaveField, pressTarget` | Loaded first everywhere; frozen API; `leaveField`/`pressTarget` encode R-I2/R-I4 |
@@ -50,7 +50,7 @@ Every list starts with `application-pages.js` (defines `JobApplicationPages`); f
 | autofill-account.js | Sign-in/create-account on non-Workday ATS and company sites | content script, top frame | Never ticks consent, never CAPTCHA; asks first on unknown sites |
 | autofill-codes.js | Fills emailed codes, triggers verify-link open via worker | content script, all frames | Polls Gmail 1.5 s for 45 s then 4 s up to 3 min; never presses submit |
 | gmail.js | Worker: asks portal for newest fitting code/verify link; remembers message ids | `self.AutofillGmail {findCode, openVerifyLink}` | No Google token in extension (server-held grant) |
-| autoapply.js | Auto-apply orchestrator: queue polling, background window, fill, summary report, submit after approval, confirm wait | `AutoApply {applicationUrl, supported}`; messages `autoapply:*`; `CONFIRM_MS` 120 s, `WORK_MINUTES` 20 | R-A1, R-A5, R-A6; run state in session storage; alarm `autoApply` |
+| autoapply.js | Auto-apply orchestrator: queue polling, background window, fill, summary report, submit after approval, confirm wait | `AutoApply {applicationUrl, supported}`; messages `autoapply:*`; worker global `agentAutoApplyWake()` (DevTools only: the agent's runner wakes it); `CONFIRM_MS` 120 s, `WORK_MINUTES` 20 | R-A1, R-A5, R-A6; run state in session storage; alarm `autoApply` |
 | agent-bridge.js | Worker functions the PC agent calls via DevTools | `globalThis.agentFill, agentSignIn, agentSummary, agentCheck, agentProbe, agentAccounts, agentStatus` (+`keyStart`), `agentConnect({token, portalUrl})` | Not message-reachable; never submits; `agentConnect` keeps the agent config's `extensionToken` once the board accepts it |
 | job-extract.js | One posting from the open page (title, company, location, description; ATS public API fallback) | `JobExtract`-style global (unverified name) | Sends nothing itself |
 | job-page.js | Per-frame page-state reporter (job / form / both / neither) | sends `page:state`, answers `page:get`/`page:job`/`page:selection` | Avoids needing `tabs` permission |

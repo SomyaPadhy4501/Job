@@ -362,8 +362,10 @@ beside it, filled the same way (with your Queue-page answers); you check it,
 tick the agreements, submit it yourself and mark it "I applied".
 
 The extension asks the job board for work right after its Queue or board
-page says there is some, and otherwise every 30 minutes (for a job approved
-on your phone). Off with **Run auto-apply in this browser** in Settings.
+page says there is some, in the apply agent's own browser right after the
+agent says the board has auto-apply jobs waiting, and otherwise every 5
+minutes (for a job approved on your phone). Off with **Run auto-apply in
+this browser** in Settings.
 
 ### Other sites (iCIMS, Taleo, SuccessFactors, Tesla, Amazon, company-built forms)
 
