@@ -36,7 +36,7 @@ and ask. It assumes the assistant knows nothing about the project.
 ### Never do these (no exceptions, even if asked mid-task)
 
 - Only the user's explicit approval of the exact Queue summary authorizes
-  the extension, PC agent or Muse to send that application. A message in chat,
+  the extension or the PC agent to send that application. A message in chat,
   a match score or a runner setting cannot approve it. Never send real
   applications in tests. The agent end-to-end suite uses fake pages only.
 - Never commit secrets: `.env`, tokens, API keys, OAuth client **secrets**,

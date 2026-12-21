@@ -2,7 +2,7 @@
 // The background runner: `npm run watch` (or `node run.js --once`).
 //
 // Looks at your apply queue every couple of minutes. Each new `queued` item
-// (added on the board, from Telegram's Queue button or by Claude) is worked
+// (added on the board or from Telegram's Queue button) is worked
 // from start to finish by lib/pipeline.js: no Claude, no tokens. What comes
 // out (submitted, filled and waiting for your Submit, or the questions that
 // need you) is sent to your Telegram chat by the server, and shown on the
@@ -77,7 +77,7 @@ async function pass() {
   const todo = [...items.filter((i) => i.status === 'approved'), ...items.filter((i) => i.status === 'queued')].slice(0, config.maxPerPass);
   if (!todo.length) return 0;
   if (lockHolder()) {
-    say('Claude Code is using the agent browser; the queue waits.');
+    say('A check script is using the agent browser; the queue waits.');
     return 0;
   }
   const status = await browser.status();

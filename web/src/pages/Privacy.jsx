@@ -155,11 +155,10 @@ export default function Privacy() {
         </li>
         <li>
           <strong>Apply agent (Auto-apply).</strong> If you set it up, it runs on your own computer with an agent
-          token: as a background program that needs no AI, and optionally in Claude Code. It (and Muse, below) works
-          only the jobs Auto-apply in your browser can't: those on Greenhouse, Lever, Ashby and the other systems
+          token, as a background program that needs no AI. It works only the jobs Auto-apply in your browser
+          can't: those on Greenhouse, Lever, Ashby and the other systems
           Auto-apply is ready for are never given to it. Through that token this site gives it your apply queue, each job's match scores and description, and the text of the resume that best
-          matches the job. In Claude Code these go to Claude as part of your conversation, under Anthropic's terms. The
-          token can't read your profile, answers or resume files. The agent fills forms with the extension in its own
+          matches the job. The token can't read your profile, answers or resume files. The agent fills forms with the extension in its own
           browser window. If you turn on job-site accounts, the extension signs in or creates the account with your
           job-site login; the agent itself never sees the password. Everything it fills (every field and its value)
           is stored encrypted on the queue item for you to read on the Queue page, and it sends an application only
@@ -167,21 +166,6 @@ export default function Privacy() {
           your answers) are stored encrypted on the queue item and sent to your linked Telegram chat; what you reply is
           saved to your answer bank. Each move it makes is in the queue's history.
           Revoke the token in Settings to stop it.
-        </li>
-        <li>
-          <strong>Muse (optional, Auto-apply).</strong> If you create a Muse token and connect Meta's Muse agent, Muse
-          works your apply queue from its own cloud computer while the agent on your computer is off. Through this
-          site's MCP server it gets each queued job (company, title and link), the values for the form fields it asks
-          about (only the ones you already answered in your profile or saved answers), and the resume file the match
-          picks for that job, through a link that works for 15 minutes. That goes to Meta's servers, under Meta's terms.
-          It can't read your whole profile or answer bank. When a job site asks it to sign in or make an account, it
-          gets the job-site email and password you saved on the Autofill page, and the code or verification link that
-          site emailed you, read from your connected Gmail (only that site's mail from the last 15 minutes); those go
-          to Meta too. It reports every field it filled, which you read on the
-          Queue page; only after you approve it does Muse get your approved values back to send that application. The
-          board can't see Muse's browser, so typing exactly what you approved is up to Muse. Each step it takes is in
-          the queue's history. Revoke the "Muse" token
-          in Settings to stop it.
         </li>
         <li>
           <strong>LaTeX editor.</strong> Your LaTeX is compiled in your browser. The compiler and TeX's package files come

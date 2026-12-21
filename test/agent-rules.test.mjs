@@ -65,10 +65,10 @@ test('the portal client refuses agent calls without a token', async () => {
   await assert.rejects(portal.queue(), /agent token/i);
 });
 
-test('the runner claims a job before starting and skips one Muse is filling', async () => {
+test('the runner claims a job before starting and skips one that is no longer queued', async () => {
   const replies = [
     [200, { claimed: true }],
-    [409, { error: 'Muse is filling this one while your computer was off.', code: 'conflict' }],
+    [409, { error: 'This job is prepared, not queued.', code: 'conflict' }],
     [404, { error: 'Not found.', code: 'not_found' }],
   ];
   const urls = [];
@@ -79,7 +79,7 @@ test('the runner claims a job before starting and skips one Muse is filling', as
   };
   const portal = new Portal({ portalUrl: 'https://board.example', agentToken: 'tok', minIntervalMs: 0 }, { fetchImpl });
   assert.deepEqual(await portal.claim('a'), { claimed: true });
-  assert.deepEqual(await portal.claim('b'), { claimed: false, reason: 'Muse is filling this one while your computer was off.' });
+  assert.deepEqual(await portal.claim('b'), { claimed: false, reason: 'This job is prepared, not queued.' });
   assert.deepEqual(await portal.claim('c'), { claimed: true }, 'a board without claims lets it through');
   assert.deepEqual(urls[0], ['POST', 'https://board.example/api/agent/queue/a/claim']);
 });

@@ -5,7 +5,7 @@
 // note and the open questions. The server sends the Telegram message for
 // each status (crates/api: agent notifications).
 //
-// Used by the background runner (run.js) and Claude Code's tools (mcp.js).
+// Used by the background runner (run.js).
 // Results are kept in results.json (HOME), so a later look costs nothing.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';

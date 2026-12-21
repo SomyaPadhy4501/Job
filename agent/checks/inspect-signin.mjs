@@ -11,7 +11,7 @@ import { Browser } from '../lib/chrome.js';
 
 const url = process.argv[2];
 if (!url) throw new Error('Give the apply URL.');
-const browser = new Browser(loadConfig(), 'mcp');
+const browser = new Browser(loadConfig(), 'check');
 const say = (...a) => console.log(...a);
 try {
   await browser.open(url, 'signin-check');

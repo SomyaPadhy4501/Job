@@ -14,7 +14,7 @@ import { Browser } from '../lib/chrome.js';
 const url = process.argv[2];
 if (!url) throw new Error('Give the apply URL.');
 const host = new URL(url).hostname;
-const browser = new Browser(loadConfig(), 'mcp');
+const browser = new Browser(loadConfig(), 'check');
 const say = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 try {
   const sw = await browser.worker();

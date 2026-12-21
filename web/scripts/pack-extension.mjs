@@ -2,7 +2,7 @@
 // the Autofill page can offer it as a download that always matches this build:
 //   web/public/downloads/job-board-extension.zip
 //   web/public/downloads/extension.json   { name, version, bytes, files, autofill, folder }
-// and the apply agent (../../agent, the MCP server for Claude Code) for the
+// and the apply agent (../../agent, the queue runner for the user's computer) for the
 // Auto-apply page, without its node_modules and tests:
 //   web/public/downloads/job-board-agent.zip
 //   web/public/downloads/agent.json       { version, bytes, files, folder }

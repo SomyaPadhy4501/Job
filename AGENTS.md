@@ -7,11 +7,12 @@ HANDOFF.md entries for history when needed.
 Non-negotiables in 20 seconds:
 
 1. **Nothing submits without the user's approval of the exact summary — by any
-   filler** (extension auto-apply, apply agent on their PC, Muse in the cloud).
+   filler** (extension auto-apply, or the apply agent on their PC: the only
+   two since Muse and the Claude Code tools were retired 2026-12-20, R-J4).
    Never guess sponsorship/qualification/EEO/clearance/pay answers, never solve
    CAPTCHAs, never submit in tests. Auto-apply owns Greenhouse/Lever/Ashby/Gem/
-   Workable/Rippling/Pinpoint/Recruitee/BambooHR jobs; agent+Muse take the rest
-   and never both claim one job (PC first).
+   Workable/Rippling/Pinpoint/Recruitee/BambooHR jobs; the agent takes the rest
+   (one claim per job).
 2. Never LinkedIn/Indeed/Glassdoor (or wellfound/startup.jobs/iCIMS/
    workatastartup); check robots.txt before adding any source.
 3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB (sole

@@ -61,7 +61,6 @@ pub mod housekeeping;
 pub mod http;
 pub mod links;
 pub mod matching;
-pub mod muse;
 pub mod notify;
 pub mod pairing;
 pub mod profile;
@@ -140,7 +139,7 @@ pub struct Config {
     /// Total resume bytes across all users before uploads are refused.
     pub max_storage_bytes: i64,
     /// Active tokens per user, every kind together (extension, agent, voice,
-    /// muse): one for each browser, device and runner someone sets up.
+    /// Alexa): one for each browser, device and runner someone sets up.
     pub max_tokens: i64,
     pub signins_per_ip_per_day: i64,
     /// Users may share the listings their extension sees ("Share job
@@ -531,11 +530,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/agent-pair", post(pairing::approve))
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
-        .route("/api/me/muse-tokens", post(muse::create_token))
-        .route(
-            "/api/me/workday-muse",
-            get(muse::workday_setting).put(muse::set_workday_setting),
-        )
         // Alexa: the page's settings and links, and allowing a link.
         .route("/api/me/alexa", get(alexa::show))
         .route("/api/me/alexa/link-code", post(alexa::link_code))
@@ -636,9 +630,6 @@ pub fn router(state: AppState) -> Router {
         // The agent installer pairing: no key yet, its own secret (pairing.rs).
         .route("/api/agent/pair", post(pairing::start))
         .route("/api/agent/pair/claim", post(pairing::claim))
-        // Muse (Meta's cloud agent): an MCP server, and its resume links.
-        .route("/api/mcp", post(muse::mcp).get(muse::mcp_get))
-        .route("/api/muse/resume", get(muse::resume_file))
         // Siri (an Apple Shortcut): a voice token.
         .route("/api/voice", post(voice::siri))
         // Alexa: the skill (signed by Amazon), and account linking (OAuth).

@@ -27,9 +27,9 @@ import {
 // Submit, and only then does your browser send it, exactly as you read it.
 //
 // Auto-apply takes the jobs on the systems it's ready for (Greenhouse, Lever,
-// Ashby…). Every other job is the apply agent's (agent/, on your computer;
-// Muse while it's off). Whoever fills it, the whole application waits here
-// for your approval ("Approval needed"): you change any answer and press
+// Ashby…). Every other job is the apply agent's (agent/, on your computer).
+// Whoever fills it, the whole application waits here for your approval
+// ("Approval needed"): you change any answer and press
 // Submit, and only then is it sent. When the agent is stuck ("Needs you") its form is open
 // under the job: every question it couldn't answer and what it needs to get
 // past a sign-in, then "Send to the agent" (components/NeedsForm.jsx).
@@ -54,8 +54,8 @@ const AUTO_STATUS = { ...STATUS, queued: 'Pending', prepared: 'Approval needed' 
 // A job with a filled application to approve (whoever filled it) is shown
 // the auto-apply way too.
 const reviewed = (item) => isAuto(item) || !!item.hasSummary;
-// The apply agent ("pc") or Muse filling a queued job (their claim on it).
-const FILLER = { pc: 'The apply agent on your computer', muse: 'Muse' };
+// The apply agent ("pc") filling a queued job (its claim on it).
+const FILLER = { pc: 'The apply agent on your computer' };
 const filling = (item) => item.status === 'queued' && !isAuto(item) && !!FILLER[item.fillingBy];
 const label = (item) => (filling(item) ? 'Filling' : ((reviewed(item) ? AUTO_STATUS : STATUS)[item.status] ?? item.status));
 const DONE = ['submitted', 'submitted_by_you', 'submitted_by_agent', 'skipped'];
@@ -70,7 +70,7 @@ function stateOf(item) {
   return 'todo';
 }
 const GROUPS = [
-  { key: 'approval', title: 'Waiting for your approval', tab: 'To approve', hint: 'Filled for you (by your browser, the apply agent or Muse). Read each one, change any answer, then press Submit to send it.' },
+  { key: 'approval', title: 'Waiting for your approval', tab: 'To approve', hint: 'Filled for you (by your browser or the apply agent). Read each one, change any answer, then press Submit to send it.' },
   { key: 'needs', title: 'Needs you', tab: 'Needs you', hint: 'Auto-apply or the apply agent stopped on these. Answer what it asks, or apply yourself.' },
   { key: 'working', title: 'In progress', tab: 'In progress', hint: 'Being filled, or being sent after your approval.' },
   { key: 'todo', title: 'To apply', tab: 'To apply', hint: 'Apply yourself, let Auto-apply fill it for your approval, or leave it to the apply agent.' },
@@ -95,7 +95,7 @@ function QueuePage() {
   const { data, isLoading, error } = usePrivateQuery(['queue'], '/api/me/queue', {
     // The page keeps itself current, without a reload: every few seconds
     // while something is being filled or sent; every 15 s while a job waits
-    // for the apply agent, Muse or your browser to pick it up (it may start,
+    // for the apply agent or your browser to pick it up (it may start,
     // stop for you, or come back for approval at any moment); else every
     // minute. Only while the tab is open in front, and at once when you
     // come back to it.
@@ -223,8 +223,8 @@ function AgentCard() {
       <h3>The apply agent, for every other site</h3>
       <p className="muted small">
         Auto-apply in this browser takes the jobs on Greenhouse, Lever, Ashby and the other systems it&rsquo;s ready for. Every
-        other job waits for the agent on your computer or Muse if enabled. You review the filled application
-        and press Submit here before any of them can send it.
+        other job waits for the agent on your computer. You review the filled application and press Submit
+        here before either of them can send it.
       </p>
       <Link className="btn btn-small" to="/auto-apply">
         Set up the apply agent
@@ -331,16 +331,10 @@ function AutoApplyHint() {
   );
 }
 
-function WaitingForAgent({ item }) {
-  const workday = item.autoSystem === 'Workday';
-  const setting = usePrivateQuery(['workday-muse'], '/api/me/workday-muse', { enabled: workday });
-  const museOnly = workday && setting.data?.on;
+function WaitingForAgent() {
   return (
     <p className="qcard-note">
-      {museOnly
-        ? 'Waiting for Muse. Your Workday setting keeps the PC agent from picking up this job.'
-        : 'Waiting for the apply agent or Muse. No one has claimed this job yet.'}{' '}
-      <Link to="/auto-apply">{museOnly ? 'Check Muse setup' : 'Check agent setup'}</Link>
+      Waiting for the apply agent. It hasn&rsquo;t picked up this job yet. <Link to="/auto-apply">Check agent setup</Link>
     </p>
   );
 }
@@ -351,7 +345,7 @@ function workingText(item) {
   if (item.status === 'queued') return 'Waiting for your browser to open it.';
   if (item.status === 'filling') return 'Your browser is filling it in a separate window. Nothing is sent until you approve it here.';
   if (isAuto(item)) return 'Your browser is sending the application you approved.';
-  if (item.status === 'approved') return 'Approved. Waiting for the apply agent or Muse to send your reviewed answers.';
+  if (item.status === 'approved') return 'Approved. Waiting for the apply agent to send your reviewed answers.';
   return 'Being sent: filled again with exactly what you approved, checked, then submitted.';
 }
 
@@ -442,7 +436,7 @@ function Item({ item, state }) {
       <div className="qcard-meta">
         {autoItem && <span className="qcard-tag">Auto-apply</span>}
         {!autoItem && !item.forAutoApply && !done && (
-          <span className="qcard-tag" title="Auto-apply isn’t ready for this site, so the apply agent (or Muse) takes it.">
+          <span className="qcard-tag" title="Auto-apply isn’t ready for this site, so the apply agent takes it.">
             Apply agent
           </span>
         )}
@@ -453,7 +447,7 @@ function Item({ item, state }) {
         {autoItem && !done && <ResumeChoice item={item} editable={!working} />}
       </div>
 
-      {item.status === 'queued' && !autoItem && !item.forAutoApply && !filling(item) && <WaitingForAgent item={item} />}
+      {item.status === 'queued' && !autoItem && !item.forAutoApply && !filling(item) && <WaitingForAgent />}
       {working && (
         <p className="qcard-status">
           <span className="qcard-dot" aria-hidden="true" />
