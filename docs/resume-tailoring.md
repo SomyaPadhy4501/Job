@@ -17,13 +17,21 @@ One per company is checked against what's on the computer (the folder and this b
 
 ## The tailor engine (2026-12-09)
 
-Pressing **Tailor** (on the board or the page) opens the engine window. Unless remembered, it first asks:
+There's no window (2026-12-19): tailoring runs in the background, its steps in the panel and its changes in the LaTeX editor beside it.
 
-- **Template:** **Jake's Resume** (default; Jake Gutierrez's MIT template, `web/src/latex/jake.js`) or **my resume's own LaTeX**. `toJake()` moves the content over (this site's profile resumes, `\entry`, `\textbf{A} \hfill B` headings, itemize bullets, skills lines) and checks every bullet and skills word came across unchanged; anything it can't read for sure (moderncv's `\cventry`, nested lists) uses the resume's own LaTeX instead, and the step says so.
-- **Length:** **fit to one page** (default) or **let it run over**.
-- **Always use these choices:** kept in `localStorage` (`tailor-template`, `tailor-fit`, `tailor-remember`); **Change** under the Tailor button asks again. The agent passes `&template=` and `&fit=` (config.json `tailorTemplate`: `"jake"`/`"own"`, `tailorFit`: `true`/`false`).
+**Which resume (2026-12-21).** The panel lists every resume: those made in the LaTeX editor, and uploaded PDFs, which are read into LaTeX in the browser (`web/src/resume-latex.js`, `web/src/latex/fromPdf.js`: the PDF's own lines, bold and italic, right-aligned dates, bullets with or without a bullet character, links; headers and footers dropped; every line kept, and any word that didn't come across is listed). Word files are listed but can't be read (save as PDF). The job's best match is loaded into the editor on arrival; pressing **Tailor** (or arriving from the board's button, `&go=1`) asks which resume, and picking one loads it into the editor before anything is tailored. The agent's run (`&auto=`) picks by itself: one made in the LaTeX editor first, else the best PDF, only when every word of it came across. The LaTeX editor's own "Start from" offers **A resume I uploaded (PDF)** the same way; "My profile" keeps only the sections the profile has (contact, education, experience, skills), so projects and the rest are lost there.
 
-Then it shows the work: a paper preview whose bullets are scanned, struck and retyped with the job's keywords marked, the steps (sub-agents marked), the stack map, a page counter and a score ring (before → after). **Hide** keeps it working.
+The panel holds the choices, kept for next time in `localStorage` (`tailor-template`, `tailor-fit`):
+
+- **Format:** **Jake's Resume** (default; Jake Gutierrez's MIT template, `web/src/latex/jake.js`), **Modern** (sans serif, name on the left, blue section titles), **Classic** (serif at 11pt, centred headings in capitals, dashes for bullets), **Compact** (10pt, one line per job heading, tight lists), or **My own LaTeX**. Modern, Classic and Compact are this site's own (`web/src/latex/formats.js`), built on Jake's commands, so the body is the same in all of them and only the preamble and the header differ: units, the truth check and the page fit treat them alike. Each uses Latin Modern only, the one font family the in-browser TeX has for sure. The converter moves the content over (this site's profile resumes, `\entry`, `\textbf{A} \hfill B` headings, itemize bullets, skills lines, and Jake-style bodies: `\resumeSubheading`, `\resumeProjectHeading`, `\resumeItem` lists, so any format converts to any other) and checks every bullet and skills word came across unchanged. Anything it can't read for sure (moderncv's `\cventry`, nested lists) uses the resume's own LaTeX instead, and the step says so. A format names itself in its preamble (`% tailor-format: modern`).
+- **Fit to one page** (default on). Off: nothing is cut and the PDF may run over.
+- The board's button (`&go=1`) asks which resume, then tailors with the last choices; change them in the panel and **Tailor again**. The agent passes `&template=` and `&fit=` (config.json `tailorTemplate`: `"jake"`/`"own"` only so far, `tailorFit`: `true`/`false`); the page also takes `modern`, `classic` and `compact`.
+
+While it runs:
+
+- **The panel** shows the steps as a row (sub-agents dashed), what the current one is doing and for how long (seconds tick, so a long writer answer or compile never looks frozen), the stack map and a score ring (before → after), and a summary when it's done. The row sits at the bottom of the panel, right above the editor, and is scrolled into view as the run starts.
+- **The LaTeX editor** gets every change as it's made, read-only until the run ends: the template first, then the writer's rewrites one part at a time (its answer arrives whole; `web/src/latex/diff.js` `rewriteStages` plays it in at about 0.4–0.9 s a part (time for the preview to compile each), at most ~6 s; not paused for the agent's `?auto=` run or with reduced motion), what the truth check put back, and each page-fit version it keeps. Only the part that changed is replaced, so the scroll stays put; the newest change flashes and is scrolled to inside the editor (never the page). Every line changed since the template is tinted and its changed words marked (`changedSpans`), and the marks stay after the run. A label over the editor says what is happening (with the seconds). Ctrl+Z steps back through the changes.
+- **The PDF preview** follows: while the writer works the template is compiled; as each change lands the preview compiles it with the changed bullets and skills in green (`highlightChanges`, display only: the source and the saved PDF never have it; one compile at a time, the newest text next); each page-fit version is shown as it's compiled (the fit's compiles skip Siglum's document cache, `compileSource(text, { fresh: true })`, because a cache hit has no log to count the pages from; before this, a second run or a run that changed nothing could end in "Couldn't compile here to count the pages"). The editor's own compile waits while the changes land, then compiles the result if the fit didn't.
 
 Steps (`TailorPanel.jsx` `startEngine`):
 1. Template (above).
@@ -121,13 +129,16 @@ Compiled in the browser by the board's own LaTeX engine (`web/src/latex/engine.j
 | File | What it does |
 |---|---|
 | `web/src/latex/tailor.js` | Units (what may change), `apply`, `check`, `restore`, `keywordScore`, `changes`, `companyKey`, `tailoredName`, `tailorPlan`, `bringable`, `mismatches`, the fit block (`stripFit`, `withFitBlock`). Plain module, tested with `node --test`. |
-| `web/src/latex/jake.js`, `web/src/latex/fit.js` | Jake's Resume and `toJake()`; the one-page fit. Tested in `test/tailor-engine.test.mjs`. |
-| `web/src/components/TailorEngine.jsx` | The engine window (choices, preview, steps, score). |
+| `web/src/latex/jake.js`, `web/src/latex/fit.js` | Jake's Resume, the reader and writer every format shares (`readResume`, `writeResume`, `convert`) and `toJake()`; the one-page fit. Tested in `test/tailor-engine.test.mjs`. |
+| `web/src/latex/formats.js` | The formats offered (Jake's, Modern, Classic, Compact), `formatOf`, `toFormat`. Tested in `test/tailor-formats.test.mjs`. |
+| `web/src/latex/fromPdf.js`, `web/src/resume-latex.js` | A resume PDF read into LaTeX in the browser; any resume as LaTeX. Tested in `test/latex-from-pdf.test.mjs`. |
+| `web/src/components/TailorEngine.jsx` | The run's progress inside the panel (steps, what's happening and for how long, score), and the kept choices (`savedChoice`, `saveChoice`). |
+| `web/src/latex/diff.js` | The line diff and changed words the editor marks (`changedSpans`), and the writer's answer split into one step per part. Tested in `test/tailor-live.test.mjs`. |
 | `crates/api/src/stack_scout.rs` | The GitHub sub-agents. |
 | `web/src/components/TailorPanel.jsx` | The panel on `/resumes/latex?tailor=`, including `&auto=` for the agent. |
 | `web/src/tailored-local.js` | Where tailored resumes are kept: the folder, this browser's storage, the extension's copy. Tested in `test/tailored-local.test.mjs`. |
 | `extension/tailored-local.js`, `extension/board-version.js` | The extension's copy for Autofill, and the board page's way to it. Tested in `test/extension-tailored-local.test.mjs`. |
-| `web/src/pages/LatexEditor.jsx`, `Resumes.jsx`, `components/JobDetail.jsx` | Tailor mode in the editor, the collection, the board's link. |
+| `web/src/pages/LatexEditor.jsx`, `Resumes.jsx`, `components/JobDetail.jsx` | Tailor mode in the editor (live changes, their marks, read-only while it runs), the collection, the board's link. |
 | `crates/api/src/tailor.rs` | `GET /api/me/tailor/evidence`, `POST /api/me/tailor`, and `GET /api/me/tailored` (the ones still on the server, to move). |
 | `crates/db/src/tailored.rs`, `migrations/018_tailored_resumes.sql` | The `tailored_resumes` table: only what was saved before the move. |
 | `agent/lib/tailor.js` | The agent's side (above). Tested in `test/agent-tailor.test.mjs`. |

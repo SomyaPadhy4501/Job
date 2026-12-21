@@ -54,8 +54,11 @@ API and web config
 | `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |
 | `tailored-local.test.mjs` | `web/src/tailored-local.js` (picked folder, browser store, agent-readable files) | uses `fake-idb.mjs` |
 | `latex-from-profile.test.mjs` | `web/src/latex/fromProfile.js` | |
+| `latex-from-pdf.test.mjs` | `web/src/latex/fromPdf.js` on synthetic PDF layouts: a Jake's-style resume (links, two-row entries, bold words, hyphen joins, project, skills) and a word-processor one (wrapped headings, bullets without characters, wrapped skills, footers); nothing dropped | |
 | `resume-tailor.test.mjs` | Tailor engine (`web/src/latex/tailor.js`) truth-check, restore, naming | R-J5 |
 | `tailor-engine.test.mjs` | Jake template, page fitting (`fit.js`), `tailor.js` apply/changes | |
+| `tailor-live.test.mjs` | The live-change helpers (`web/src/latex/diff.js`): line diff, changed middle of a line, the editor's marks (`changedSpans`), rewrite split into steps ending exactly at `apply` | |
+| `tailor-formats.test.mjs` | The LaTeX formats (`web/src/latex/formats.js`, `jake.js` reader): every format from a profile resume and from a hand-written Jake's, any to any and back, unreadable/unknown refused, page fit and truth check alike on each | |
 
 Extension (`extension/`)
 | File | What it covers | Notes |

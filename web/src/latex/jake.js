@@ -7,9 +7,11 @@
 //
 // toJake() converts what it can read for sure (this site's own "from your
 // profile" resumes, \entry and "\textbf{A} \hfill B" headings, itemize
-// bullets, skills lines) and checks that every bullet and skills line came
-// across word for word. Anything else returns null, and the page tailors the
-// resume's own LaTeX instead.
+// bullets, skills lines, and Jake-style bodies: \resumeSubheading,
+// \resumeProjectHeading, \resumeItem lists) and checks that every bullet and
+// skills line came across word for word. Anything else returns null, and the
+// page tailors the resume's own LaTeX instead. The other formats (formats.js)
+// use the same reader and writer, with their own preamble and header.
 
 import { tex } from './fromProfile.js';
 import { plain, units } from './tailor.js';
@@ -89,9 +91,16 @@ export const JAKE_PREAMBLE = String.raw`%-------------------------
 \newcommand{\resumeItemListStart}{\begin{itemize}}
 \newcommand{\resumeItemListEnd}{\end{itemize}\vspace{-5pt}}`;
 
-/** Whether a source already uses Jake's Resume (or its sb2nov parent). */
+// The first lines of another format's preamble name it (formats.js).
+export const FORMAT_MARK = /^% tailor-format: ([a-z]+)[ \t]*$/m;
+
+/** Whether a source already uses Jake's Resume (or its sb2nov parent), and
+ * not one of the other formats built on its commands. */
 export function isJake(src) {
-  return /\\newcommand\{?\\resumeSubheading\}?/.test(String(src ?? ''));
+  src = String(src ?? '');
+  const mark = FORMAT_MARK.exec(src);
+  if (mark && mark[1] !== 'jake') return false;
+  return /\\newcommand\{?\\resumeSubheading\}?/.test(src);
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +162,7 @@ function envEnd(src, at, name) {
 
 const SKILLS = /skill|technolog|tools|tech stack|languages/i;
 // Layout commands that carry nothing to keep.
-const LAYOUT = /^\\(?:vspace\*?\{[^}]*\}|hspace\*?\{[^}]*\}|smallskip|medskip|bigskip|par|noindent|newline|clearpage|centering|raggedright|small|footnotesize|normalsize)\b\s*/;
+const LAYOUT = /^\\(?:vspace\*?\{[^}]*\}|hspace\*?\{[^}]*\}|smallskip|medskip|bigskip|par|noindent|newline|clearpage|centering|raggedright|small|footnotesize|normalsize|resumeSubHeadingListStart|resumeSubHeadingListEnd)\b\s*/;
 // Commands a heading or kept paragraph may use in Jake's template.
 const SAFE = new Set(['textbf', 'textit', 'emph', 'underline', 'href', 'url', 'small', 'footnotesize', 'hfill', 'textasciitilde', 'textasciicircum', 'textbackslash', 'ldots', 'dots', 'textemdash', 'textendash', 'quad', 'qquad', 'textbar', 'texttt', 'textsc', 'scshape', 'bfseries', 'itshape', 'sim', 'cdot', 'bullet', 'vert']);
 const safe = (latex) => [...String(latex).matchAll(/\\([a-zA-Z]+)/g)].every((m) => SAFE.has(m[1]));
@@ -204,7 +213,7 @@ export function readResume(src) {
   if (!name) return null;
   const rest = header
     .slice(nameGroup[1])
-    .replace(/\\(?:begin|end)\{center\}/g, ' ')
+    .replace(/\\(?:begin|end)\{(?:center|flushleft|flushright)\}/g, ' ')
     .replace(/\\\\(?:\[[^\]]*\])?/g, ' $|$ ')
     .replace(/\\vspace\*?\{[^}]*\}/g, ' ')
     .replace(/\\(?:small|footnotesize|centering)\b/g, ' ');
@@ -269,6 +278,39 @@ function readSection(body, from, to, title, allUnits, offset) {
       i = g[1];
       continue;
     }
+    // Jake's two-part project heading: "{\textbf{Name} $|$ \emph{Stack}}{Dates}".
+    const project = /^\\resumeProjectHeading\b/.exec(s);
+    if (project) {
+      const g = groups(body, i + project[0].length, 2);
+      if (!g || !g[0].every(safe)) return null;
+      current = { head: g[0], items: [], project: true };
+      sec.entries.push(current);
+      i = g[1];
+      continue;
+    }
+    // The bare \item Jake's writer puts before a list that has no heading.
+    const bare = /^\\item\s*(?=\\resumeItemListStart\b)/.exec(s);
+    if (bare) {
+      i += bare[0].length;
+      continue;
+    }
+    // Jake's bullet list: \resumeItemListStart \resumeItem{...} \resumeItemListEnd.
+    const jakeList = /^\\resumeItemListStart\b/.exec(s);
+    if (jakeList) {
+      const at = body.indexOf('\\resumeItemListEnd', i);
+      if (at < 0 || at > to) return null;
+      const close = at + '\\resumeItemListEnd'.length;
+      const inner = body.slice(i + jakeList[0].length, at);
+      if (/\\(?:begin\{(?:itemize|enumerate)\}|resumeItemListStart|resumeSubheading|resumeProjectHeading)/.test(inner)) return null;
+      const inside = allUnits.filter((u) => u.kind === 'bullet' && u.start >= offset + i && u.end <= offset + close);
+      // Every bullet in there is one the units read (none with a comment or a heading).
+      if ((inner.match(/\\(?:resumeItem|item)\b/g) || []).length !== inside.length) return null;
+      const items = inside.map((u) => u.latex);
+      if (current) current.items.push(...items);
+      else sec.items.push(...items);
+      i = close;
+      continue;
+    }
     const env = /^\\begin\{(itemize|enumerate)\}(?:\[[^\]]*\])?/.exec(s);
     if (env) {
       const close = envEnd(body, i, env[1]);
@@ -286,7 +328,7 @@ function readSection(body, from, to, title, allUnits, offset) {
     let stop = to;
     const blank = /\n[ \t]*\n/.exec(s);
     if (blank) stop = Math.min(stop, i + blank.index);
-    const nextCmd = /\\(?:entry|resumeSubheading|begin\{(?:itemize|enumerate)\})\b/.exec(s.slice(1));
+    const nextCmd = /\\(?:entry|resumeSubheading|resumeProjectHeading|resumeSubHeadingListStart|resumeItemListStart|begin\{(?:itemize|enumerate)\})\b/.exec(s.slice(1));
     if (nextCmd) stop = Math.min(stop, i + 1 + nextCmd.index);
     const para = body.slice(i, stop).trim();
     i = stop;
@@ -299,7 +341,10 @@ function readSection(body, from, to, title, allUnits, offset) {
       continue;
     }
     if (sec.entries.length) return null; // text between entries: not read for sure
-    sec.text.push(para);
+    // Jake's writer wraps a paragraph in \small{...}: read back, it's the inside.
+    const wrapped = /^\\small\s*\{/.exec(para);
+    const inside = wrapped ? group(para, wrapped[0].length - 1) : null;
+    sec.text.push(inside && inside[1] === para.length ? inside[0].trim() : para);
   }
   if (sec.entries.length) sec.kind = 'entries';
   else if (sec.items.length) sec.kind = 'items';
@@ -308,7 +353,7 @@ function readSection(body, from, to, title, allUnits, offset) {
 }
 
 // ---------------------------------------------------------------------------
-// Writing Jake's template
+// Writing Jake's template (and the formats built on its commands)
 
 function itemList(items, indent) {
   if (!items.length) return [];
@@ -324,11 +369,22 @@ function skillLine(latex) {
   return `\\textbf{Skills}{: ${s}}`;
 }
 
-/** A Jake's Resume source from readResume()'s parts. */
-export function writeJake(parts) {
-  const out = [JAKE_PREAMBLE, '', '\\begin{document}', '', '\\begin{center}', `  \\textbf{\\Huge \\scshape ${tex(parts.name)}} \\\\ \\vspace{1pt}`];
+/** Jake's header: the name centred in small capitals, the contact line under it. */
+export function jakeHeader(parts) {
+  const out = ['\\begin{center}', `  \\textbf{\\Huge \\scshape ${tex(parts.name)}} \\\\ \\vspace{1pt}`];
   if (parts.contact.length) out.push(`  \\small ${parts.contact.join(' $|$ ')}`);
   out.push('\\end{center}');
+  return out;
+}
+
+/**
+ * A resume source from readResume()'s parts in a layout: { preamble (Jake's
+ * commands, styled its own way), header(parts) → lines }. The body is the
+ * same for every layout, so units, the truth check and the page fit read
+ * them all alike.
+ */
+export function writeResume(parts, { preamble, header }) {
+  const out = [preamble, '', '\\begin{document}', '', ...header(parts)];
   for (const sec of parts.sections) {
     out.push('', `\\section{${sec.title}}`);
     if (sec.kind === 'skills') {
@@ -341,6 +397,10 @@ export function writeJake(parts) {
     if (sec.kind === 'entries') {
       out.push('  \\resumeSubHeadingListStart');
       for (const e of sec.entries) {
+        if (e.project) {
+          out.push('    \\resumeProjectHeading', `      {${e.head[0]}}{${e.head[1]}}`, ...itemList(e.items, '      '));
+          continue;
+        }
         const [a, b, c, d] = e.head;
         out.push('    \\resumeSubheading', `      {${a}}{${b}}`, `      {${c}}{${d}}`, ...itemList(e.items, '      '));
       }
@@ -353,19 +413,23 @@ export function writeJake(parts) {
   return out.join('\n');
 }
 
+/** A Jake's Resume source from readResume()'s parts. */
+export function writeJake(parts) {
+  return writeResume(parts, { preamble: JAKE_PREAMBLE, header: jakeHeader });
+}
+
 const norm = (s) => s.replace(/\s+/g, ' ').trim();
 
 /**
- * The resume in Jake's template: { latex, converted } (converted: false when
- * it already was Jake's), or null when it can't be read for sure or a bullet
- * or skills line didn't come across word for word.
+ * The resume rewritten by `write(parts)`: { latex, converted: true }, or null
+ * when it can't be read for sure or a bullet or skills line didn't come
+ * across word for word.
  */
-export function toJake(src) {
+export function convert(src, write) {
   src = String(src ?? '');
-  if (isJake(src)) return { latex: src, converted: false };
   const parts = readResume(src);
   if (!parts) return null;
-  const latex = writeJake(parts);
+  const latex = write(parts);
   // Every bullet, in order, word for word; skills by their words.
   const from = units(src);
   const to = units(latex);
@@ -382,4 +446,15 @@ export function toJake(src) {
   if (bullets(from).join('\n') !== bullets(to).join('\n')) return null;
   if (skillWords(from) !== skillWords(to)) return null;
   return { latex, converted: true };
+}
+
+/**
+ * The resume in Jake's template: { latex, converted } (converted: false when
+ * it already was Jake's), or null when it can't be read for sure or a bullet
+ * or skills line didn't come across word for word.
+ */
+export function toJake(src) {
+  src = String(src ?? '');
+  if (isJake(src)) return { latex: src, converted: false };
+  return convert(src, writeJake);
 }

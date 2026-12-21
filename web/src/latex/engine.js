@@ -159,16 +159,19 @@ let queue = Promise.resolve();
 
 /** Compiles `text` once the compiles before it are done, retrying with Latin
  * Modern when a cm-super font is missing (the source isn't changed).
- * Returns { result, usedLatinModern }. */
-export function compileSource(text) {
+ * `fresh`: never Siglum's document cache, whose hits come without the log
+ * (the one-page fit reads the page count there: pdfTeX compresses the PDF's
+ * page tree). Returns { result, usedLatinModern }. */
+export function compileSource(text, { fresh = false } = {}) {
+  const options = fresh ? { engine: 'pdflatex', useCache: false } : { engine: 'pdflatex' };
   const run = queue.then(async () => {
     const compiler = await acquireCompiler();
     releaseCompiler();
-    let result = await compiler.compile(text, { engine: 'pdflatex' });
+    let result = await compiler.compile(text, options);
     let usedLatinModern = false;
     const fallback = !result.success && missingFont(result) ? withLatinModern(text) : null;
     if (fallback) {
-      const retry = await compiler.compile(fallback, { engine: 'pdflatex' });
+      const retry = await compiler.compile(fallback, options);
       if (retry.success) {
         result = retry;
         usedLatinModern = true;
