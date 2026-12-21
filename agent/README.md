@@ -10,8 +10,7 @@ The browser checks the proposed control again after the reply. It stops at dupli
 
 The agent runs without a window by default (`headless`), so it never takes over your screen. What needs a person comes to Needs you instead: a sign-in only you can do, an Apple ID or Google sign-in, and bot checks. Sites with bot checks (Cloudflare, DataDome) often refuse a browser without a window, and the agent never tries to get past them. Set `headless` to `false` for a window you can watch and sign in through.
 
-- **`npm run watch`**: the background runner (`run.js`). Every couple of minutes it looks at the queue and works each new `queued` item from start to finish. No Claude and no tokens are involved.
-- **Claude Code tools** (`mcp.js`, optional): the same work from a chat, for when you'd rather answer its questions there.
+**`npm run watch`** starts the background runner (`run.js`). Every couple of minutes it looks at the queue and works each new `queued` item from start to finish. No Claude and no tokens are involved. (The Claude Code tools, `mcp.js`, were removed in 1.7.0: the runner and the extension's auto-apply are the only fillers.)
 
 For each job it:
 
@@ -27,15 +26,13 @@ The server sends each outcome to your linked Telegram chat. For `needs_you` it l
 **The agent's form (Queue page).** Every `needs_you` job has its form open under it (`web/src/components/NeedsForm.jsx`): a box for each open question (a dropdown when the page gave options), and, for a sign-in it couldn't do, a choice between *I'll sign in myself* (the agent opens the job, tells you on Telegram, and waits 15 minutes while you sign in in its window) and *Try my job-site login again* (with an optional new password). **Send to the agent** saves the answers to your answer bank and the password to the Autofill page, and puts the job back in the queue with your choices as a tag in its note (`[form: signin=self]`). Once it's filled, the whole application comes back to the Queue page for your approval.
 
 **What it learns (`lib/lessons.js`, `lessons.json`).** Per job site (e.g. `hpe.wd5.myworkdayjobs.com`, shared by every job at that company):
-- A failed sign-in, with what the site said. It isn't tried again the same way, on that job or any other there, until you answer its form. Repeating a wrong password is how accounts get locked. A sign-in that stopped because the board didn't answer (timed out, unreachable, key turned off) while the site said nothing isn't one: no password was refused, so the next job tries again (since 1.6.3, which also lets go of such a hold kept by an older agent).
+- A failed sign-in, with what the site said. It isn't tried again the same way, on that job or any other there, until you answer its form. Repeating a wrong password is how accounts get locked. A sign-in that stopped because the board didn't answer (timed out, unreachable, key turned off) while the site said nothing isn't one: no password was refused, so the next job tries again (since agent 1.6.3 and 1.7.1, which also let go of such a hold kept by an older agent).
 - A direct application link that showed no form: next time it starts from the posting.
 - A sign-in that worked, and the last problem it saw there.
 
-It sends nothing you haven't approved on the Queue page (owner's call, 2026-12-10), whether it runs on its own or from Claude Code: Claude can't approve for you.
+It sends nothing you haven't approved on the Queue page (owner's call, 2026-12-10).
 
 It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`, the macOS-only tailoring bridge.
-
-**Muse and Workday.** When enabled, Muse can pick up jobs after the PC agent has been idle for eight minutes. If you route Workday to Muse on the Auto-apply page, only Muse takes new Workday jobs, even while your PC is active. Only one worker can claim a job at a time. Muse also needs your approval on the Queue page before sending an application.
 
 ## Set up (once)
 
@@ -49,9 +46,8 @@ Most people should follow the board's **Auto-apply** page (`/auto-apply`). It ha
    - The browser keeps its own profile in `%USERPROFILE%\.jobboard-agent\chrome-profile`.
 5. **Optional:**
    - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.
-   - In Claude Code: `claude mcp add --scope user jobboard-agent -- node "<this folder>\mcp.js"`.
 
-**Continuing after a question (1.5.8).** Leave the application tab open. Answer on Queue and choose **Send to the agent**, or reply through Telegram. When the job returns to the PC agent, it refreshes your answers and checks the paused page again. It keeps the earlier steps for review. A closed, replaced or expired tab, a changed step, an agent restart or a different worker may require starting again. The agent keeps at most 12 job tabs. Final submission still checks every step against the application you approved.
+**Continuing after a question (1.5.8).** Leave the application tab open. Answer on Queue and choose **Send to the agent**, or reply through Telegram. When the job returns to the PC agent, it refreshes your answers and checks the paused page again. It keeps the earlier steps for review. A closed, replaced or expired tab, a changed step or an agent restart may require starting again. The agent keeps at most 12 job tabs. Final submission still checks every step against the application you approved.
 
 **Updating to agent 1.5.8.** Download extension 1.31.8 or later alongside this agent. Replace the unpacked extension used by the agent, then restart the runner. The extension checks each page against your approved answers, including fields that appear after ticking agreements. It accepts phone formatting changes and unambiguous date formats. If a new answer appears, review the application again on Queue.
 
@@ -71,22 +67,6 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | `maxPerPass` | 10 | The most items in one pass. |
 | `tailoredFolder` | `""` | Where your tailored resumes are kept on this computer: a PDF and a `.tailored.json` record for each. `""`: `Documents/Tailored resumes` in your home folder. Pick the same folder on the board's Resumes page. |
 | `tailor` | `""` | `honest` or `aggressive`: a company with no tailored resume gets one before the fill. The agent opens the board's tailoring page in its window (sign in to the board there once); the page saves only what passes the truth check. `""`: use tailored resumes that exist, never make one. |
-
-## Claude Code tools
-
-These are lean on purpose: each returns one line per job, and the last results are kept in `results.json`, so looking at the queue again costs nothing.
-
-| Tool | What it does |
-|---|---|
-| `agent_status` | Shows accounts and AI drafts on or off, queue counts, whether the runner is running, and whether the extension is connected. |
-| `search_jobs`, `queue_add` | Find board jobs and queue them. |
-| `queue_list` | Lists open items with the agent's last result for each. |
-| `run_queue` | Fills queued items end to end for your approval on the Queue page and returns one line each. `accounts: true` only after you said yes in chat. It never submits. |
-| `answer_field` → `continue_item` | Types an answer you gave into the open tab, then carries on to the Submit page and sends the application for your approval. |
-| `send_approved` | Sends the applications you approved on the Queue page: filled again with exactly that, checked page by page, then submitted. |
-| `inspect_page` | Shows a tab's fields, for when something is stuck. |
-
-The prompt `apply_from_queue` walks through all of this.
 
 ## How it reaches the form (`lib/chrome.js`, `lib/rules.js`)
 
@@ -134,7 +114,7 @@ Nothing is sent before you approve it on the Queue page. Then:
 
 ## One browser driver at a time
 
-The runner and the MCP server share the agent's profile. `browser.lock` (in the agent's home) says which one has it. The other one says so instead of opening a second window. Each queue item gets its own tab. Tabs that are filled and waiting stay open, up to 12.
+The runner and the check scripts (`checks/inspect-*.mjs`, `checks/watch-signin.mjs`) share the agent's profile. `browser.lock` (in the agent's home) says which one has it. The other one says so instead of opening a second window; the runner waits for its next pass. Each queue item gets its own tab. Tabs that are filled and waiting stay open, up to 12.
 
 ## Pacing
 
@@ -145,7 +125,6 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | File | What it does |
 |---|---|
 | `run.js` | The background runner (`npm run watch`; `--once` makes one pass). |
-| `mcp.js` | The Claude Code tools and the `apply_from_queue` prompt. |
 | `lib/pipeline.js` | One item end to end. It keeps `results.json`. |
 | `lib/chrome.js` | The agent browser: tabs, the lock, the path to the form, sign-in waits, the page loop, Submit. |
 | `lib/rules.js` | Direct application links and the CAPTCHA words. Pure, tested in `test/agent-rules.test.mjs`. |

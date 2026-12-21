@@ -11,7 +11,6 @@ pub mod board_check;
 pub mod cloudflare;
 pub mod crypto;
 pub mod drafting;
-pub mod fields;
 pub mod gemini;
 pub mod gmail;
 pub mod google;

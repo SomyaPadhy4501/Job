@@ -1,6 +1,6 @@
 # The apply agent
 
-Three workers can fill applications. The server assigns each job to one worker at a time.
+Two workers fill applications. The server assigns each job to one of them.
 
 - **Auto-apply in the extension** (`extension/autoapply.js`,
   migrations/023_auto_apply.sql) is first. It takes the jobs on the
@@ -10,22 +10,23 @@ Three workers can fill applications. The server assigns each job to one worker a
   "Add to queue" is enough (owner's call, 2026-12-10; there is no separate
   Auto-apply button any more). It submits only what the user approved on the
   Queue page.
-- **The apply agent** (`agent/`: a background runner, `npm run watch`, no
-  Claude required, and an optional MCP server for Claude Code, both
-  driving one Chromium window with the Job Board extension; see
-  agent/README.md) takes other jobs by default.
-- **Muse** can pick up those jobs when enabled and the PC agent has been idle
-  for eight minutes. With the Workday option on, only Muse takes new Workday
-  jobs, even while the PC agent is active. A job already prepared stays with
-  its original worker for submission after approval.
+- **The apply agent** (`agent/`: a background runner on the user's computer,
+  `npm run watch`, no Claude involved, driving one Chromium window with the
+  Job Board extension; see agent/README.md) takes every other job.
+
+Muse (Meta's cloud agent, over an MCP server at `/api/mcp`) and the apply
+agent's Claude Code tools (`agent/mcp.js`) were removed on 2026-12-20, once
+the apply sandbox (`scripts/sandbox/`) had shown auto-apply and the runner
+filling, waiting for the approval and submitting exactly once (owner's call).
+Their routes answer 404 and old `muse` keys reach nothing; the
+`users.workday_to_muse` column (migration 026) is left unused.
 
 Whoever fills it, the user reads the whole application on the Queue page,
 changes any answer, and approves it before anything is sent (see The rule).
 
 The server keeps them apart (`queue::for_auto_apply`, `db::claims`): an item
 with `auto_apply` set, or whose https link is on a ready system, is never
-listed to the agent, claimed by the agent or Muse, or moved by either (409 /
-403). Starting auto-apply on an item clears any agent claim. This note says
+listed to the agent, claimed by it, or moved by it (409 / 403). Starting auto-apply on an item clears any agent claim. This note says
 what each actor may do, through which interface, and where the human steps
 sit.
 
@@ -33,7 +34,7 @@ sit.
 
 A waiting job has no active claim. Check the worker named on Queue under
 Auto-apply. Start the PC runner with npm run watch in the agent folder if
-that route is selected. For the extension, enable "Open auto-apply windows
+the job is the agent's. For the extension, enable "Open auto-apply windows
 in front" to open new runs and retries with focus. The setting defaults off.
 Timeout messages describe visibility at startup, while form failures report
 visibility when the error occurred.
@@ -42,22 +43,22 @@ The extension and PC agent use the same approval check. Phone punctuation
 and unambiguous calendar dates can change format. Different digits, new
 answers, ambiguous dates and altered choices stop the run. Agreements can
 reveal additional fields, so the form is checked again after ticking them.
-Muse runs separately and cannot be checked by the extension.
 
 ## The rule
 
 **Nothing submits an application the user didn't approve, exactly as they
 approved it** (owner's call, 2026-12-10; before, the agent could submit on
 its own rules). It holds for every way a form gets filled: auto-apply in the
-extension, the apply agent (its runner and its Claude Code tools) and Muse.
+extension and the apply agent's runner.
 
 1. Whoever fills it goes to the page with the final Submit and stops there.
 2. Everything it filled (every field and its value, AI drafts marked, the
    agreements it would tick) goes to the server as a summary, in auto-apply's
-   format, stamped with who filled it (`filledBy`: `extension`, `agent`,
-   `muse`): the extension's `PUT /api/autofill/autoapply/{id}/summary`, the
-   agent's `PUT /api/agent/queue/{id}/summary` (the extension in its browser
-   writes it), Muse's `report_result` with `fields`. The item is `prepared`,
+   format, stamped with who filled it (`filledBy`: `extension`, `agent`; a
+   few old ones say `muse`, and nothing sends those): the extension's
+   `PUT /api/autofill/autoapply/{id}/summary`, the agent's
+   `PUT /api/agent/queue/{id}/summary` (the extension in its browser writes
+   it). The item is `prepared`,
    "Approval needed" on the Queue page (`needs_you` while a required
    question is empty).
 3. The user reads all of it, changes any answer there, and presses Submit:
@@ -76,19 +77,15 @@ extension, the apply agent (its runner and its Claude Code tools) and Muse.
      the same code as auto-apply's); only then does the agent press Next, and
      Submit on the last step. A changed form, a new required question or a
      CAPTCHA stops it, nothing sent.
-   - **Muse:** `get_next_job` returns the approved job with `task: "submit"`
-     and the approved values; Muse types them, presses Submit, and reports
-     with `report_submitted`. The server can't see Muse's browser: typing
-     exactly what was approved is Muse's part, and the Queue page says so.
 
 The agent's old auto-submit (`mode: submit`, `minScore`, `submitAts`,
 `AGENT_SUBMITS_PER_DAY`, "Submit it for me") is gone; `submitted_by_agent`
 stays only on old items. Only the user sets `submitted_by_you` or `skipped`.
 
-Job-site accounts (agent): only when the config's `accounts` is on (or the
-user says yes in Claude Code). The extension signs in or creates the account
-with the job-site login saved on the board, and fills emailed codes from
-Gmail; neither the runner nor Claude ever sees the password. Never Apple,
+Job-site accounts (agent): only when the config's `accounts` is on. The
+extension signs in or creates the account with the job-site login saved on
+the board, and fills emailed codes from Gmail; the runner never sees the
+password. Never Apple,
 Google, Microsoft, LinkedIn or other identity-provider sign-ins, never a
 CAPTCHA.
 
@@ -109,7 +106,7 @@ counts only the job held now; "us" / "this company" is the application's),
 as the extension's own `workedAt` rule does, and picks
 the choice meaning the user's answer when a list words it otherwise. The
 extension types the user's own answer, marked "From your answer to …" on
-the Queue page. Muse's `answer_fields` uses the same matching. Questions only
+the Queue page. Questions only
 the user can answer are matched too, but only ever to the user's own answer
 or to the work authorization in their profile (`profile_facts`: authorized
 in the US, sponsorship now / later, visa status), which the model sees as
@@ -142,11 +139,11 @@ anywhere, with no job id. Statuses:
 |---|---|---|
 | `queued` | The user wants to apply (with `auto_apply`: waiting for the extension, shown "Pending"). | the user (web, Telegram `/apply`) |
 | `filling` | Auto-apply: the extension is filling it in a background window ("Pending"). | **extension only** (from `queued`) |
-| `prepared` | Filled: the summary of everything filled waits for the user ("Approval needed"). | the one who filled it (extension from `filling`; agent, Muse), user |
+| `prepared` | Filled: the summary of everything filled waits for the user ("Approval needed"). | the one who filled it (extension from `filling`; agent), user |
 | `approved` | The user approved that summary (with their edits written in); waiting for the one who filled it to send it. | **user only**, through `/approve` |
 | `submitting` | Being sent: filled again with the approved summary and checked. The user can't change it meanwhile; a send that stops for 30 minutes turns to `needs_you`. | the one who filled it (from `approved`) |
 | `submitted` | Sent, and the page confirmed. | the one who filled it, only with an approval of the summary it holds |
-| `needs_you` | Stuck (a question nothing could answer, a CAPTCHA, a changed form, an account to create), or a send that didn't go through. | extension, agent, Muse, user |
+| `needs_you` | Stuck (a question nothing could answer, a CAPTCHA, a changed form, an account to create), or a send that didn't go through. | extension, agent, user |
 | `submitted_by_agent` | The agent submitted it on its own rules, before 2026-12-10. Nothing sets it now. | (old items) |
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
@@ -199,7 +196,7 @@ the item is `approved` or `submitting`, with the approved summary).
 ## Where the human approval sits
 
 ```
-user queues a job ──▶ whoever fills it (extension / agent / Muse) fills every page,
+user queues a job ──▶ whoever fills it (extension / agent) fills every page,
  (web / Telegram)      stops before the final Submit ──▶ summary ──▶ prepared ("Approval needed")
                                                                      │
               USER reads all of it on the Queue page, edits any answer, presses Submit
@@ -284,61 +281,4 @@ on the Account page). The bot shows jobs with a Queue button beside each
   link.
 
 Answers the agent can't find in the profile are always the user's, never
-the agent's guess (never sponsorship, qualifications, EEO or pay). Claude may
-type an answer the user gave it in chat (`answer_field`); like every other
-answer, it's in the application the user approves before anything is sent.
-
-## Muse: the queue while the computer is off
-
-Added 2026-12-09 at the owner's request. Muse (Meta's personal agent) has a
-browser on a cloud computer of its own, so it can work the queue while the
-user's computer is off or asleep. It reaches the board through an MCP server
-(`POST /api/mcp`, `crates/api/src/muse.rs`) with a token of scope `muse`
-(`POST /api/me/muse-tokens`, a recent sign-in, shown once; the Auto-apply page
-makes it and the message to paste into Muse).
-
-- **Either, never both.** The computer's agent goes first. Muse gets a job
-  (`get_next_job`) only while no agent token has been used for 8 minutes (the
-  runner reads the queue every 2 minutes and its token is touched every 5).
-  The job it gets is claimed for it (`apply_queue.claimed_by/claimed_until`,
-  migration 021) for 30 minutes, renewed by each call about it. The runner
-  claims each job too (`POST /api/agent/queue/{id}/claim`, 409 while Muse
-  holds it) and skips one Muse holds. A claim that runs out frees the job.
-- **Fills, then waits for the user.** Muse reports every field it filled
-  (`report_result` `prepared` with `fields`: label, type, page, value), which
-  becomes the summary the user approves (`filledBy: "muse"`); it can't report
-  `prepared` without them. After the approval, `get_next_job` gives that job
-  back first (`task: "submit"`, the approved values, status `submitting`),
-  whether or not the computer is on, and Muse reports with
-  `report_submitted` (`submitted` only for an approved summary). The server
-  can't see Muse's browser, so typing exactly the approved values is Muse's
-  part; the Queue page says so. Its notes start with "Muse:"; Telegram gets
-  the same messages as for the runner.
-- **No profile.** Muse sends the labels on the page (`answer_fields`) and gets
-  values for those fields only (`accounts::fields`): contact details, links,
-  address, education and current job from the profile; work authorization and
-  sponsorship only from the user's own answers; self-identification only from
-  explicit choices; a saved answer to the exact question first. Agreements,
-  signatures, essays and years of experience are left empty unless the user
-  saved that exact answer. Anything empty and required comes back in
-  `leaveEmptyAndAskUser`, for Muse to report as questions.
-- **The resume** comes through a signed link (`GET /api/muse/resume`, 15
-  minutes, HMAC over user, resume and expiry), only while the user has a Muse
-  token.
-- **Tools:** `get_next_job`, `answer_fields`, `get_resume_link`,
-  `report_result` (`prepared` with fields | `needs_you`, note, questions),
-  `report_submitted`, `release_job`, `queue_status`. At most 800 calls a day
-  per user.
-
-What Muse gets goes to Meta under Meta's terms (the Privacy page says so).
-Sign-ins (owner's call, 2026-12-11): `get_site_login` gives Muse the
-job-site login saved on the board (`workday_login`, the Autofill page) for
-the job it holds, and `get_email_code` the code or verification link that
-job's site emailed in the last 15 minutes, from the user's connected Gmail
-(`connectors::mail_for_application`, the extension's lookup by the job's
-address). Muse signs in, or creates the account with that login, without
-asking; each hand-out is a `login` / `email` event in the job's history.
-Never identity-provider sign-ins or CAPTCHAs. Not verified against the real
-Muse: its MCP client is written by Muse itself, so the server keeps to plain
-JSON-RPC over POST (`initialize`, `ping`, `tools/list`, `tools/call`; a
-notification gets 202; `GET` gets 405).
+the agent's guess (never sponsorship, qualifications, EEO or pay).

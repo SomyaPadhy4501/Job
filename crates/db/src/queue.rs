@@ -35,8 +35,8 @@ pub struct QueueRow {
     pub claimed_at: Option<OffsetDateTime>,
     /// The resume the user picked for auto-apply (none: the best match).
     pub resume_id: Option<Uuid>,
-    /// The apply agent (`pc`) or Muse (`muse`) while its claim on the item
-    /// lasts (migration 021), i.e. while it's filling it.
+    /// The apply agent (`pc`) while its claim on the item lasts (migration
+    /// 021), i.e. while it's filling it.
     pub filling_by: Option<String>,
 }
 

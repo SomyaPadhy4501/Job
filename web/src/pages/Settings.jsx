@@ -32,7 +32,8 @@ function SettingsPage() {
 }
 
 // Where each kind of connection is set up.
-const SETUP = { autofill: '/autofill', agent: '/auto-apply', muse: '/auto-apply', voice: '/siri', alexa: '/alexa' };
+// (An old Muse key has none: Muse is retired.)
+const SETUP = { autofill: '/autofill', agent: '/auto-apply', voice: '/siri', alexa: '/alexa' };
 
 // Everything connected to the account, by what it is. Each app is connected
 // from its own page (one click for the extension); here you see them all and
@@ -49,7 +50,7 @@ function ConnectedApps() {
     <section className="card section">
       <h3>Connected apps</h3>
       <p className="muted small">
-        The extension, the apply agent, Siri, Muse and Alexa. Each can reach only what it needs. Connect one from its own
+        The extension, the apply agent, Siri and Alexa. Each can reach only what it needs. Connect one from its own
         page: <Link to="/autofill">Autofill</Link>, <Link to="/auto-apply">Auto-apply</Link>, <Link to="/siri">Siri</Link>,{' '}
         <Link to="/alexa">Alexa</Link>.
       </p>
@@ -69,7 +70,7 @@ function ConnectedApps() {
               const kind = kindOf(t);
               return (
                 <tr key={t.id}>
-                  <td><Link to={SETUP[kind]}>{KIND_LABEL[kind]}</Link></td>
+                  <td>{SETUP[kind] ? <Link to={SETUP[kind]}>{KIND_LABEL[kind]}</Link> : KIND_LABEL[kind]}</td>
                   <td>{t.label}</td>
                   <td>{formatDate(t.createdAt)}</td>
                   <td>{t.lastUsedAt ? formatDate(t.lastUsedAt) : 'Never'}</td>

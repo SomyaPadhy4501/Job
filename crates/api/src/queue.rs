@@ -10,8 +10,8 @@
 //!   summary (`filling` -> `prepared` / `needs_you`), report the outcome
 //!   (`submitting` -> `submitted` / `needs_you`). It can only submit an item
 //!   the user approved, and only the summary they approved (`approved_sha`);
-//! - an agent (a token with scope `agent`: the runner on the user's computer,
-//!   agent/) or Muse (muse.rs): read, add, move an item to `needs_you`, and
+//! - the apply agent (a token with scope `agent`: the runner on the user's
+//!   computer, agent/): read, add, move an item to `needs_you`, and
 //!   hand in what it filled (`store_summary`: `prepared`, "Approval needed",
 //!   stamped `filledBy`). Once the user approved it (`/approve`, with their
 //!   edits written into it), the one who filled it sends it: `approved` ->
@@ -23,9 +23,9 @@
 //! Who works which job (owner's call, 2026-12-10): auto-apply in the
 //! extension is first, on the application systems it's ready for
 //! ([`AUTO_APPLY_READY`]), as soon as they're queued (`auto_next` adopts
-//! them, within the daily limit); the agent and Muse take every other site. An item
-//! auto-apply owns ([`for_auto_apply`]) is never listed, claimed or moved by
-//! an agent or Muse.
+//! them, within the daily limit); the apply agent takes every other site. An
+//! item auto-apply owns ([`for_auto_apply`]) is never listed, claimed or
+//! moved by the agent.
 //!
 //! Every change, and every agent call, is written to `apply_events`.
 //!
@@ -78,8 +78,8 @@ pub const STATUSES: &[&str] = &[
 ];
 /// Statuses the user sets by hand. `approved` comes only from approving a
 /// summary; `filling` only from the extension; `submitting` and `submitted`
-/// only from whoever filled the application (the extension, the apply agent
-/// or Muse), after that approval. `submitted_by_agent` is the agent's old
+/// only from whoever filled the application (the extension or the apply
+/// agent), after that approval. `submitted_by_agent` is the agent's old
 /// unapproved submit, kept for history.
 pub const USER_TARGETS: &[&str] = &[
     "queued",
@@ -91,7 +91,7 @@ pub const USER_TARGETS: &[&str] = &[
 /// The agent pressed Submit itself, without an approval (before
 /// 2026-12-10). Nothing sets it any more; old items keep it.
 pub const AGENT_SUBMITTED: &str = "submitted_by_agent";
-/// The moves the apply agent and Muse make with an application the user
+/// The moves the apply agent makes with an application the user
 /// approved on the Queue page (the summary they filled): sending it, sent,
 /// or stopped. `submitted` also needs the approval of the summary it holds.
 pub const SUBMIT_MOVES: &[(&str, &str)] = &[
@@ -147,7 +147,7 @@ pub const AUTO_APPLY_READY: &[&str] = &[
     "recruitee.com",
     "bamboohr.com",
 ];
-pub const AUTO_APPLY_NOT_YET: &str = "Auto-apply works on Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee and BambooHR for now. Queue this one for the apply agent (or Muse) instead, or apply yourself.";
+pub const AUTO_APPLY_NOT_YET: &str = "Auto-apply works on Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee and BambooHR for now. Queue this one for the apply agent instead, or apply yourself.";
 /// The longest a summary may be, as stored.
 pub const MAX_SUMMARY_BYTES: usize = 200 * 1024;
 /// A browser that took an item this long ago and never finished has stopped
@@ -273,8 +273,6 @@ pub enum Actor {
     Chat(Channel),
     Extension,
     Agent,
-    /// Muse, the user's cloud agent (muse.rs): fills only.
-    Muse,
 }
 
 impl Actor {
@@ -284,7 +282,6 @@ impl Actor {
             Actor::Chat(c) => c.as_str(),
             Actor::Extension => "extension",
             Actor::Agent => "agent",
-            Actor::Muse => "muse",
         }
     }
 }
@@ -307,14 +304,14 @@ pub fn may_move(actor: Actor, from: &str, to: &str) -> Result<(), &'static str> 
         Actor::Extension if EXTENSION_MOVES.contains(&(from, to)) => Ok(()),
         // After your approval: send it (the approval itself is checked by
         // `change`), or stop and hand it back.
-        Actor::Agent | Actor::Muse if SUBMIT_MOVES.contains(&(from, to)) => Ok(()),
-        Actor::Agent | Actor::Muse if !AGENT_TARGETS.contains(&to) => Err(
+        Actor::Agent if SUBMIT_MOVES.contains(&(from, to)) => Ok(()),
+        Actor::Agent if !AGENT_TARGETS.contains(&to) => Err(
             "Only an application you approved on the Queue page is submitted, and only you mark one submitted yourself or skipped.",
         ),
-        Actor::Agent | Actor::Muse if !AGENT_OPEN.contains(&from) => {
+        Actor::Agent if !AGENT_OPEN.contains(&from) => {
             Err("This job is no longer waiting for the agent.")
         }
-        Actor::Agent | Actor::Muse => Ok(()),
+        Actor::Agent => Ok(()),
         // Questions answered in the chat: back to the agent.
         Actor::Chat(_) if from == "needs_you" && to == "queued" => Ok(()),
         Actor::Chat(_) | Actor::Extension => Err("Change the status on the queue page."),
@@ -346,14 +343,14 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "createdAt": rfc(row.created_at),
         "updatedAt": rfc(row.updated_at),
         "autoApply": row.auto_apply,
-        // Auto-apply's (the extension) or the apply agent's (or Muse's).
+        // Auto-apply's (the extension) or the apply agent's.
         "forAutoApply": for_auto_apply(row),
         "autoSystem": auto_apply_system(&row.apply_url),
         "resumeId": row.resume_id,
         "hasSummary": row.summary_sha.is_some(),
         "approved": row.approved_sha.is_some(),
-        // "pc" (the apply agent) or "muse" while one of them is filling a
-        // queued job; shown under In progress on the Queue page.
+        // "pc" while the apply agent is filling a queued job; shown under In
+        // progress on the Queue page.
         "fillingBy": row.filling_by.as_deref().filter(|_| row.status == "queued"),
     }))
 }
@@ -370,14 +367,6 @@ fn https_host(url: &str) -> Option<String> {
 fn on_host(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
-
-/// Whether the link is on Workday ([`db::claims::WORKDAY_HOSTS`]).
-pub fn on_workday(url: &str) -> bool {
-    https_host(url).is_some_and(|host| db::claims::WORKDAY_HOSTS.iter().any(|d| on_host(&host, d)))
-}
-
-/// The agent's claim of a Workday job the user sends to Muse.
-const FOR_MUSE: &str = "Workday jobs go to Muse (your choice on the Auto-apply page), so the apply agent on your computer leaves this one alone.";
 
 /// Whether auto-apply may fill and submit this application: an https link
 /// on one of the systems it's ready for ([`AUTO_APPLY_READY`]), never
@@ -407,8 +396,8 @@ pub fn auto_apply_system(url: &str) -> Option<&'static str> {
 }
 
 /// Whether auto-apply in the extension owns this item: one the user started
-/// auto-apply on, or any job on a system it's ready for. The apply agent and
-/// Muse leave these alone and take every other site (owner's call,
+/// auto-apply on, or any job on a system it's ready for. The apply agent
+/// leaves these alone and takes every other site (owner's call,
 /// 2026-12-10). `db::claims` applies the same rule in SQL.
 pub fn for_auto_apply(row: &QueueRow) -> bool {
     row.auto_apply || auto_apply_supported(&row.apply_url)
@@ -533,7 +522,7 @@ pub(crate) async fn change(
         .await?
         .ok_or(ApiError::NotFound)?;
     let to = status.unwrap_or(&current.status).to_owned();
-    let refused = if matches!(actor, Actor::Agent | Actor::Muse) && for_auto_apply(&current) {
+    let refused = if actor == Actor::Agent && for_auto_apply(&current) {
         Err(FOR_AUTO_APPLY)
     } else {
         may_move(actor, &current.status, &to)
@@ -544,7 +533,7 @@ pub(crate) async fn change(
         return Err(ApiError::Forbidden(why.into()));
     }
     // Sent: only the application the user approved, exactly as approved.
-    if matches!(actor, Actor::Agent | Actor::Muse)
+    if actor == Actor::Agent
         && to == "submitted"
         && (current.approved_sha.is_none() || current.approved_sha != current.summary_sha)
     {
@@ -1142,9 +1131,9 @@ pub fn apply_edits(mut summary: Value, edits: &[AnswerIn]) -> ApiResult<Value> {
 
 /// `POST /api/me/queue/{id}/approve` `{summarySha, edits?}`: the user's
 /// go-ahead to submit exactly the application they read (its hash), with
-/// any answers they changed there. Whoever filled it (the extension, the
-/// apply agent or Muse) fills it again with exactly that, checks it, and
-/// sends it. The only way to `approved`.
+/// any answers they changed there. Whoever filled it (the extension or the
+/// apply agent) fills it again with exactly that, checks it, and sends it.
+/// The only way to `approved`.
 pub async fn approve(
     State(state): State<AppState>,
     signed: Signed,
@@ -1343,7 +1332,7 @@ async fn note_on(state: &AppState, user_id: Uuid, id: Uuid, note: &str) -> ApiRe
 
 /// Items a browser took (to fill, or to send after the approval) more than
 /// [`STALE_MINUTES`] ago and never finished: moved to `needs_you` with a
-/// note. Whoever asks for work next (the extension, the agent, Muse) does it.
+/// note. Whoever asks for work next (the extension, the agent) does it.
 pub(crate) async fn reap_stopped(state: &AppState, user_id: Uuid, by: Actor) -> ApiResult<()> {
     for (id, from) in db::queue::reap_stale(state.pool()?, user_id, STALE_MINUTES).await? {
         // Stopped while sending: the application may well have gone through
@@ -1492,8 +1481,8 @@ pub struct SummaryBody {
 }
 
 /// Who filled an application, as the server stamped its summary
-/// (`filledBy`): "extension", "agent" or "muse". Older summaries are the
-/// extension's.
+/// (`filledBy`): "extension" or "agent" ("muse" on a few from before Muse
+/// was retired). Older summaries are the extension's.
 pub fn filled_by(summary: &Value) -> &str {
     summary
         .get("filledBy")
@@ -1516,7 +1505,7 @@ pub(crate) async fn filled_by_of(
 /// Stores what `actor` filled in (stamped with who it was) and moves the
 /// item on: `prepared` ("Approval needed") or `needs_you` when a required
 /// question is still empty. The extension only for auto-apply's items, the
-/// apply agent and Muse only for the others, from a status they work on.
+/// apply agent only for the others, from a status it works on.
 pub(crate) async fn store_summary(
     state: &AppState,
     user_id: Uuid,
@@ -1560,9 +1549,9 @@ pub(crate) async fn store_summary(
                 .then_some(())
                 .ok_or("This job isn't being auto-applied.")
         }),
-        Actor::Agent | Actor::Muse if for_auto_apply(&current) => Err(FOR_AUTO_APPLY),
-        Actor::Agent | Actor::Muse => may_move(actor, &current.status, to),
-        _ => Err("Only the extension, the apply agent or Muse fills applications."),
+        Actor::Agent if for_auto_apply(&current) => Err(FOR_AUTO_APPLY),
+        Actor::Agent => may_move(actor, &current.status, to),
+        _ => Err("Only the extension or the apply agent fills applications."),
     };
     if let Err(why) = allowed {
         drop(tx);
@@ -1613,7 +1602,7 @@ pub async fn agent_summary(
     let id = parse_id(&id)?;
     let user_id = who.user.id;
     let row = store_summary(&state, user_id, id, Actor::Agent, body.summary).await?;
-    db::claims::release(state.pool()?, user_id, id, None).await?;
+    db::claims::release(state.pool()?, user_id, id).await?;
     crate::telegram::agent_update(&state, user_id, &row).await;
     Ok(Json(item_json(&state, user_id, &row)?))
 }
@@ -1861,14 +1850,9 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
     let mut open: Vec<String> = AGENT_OPEN.iter().map(|s| (*s).to_owned()).collect();
     open.push("approved".to_owned());
     let rows = db::queue::list_queue(state.pool()?, user_id, Some(&open), 50).await?;
-    // Workday jobs Muse takes (migration 026): not this agent's to fill.
-    let to_muse = db::claims::workday_to_muse(state.pool()?, user_id).await?;
     let mut mine = Vec::new();
     for r in rows {
         if for_auto_apply(&r) {
-            continue;
-        }
-        if to_muse && r.status != "approved" && on_workday(&r.apply_url) {
             continue;
         }
         if r.status == "approved"
@@ -1975,7 +1959,7 @@ pub async fn agent_set(
     )
     .await?;
     // Done with it (or handing it to you): it's free again.
-    db::claims::release(state.pool()?, who.user.id, id, None).await?;
+    db::claims::release(state.pool()?, who.user.id, id).await?;
     if !body.quiet && NOTIFIED.contains(&row.status.as_str()) {
         crate::telegram::agent_update(&state, who.user.id, &row).await;
     }
@@ -1984,10 +1968,12 @@ pub async fn agent_set(
 
 /// How long the computer's agent holds a job it starts.
 pub const PC_CLAIM_MINUTES: i64 = 20;
+/// The agent's name in `apply_queue.claimed_by` (shown as `fillingBy`).
+pub const PC: &str = "pc";
 
 /// `POST /api/agent/queue/{id}/claim`: the agent on the user's computer
-/// takes a queued job before it starts on it (migration 021). 409 while
-/// Muse holds it, when it isn't queued any more, or when it's auto-apply's.
+/// takes a queued job before it starts on it (migration 021). 409 when it
+/// isn't queued any more, or when it's auto-apply's.
 pub async fn agent_claim(
     State(state): State<AppState>,
     who: AgentUser,
@@ -1996,21 +1982,8 @@ pub async fn agent_claim(
     let id = parse_id(&id)?;
     let pool = state.pool()?;
     let user_id = who.user.id;
-    let to_muse = db::claims::workday_to_muse(pool, user_id).await?;
-    let claimed = db::claims::claim(
-        pool,
-        user_id,
-        id,
-        crate::muse::PC,
-        PC_CLAIM_MINUTES,
-        AUTO_APPLY_READY,
-        if to_muse {
-            db::claims::Workday::NotQueued
-        } else {
-            db::claims::Workday::Any
-        },
-    )
-    .await?;
+    let claimed =
+        db::claims::claim(pool, user_id, id, PC, PC_CLAIM_MINUTES, AUTO_APPLY_READY).await?;
     if let Some(until) = claimed {
         return Ok(Json(json!({ "claimed": true, "until": rfc(until) })));
     }
@@ -2020,15 +1993,12 @@ pub async fn agent_claim(
     if for_auto_apply(&row) {
         return Err(ApiError::Conflict(FOR_AUTO_APPLY.to_owned()));
     }
-    if to_muse && row.status == "queued" && on_workday(&row.apply_url) {
-        return Err(ApiError::Conflict(FOR_MUSE.to_owned()));
-    }
-    let holder = db::claims::holder(pool, user_id, id).await?;
-    Err(ApiError::Conflict(match holder {
-        Some(c) if c.claimed_by == crate::muse::MUSE => {
-            "Muse is filling this one while your computer was off.".to_owned()
-        }
-        _ => format!("This job is {}, not queued.", row.status),
+    // Still queued: an older claim holds it (one Muse made before it was
+    // retired runs out within 30 minutes).
+    Err(ApiError::Conflict(if row.status == "queued" {
+        "Another worker holds this job for now. It's tried again on a later pass.".to_owned()
+    } else {
+        format!("This job is {}, not queued.", row.status)
     }))
 }
 
@@ -2171,36 +2141,35 @@ mod tests {
     }
 
     #[test]
-    fn agents_send_only_what_you_approved_and_never_as_you() {
-        for actor in [Actor::Agent, Actor::Muse] {
-            assert!(may_move(actor, "queued", "prepared").is_ok());
-            assert!(may_move(actor, "prepared", "needs_you").is_ok());
-            // No submit without your approval, ever.
-            for from in ["queued", "prepared", "needs_you"] {
-                assert!(may_move(actor, from, "submitted_by_agent").is_err());
-                assert!(may_move(actor, from, "submitted").is_err());
-                assert!(may_move(actor, from, "submitting").is_err());
-                assert!(
-                    may_move(actor, from, "approved").is_err(),
-                    "only you approve"
-                );
-            }
-            // After it: sending, sent, or back to you.
-            assert!(may_move(actor, "approved", "submitting").is_ok());
-            assert!(may_move(actor, "submitting", "submitted").is_ok());
-            assert!(may_move(actor, "submitting", "needs_you").is_ok());
+    fn the_agent_sends_only_what_you_approved_and_never_as_you() {
+        let actor = Actor::Agent;
+        assert!(may_move(actor, "queued", "prepared").is_ok());
+        assert!(may_move(actor, "prepared", "needs_you").is_ok());
+        // No submit without your approval, ever.
+        for from in ["queued", "prepared", "needs_you"] {
+            assert!(may_move(actor, from, "submitted_by_agent").is_err());
+            assert!(may_move(actor, from, "submitted").is_err());
+            assert!(may_move(actor, from, "submitting").is_err());
             assert!(
-                may_move(actor, "approved", "submitted").is_err(),
-                "sending comes first"
+                may_move(actor, from, "approved").is_err(),
+                "only you approve"
             );
-            assert!(
-                may_move(actor, "submitted", "prepared").is_err(),
-                "done is done"
-            );
-            assert!(may_move(actor, "prepared", "submitted_by_you").is_err());
-            assert!(may_move(actor, "queued", "skipped").is_err());
-            assert!(may_move(actor, "skipped", "prepared").is_err());
         }
+        // After it: sending, sent, or back to you.
+        assert!(may_move(actor, "approved", "submitting").is_ok());
+        assert!(may_move(actor, "submitting", "submitted").is_ok());
+        assert!(may_move(actor, "submitting", "needs_you").is_ok());
+        assert!(
+            may_move(actor, "approved", "submitted").is_err(),
+            "sending comes first"
+        );
+        assert!(
+            may_move(actor, "submitted", "prepared").is_err(),
+            "done is done"
+        );
+        assert!(may_move(actor, "prepared", "submitted_by_you").is_err());
+        assert!(may_move(actor, "queued", "skipped").is_err());
+        assert!(may_move(actor, "skipped", "prepared").is_err());
         assert!(may_move(Actor::You, "prepared", "submitted_by_you").is_ok());
         assert!(
             may_move(Actor::You, "prepared", "approved").is_err(),
@@ -2257,12 +2226,6 @@ mod tests {
         assert!(may_move(chat, "needs_you", "submitted_by_you").is_err());
         assert!(may_move(Actor::You, "needs_you", "queued").is_ok());
         assert!(may_move(Actor::Extension, "needs_you", "queued").is_err());
-        // Muse fills, never submits.
-        assert!(may_move(Actor::Muse, "queued", "prepared").is_ok());
-        assert!(may_move(Actor::Muse, "queued", "needs_you").is_ok());
-        assert!(may_move(Actor::Muse, "prepared", AGENT_SUBMITTED).is_err());
-        assert!(may_move(Actor::Muse, "queued", "submitted_by_you").is_err());
-        assert!(may_move(Actor::Muse, "skipped", "prepared").is_err());
     }
 
     fn ask(label: &str, required: bool) -> QuestionIn {

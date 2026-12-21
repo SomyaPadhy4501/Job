@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.6.3). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; two front ends exist: a background runner and an MCP server for Claude Code.
+The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.7.1). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; its one front end is the background runner (`run.js`). The Claude Code MCP server (`mcp.js`) was removed in 1.7.0 (owner's call, 2026-12-20): extension auto-apply and this runner are the only fillers.
 
 ## How it fits
 - Calls the board's `/api/agent/*` (bearer `agentToken`, scope `agent`): queue list/add, claim (`POST /api/agent/queue/{id}/claim`), status moves, `PUT .../summary`, `assist` (stuck-page helper), `notify` (Telegram), jobs search/match. Client: `lib/portal.js` (paced 1 request / 30 s, R-G7).
@@ -13,11 +13,10 @@ The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| run.js | Background runner: every `watchIntervalMs` (2 min; `busyIntervalMs` 30 s while auto-apply jobs or fresh approvals are pending) polls queue, wakes its browser's auto-apply when the board counts jobs for it (`autoApply.ready`), claims, runs `applyItem`, closes idle browser | `npm run watch`, `node run.js --once` | `runner.lock` in HOME enforces one runner; must not drive browser while mcp.js does |
-| mcp.js | MCP stdio server `jobboard-agent` for Claude Code | tools `agent_status, search_jobs, queue_list, queue_add, run_queue, answer_field, continue_item, send_approved, inspect_page`; prompt `apply_from_queue` | stdout reserved for protocol (console redirected to log); Claude cannot approve (R-A9); register with `claude mcp add --scope user jobboard-agent -- node <dir>/mcp.js` |
+| run.js | Background runner: every `watchIntervalMs` (2 min; `busyIntervalMs` 30 s while auto-apply jobs or fresh approvals are pending) polls queue, wakes its browser's auto-apply when the board counts jobs for it (`autoApply.ready`), claims, runs `applyItem`, closes idle browser | `npm run watch` (also `npm start`), `node run.js --once` | `runner.lock` in HOME enforces one runner; waits a pass while a check script holds `browser.lock` |
 | startup.js | Installs/removes run-at-login: Windows `.cmd` in Startup folder, macOS LaunchAgent `com.jobboard.agent` | `npm run startup:on` / `startup:off` | Touches nothing else |
 | config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, extensionToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
-| package.json | Package manifest, version, scripts | version 1.6.3; deps `@modelcontextprotocol/sdk`, `playwright-core`, `zod` | Bump on every agent change (R-G3); scripts: setup, start, watch, watch:once, startup:on/off |
+| package.json | Package manifest, version, scripts | version 1.7.1; one dep, `playwright-core` | Bump on every agent change (R-G3); scripts: setup, start/watch, watch:once, startup:on/off; name `jobboard-agent` is what `web/public/install-agent.*` look for |
 | package-lock.json | npm lockfile | n/a | Regenerate with npm, do not hand-edit |
 | README.md | User docs: setup, tools, lessons, e2e cases, logs | n/a | Verify against code before trusting version notes |
 
@@ -28,7 +27,7 @@ The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, 
 ## Rules & gotchas
 - R-A1/R-A9: nothing is sent without the user's approval on the Queue page; agent never approves for the user. R-A3 never solve CAPTCHAs. R-A4 never submit a real application in testing.
 - R-A5: status authority is enforced server-side (`crates/api/src/queue.rs`): agent may set prepared/needs_you/submitting/submitted only from allowed states.
-- R-J1 routing: ready-ATS jobs go to extension auto-apply, not the agent. R-J2 one claim at a time (runner claims 20 min, 409 if Muse holds). R-J3 `accounts` config off means no sign-in; identity providers (Google, Apple, LinkedIn) never signed in.
+- R-J1 routing: ready-ATS jobs go to extension auto-apply, not the agent. R-J2 one claim at a time (runner claims 20 min; 409 when the job isn't queued any more or is auto-apply's). R-J3 `accounts` config off means no sign-in; identity providers (Google, Apple, LinkedIn) never signed in.
 - R-G7 pacing: portal requests max one per 30 s; do not loop the live site.
 - R-J6 tailored resumes come from the user's `tailoredFolder` only, never from the server.
 - Version coupling: the agent needs a matching extension version (README: ext 1.31.8+ with agent 1.5.8+); `agent-bridge.js` contract changes require both bumps.

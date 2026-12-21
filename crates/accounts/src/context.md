@@ -5,7 +5,7 @@
 All business logic of the Rust backend that needs neither HTTP routing nor SQL: field encryption, tokens, Google/Gmail OAuth, the autofill profile schema, saved answers, parsing and matching resumes, AI request-body builders and reply validators (drafts, scores, match review, board check, answer match, stuck-page assist), provider clients (Groq, Gemini, Cloudflare, Pinecone for the answer index), and resume file storage. Most AI modules are "pure": they build the prompt/body and validate the reply; `crates/api` does the network call and quota.
 
 ## How it fits
-- Called by `crates/api/src/*` (same-named modules: `drafts.rs`->`drafting`, `ai_scores.rs`->`scoring`, `semantic.rs`->`match_review`+`matching::semantic`, `board_check.rs`->`board_check`, `muse.rs`->`fields`, `queue.rs`->`assist`/`answer_match` helpers, `connectors.rs`->`gmail`, `auth.rs`->`google`/`token`, `resumes.rs`->`upload`/`parser`/`storage`).
+- Called by `crates/api/src/*` (same-named modules: `drafts.rs`->`drafting`, `ai_scores.rs`->`scoring`, `semantic.rs`->`match_review`+`matching::semantic`, `board_check.rs`->`board_check`, `queue.rs`->`assist`/`answer_match` helpers, `connectors.rs`->`gmail`, `auth.rs`->`google`/`token`, `resumes.rs`->`upload`/`parser`/`storage`).
 - Calls nothing in `db`/`api`. Data in: strings/JSON from handlers; out: validated structs and request bodies.
 - Crate root `crates/accounts/` has Cargo.toml, `data/skills.txt`, `examples/match_eval.rs`.
 
@@ -21,7 +21,6 @@ All business logic of the Rust backend that needs neither HTTP routing nor SQL: 
 | `answers.rs` | Saved-answer bank model | `MAX_ANSWERS 300`, `Scope`, `AnswerEntry`, `AnswerError`, `normalize_question/company`, `entry_key` (keyed hash), `context_free` | Question+company+answer encrypted together; hash finds rows. `validate` refuses `context_free` entries (a bare choice like "No"→"No", or "If yes, please explain") as `NotAQuestion` |
 | `answer_match.rs` | Match a new form question to the user's own saved answer/work history/choice | `Question`, `SavedAnswer`, `Matched`, `clean_questions`, `pick_option`, `real_option`, `worked_there`, `profile_facts`, `work_auth_facts`, `candidates` (answer-index hits `near` first, then word overlap; never `context_free` rows), `prompt`, `chat_body`, `gemini_body`, `parse` | Model only names which saved Q fits; never writes an answer (R-A8). Sponsorship-with-own-definition never matched to plain profile answer |
 | `assist.rs` | Stuck-page helper for the apply agent (screenshot -> one next step) | `Stuck`, `FieldSeen`, `Step`, `clean`, `RULES`, `prompt`, `live_tools`, `gemini_body`, `check`, `parse_text` | Step may only choose the user's answer, press a non-Submit button, or give up |
-| `fields.rs` | Answers form-field labels from profile + answer bank for Muse | `FieldIn`, `Saved`, `Answer`, `answer`, `answer_all`, caps `MAX_FIELDS 80` | Nothing guessed: work auth/EEO only from the user's explicit answers, agreements/essays only if exact saved answer (R-A2) |
 | `drafting.rs` | What may be AI-drafted and what the model sees | `draftable`, `lookupable`, `choosable`, `heard_question`, `Kind`, `Question`, `Job`, `Saved`, `Materials`, `pick_saved`, `private_bits`, `redact` | Never sends identity/contact/address/links/work-auth/EEO (R-A8); `redact` is shared by scoring/review |
 | `scoring.rs` | AI resume scores for one job: prompt + reply check | `JobIn`, `ResumeIn`, `Scored`, `RULES`, `prompt`, `gemini_body`, `chat_body`, `parse`, `MAX_RESUMES 12` | Contact details redacted before sending |
 | `match_review.rs` | AI match review: per-requirement judgments with quotes; **number made in code** | `VERSION 3`, `ReviewJob`, `ReviewResume`, `prompt`, `gemini_body`, `chat_body`, `workers_body`, `read_reply`, `Requirement`, `Review`, `fit`, `Fit`, `Band`, `Cap`, `FitInputs` | Model never gives the score (`fit` does); bump `VERSION` when prompt/shape changes so cached reviews refresh |
@@ -46,7 +45,7 @@ All business logic of the Rust backend that needs neither HTTP routing nor SQL: 
 ## Rules & gotchas
 - R-E4: all encryption goes through `crypto.rs`; never write a second cipher path. Resume embeddings are encrypted (`Field::ResumeEmbedding`); job embeddings are plaintext.
 - R-A8: AI gets minimum, redacted input; validate every reply (only asked IDs, once, in range, quotes verbatim, texts cut). Keep `drafting::redact` in the path for anything containing resume text.
-- R-A2/R-A7: `fields.rs`, `answer_match.rs`, `assist.rs` must stay conservative: ambiguous -> empty/needs_you.
+- R-A2/R-A7: `answer_match.rs`, `assist.rs` must stay conservative: ambiguous -> empty/needs_you.
 - R-E9: Gmail read-only scope; never add `gmail.modify/send`.
 - Providers log only status + token counts, never prompts or answers.
 - `board_check.rs` embeds a doc pointer to `places.rs`, which mirrors `src/services/geo.js`; keep in step.

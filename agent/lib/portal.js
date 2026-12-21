@@ -112,10 +112,9 @@ export class Portal {
   putSummary(itemId, summary) {
     return this.request(itemPath(itemId) + '/summary', { method: 'PUT', auth: true, body: { summary } });
   }
-  // Takes a queued job before starting on it, so Muse (the cloud agent that
-  // works the queue while this computer is off) never fills the same one.
-  // { claimed: false, reason } when Muse holds it or it isn't queued any
-  // more; a board without claims (404) lets every job through.
+  // Takes a queued job before starting on it (the board shows it under In
+  // progress). { claimed: false, reason } when it isn't queued any more or
+  // auto-apply owns it; a board without claims (404) lets every job through.
   async claim(itemId) {
     try {
       await this.request(itemPath(itemId) + '/claim', { method: 'POST', auth: true, body: {} });

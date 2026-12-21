@@ -37,7 +37,7 @@ const APPLIED =
   /you('ve| have) already applied|already (submitted an application|applied (for|to) this)|application (was |has )?already (been )?(submitted|received)/i;
 
 // One process at a time drives the agent's browser profile: the background
-// runner (npm run watch) or Claude Code's MCP server.
+// runner (npm run watch) or a check script (agent/checks, by hand).
 const LOCK = join(HOME, 'browser.lock');
 function alive(pid) {
   try {
@@ -58,10 +58,10 @@ export function lockHolder() {
 function claimLock(owner) {
   const held = lockHolder();
   if (held) {
-    const who = held.owner === 'watch' ? 'the background runner (npm run watch)' : 'Claude Code’s agent tools';
+    const who = held.owner === 'watch' ? 'the background runner (npm run watch)' : 'a check script';
     throw new Error(
       `The agent's browser is in use by ${who}, process ${held.pid}.` +
-        (held.owner === 'watch' ? ' It works the queue by itself; stop it (Ctrl+C in its window) to drive the browser from here.' : ' Close that session’s agent browser first.')
+        (held.owner === 'watch' ? ' It works the queue by itself; stop it (Ctrl+C in its window) to drive the browser from here.' : ' Let that script finish (or stop it) first.')
     );
   }
   mkdirSync(HOME, { recursive: true });
@@ -142,7 +142,7 @@ function freshWorker(c) {
 }
 
 export class Browser {
-  constructor(config, owner = 'mcp') {
+  constructor(config, owner = 'check') {
     this.config = config;
     this.owner = owner;
     this.context = null;

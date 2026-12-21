@@ -24,7 +24,7 @@ none
 ## Rules & gotchas
 - R-A4: never submit a real application. The inspect scripts hit live sites with the agent's real profile: run them rarely (R-G7 pacing) and only on pages the user named.
 - R-H2: fixtures are not live proof; e2e passing does not verify real Workday or Greenhouse.
-- Uses the agent's own Chrome profile (`~/.jobboard-agent/chrome-profile`); close the runner/mcp browser first (shared lock).
+- Uses the agent's own Chrome profile (`~/.jobboard-agent/chrome-profile`); stop the runner first, or let it wait a pass (shared `browser.lock`, owner `check`).
 
 ## Change safely
 - Run `node agent/checks/e2e.mjs` (needs `npm run setup` in `agent/` for Chromium). Not part of `node --test`.

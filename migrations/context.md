@@ -32,13 +32,13 @@ Plain-SQL PostgreSQL (Neon, pgvector) schema history for the job board: the `job
 | `018_tailored_resumes.sql` | Server copies of tailored resumes | `tailored_resumes` (one per company per user) | Legacy: tailored resumes now device-only (R-J6); table only for "Move to this computer" |
 | `019_gmail_accounts.sql` | Up to 5 Gmail accounts/user | `gmail_connections.id` becomes the primary key (replaces user_id PK) | Not purely additive; guarded by DO block. Apply just before deploying the API that reads it |
 | `020_semantic_match.sql` | AI resume match | `CREATE EXTENSION vector`, `job_embeddings` (vector(768) + HNSW index), `resumes.embedding`, `match_reviews` | Needs pgvector |
-| `021_agent_claims.sql` | Who works a queue item | `apply_queue.claimed_by` ('pc'/'muse' CHECK), `claimed_until` | Sorts before `021_embeddings_1024` |
+| `021_agent_claims.sql` | Who works a queue item | `apply_queue.claimed_by` ('pc'/'muse' CHECK; only 'pc' is written since Muse was retired 2026-12-20), `claimed_until` | Sorts before `021_embeddings_1024` |
 | `021_embeddings_1024.sql` | Embedding size 768 -> 1024 | alters `job_embeddings.embedding` to vector(1024), rebuilds HNSW index | Deletes stored job vectors once (re-embedded by embed workflow); no-op when already 1024. Needs 020 |
 | `022_board_ai_check.sql` | Board AI check verdicts | `jobs.ai_key, ai_us, ai_country, ai_restriction, ai_note, ai_model` | Kept apart from rule columns |
 | `023_auto_apply.sql` | Extension auto-apply | full status CHECK, `apply_queue.auto_apply, summary, summary_sha, approved_sha, claimed_at, answers, resume_id`, `job_id` nullable | Was 015_auto_apply on the feature branch |
 | `024_ai_resume_scores.sql` | Cached AI resume scores | `resume_ai_scores` (encrypted), 30-day cleanup | Was 016_ai_resume_scores on the branch |
 | `025_alexa.sql` | Alexa account linking | `alexa_codes` (hashed codes), `alexa_links` | Token = `api_tokens` scope 'alexa' |
-| `026_workday_to_muse.sql` | Muse handles Workday | `users.workday_to_muse BOOLEAN DEFAULT false` | |
+| `026_workday_to_muse.sql` | Muse handles Workday | `users.workday_to_muse BOOLEAN DEFAULT false` | Unused since Muse was retired (2026-12-20); kept, R-F1 |
 | `027_agent_pairings.sql` | Agent installer pairing (keys never in the install command) | `agent_pairings` (secret_hash PK, code_hash unique, user_id set on approval, expires_at; 15 min) | Hashes only; keys made at claim time. Current head |
 
 ## Subfolders

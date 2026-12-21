@@ -5,14 +5,13 @@ import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import ModePicker from '../components/ModePicker.jsx';
 import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
-import { kindOf, retireKeys } from '../connections.js';
-import { agentInstallCommand, osName, pasteInto, useInstalledExtension } from '../extension.js';
+import { agentInstallCommand, pasteInto, useInstalledExtension } from '../extension.js';
 
 // Auto-apply, kept as short as the Autofill page. Greenhouse-type jobs are the
 // extension's, in this browser: nothing to set up. Every other site is the
 // apply agent on the user's computer: "Set up the agent" makes its two keys
 // and hands out one command (public/install-agent.*) that installs and starts
-// it. Muse (computer off) and how it works are folded away.
+// it. How it works is folded away.
 
 export default function AutoApply() {
   return (
@@ -125,98 +124,11 @@ function PairApproval({ code }) {
   );
 }
 
-// Muse (Meta's agent, with a browser on a cloud computer of its own) works
-// the queue while this computer is off, through the board's MCP server
-// (/api/mcp, crates/api/src/muse.rs). It fills, the user approves on the
-// Queue page, then it sends exactly what was approved.
-function musePrompt(url, token) {
-  return [
-    'Connect this MCP server and save it as a skill named "Job Board apply queue":',
-    `- Address: ${url}`,
-    '- Transport: streamable HTTP (JSON-RPC 2.0 over POST, one JSON answer per request)',
-    `- Header: Authorization: Bearer ${token || 'PASTE-YOUR-MUSE-TOKEN-HERE'}`,
-    '',
-    'Then check my apply queue with it every hour, and whenever I ask. Follow the instructions the server',
-    'gives when you connect and with each job. Never press the final Submit until the board gives you',
-    'the job back as approved (task "submit"); then send exactly the approved values.',
-    'When a job site asks you to sign in or create an account, do it yourself without asking me: get my',
-    'job-site email and password with get_site_login, and emailed codes or verification links with',
-    'get_email_code. Never sign in with Google, Apple, Microsoft or LinkedIn, and never solve a CAPTCHA:',
-    'report the job back to the board instead.',
-  ].join('\n');
-}
-
-// Workday applications to Muse instead of the agent on this computer
-// (/api/me/workday-muse, migration 026).
-function WorkdayToMuse() {
-  const qc = useQueryClient();
-  const setting = usePrivateQuery(['workday-muse'], '/api/me/workday-muse');
-  const change = useMutation({
-    mutationFn: (on) => api('/api/me/workday-muse', { method: 'PUT', body: { on } }),
-    onSuccess: (d) => qc.setQueryData(['workday-muse'], d),
-  });
-  const on = !!setting.data?.on;
-  return (
-    <div className="workday-muse">
-      <label className="check-row">
-        <input type="checkbox" checked={on} disabled={setting.isLoading || change.isPending} onChange={(e) => change.mutate(e.target.checked)} />{' '}
-        Send Workday jobs to Muse, even while my computer is on
-      </label>
-      {on && setting.data?.museSeen && (
-        <p className="muted small">Muse last checked {new Date(setting.data.museSeen).toLocaleString()}.</p>
-      )}
-      {change.error && <p className="error">{change.error.message}</p>}
-    </div>
-  );
-}
-
-function MuseSetup() {
-  const qc = useQueryClient();
-  const [made, setMade] = useState(null);
-  const create = useMutation({
-    // One Muse at a time: a new key turns the old one off.
-    mutationFn: async () => {
-      const d = await api('/api/me/muse-tokens', { method: 'POST', body: { label: 'Muse' } });
-      await retireKeys((t) => kindOf(t) === 'muse', d.info.id);
-      return d;
-    },
-    onSuccess: setMade,
-    onSettled: () => qc.invalidateQueries({ queryKey: ['tokens'] }),
-  });
-  const prompt = made && musePrompt(made.mcpUrl || `${window.location.origin}/api/mcp`, made.token);
-  return (
-    <details className="card section">
-      <summary>
-        <strong>When your computer is off: Muse</strong>
-      </summary>
-      <p className="muted small">
-        Muse, Meta’s AI agent, works your queue from the cloud. You still approve everything. What it gets goes to
-        Meta (<Link to="/privacy">Privacy</Link>).
-      </p>
-      {prompt ? (
-        <>
-          <p className="muted small">Send Muse this message:</p>
-          <pre className="code-block">{prompt}</pre>
-          <Copy value={prompt} label="Copy message" />
-        </>
-      ) : (
-        <button className="btn btn-small" disabled={create.isPending} onClick={() => create.mutate()}>
-          {create.isPending ? 'Connecting…' : 'Connect Muse'}
-        </button>
-      )}
-      <ReauthNotice error={create.error} onDone={() => create.reset()} />
-      {create.error && create.error.code !== 'reauth' && <p className="error">{create.error.message}</p>}
-      <WorkdayToMuse />
-    </details>
-  );
-}
-
 function AutoApplyPage() {
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
   const have = useInstalledExtension();
   const [pair] = useState(() => new URLSearchParams(window.location.search).get('pair'));
-  const folder = osName() === 'windows' ? '$PWD\\mcp.js' : '$PWD/mcp.js';
   const missing = [
     resumes.data && !resumes.data.resumes?.length && <Link key="r" to="/resumes">upload a resume</Link>,
     profile.data && !(profile.data.version > 0) && <Link key="p" to="/profile">fill in your profile</Link>,
@@ -251,8 +163,6 @@ function AutoApplyPage() {
 
       <AgentSetup />
 
-      <MuseSetup />
-
       <details className="card section">
         <summary>
           <strong>How it works</strong>
@@ -268,8 +178,7 @@ function AutoApplyPage() {
         <p className="muted small">
           Questions only you can answer wait under Needs you, and in Telegram if it’s linked on{' '}
           <Link to="/alerts">Alerts</Link>. You’re responsible for what’s sent in your name. To stop the agent, disconnect
-          it in <Link to="/settings">Settings</Link>. Claude Code, optional: in Downloads/job-board-agent run{' '}
-          <code>claude mcp add --scope user jobboard-agent -- node "{folder}"</code>.
+          it in <Link to="/settings">Settings</Link>.
         </p>
       </details>
     </>

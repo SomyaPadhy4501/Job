@@ -101,7 +101,7 @@ export class Lessons {
     if (reply?.signin === 'self') return 'self';
     if (reply?.signin === 'retry') return 'try';
     const s = this.get(host)?.signIn;
-    // A hold kept before boardTrouble existed (1.6.3) is let go too.
+    // A hold kept before boardTrouble existed (agent 1.6.3 / 1.7.1) is let go too.
     return s?.ok === false && !boardTrouble(s) ? 'hold' : 'try';
   }
 

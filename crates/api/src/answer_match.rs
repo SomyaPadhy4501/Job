@@ -5,9 +5,6 @@
 //! [`accounts::answer_match`]: the model only matches, it never writes an
 //! answer.
 //!
-//! Muse's `answer_fields` uses [`match_for`] too, so every worker reuses the
-//! same answers.
-//!
 //! Groq first, then Gemini, within the drafts' time budget. Without either
 //! (or with `ai: false`, the extension's "Draft open questions with AI" off)
 //! only the work-history rule and the plain choice match run. A day's limit

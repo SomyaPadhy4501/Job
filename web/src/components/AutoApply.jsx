@@ -220,7 +220,8 @@ export function ResumeChoice({ item, editable }) {
 const SENDER = {
   extension: { who: 'Your browser', check: 'If the form changed since, it stops and asks you instead.' },
   agent: { who: 'The apply agent on your computer', check: 'It checks every field first; if the form changed since, it stops and asks you instead.' },
-  muse: { who: 'Muse', check: 'Muse is told to type exactly this and to stop if anything differs; the board can’t see its browser to check.' },
+  // Muse (retired 2026-12-20) filled a few before it went: nothing sends those.
+  muse: { who: 'Nothing', check: 'It was filled by Muse, which is retired: put it back in the queue for the apply agent, or apply yourself.' },
 };
 
 // Answers reused from elsewhere (crates/api/src/answer_match.rs, the agent's
