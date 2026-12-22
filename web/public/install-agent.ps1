@@ -113,13 +113,15 @@ Install-Folder 'job-board-agent.zip' $dir ${function:Test-Agent} 'node_modules' 
 Install-Folder 'job-board-extension.zip' $extDir ${function:Test-Extension} '' 'extension.json'
 @{ portal = $site } | ConvertTo-Json -Compress | Set-Content (Join-Path $extDir 'board.json') -Encoding ASCII
 
+# Use npm.cmd so Windows's default script policy doesn't block npm.ps1.
+$npm = if (Get-Command npm.cmd -ErrorAction SilentlyContinue) { 'npm.cmd' } else { 'npm' }
 Write-Host 'Installing (a minute or two; its browser is about 150 MB the first time) ...'
 Push-Location $dir
 try {
-  & npm install --omit=dev --no-audit --no-fund --loglevel=error | Out-Null
-  if ($LASTEXITCODE) { throw "npm install failed. Run npm install in $dir to see why." }
-  & npm run setup --silent | Out-Null
-  if ($LASTEXITCODE) { throw "The agent's browser didn't install. Run npm run setup in $dir to see why." }
+  & $npm install --omit=dev --no-audit --no-fund --loglevel=error | Out-Null
+  if ($LASTEXITCODE) { throw "npm install failed. Run $npm install in $dir to see why." }
+  & $npm run setup --silent | Out-Null
+  if ($LASTEXITCODE) { throw "The agent's browser didn't install. Run $npm run setup in $dir to see why." }
 } finally {
   Pop-Location
 }
@@ -176,5 +178,5 @@ Push-Location $dir
 try { & node startup.js on | Out-Null } finally { Pop-Location }
 Start-Process (Get-Command node).Source -ArgumentList ('"' + (Join-Path $dir 'run.js') + '"') -WorkingDirectory $dir -WindowStyle Minimized
 Write-Host 'Done: the apply agent is running (minimized) and starts whenever you sign in.'
-Write-Host "To stop it for good: npm run startup:off in $dir, or disconnect it in the board's Settings."
+Write-Host "To stop it for good: $npm run startup:off in $dir, or disconnect it in the board's Settings."
 }
