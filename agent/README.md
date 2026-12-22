@@ -71,7 +71,7 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | `approvalWatchMs` | 600000 | How long after an application starts waiting for you the runner keeps looking every 30 s. Approve within it and it's sent at once; later, at the next shared time. |
 | `quietHours` | `""` | `"00:00-07:00"`: no idle looks in those hours (work under way carries on). |
 | `timeZone` | `""` | The zone for `quietHours`, an IANA name like `America/New_York`. `""`: this computer's. |
-| `autoUpdate` | `"notify"` | Once a day it checks the board for a newer agent. `"notify"`: says so once, here and in Telegram. `"install"`: runs the board's installer again with your keys and settings, which checks each download's checksum and restarts the agent (never over a git checkout). `"off"`: never checks. |
+| `autoUpdate` | `"install"` | Once a day it checks the board for a newer agent. `"install"` (default): runs the board's installer again with your keys and settings, which checks each download's checksum, updates the agent and its extension copy, and restarts it (never over a git checkout). `"notify"`: says so once, here and in Telegram. `"off"`: never checks. |
 | `idleCloseMs` | 600000 | When it closes an idle browser. It never closes one that has a filled form waiting in a tab, or auto-apply jobs under way. |
 | `maxPerPass` | 10 | The most items in one pass. |
 | `tailoredFolder` | `""` | Where your tailored resumes are kept on this computer: a PDF and a `.tailored.json` record for each. `""`: `Documents/Tailored resumes` in your home folder. Pick the same folder on the board's Resumes page. |
