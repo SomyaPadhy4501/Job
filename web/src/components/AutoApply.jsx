@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import { newerVersion, useInstalledExtension } from '../extension.js';
+import { queueRequests, resumeLabel } from '../apply-choice.js';
 import { scoresById, useAiScores } from './AiScores.jsx';
 
 // Auto-apply, phase 1 (migrations/023_auto_apply.sql, extension 1.26.0):
@@ -127,15 +128,36 @@ export function useStartAutoApply() {
   });
 }
 
+// The board's Auto-apply step (ApplyFlow.jsx, and Approve after tailoring in
+// TailorPanel.jsx): queues the job with the resume you picked, for
+// auto-apply in this browser on a system it's ready for (R-J1), else for the
+// apply agent. `job`: { id, applyUrl, title, company }; `item`: its queue item, if any;
+// `tailored`: the company's tailored resume on this computer (`resumeId`: the
+// one it was made from). Only the choice goes to the server, never the
+// tailored resume (R-J6). Resolves to { auto, item }.
+export function useQueueWithResume() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ job, item, resumeId, tailored }) => {
+      const auto = autoApplySupported(job.applyUrl);
+      let last = null;
+      const link = { url: job.applyUrl, title: job.title, company: job.company };
+      for (const r of queueRequests({ jobId: job.id, link, item, auto, resumeId, tailored }))
+        last = await api(r.path, { method: r.method, body: r.body });
+      return { auto, item: last?.item || last };
+    },
+    onSuccess: ({ auto, item }) => {
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      if (auto) wakeExtension(item?.id);
+    },
+  });
+}
+
 // Your resumes, for the one auto-apply attaches. '' is the best match for
 // the job (the board's matcher picks, as Fill does).
 export function useResumes() {
   return usePrivateQuery(['resumes'], '/api/me/resumes').data?.resumes ?? [];
 }
-export const resumeName = (resumes, id) => {
-  const r = resumes.find((x) => x.id === id);
-  return r ? r.title || r.fileName : id ? 'a resume you deleted' : 'best match for the job';
-};
 // `scores`: resumeId -> the AI's score for this job, shown beside each.
 export function ResumeSelect({ value, onChange, resumes, scores }) {
   return (
@@ -183,16 +205,17 @@ export function AutoApplyStart({ onStart, onCancel, pending, label = 'Start auto
   );
 }
 
-// The resume an auto-apply job attaches, and changing it (which fills the
-// application again with the new one).
+// The resume a job attaches (picked on the board's Auto-apply step, or the
+// best match), and for an auto-apply job changing it (which fills the
+// application again with the new one, as it is).
 export function ResumeChoice({ item, editable }) {
   const resumes = useResumes();
   const start = useStartAutoApply();
   const [changing, setChanging] = useState(false);
-  const current = item.resumeId || '';
+  const current = item.resumeTailored ? '' : item.resumeId || '';
   return (
     <p className="small muted">
-      Resume: {resumeName(resumes, current)}
+      Resume: {resumeLabel(item, resumes)}
       {editable && !changing && (
         <>
           {' · '}

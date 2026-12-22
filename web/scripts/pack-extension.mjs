@@ -1,11 +1,12 @@
 // Zips the Chrome extension (../../extension) into the site's static files, so
 // the Autofill page can offer it as a download that always matches this build:
 //   web/public/downloads/job-board-extension.zip
-//   web/public/downloads/extension.json   { name, version, bytes, files, autofill, folder }
+//   web/public/downloads/extension.json   { name, version, bytes, files, autofill, folder, sha256 }
 // and the apply agent (../../agent, the queue runner for the user's computer) for the
 // Auto-apply page, without its node_modules and tests:
 //   web/public/downloads/job-board-agent.zip
-//   web/public/downloads/agent.json       { version, bytes, files, folder }
+//   web/public/downloads/agent.json       { version, bytes, files, folder, sha256 }
+// (sha256: of the zip, which the agent installers check before unpacking it).
 //
 // Runs before `vite build` (see package.json). EXTENSION_DIR and AGENT_DIR
 // override the source folders. No dependencies: a small ZIP writer over node:zlib.
@@ -14,6 +15,7 @@ import '../../scripts/sync-blocked-sites.mjs';
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -102,6 +104,8 @@ function zip(entries) {
   return Buffer.concat([...locals, centralBuf, end]);
 }
 
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
 const manifest = JSON.parse(readFileSync(join(source, 'manifest.json'), 'utf8'));
 const entries = entriesFrom(source, FOLDER);
 const archive = zip(entries);
@@ -117,6 +121,7 @@ writeFileSync(
       files: entries.length,
       autofill: entries.some((e) => e.name.endsWith('/autofill.js')),
       folder: FOLDER,
+      sha256: sha256(archive),
     },
     null,
     2
@@ -128,12 +133,16 @@ console.log(`packed ${entries.length} files from ${source} → downloads/job-boa
 // extension there by itself (agent/lib/config.js).
 const agentSource = resolve(process.env.AGENT_DIR || join(here, '../../agent'));
 const AGENT_FOLDER = 'job-board-agent';
-const agentEntries = entriesFrom(agentSource, AGENT_FOLDER, ['node_modules', 'checks']);
+const agentEntries = entriesFrom(agentSource, AGENT_FOLDER, ['node_modules', 'checks', 'apify']);
 const agentArchive = zip(agentEntries);
 const agentPackage = JSON.parse(readFileSync(join(agentSource, 'package.json'), 'utf8'));
 writeFileSync(join(out, 'job-board-agent.zip'), agentArchive);
 writeFileSync(
   join(out, 'agent.json'),
-  JSON.stringify({ version: agentPackage.version, bytes: agentArchive.length, files: agentEntries.length, folder: AGENT_FOLDER }, null, 2) + '\n'
+  JSON.stringify(
+    { version: agentPackage.version, bytes: agentArchive.length, files: agentEntries.length, folder: AGENT_FOLDER, sha256: sha256(agentArchive) },
+    null,
+    2
+  ) + '\n'
 );
 console.log(`packed ${agentEntries.length} files from ${agentSource} → downloads/job-board-agent.zip (${agentArchive.length} bytes)`);

@@ -70,10 +70,23 @@ fi
 # agent's packages (node_modules) are kept across updates.
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-install_folder() { # zip name, target folder, check, name to keep
+sha256_of() {
+  if has sha256sum; then sha256sum "$1" | cut -d' ' -f1
+  elif has shasum; then shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+install_folder() { # zip name, target folder, check, name to keep, its .json
   rm -rf "${tmp}/out"
   mkdir -p "${tmp}/out"
   curl -fsSL "${SITE}/downloads/$1" -o "${tmp}/download.zip"
+  # The board publishes each zip's sha256 beside it: a download that doesn't
+  # match is never unpacked.
+  want="$(curl -fsSL "${SITE}/downloads/$5" 2>/dev/null | json_field sha256 2>/dev/null || true)"
+  got="$(sha256_of "${tmp}/download.zip")"
+  if [ -n "${want}" ] && [ -n "${got}" ] && [ "${want}" != "${got}" ]; then
+    echo "The download ($1) doesn't match its checksum. Nothing was changed."
+    exit 1
+  fi
   if has unzip; then
     unzip -q "${tmp}/download.zip" -d "${tmp}/out"
   else
@@ -109,15 +122,21 @@ if ! printf '%s' "${AGENT_KEY}" | grep -Eq "${KEY}" || ! printf '%s' "${EXT_KEY}
   minutes="$(printf '%s' "${pair}" | json_field minutes)"
   approve="${SITE}/auto-apply?pair=${code}"
   echo "Connect this computer on the job board: ${approve}"
-  echo "(code ${code}; the page opens by itself)"
-  if has open; then open "${approve}" >/dev/null 2>&1 || true
-  elif has xdg-open; then xdg-open "${approve}" >/dev/null 2>&1 || true
+  if has open; then
+    echo "(code ${code}; the page opens by itself)"
+    open "${approve}" >/dev/null 2>&1 || true
+  elif has xdg-open && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo "(code ${code}; the page opens by itself)"
+    xdg-open "${approve}" >/dev/null 2>&1 || true
+  else
+    # A server or cloud VM: no browser here.
+    echo "(code ${code}; open that address on your phone or another computer)"
   fi
 fi
 
 echo "Downloading from ${SITE} ..."
-install_folder job-board-agent.zip "${DIR}" is_agent node_modules
-install_folder job-board-extension.zip "${EXT_DIR}" is_extension "-"
+install_folder job-board-agent.zip "${DIR}" is_agent node_modules agent.json
+install_folder job-board-extension.zip "${EXT_DIR}" is_extension "-" extension.json
 printf '{"portal":"%s"}\n' "${SITE}" > "${EXT_DIR}/board.json"
 
 echo "Installing (a minute or two; its browser is about 150 MB the first time) ..."
@@ -128,6 +147,26 @@ fi
 if ! (cd "${DIR}" && npm run setup --silent >/dev/null); then
   echo "The agent's browser didn't install. Run npm run setup in ${DIR} to see why."
   exit 1
+fi
+# Linux: the browser needs some system libraries (Playwright's install-deps,
+# which runs apt as root). Run as root (a cloud VM's setup script), this
+# installs them; anyone else is told the one command.
+if [ "$(uname -s)" = Linux ]; then
+  chrome="$(cd "${DIR}" && node -e 'process.stdout.write(require("playwright-core").chromium.executablePath())' 2>/dev/null || true)"
+  if [ -n "${chrome}" ] && has ldd && ldd "${chrome}" 2>/dev/null | grep -q 'not found'; then
+    deps=("$(command -v node)" "${DIR}/node_modules/playwright-core/cli.js" install-deps chromium)
+    if [ "$(id -u)" = 0 ]; then
+      echo "Installing the browser's system libraries ..."
+      if ! "${deps[@]}" >/dev/null 2>&1; then
+        echo "That didn't work. Run it yourself to see why: ${deps[*]}"
+        exit 1
+      fi
+    else
+      echo "The agent's browser needs some system libraries. Run this once, then the install command again:"
+      echo "  sudo ${deps[*]}"
+      exit 1
+    fi
+  fi
 fi
 
 if [ -n "${pair_secret}" ]; then
@@ -177,6 +216,15 @@ if [ "${JOB_BOARD_NO_START:-}" = 1 ]; then
   exit 0
 fi
 (cd "${DIR}" && node startup.js on)
-(cd "${DIR}" && nohup node run.js >>"${AGENT_HOME}/watch.out" 2>&1 &)
-echo "Done: the apply agent is running in the background and starts whenever you log in."
+if [ "$(uname -s)" = Linux ] && has systemctl && systemctl --user is-active --quiet jobboard-agent.service 2>/dev/null; then
+  # startup.js started it as a systemd service, which restarts it if it stops.
+  echo "Done: the apply agent runs as a service (systemctl --user status jobboard-agent)."
+else
+  (cd "${DIR}" && nohup node run.js >>"${AGENT_HOME}/watch.out" 2>&1 &)
+  if [ "$(uname -s)" = Linux ] && ! [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/jobboard-agent.service" ]; then
+    echo "Done: the apply agent is running in the background until this computer restarts."
+  else
+    echo "Done: the apply agent is running in the background and starts whenever you log in."
+  fi
+fi
 echo "To stop it for good: npm run startup:off in ${DIR}, or disconnect it in the board's Settings."

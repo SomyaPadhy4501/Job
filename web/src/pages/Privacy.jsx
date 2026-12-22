@@ -93,12 +93,13 @@ export default function Privacy() {
           <strong>Resume tailoring (Groq, then Google Gemini).</strong> Only when you press Tailor (or set the apply agent to
           tailor), this site sends Groq's API (GPT-OSS 120B, a model this site uses for tailoring only) and, if Groq can't
           answer, Google's Gemini API: the job, its keywords, your role titles at that company, your resume's bullet and
-          skills text and, in Aggressive mode, the names of skills in your other materials. Never your name or contact
-          details. Aggressive also reads the company's public GitHub organization and the public repositories of people who
+          skills text, in Aggressive mode the names of skills in your other materials, and any changes you ask for in
+          words before approving one for Auto-apply. Never your name or contact details. Aggressive also reads the company's public GitHub organization and the public repositories of people who
           list themselves as its members, to see which technologies it uses; only how often each technology appears is
           kept, never a person's name or account. The tailored resume is compiled in your browser and, when you save it,
           kept only on your computer: in a folder you pick (or your browser's own storage), with a copy in the Job Board
-          extension so Autofill can attach it. This site's server never stores it. Tailored resumes saved on the server
+          extension so Autofill can attach it. This site's server never stores it; when you approve one for Auto-apply, it
+          keeps only that the job uses your tailored resume. Tailored resumes saved on the server
           before this change can be moved to your computer, which deletes them from the server, on the Resumes page.
         </li>
         <li>

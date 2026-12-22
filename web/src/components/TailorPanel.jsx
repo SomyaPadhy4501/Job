@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../account.js';
+import { fetchJob } from '../api.js';
+import { addRequest, choosable, MAX_REQUEST_CHARS, tailorHref, tailorNote } from '../apply-choice.js';
 import {
   chooseFolder,
   download,
@@ -15,6 +17,8 @@ import {
   storeFor,
 } from '../tailored-local.js';
 import ModePicker, { InfoTip } from './ModePicker.jsx';
+import ResumeOptions from './ResumeOptions.jsx';
+import { useQueueWithResume } from './AutoApply.jsx';
 import { resumeKind, resumeLatex } from '../resume-latex.js';
 import TailorEngine, { saveChoice, savedChoice } from './TailorEngine.jsx';
 import { fitToPage } from '../latex/fit.js';
@@ -61,6 +65,13 @@ import {
 // ?mode=honest|aggressive&go=1 (the board's "Tailor resume" button): asks
 // which resume as soon as the page is ready; you pick, it tailors with the
 // last format and fit choice (shown in the panel); you review and save.
+//
+// &apply=1&from=<resume> (the board's Auto-apply step, ApplyFlow.jsx): tailors
+// that resume at once, then asks you to Approve it (saved on this computer,
+// then the job is queued for auto-apply or the apply agent with it:
+// apply-choice.js) or to Request changes (your words go with the next run,
+// `feedback`; the truth check still decides what's kept, R-J5), until you
+// approve or cancel. Nothing is saved or queued before Approve.
 //
 // ?auto=honest|aggressive (the apply agent): runs by itself, saves, and
 // reports on <html data-tailor-state>. &template=<format>|own and &fit=1|0
@@ -127,6 +138,10 @@ export default function TailorPanel({
   jobId,
   fromId,
   auto,
+  applyStep,
+  bg,
+  review,
+  queueId,
   initialMode,
   go,
   initialTemplate,
@@ -156,8 +171,18 @@ export default function TailorPanel({
   const [base, setBase] = useState({ status: 'none' });
   // Pressing Tailor asks which resume first.
   const [choosing, setChoosing] = useState(false);
+  // Existing local tailored entry when reviewing/editing it (review=1).
+  const replacing = useRef(null);
+  // The Auto-apply step (`apply`): your change requests so far, the box to
+  // type one, and Approve's progress { status: 'idle'|'working'|'done'|'error' }.
+  const [requests, setRequests] = useState([]);
+  const [asking, setAsking] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [approval, setApproval] = useState({ status: 'idle' });
+  const queueWith = useQueueWithResume();
   const loadingFor = useRef(null);
   const started = useRef(false);
+  const bgSent = useRef(false);
   const timers = useRef([]);
   const strip = useRef(null);
 
@@ -197,10 +222,10 @@ export default function TailorPanel({
           if (old.action === 'reuse') plan = { ...old, onServer: true };
         }
         if (cancelled) return;
-        if (plan.action === 'reuse') {
+        if (plan.action === 'reuse' && !(review && !plan.onServer && usable.length)) {
           const existing = plan.existing;
           const title = plan.onServer ? list.resumes.find((r) => r.id === existing.resumeId)?.title : existing.title;
-          setSetup({ status: 'reuse', job, plan, title, stores: place.stores, folder: place.folder });
+          setSetup({ status: 'reuse', job, plan, title, stores: place.stores, folder: place.folder, queue: queue.items || [] });
           if (auto) {
             if (plan.onServer) report('error', { message: `${job.company}’s tailored resume is still on the server: move it to this computer on the Resumes page.` });
             else {
@@ -216,18 +241,28 @@ export default function TailorPanel({
           }
           return;
         }
+        const existingLocal = plan.action === 'reuse' && !plan.onServer ? plan.existing : null;
+        if (existingLocal) {
+          replacing.current = existingLocal;
+          // `reuse` plans omit `roles`/`mode`/`forced`; build the full create plan for review/re-tailor.
+          plan = tailorPlan({ job, queue: queue.items || [], tailored: [], mode: existingLocal.mode || askedMode });
+        }
         if (!usable.length) {
           setSetup({ status: 'nobase', job, others: resumes });
           if (auto) report('error', { message: 'No resume to tailor from: upload one as a PDF, or make one in the LaTeX editor.' });
           return;
         }
-        setSetup({ status: 'ready', job, plan, resumes: usable, others: resumes.filter((r) => r.kind === 'other') });
-        setMode(plan.mode);
-        // Shown in the editor straight away: the one asked for, else the best
-        // match (the agent prefers one made in the LaTeX editor).
+        setSetup({ status: 'ready', job, plan, resumes: usable, others: resumes.filter((r) => r.kind === 'other'), queue: queue.items || [] });
+        setMode(existingLocal?.mode || plan.mode);
+        // Shown in the editor straight away: the one asked for, else the one
+        // the saved tailored resume was made from, else the best match.
         const first =
-          usable.find((r) => r.id === fromId) || (auto && usable.find((r) => r.kind === 'latex')) || usable[0];
-        loadBase(first);
+          usable.find((r) => r.id === fromId) ||
+          (existingLocal && usable.find((r) => r.id === existingLocal.baseResumeId)) ||
+          (auto && usable.find((r) => r.kind === 'latex')) ||
+          usable[0];
+        if (existingLocal?.source) loadReview(first, existingLocal, place.stores);
+        else loadBase(first);
       } catch (err) {
         if (cancelled) return;
         const message = err.message;
@@ -243,6 +278,58 @@ export default function TailorPanel({
   }, [jobId]);
 
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
+
+  // Loads the original base resume alongside an already-saved tailored copy
+  // so Request changes re-tailors from the original, and the preview/editor
+  // show the tailored copy with green diffs right away.
+  async function loadReview(resume, existing, stores) {
+    loadingFor.current = resume.id;
+    setBase({ status: 'loading', resume });
+    setRun({ status: 'idle' });
+    setSave({ status: 'idle' });
+    setEngine({ phase: 'idle', steps: [] });
+    onPhase?.('idle');
+    onLive?.({ base: null, note: '' });
+    try {
+      const [got, ev] = await Promise.all([
+        resumeLatex(resume),
+        api('/api/me/tailor/evidence').catch(() => ({ skills: [], resumes: [], answers: [] })),
+      ]);
+      if (loadingFor.current !== resume.id) return;
+      const ownEvidence = {
+        skills: ev.skills || [],
+        texts: [...(ev.resumes || []).filter((r) => r.id !== resume.id).map((r) => r.text), ...(ev.answers || [])],
+      };
+      const tmpl = TEMPLATE_LABEL[existing.template] ? existing.template : choice.template;
+      let baseForDiff = got.source;
+      if (tmpl && tmpl !== 'own') {
+        const j = toFormat(got.source, tmpl);
+        if (j) baseForDiff = j.latex;
+      }
+      setBase({ status: 'ready', resume, ...got });
+      onBase(resume, baseForDiff);
+      onLive?.({ base: baseForDiff, text: existing.source, note: 'Reviewing your tailored resume — changes are highlighted in green', since: null });
+      onPhase?.('done');
+      setRun({
+        status: 'done',
+        mode: existing.mode || mode,
+        evidence: ownEvidence,
+        model: '',
+        research: null,
+        undone: 0,
+        base: baseForDiff,
+        stack: [],
+        stackMap: [],
+        fit: null,
+        template: tmpl || 'jake',
+        existing,
+        stores,
+      });
+    } catch (err) {
+      if (loadingFor.current !== resume.id) return;
+      setBase({ status: 'error', resume, message: err.message });
+    }
+  }
 
   // A resume, as LaTeX, in the editor: its own source, or its PDF read into
   // LaTeX. A newer pick wins over one still loading. A new pick starts over.
@@ -312,18 +399,20 @@ export default function TailorPanel({
     startEngine(choice);
   }
 
-  async function startEngine(opts) {
+  // `feedback`: your change requests (the Auto-apply step's Request changes).
+  async function startEngine(opts, feedback = requests) {
     if (setup.status !== 'ready' || base.status !== 'ready' || run.status === 'working') return;
     const { job, plan } = setup;
     const { resume } = base;
     const baseSource = base.source;
     const runMode = mode;
     // Changes land one at a time, a moment apart, so each can be seen; the
-    // agent's run (nobody watching) doesn't wait.
-    const pace = !auto && !reducedMotion();
+    // agent's run and background tailoring (nobody watching) don't wait.
+    const pace = !auto && !bg && !reducedMotion();
     const note = (text, since = Date.now()) => onLive?.({ note: text, since });
     setRun({ status: 'working' });
     setSave({ status: 'idle' });
+    setApproval({ status: 'idle' });
     onPhase?.('working');
     setEngine({
       phase: 'running',
@@ -334,7 +423,7 @@ export default function TailorPanel({
       model: '',
     });
     // The steps sit right above the editor: bring both into view once drawn.
-    if (!auto) {
+    if (!auto && !bg) {
       setTimeout(() => {
         const el = strip.current;
         const top = el?.getBoundingClientRect().top;
@@ -393,6 +482,7 @@ export default function TailorPanel({
           units: forAi(us),
           bring: runMode === 'aggressive' ? bringable(start, ownEvidence) : [],
           keywords: job.keywords,
+          ...(feedback?.length ? { feedback } : {}),
         },
       });
       clearTimers();
@@ -581,49 +671,102 @@ export default function TailorPanel({
     if (!checked?.ok || !upToDate || save.status === 'saving' || save.status === 'saved') return;
     setSave({ status: 'saving' });
     try {
-      const { job, plan } = setup;
-      const role = plan.roles.length > 1 ? `${plan.roles[0]} + ${plan.roles.length - 1} more` : plan.roles[0] || job.title;
-      const bytes = new Uint8Array(pdf);
-      const entry = makeEntry({
-        company: job.company,
-        title: tailoredName(job.company, role, new Date()),
-        roles: plan.roles,
-        mode: run.mode,
-        jobIds: [job.id],
-        baseResumeId: base.resume.id,
-        template: run.template,
-        source,
-      });
-      // The button was the click a folder permission needs; the agent's run
-      // has none, so it never asks.
-      let place = await locate({ ask: !auto });
-      let store = place.stores.find((s) => s.where === 'folder');
-      // Picked once, on the first save (a folder picked before and since
-      // refused stays refused: this browser's storage instead).
-      if (!store && !auto && folderSupported() && !place.folder) {
-        const dir = await chooseFolder();
-        if (dir) {
-          store = folderStore(dir);
-          place = await locate();
-        }
-      }
-      // One per company, here too: another tab may have saved one meanwhile.
-      const taken = (await listAll(place.stores)).find((t) => t.companyKey === entry.companyKey);
-      if (taken) throw new Error(`${job.company} already has a tailored resume on this computer (“${taken.title}”). Delete it on the Resumes page to make a new one.`);
-      store = store || place.stores.find((s) => s.where === 'browser');
-      const saved = await store.write(entry, bytes);
-      if (saved.where === 'browser' && !auto) download(bytes, entry.fileName);
-      const ext = extensionInstalled() ? await extensionPut(entry, bytes) : { ok: false, error: 'not_installed' };
-      qc.invalidateQueries({ queryKey: ['tailored-local'] });
-      setSave({ status: 'saved', entry: saved, where: WHERE[saved.where](store.name), extension: ext.ok ? 'ok' : ext.error });
-      if (auto) {
-        window.__jobTailored = { entry, pdf: toBase64(bytes) };
-        report('saved', { resumeId: localId(entry), message: entry.title });
-      }
+      setSave(await keepTailored());
     } catch (err) {
       setSave({ status: 'error', message: err.message });
       if (auto) report('error', { message: err.message });
     }
+  }
+
+  // The save itself: { status: 'saved', entry, where, extension }, or throws.
+  async function keepTailored() {
+    const { job, plan } = setup;
+    const role = plan.roles.length > 1 ? `${plan.roles[0]} + ${plan.roles.length - 1} more` : plan.roles[0] || job.title;
+    const bytes = new Uint8Array(pdf);
+    const entry = makeEntry({
+      company: job.company,
+      title: tailoredName(job.company, role, new Date()),
+      roles: plan.roles,
+      mode: run.mode,
+      jobIds: [job.id],
+      baseResumeId: base.resume.id,
+      template: run.template,
+      source,
+    });
+    // The button was the click a folder permission needs; the agent's run
+    // and background tailoring have none, so they never pop a picker/download.
+    const unattended = !!(auto || bg);
+    let place = await locate({ ask: !unattended });
+    let store = place.stores.find((s) => s.where === 'folder');
+    // Picked once, on the first save (a folder picked before and since
+    // refused stays refused: this browser's storage instead).
+    if (!store && !unattended && folderSupported() && !place.folder) {
+      const dir = await chooseFolder();
+      if (dir) {
+        store = folderStore(dir);
+        place = await locate();
+      }
+    }
+    // One per company, here too: another tab may have saved one meanwhile.
+    // When reviewing/editing the company's draft (review=1), replace it.
+    const taken = (await listAll(place.stores)).find((t) => t.companyKey === entry.companyKey);
+    if (taken) {
+      if (!replacing.current)
+        throw new Error(`${job.company} already has a tailored resume on this computer (“${taken.title}”). Delete it on the Resumes page to make a new one.`);
+      await storeFor(place.stores, taken).remove(taken);
+    }
+    store = store || place.stores.find((s) => s.where === 'browser');
+    const saved = await store.write(entry, bytes);
+    replacing.current = saved;
+    if (saved.where === 'browser' && !unattended) download(bytes, entry.fileName);
+    const ext = extensionInstalled() ? await extensionPut(entry, bytes) : { ok: false, error: 'not_installed' };
+    qc.invalidateQueries({ queryKey: ['tailored-local'] });
+    if (auto) {
+      window.__jobTailored = { entry, pdf: toBase64(bytes) };
+      report('saved', { resumeId: localId(entry), message: entry.title });
+    }
+    return { status: 'saved', entry: saved, where: WHERE[saved.where](store.name), extension: ext.ok ? 'ok' : ext.error };
+  }
+
+  // The Auto-apply step's Approve: saved on this computer (as Save does),
+  // then the job is queued with it: for auto-apply on a system it's ready for,
+  // else the apply agent. The server keeps only that a tailored resume was
+  // chosen (R-J6). The filled application still waits for your approval.
+  async function approve() {
+    if (!checked?.ok || !upToDate || approval.status === 'working') return;
+    setApproval({ status: 'working' });
+    try {
+      const kept = save.status === 'saved' ? save : await keepTailored();
+      setSave(kept);
+      const { job } = setup;
+      // Where the job's application is decides who fills it (R-J1).
+      const posting = await fetchJob(job.id).catch(() => null);
+      const item = (queueId && setup.queue.find((i) => i.id === queueId)) || setup.queue.find((i) => i.jobId === job.id);
+      const r = await queueWith.mutateAsync({
+        job: { id: job.id, applyUrl: posting?.apply_url || item?.applyUrl || '', title: posting?.job_title || item?.title || job.title, company: posting?.company_name || item?.company || job.company },
+        item,
+        resumeId: base.resume.id,
+        tailored: true,
+      });
+      if (!r.auto && item?.id) {
+        await api(`/api/me/queue/${item.id}`, { method: 'PATCH', body: { status: 'queued', note: '' } }).catch(() => {});
+        qc.invalidateQueries({ queryKey: ['queue'] });
+      }
+      setApproval({ status: 'done', auto: r.auto });
+    } catch (err) {
+      setApproval({ status: 'error', message: err.message });
+    }
+  }
+
+  // Request changes: your words go with the next run, from the same resume.
+  function requestChanges(e) {
+    e.preventDefault();
+    const next = addRequest(requests, draft);
+    if (next === requests || run.status === 'working') return;
+    setRequests(next);
+    setDraft('');
+    setAsking(false);
+    startEngine(choice, next);
   }
 
   async function openExisting() {
@@ -636,17 +779,61 @@ export default function TailorPanel({
     }
   }
 
+  async function finishBg(state, detail, { job = setup.job, from = base.resume?.id || fromId || '' } = {}) {
+    if (!bg || !queueId || bgSent.current) return;
+    bgSent.current = true;
+    try {
+      await api(`/api/me/queue/${queueId}`, {
+        method: 'PATCH',
+        body: { status: 'needs_you', note: tailorNote(state, detail, { jobId: job?.id || jobId, from, mode }) },
+      });
+      qc.invalidateQueries({ queryKey: ['queue'] });
+    } catch {
+      // Best effort: the Queue page still offers Open tailor tab.
+    }
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'job-board:bg-tailor-done', queueId: String(queueId), status: state, message: detail || '' }, window.location.origin);
+    }
+    setApproval({ status: state === 'ready' ? 'bg_ready' : 'bg_review', message: detail || '' });
+  }
+
   // The board's "Tailor resume" button: start once ready. &go is dropped from
   // the address so a reload doesn't spend another run.
+  // The Auto-apply step (`apply` with `from`): the resume you picked there is
+  // tailored at once, once it's read whole; else (or a PDF that didn't come
+  // across completely) it asks which, as above. In background mode (`bg`),
+  // missing words pause to Needs you instead of waiting silently.
   useEffect(() => {
     if (auto || !go || setup.status !== 'ready' || started.current) return;
+    if (applyStep && fromId && (base.status === 'none' || base.status === 'loading')) return;
     started.current = true;
     const q = new URLSearchParams(window.location.search);
     q.delete('go');
     window.history.replaceState(null, '', `${window.location.pathname}?${q}`);
-    setChoosing(true);
+    if (applyStep && base.status === 'ready' && base.resume.id === fromId && !base.missing.length) startEngine(choice);
+    else if (bg) {
+      const msg =
+        base.status === 'error'
+          ? base.message
+          : base.missing?.length
+            ? `Your PDF couldn’t be read completely (missing: ${base.missing.slice(0, 8).join(', ')}).`
+            : 'Pick a resume in the LaTeX editor to finish tailoring.';
+      finishBg('review', msg);
+    } else setChoosing(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, go, setup.status]);
+  }, [auto, go, setup.status, base.status]);
+
+  // Background tailoring early exits: never leave the queue item in "In progress".
+  useEffect(() => {
+    if (!bg || !queueId || bgSent.current) return;
+    if (setup.status === 'error') finishBg('review', setup.message || '');
+    else if (setup.status === 'nobase') finishBg('review', 'No resume to tailor from: upload one as a PDF, or make one in the LaTeX editor.');
+    else if (setup.status === 'reuse') {
+      if (setup.plan?.onServer) finishBg('review', `${setup.job?.company || 'This company'}’s tailored resume is still on the server: move it to this computer on the Resumes page.`);
+      else finishBg('ready', '');
+    } else if (base.status === 'error') finishBg('review', base.message || '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bg, queueId, setup.status, base.status]);
 
   // The agent: tailor once ready, save once checked and compiled.
   useEffect(() => {
@@ -665,6 +852,33 @@ export default function TailorPanel({
     if (upToDate && save.status === 'idle') saveTailored();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auto, run.status, checked, upToDate, save.status]);
+
+  // Background tailoring (`bg=1&queue=<id>`): save once checked and compiled,
+  // then move the queue item's note to [tailor: ready] under Needs you so
+  // clicking it on Queue shows the PDF preview and Continue to apply.
+  useEffect(() => {
+    if (!bg || !queueId || bgSent.current || setup.status !== 'ready') return;
+    if (run.status === 'error') {
+      finishBg('review', run.message || '');
+      return;
+    }
+    if (run.status !== 'done' || !checked) return;
+    if (!checked.ok) {
+      finishBg('review', checked.problems.map((p) => p.message).join('; '));
+      return;
+    }
+    if (!upToDate) return;
+    (async () => {
+      try {
+        const kept = save.status === 'saved' ? save : await keepTailored();
+        setSave(kept);
+        await finishBg('ready', '');
+      } catch (err) {
+        await finishBg('review', err.message || '');
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bg, queueId, setup.status, run.status, checked, upToDate, save.status]);
 
   if (setup.status === 'loading') return <div className="card tailor-panel"><div className="skeleton skeleton-row" /></div>;
   if (setup.status === 'error') return <div className="card tailor-panel"><p className="error">{setup.message}</p></div>;
@@ -703,8 +917,18 @@ export default function TailorPanel({
           </p>
         )}
         {openError && <p className="error small">{openError}</p>}
+        {applyStep && <p className="small">Back on the job, its Auto-apply step offers it: pick it there to apply with it.</p>}
         <div className="row-actions">
           {!plan.onServer && <button className="btn btn-small" onClick={openExisting}>Open it</button>}
+          {!plan.onServer && (
+            <a
+              className="btn btn-small btn-primary"
+              href={tailorHref({ jobId: job.id, resumeId: plan.existing.baseResumeId || fromId || '', mode: plan.existing.mode, go: false, queueId, review: true })}
+            >
+              Review or request changes
+            </a>
+          )}
+          {applyStep && <a className="btn btn-small" href={`/?job=${job.id}`}>Back to the job</a>}
           <a className="btn btn-small btn-ghost" href="/resumes">Resumes</a>
         </div>
       </div>
@@ -714,15 +938,25 @@ export default function TailorPanel({
   const { job, plan } = setup;
   const working = run.status === 'working';
   const baseTitle = base.resume?.title || '…';
+  // The Auto-apply step: can this job still take a resume (nothing filled yet)?
+  const item = applyStep ? (queueId && setup.queue.find((i) => i.id === queueId)) || setup.queue.find((i) => i.jobId === job.id) : null;
+  const can = choosable(item, !!(item?.autoApply || item?.forAutoApply));
   return (
     <div className="card tailor-panel">
-      <h3>
-        Tailor for {job.company}: {job.title}
-      </h3>
-      <p className="muted small">
-        From “{baseTitle}”{base.from === 'pdf' ? ' (its PDF, read into LaTeX)' : ''}.{' '}
-        {plan.roles.length > 1 ? `One resume for your ${plan.roles.length} roles there: ${plan.roles.join(', ')}.` : ''}
-      </p>
+      <div className="tailor-head">
+        <div>
+          <h3>{job.company}: {job.title}</h3>
+          <p className="muted small">
+            From “{baseTitle}”{base.from === 'pdf' ? ' (PDF)' : ''}
+            {plan.roles.length > 1 ? ` · ${plan.roles.length} roles (Honest only)` : ''}
+          </p>
+        </div>
+        {applyStep && (
+          <a className="btn btn-small btn-ghost" href="/queue?tab=needs">
+            Back to queue
+          </a>
+        )}
+      </div>
       <div className="tailor-run">
         <ModePicker
           label="Mode"
@@ -749,7 +983,7 @@ export default function TailorPanel({
         <button className="btn btn-small" onClick={begin} disabled={working}>
           {working ? 'Tailoring…' : run.status === 'done' ? 'Tailor again' : 'Tailor'}
         </button>
-        {run.status === 'done' && (
+        {run.status === 'done' && !applyStep && (
           <button className="btn btn-small" onClick={saveTailored} disabled={!checked?.ok || !upToDate || save.status === 'saving' || save.status === 'saved'}>
             Save to Tailored resumes
           </button>
@@ -758,31 +992,13 @@ export default function TailorPanel({
       {choosing && !working && (
         <fieldset className="tailor-choose">
           <legend>Which resume should be tailored for {job.company}?</legend>
-          <div className="tailor-choose-list" role="radiogroup">
-            {setup.resumes.map((r) => {
-              const on = base.resume?.id === r.id;
-              return (
-                <label key={r.id} className={`tailor-choose-option${on ? ' is-on' : ''}`}>
-                  <input type="radio" name="tailor-base" checked={on} onChange={() => loadBase(r)} />
-                  <span className="tailor-choose-title">{r.title}</span>
-                  <span className="tailor-choose-meta">
-                    <span className={`tailor-kind is-${r.kind}`}>{r.kind === 'latex' ? 'LaTeX' : 'PDF, read into LaTeX'}</span>
-                    {r.score != null && <span>{r.score}% match</span>}
-                    {r.rank === 0 && <span>best match</span>}
-                  </span>
-                </label>
-              );
-            })}
-            {setup.others.map((r) => (
-              <label key={r.id} className="tailor-choose-option is-disabled">
-                <input type="radio" name="tailor-base" disabled />
-                <span className="tailor-choose-title">{r.title}</span>
-                <span className="tailor-choose-meta">
-                  <span>A Word file: save it as a PDF and upload that to use it here</span>
-                </span>
-              </label>
-            ))}
-          </div>
+          <ResumeOptions
+            name="tailor-base"
+            resumes={[...setup.resumes, ...setup.others]}
+            value={base.resume?.id}
+            onPick={loadBase}
+            blocked={(r) => (r.kind === 'other' ? 'A Word file: save it as a PDF and upload that to use it here' : '')}
+          />
           <BaseNote base={base} />
           <div className="row-actions">
             <button className="btn btn-small" onClick={startChosen} disabled={base.status !== 'ready'}>
@@ -795,94 +1011,199 @@ export default function TailorPanel({
         </fieldset>
       )}
       {!choosing && (base.status !== 'ready' || base.from === 'pdf') && <BaseNote base={base} />}
-      {plan.roles.length > 1 && <p className="muted small">Honest only: one resume has to fit every role at {job.company}.</p>}
-      <p className="small tailor-note">{WORK_NEVER_CHANGES}</p>
-      <p className="muted small">
-        Saved only on this computer: a folder you pick (asked on the first save), else this browser’s storage. The server keeps no copy.
-      </p>
-      <p className="muted small">
-        Sent to the AI (a model kept for tailoring only): the job, its keywords, your role titles at {job.company}, your bullets and
-        skills{mode === 'aggressive' ? ', and the names of skills from your profile, other resumes and saved answers' : ''}.
-        {mode === 'aggressive'
-          ? ` Aggressive also reads ${job.company}’s public GitHub organization and its public members’ own repositories; only how often each technology appears is kept.`
-          : ' Company research looks up only the company, never its people.'}
-      </p>
-      {before?.score != null && (
-        <div className="tailor-keywords small">
-          <p>
-            <strong>Job keywords on this resume:</strong> {before.score}%
-            {after && after.score !== before.score ? ` → ${after.score}%` : ''}
-            <span className="muted"> (must-haves count double)</span>
-          </p>
-          {(after || before).missing.length > 0 && (
-            <p className="muted">
-              {run.mode === 'aggressive' ? 'Still missing: ' : 'Not on this resume, so never added: '}
-              {(after || before).missing.map((k) => `${k.name}${k.mustHave ? '' : ' (nice to have)'}`).join(', ')}.
-              {run.mode !== 'aggressive' ? ' If you have one, add it to your profile skills; Aggressive can then list it in your skills.' : ''}
-            </p>
+      {(before?.score != null || checked || (run.status === 'done' && run.fit)) && (
+        <div className="tailor-stats small">
+          {before?.score != null && (
+            <span>
+              <strong>Keywords</strong> {before.score}%
+              {after && after.score !== before.score ? ` → ${after.score}%` : ''}
+            </span>
           )}
+          {run.status === 'done' && run.fit && (
+            <span>{run.fit.pages === 1 ? '1 page' : `${run.fit.pages ?? '?'} pages`}</span>
+          )}
+          {run.status === 'done' && run.mode !== mode && <span>{MODES[run.mode].label}</span>}
+          {checked?.ok && <span className="success-text">Check passed</span>}
+          {checked?.ok && !upToDate && <span className="muted">Compiling PDF…</span>}
         </div>
       )}
-      {run.status === 'error' && <p className="error">{run.message}</p>}
-      {run.status === 'done' && run.mode !== mode && <p className="muted small">Tailored in {MODES[run.mode].label} mode.</p>}
-      {run.status === 'done' && run.undone > 0 && <p className="muted small">The original text was kept in {run.undone} place(s) the check flagged.</p>}
-      {run.status === 'done' && run.stackMap?.length > 0 && (
-        <p className="small">
-          <strong>Stack moved:</strong> {run.stackMap.map((m) => `${m.from} → ${m.to}`).join(', ')}. Be ready to talk about these in interviews.
-        </p>
+      {run.status === 'error' && <p className="error small">{run.message}</p>}
+      {checked && !checked.ok && (
+        <div className="tailor-problems" role="status">
+          <p className="error small">Truth check flagged unsupported edits:</p>
+          <ul className="small">
+            {checked.problems.slice(0, 12).map((p, i) => (
+              <li key={i}>{p.message}</li>
+            ))}
+          </ul>
+          {!dropped && <button className="btn btn-small btn-ghost" onClick={undoFlagged}>Keep the original text there</button>}
+        </div>
       )}
-      {run.status === 'done' && run.fit && (
-        <p className="muted small">
-          {run.fit.pages === 1 ? 'Fits on one page' : `${run.fit.pages ?? '?'} pages`}
-          {run.fit.dropped.length ? `; dropped to fit: ${run.fit.dropped.map((d) => `“${d.text}”`).join(', ')}` : ''}.
-        </p>
-      )}
-      {checked && (
-        checked.ok ? (
-          <p className="success small" role="status">
-            Check passed: nothing unsupported. {upToDate ? '' : 'Saving waits for the PDF to compile.'}
+      {applyStep && approval.status === 'bg_ready' && (
+        <div className="success" role="status">
+          <p>
+            Saved on this computer as “{save.entry?.title}” and waiting under <strong>Needs you</strong> on your Queue page. Open it
+            there (or approve right below) to review and continue to apply.
           </p>
-        ) : (
-          <div className="tailor-problems" role="status">
-            <p className="error small">The check found things your resume and materials don’t support, so it can’t be saved yet:</p>
-            <ul className="small">
-              {checked.problems.slice(0, 12).map((p, i) => (
-                <li key={i}>{p.message}</li>
-              ))}
-            </ul>
-            {!dropped && <button className="btn btn-small btn-ghost" onClick={undoFlagged}>Keep the original text there</button>}
+          <div className="row-actions">
+            <a className="btn btn-small btn-primary" href="/queue?tab=needs">
+              Open Needs you
+            </a>
+            <button className="btn btn-small" onClick={approve} disabled={!checked?.ok || !upToDate || !can.ok}>
+              Approve and auto-apply now
+            </button>
           </div>
-        )
+        </div>
       )}
-      {changed && changed.length > 0 && (
-        <details className="tailor-changes">
-          <summary className="small">
-            What changed ({changed.length} {changed.length === 1 ? 'list' : 'lists'})
-          </summary>
-          {changed.map((c) => (
-            <div key={c.list} className={`tailor-change${flagged.has(c.list) ? ' is-flagged' : ''}`}>
-              <p className="small">
-                <strong>{c.section || (c.kind === 'skills' ? 'Skills' : 'Bullets')}</strong>
-                {flagged.has(c.list) ? <span className="error"> · flagged by the check</span> : ''}
-                {c.dropped ? <span className="muted"> · {c.dropped} dropped to fit one page</span> : ''}
-              </p>
-              <div className="tailor-change-sides small">
-                <div>
-                  <span className="muted">Before</span>
-                  <ul>{c.before.map((t, i) => <li key={i}>{t}</li>)}</ul>
-                </div>
-                <div>
-                  <span className="muted">After</span>
-                  <ul>{c.after.map((t, i) => <li key={i}>{t}</li>)}</ul>
-                </div>
-              </div>
-              {!dropped && <button className="btn btn-small btn-ghost" onClick={() => keepOriginal(c.list)}>Keep the original here</button>}
+      {applyStep && approval.status === 'bg_review' && (
+        <div className="warn" role="status">
+          <p className="small">
+            Tailoring paused before saving{approval.message ? `: ${approval.message}` : '.'} Fix it here, then approve and auto-apply.
+          </p>
+          <a className="btn btn-small btn-ghost" href="/queue?tab=needs">
+            Back to Needs you
+          </a>
+        </div>
+      )}
+      {applyStep && run.status === 'done' && approval.status !== 'done' && approval.status !== 'bg_ready' && (
+        <div className="tailor-approve" role="group" aria-label="Approve the tailored resume">
+          <div className="tailor-approve-row">
+            <div>
+              <h4>Send this resume to {job.company}?</h4>
+              <p className="muted small">Changes shown in green; clean PDF is sent.</p>
             </div>
-          ))}
-        </details>
+            <div className="row-actions">
+              <button
+                className="btn btn-primary btn-small"
+                onClick={approve}
+                disabled={!checked?.ok || !upToDate || !can.ok || approval.status === 'working'}
+              >
+                {approval.status === 'working' ? 'Saving…' : 'Approve and auto-apply'}
+              </button>
+              <button className="btn btn-small" onClick={() => setAsking((a) => !a)} aria-expanded={asking} disabled={approval.status === 'working'}>
+                Request changes
+              </button>
+              <a className="btn btn-ghost btn-small" href="/queue?tab=needs">
+                Cancel
+              </a>
+            </div>
+          </div>
+          {!can.ok && <p className="notice small">{can.why}</p>}
+          {asking && (
+            <form className="tailor-ask" onSubmit={requestChanges}>
+              <textarea
+                rows={2}
+                value={draft}
+                maxLength={MAX_REQUEST_CHARS}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="What should change? e.g. keep my first job’s wording, move Kubernetes higher."
+                aria-label="What should change"
+              />
+              <div className="row-actions">
+                <button className="btn btn-small btn-primary" disabled={!draft.trim()}>
+                  Tailor again
+                </button>
+                <button type="button" className="btn btn-ghost btn-small" onClick={() => setAsking(false)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+          {approval.status === 'error' && <p className="error small">{approval.message}</p>}
+        </div>
       )}
-      {save.status === 'error' && <p className="error">{save.message}</p>}
-      {save.status === 'saved' && (
+      {applyStep && requests.length > 0 && approval.status !== 'done' && (
+        <ul className="tailor-requests muted small">
+          {requests.map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      )}
+      {applyStep && approval.status === 'done' && (
+        <div className="success" role="status">
+          <p>
+            Approved and queued: {approval.auto ? 'auto-apply in this browser' : 'the apply agent on your computer'} fills the
+            application to {job.company} with “{save.entry.title}”. It comes back to the Queue page for your approval before
+            anything is sent.
+          </p>
+          {approval.auto && save.extension !== 'ok' && (
+            <p className="small">
+              The extension in this browser didn’t take a copy ({save.extension === 'not_installed' ? 'it isn’t installed' : 'update it to 1.30.0 or later'}),
+              so auto-apply can’t attach it yet: it stops and asks.
+            </p>
+          )}
+          {!approval.auto && save.entry.where === 'browser' && (
+            <p className="small">
+              It’s kept in this browser only, and the apply agent reads tailored resumes from a folder: choose that folder on the
+              Resumes page, or the agent stops and asks.
+            </p>
+          )}
+          <div className="row-actions">
+            <a className="btn btn-small btn-primary" href="/queue">
+              Open the queue
+            </a>
+            <a className="btn btn-small btn-ghost" href={`/?job=${job.id}`}>
+              Back to the job
+            </a>
+          </div>
+        </div>
+      )}
+      <div className="tailor-folds">
+        {changed && changed.length > 0 && (
+          <details className="tailor-changes">
+            <summary className="small">
+              What changed ({changed.length} {changed.length === 1 ? 'list' : 'lists'})
+            </summary>
+            {changed.map((c) => (
+              <div key={c.list} className={`tailor-change${flagged.has(c.list) ? ' is-flagged' : ''}`}>
+                <p className="small">
+                  <strong>{c.section || (c.kind === 'skills' ? 'Skills' : 'Bullets')}</strong>
+                  {flagged.has(c.list) ? <span className="error"> · flagged by the check</span> : ''}
+                  {c.dropped ? <span className="muted"> · {c.dropped} dropped to fit one page</span> : ''}
+                </p>
+                <div className="tailor-change-sides small">
+                  <div>
+                    <span className="muted">Before</span>
+                    <ul>{c.before.map((t, i) => <li key={i}>{t}</li>)}</ul>
+                  </div>
+                  <div>
+                    <span className="muted">After</span>
+                    <ul>{c.after.map((t, i) => <li key={i}>{t}</li>)}</ul>
+                  </div>
+                </div>
+                {!dropped && <button className="btn btn-small btn-ghost" onClick={() => keepOriginal(c.list)}>Keep the original here</button>}
+              </div>
+            ))}
+          </details>
+        )}
+        <details className="tailor-details">
+          <summary className="small muted">Details &amp; privacy</summary>
+          <div className="tailor-details-body small muted">
+            <p>{WORK_NEVER_CHANGES}</p>
+            <p>Saved only on this computer (your picked folder or browser storage). The server keeps no copy.</p>
+            <p>
+              Sent to the tailoring model: the job, its keywords, your role titles at {job.company}, your bullets and skills
+              {mode === 'aggressive' ? ', and skill names from your profile, other resumes and saved answers' : ''}.
+              {mode === 'aggressive' ? ` Aggressive also reads ${job.company}’s public GitHub.` : ''}
+            </p>
+            {(after || before)?.missing?.length > 0 && (
+              <p>
+                {run.mode === 'aggressive' ? 'Still missing: ' : 'Not on this resume (never added): '}
+                {(after || before).missing.map((k) => `${k.name}${k.mustHave ? '' : ' (nice to have)'}`).join(', ')}.
+              </p>
+            )}
+            {run.status === 'done' && run.undone > 0 && <p>Original text kept in {run.undone} flagged place(s).</p>}
+            {run.status === 'done' && run.stackMap?.length > 0 && (
+              <p>Stack moved: {run.stackMap.map((m) => `${m.from} → ${m.to}`).join(', ')}.</p>
+            )}
+            {run.status === 'done' && run.fit?.dropped?.length > 0 && (
+              <p>Dropped to fit one page: {run.fit.dropped.map((d) => `“${d.text}”`).join(', ')}.</p>
+            )}
+          </div>
+        </details>
+      </div>
+      {save.status === 'error' && !applyStep && <p className="error">{save.message}</p>}
+      {save.status === 'saved' && !applyStep && (
         <div className="success">
           <p>
             Saved as “{save.entry.title}” in {save.where} (not on the server). It’s used for every role at {job.company}; see{' '}

@@ -92,6 +92,10 @@ services:
       # The test suites share this database and count their drafts against the
       # same server-wide daily cap, so locally it's high (production: 200).
       DRAFTS_PER_DAY: ${DRAFTS_PER_DAY:-10000}
+      # Idle apply agents ask for their queue at the next multiple of this many
+      # minutes (docs/agent-apply.md "When the agent looks"). Production: 60.
+      # Locally 2, so a job you queue is picked up while you watch.
+      AGENT_POLL_SLOT_MINUTES: ${AGENT_POLL_SLOT_MINUTES:-2}
     ports:
       - "127.0.0.1:4100:4100"
     volumes:

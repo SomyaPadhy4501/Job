@@ -816,6 +816,49 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .tailor-kind.is-pdf { background: var(--mid-bg); color: var(--mid-fg); }
 .latex-start-pdfs { margin-top: 8px; align-items: center; }
 @media (max-width: 640px) { .tailor-choose-option { grid-template-columns: auto minmax(0, 1fr); } .tailor-choose-meta { grid-column: 2; justify-content: flex-start; } }
+/* The board's Auto-apply step: spacious modal picker + large preview (components/ApplyFlow.jsx) */
+.tailor-kind.is-tailored { background: var(--accent-soft); color: var(--accent-fg); }
+.apply-flow-backdrop { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--rail) 62%, transparent); display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(2px); }
+.apply-flow { width: min(1040px, 100%); max-height: 92vh; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--panel); box-shadow: 0 24px 64px color-mix(in srgb, var(--rail) 40%, transparent); display: flex; flex-direction: column; overflow: hidden; animation: engine-in 0.18s ease; }
+.apply-flow p { margin: 0; }
+.apply-flow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.apply-flow-head h3 { margin: 0 0 2px; font-size: 17px; }
+.apply-flow-empty { padding: 24px 20px; }
+.apply-flow-body { display: grid; grid-template-columns: minmax(270px, 340px) minmax(0, 1fr); gap: 18px; padding: 18px 20px; overflow: auto; min-height: 0; flex: 1; }
+.apply-flow-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.apply-flow-side .tailor-choose-option { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.apply-flow-side .tailor-choose-meta { grid-column: 2; justify-content: flex-start; }
+.apply-flow-preview { height: min(66vh, 660px); overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.apply-flow-preview .resume-preview { margin: 0; padding: 10px; border-top: 0; }
+.apply-flow-preview .pdf-viewer { max-height: none; overflow: visible; border: 0; padding: 0; background: transparent; }
+.apply-flow-preview .pdf-viewer canvas { width: 100% !important; height: auto !important; border-radius: 4px; }
+.apply-flow-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--border); background: var(--panel); }
+.apply-flow-foot-left, .apply-flow-foot-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.apply-flow-error { padding: 0 20px 14px; }
+@media (max-width: 820px) {
+  .apply-flow-backdrop { padding: 10px; }
+  .apply-flow-body { grid-template-columns: 1fr; padding: 14px; }
+  .apply-flow-preview { height: 50vh; }
+  .apply-flow-head, .apply-flow-foot { padding: 12px 14px; }
+}
+/* Tailoring panel: calm, minimal header + inline metrics + folded details (TailorPanel, LatexEditor) */
+.tailor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tailor-head h3 { margin: 0 0 2px; }
+.tailor-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--text); }
+.tailor-stats .success-text { color: var(--accent-fg); font-weight: 600; }
+.tailor-folds { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: flex-start; }
+.tailor-folds .tailor-changes { margin-top: 0; }
+.tailor-folds > details[open] { width: 100%; }
+.tailor-details summary { cursor: pointer; }
+.tailor-details-body { margin-top: 6px; display: grid; gap: 4px; max-width: 72ch; }
+.tailor-approve { padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--bg); display: grid; gap: 10px; animation: engine-in 0.2s ease; }
+.tailor-approve-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.tailor-approve h4 { margin: 0 0 2px; font-size: 14px; }
+.tailor-approve p { margin: 0; }
+.tailor-ask { display: grid; gap: 8px; }
+.tailor-ask textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); color: var(--text); resize: vertical; }
+.tailor-requests { margin: 0; padding-left: 18px; }
+.latex-preview-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .tailor-progress:empty { display: none; }
 @media (max-width: 640px) { .engine-strip { grid-template-columns: 1fr; } }
 

@@ -13,6 +13,7 @@ import { HOME, log } from './config.js';
 import { applicationUrl, aggregator } from './rules.js';
 import { tailoredFor, withTailored } from './tailor.js';
 import { Lessons, parseReply, heldNote, hostOf } from './lessons.js';
+import { fieldContext } from './assist.js';
 
 const RESULTS = join(HOME, 'results.json');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -65,6 +66,11 @@ const questionOf = (f) => {
   const label = clean(f.label || f.name || '');
   return f.row && !label.startsWith(f.row + ' · ') ? f.row + ' · ' + label : label;
 };
+const uploadLabel = (f) => {
+  const label = clean(f.label || f.name || '');
+  const ctx = fieldContext(f);
+  return ctx ? `${ctx} · ${label}` : label;
+};
 const isUpload = (f) => ['file', 'drop'].includes(f.type) || ['resume', 'coverLetter'].includes(f.kind);
 function openQuestions(fields) {
   const seen = new Set();
@@ -76,28 +82,30 @@ function openQuestions(fields) {
     seen.add(bare.toLowerCase());
     const options = [...new Set((f.options || []).map(clean).filter(Boolean))];
     const searched = [...new Set((f.searched || []).map(clean).filter(Boolean))];
-    // Reserve space for the choices even for a full answer-bank question.
-    const fit = (list, word) => {
-      const room = 800 - bare.length - ` [${word}: ]`.length;
+    const where = fieldContext(f, { includeRow: false }).replace(/[[\]]/g, '').slice(0, 140);
+    // Reserve space for the choices and section context even for a full answer-bank question.
+    const fit = (list, word, extra = 0) => {
+      const room = 800 - bare.length - extra - ` [${word}: ]`.length;
       const kept = [];
       for (const o of list) if ([...kept, o].join(' | ').length <= room) kept.push(o);
       return kept;
     };
-    const choices = fit(options, 'options');
+    const whereTag = where && bare.length + where.length + 12 <= 800 ? ` [where: ${where}]` : '';
+    const choices = fit(options, 'options', whereTag.length);
     let tail = choices.length >= 2 ? ` [options: ${choices.join(' | ')}]` : '';
     if (!tail && searched.length) {
-      const kept = fit(searched, 'suggestions');
+      const kept = fit(searched, 'suggestions', whereTag.length);
       if (kept.length) tail = ` [suggestions: ${kept.join(' | ')}]`;
     }
-    const label = bare.slice(0, 500) + tail;
+    const label = bare.slice(0, 500) + tail + whereTag;
     out.push({ label, required: !!f.required });
     if (out.length >= 10) break;
   }
   return out;
 }
 
-// A question's label without the options openQuestions puts after it.
-const splitLabel = (label) => String(label || '').replace(/\s*\[(?:options|suggestions):.*\]$/, '');
+// A question's label without the options, suggestions or [where: ...] context tags.
+const splitLabel = (label) => String(label || '').replace(/\s*\[(?:options|suggestions|where):[^\]]*\]/g, '').trim();
 
 const STOPS = {
   needs_account: (a) =>
@@ -124,6 +132,14 @@ const STOPS = {
   fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
   account_mid_way: () => 'Sign-in needed: the site asked to sign in part-way through the application.',
   too_many_pages: () => 'More than 10 pages: finish it yourself.',
+  // The fill loop's own stops (lib/loop.js). Nothing was sent in any of them.
+  drift: (x) =>
+    `The site kept changing answers after they were filled (${(x.drift || []).join(', ') || 'a box'}), as a resume parser can. They were typed again once and changed again, so the agent stopped. Nothing was sent: check those boxes on the site yourself.`,
+  no_progress: (x) =>
+    `The application kept coming back to the same page${x.page ? ` ("${x.page}")` : ''}, so the agent stopped instead of going round in circles. Nothing was sent.`,
+  step_limit: (x) =>
+    `A page${x.page ? ` ("${x.page}")` : ''} took too many tries without moving on, so the agent stopped. Nothing was sent.`,
+  time_limit: () => 'Filling took longer than the agent allows for one application (15 minutes), so it stopped. Nothing was sent.',
 };
 
 /**
@@ -144,6 +160,9 @@ const STOPS = {
 export async function applyItem({ config, portal, browser, item, accounts = false, drafts, resume = false, lessons = new Lessons(HOME) }) {
   // Your answers to the agent's form on the Queue page, if any.
   const reply = parseReply(item.note);
+  // "Try my job-site login again": the extension starts this reply's sites'
+  // sign-in counts over once (keyed by the item and when you sent it back).
+  browser.freshSignIn = reply?.signin === 'retry' ? `${item.id}:${item.updatedAt || ''}`.slice(0, 120) : '';
   const started = Date.now();
   const sending = item.status === 'approved';
   const base = { itemId: item.id, jobId: item.jobId, company: item.company, title: item.title, at: new Date().toISOString() };
@@ -172,23 +191,31 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     resume = true;
     log('continuing', item.id, 'step', paused.previous.length + 1);
   }
-  // The server's fit (precomputed there; nothing for Claude to read).
+  // The server's fit (precomputed there; nothing for Claude to read). A link
+  // you pasted has no job on the board (jobId null): nothing to ask, and the
+  // request would only cost a paced slot (portal.js) for a 404.
   let match = null;
   try {
-    if (!paused) match = await portal.match(item.jobId);
+    if (!paused && item.jobId != null && item.jobId !== '') match = await portal.match(item.jobId);
   } catch (err) {
     log('match failed', item.id, err.message);
   }
   const best = (match?.resumes || [])[0];
   base.score = best?.score ?? null;
-  // The company's tailored resume (docs/resume-tailoring.md), made first when
-  // config.tailor asks for it; else the match's pick. A send uses the resume
-  // the approved application names (the extension attaches it).
-  // Going on from an open tab never makes one: the form has its resume.
-  const tailored = sending || paused ? {} : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  // The resume you picked on the board's Auto-apply step (as it is, or the
+  // tailored one you approved), else the company's tailored resume
+  // (docs/resume-tailoring.md), made first when config.tailor asks for it;
+  // else the match's pick. A send uses the resume the approved application
+  // names (the extension attaches it). Going on from an open tab never makes
+  // one: the form has its resume.
+  const tailored = sending || paused
+    ? {}
+    : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item, ...(resume ? { choice: null } : {}) });
   // "tailor": "ask": stop before the fill until you've tailored one (or not).
   if (tailored.ask) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
-  if (tailored.resumeId) match = withTailored(match, tailored);
+  // The tailored resume you approved isn't here: never another one instead.
+  if (tailored.missing) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
+  if (tailored.resumeId || tailored.chosen) match = withTailored(match, tailored);
   if (tailored.note) base.tailored = tailored.note;
   const resumeId = paused?.resumeId ?? (match?.pick?.resumeId || '');
 
@@ -258,7 +285,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const why = (q) => clean((all.open || []).find((f) => questionOf(f) === splitLabel(q.label))?.reason || '');
       const uploads = (flagged ? all.fields.map(openAs) : all.open || []).filter(isUpload);
       const uploadNote = uploads.length
-        ? 'Check the attachment and try again. ' + uploads.map((f) => [questionOf(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
+        ? 'Check the attachment and try again. ' + uploads.map((f) => [uploadLabel(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
         : '';
       const stopNote = () => {
         if (uploadNote && !questions.length) return uploadNote;

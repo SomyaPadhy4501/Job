@@ -2455,6 +2455,55 @@ fn agent_summary() -> Value {
 }
 
 #[tokio::test]
+async fn idle_agents_ask_at_shared_slots_and_the_queue_says_when_the_agent_last_checked() {
+    let Some(app) = app_with(|c| c.agent_poll_slot_minutes = 30) else {
+        return;
+    };
+    let parse = |v: &Value| {
+        time::OffsetDateTime::parse(
+            v.as_str().unwrap_or_default(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap_or_else(|_| panic!("a time: {v}"))
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    // No agent has asked yet.
+    let queue = web.get("/api/me/queue").await.json();
+    assert!(queue["agent"]["seenAt"].is_null(), "{queue}");
+    assert_eq!(queue["agent"]["slotMinutes"], 30);
+
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+    let before = time::OffsetDateTime::now_utc();
+    let listed = agent.get("/api/agent/queue").await.json();
+    let next = parse(&listed["nextPollAt"]);
+    assert_eq!(
+        next.unix_timestamp() % (30 * 60),
+        0,
+        "on a shared slot: {listed}"
+    );
+    assert!(next > before && next - before <= time::Duration::minutes(30));
+    let after = listed["pollAfterSec"].as_i64().unwrap();
+    assert!((0..=30 * 60).contains(&after), "{after}");
+    assert_eq!(listed["pollSlotMinutes"], 30);
+
+    // The Queue page now knows the agent is up, and when it looks next.
+    let queue = web.get("/api/me/queue").await.json();
+    let seen = parse(&queue["agent"]["seenAt"]);
+    assert!(time::OffsetDateTime::now_utc() - seen < time::Duration::minutes(1));
+    assert_eq!(
+        parse(&queue["agent"]["nextPollAt"]).unix_timestamp() % (30 * 60),
+        0
+    );
+
+    // Another user's queue says nothing about this agent.
+    let mut other = Browser::new(&app);
+    other.sign_in().await;
+    assert!(other.get("/api/me/queue").await.json()["agent"]["seenAt"].is_null());
+}
+
+#[tokio::test]
 async fn the_agent_sends_only_the_application_you_approved_with_your_changes() {
     let Some(app) = app() else { return };
     let (mut web, mut ext) = auto_user(&app).await;
@@ -7922,6 +7971,165 @@ async fn auto_apply_uses_the_picked_resume_and_keeps_ai_drafts_across_refills() 
         next["item"]["answers"],
         json!([{ "label": "Notice period", "value": "Two weeks" }])
     );
+}
+
+#[tokio::test]
+async fn the_auto_apply_steps_resume_reaches_both_fillers_and_a_tailored_one_stays_on_device() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let file = docx_resume(RESUME);
+    let resume = web.upload("cv.docx", &file, "Backend", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let find = |rows: &Value, id: &str| {
+        rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    // Auto-apply (a Greenhouse job) with the tailored resume the user
+    // approved: the server keeps only that choice, and the extension is told
+    // to attach the copy in its own storage, by the company's key.
+    let gh = insert_greenhouse_job(&app.pool, &unique("Tailored Co")).await;
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": gh, "auto": true, "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let item = added.json()["item"].clone();
+    assert_eq!(item["resumeTailored"], true);
+    assert_eq!(
+        item["resumeId"],
+        resume.as_str(),
+        "the one it was made from"
+    );
+    let id = item["id"].as_str().unwrap().to_owned();
+    let company: String = sqlx::query_scalar("SELECT company FROM apply_queue WHERE id = $1::uuid")
+        .bind(&id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let local = format!("local:{}", api::tailor::company_key(&company));
+
+    // Changed to the resume as it is, and back, before the extension takes it.
+    let plain = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{id}/auto"),
+            json!({ "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(plain.json()["resumeTailored"], false);
+    let back = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{id}/auto"),
+            json!({ "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(back.json()["resumeTailored"], true);
+    let opened = ext
+        .get(&format!("/api/autofill/autoapply/{id}"))
+        .await
+        .json();
+    assert_eq!(opened["item"]["resumeId"], local.as_str());
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["id"], id.as_str());
+    assert_eq!(next["item"]["resumeId"], local.as_str());
+
+    // The apply agent's job (not a ready system): the picked resume goes
+    // with it too (before, only auto-apply kept one).
+    let other = insert_job(&app.pool, &unique("Agent Co"), "Backend Engineer").await;
+    let theirs = {
+        let (mut eve, _) = auto_user(&app).await;
+        eve.upload("cv.docx", &file, "Theirs", "").await.json()["resume"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": theirs }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let agent_item = added.json()["item"].clone();
+    let aid = agent_item["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent_item["resumeId"], resume.as_str());
+    assert_eq!(agent_item["resumeTailored"], false);
+    assert_eq!(agent_item["forAutoApply"], false);
+    let token = agent_token(&mut web).await;
+    let mut pc = bearer_browser(&app, &token);
+    let listed = find(&pc.get("/api/agent/queue").await.json(), &aid);
+    assert_eq!(listed["resumeId"], resume.as_str());
+    assert_eq!(listed["resumeTailored"], false);
+
+    // Picked again, now the tailored one (still queued, nobody filling it).
+    let again = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["item"]["resumeTailored"], true);
+    // A plain "Add to queue" (no resume named) keeps the choice.
+    let kept = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": other }))
+        .await;
+    assert_eq!(kept.json()["item"]["resumeTailored"], true);
+
+    // Once the agent is filling it, the resume can't change under it.
+    let claim = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{aid}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(claim.status, StatusCode::OK);
+    let busy = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": "" }),
+        )
+        .await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    let listed = find(&pc.get("/api/agent/queue").await.json(), &aid);
+    assert_eq!(listed["resumeTailored"], true);
 }
 
 #[tokio::test]

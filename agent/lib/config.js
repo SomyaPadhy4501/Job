@@ -41,15 +41,32 @@ export const DEFAULTS = {
   // Google, Microsoft, LinkedIn) are never signed in to. The background
   // runner reads only this; in a Claude Code chat, Claude asks you first.
   accounts: false,
-  // The background runner (npm run watch): how often it looks at the queue,
-  // and how long the browser stays open with nothing to do.
+  // The background runner (npm run watch, lib/poll.js). With nothing to do it
+  // looks at the queue at the board's shared times (`pollAfterSec`, hourly by
+  // default), so one wake of the board's free database serves every user's
+  // runner. false: every watchIntervalMs instead (a board without shared
+  // times does that anyway).
+  followBoardSlots: true,
   watchIntervalMs: 120_000,
+  // How long the browser stays open with nothing to do.
   idleCloseMs: 10 * 60_000,
   // How often it looks while something is on the move: auto-apply jobs the
   // extension in its browser is doing, or applications that started waiting
-  // for your approval or answer in the last half hour. A live board still
-  // gets at most one request per 30 s (minIntervalMs).
+  // for your approval or answer less than approvalWatchMs ago (approve within
+  // that and it's sent at once; later, at the next shared time). A live board
+  // still gets at most one request per 30 s (minIntervalMs).
   busyIntervalMs: 30_000,
+  approvalWatchMs: 10 * 60_000,
+  // "00:00-07:00": no idle looks in those hours (local time in timeZone, an
+  // IANA name like "America/New_York"; "": this computer's zone). Work under
+  // way carries on.
+  quietHours: '',
+  timeZone: '',
+  // A newer agent on the board (lib/updates.js, looked for once a day):
+  // "notify" says so here and in Telegram; "install" runs the board's
+  // installer again with these keys and settings (it checks each download's
+  // sha256, then restarts the agent); "off" never looks.
+  autoUpdate: 'notify',
   // Applications one runner pass works on before looking at the queue again.
   maxPerPass: 10,
   // "honest" or "aggressive": a company without a tailored resume gets one

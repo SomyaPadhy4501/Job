@@ -15,6 +15,7 @@ import Siri from './pages/Siri.jsx';
 import Alexa from './pages/Alexa.jsx';
 import AlexaAuthorize from './pages/AlexaAuthorize.jsx';
 import Shell from './components/Shell.jsx';
+import BgTailorFrames from './components/BgTailorFrames.jsx';
 import { useAccount } from './account.js';
 import { Link, usePath } from './router.jsx';
 
@@ -60,26 +61,32 @@ export default function App() {
 
   if (path === '/') {
     return (
-      <Shell flush>
-        <Board />
-      </Shell>
+      <>
+        <Shell flush>
+          <Board />
+        </Shell>
+        <BgTailorFrames />
+      </>
     );
   }
   const Page = PAGES[path];
   return (
-    <Shell wide={path.startsWith('/resumes/latex')}>
-      {Page ? (
-        <Suspense fallback={<Loading />}>
-          <Page />
-        </Suspense>
-      ) : (
-        <div className="card">
-          <h2>Page not found</h2>
-          <p>
-            <Link to="/">Back to the jobs</Link>
-          </p>
-        </div>
-      )}
-    </Shell>
+    <>
+      <Shell wide={path.startsWith('/resumes/latex')}>
+        {Page ? (
+          <Suspense fallback={<Loading />}>
+            <Page />
+          </Suspense>
+        ) : (
+          <div className="card">
+            <h2>Page not found</h2>
+            <p>
+              <Link to="/">Back to the jobs</Link>
+            </p>
+          </div>
+        )}
+      </Shell>
+      {!path.startsWith('/resumes/latex') && <BgTailorFrames />}
+    </>
   );
 }

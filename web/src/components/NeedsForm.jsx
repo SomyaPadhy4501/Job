@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, usePrivateQuery } from '../account.js';
 import { Link } from '../router.jsx';
 import { passwordProblem } from './WorkdayLogin.jsx';
+import { parseTailorTag, stripTailorTag } from '../apply-choice.js';
 
 // The apply agent's form for one "Needs you" job, always open on the Queue
 // page: everything the agent asked for, in one place. On "Send to the agent":
@@ -25,20 +26,29 @@ const NOTHING = /posting looks closed|already applied/i;
 const OLD_RESUME = /^1 questions? need you: (?:resume(?:\s*\/\s*cv)?|cv)\s*\*?\s*\(The form did not keep the filled value, check it\)$/i;
 const UPLOAD_ONLY = /^Check the attachment and try again\./i;
 
-// The note without the form's tag, for display.
+// The note without the form's or tailor's tag, for display.
 export function noteText(note) {
-  const text = String(note || '').replace(TAG, ' ').trim();
+  const text = stripTailorTag(String(note || '').replace(TAG, ' ')).trim();
   return OLD_RESUME.test(text) ? 'The agent couldn’t verify your resume upload. Check your resume and try again.' : text;
 }
 
 // "Label [options: Yes | No]" → { label, options }; "Label [suggestions:
-// a | b]" (what the site's search list showed for a school or field of
-// study it words its own way) → { label, options: [], suggestions }.
+// a | b]" → { label, options: [], suggestions }; optional "[where: Step · Section]"
+// gives the user heading context while keeping `label` clean for saved answers.
 export function splitQuestion(raw) {
-  const m = /^(.*?)\s*\[(options|suggestions):\s*(.*)\]$/.exec(String(raw || ''));
-  if (!m) return { label: String(raw || ''), options: [], suggestions: [] };
+  let text = String(raw || '');
+  let where = '';
+  const whereMatch = /\s*\[where:\s*([^\]]+)\]\s*/.exec(text);
+  if (whereMatch) {
+    where = whereMatch[1].trim();
+    text = text.replace(whereMatch[0], ' ').trim();
+  }
+  const m = /^(.*?)\s*\[(options|suggestions):\s*(.*)\]$/.exec(text);
+  if (!m) return { label: text, options: [], suggestions: [], where };
   const list = m[3].split(' | ').map((s) => s.trim()).filter(Boolean);
-  return m[2] === 'options' ? { label: m[1], options: list, suggestions: [] } : { label: m[1], options: [], suggestions: list };
+  return m[2] === 'options'
+    ? { label: m[1], options: list, suggestions: [], where }
+    : { label: m[1], options: [], suggestions: list, where };
 }
 
 // What the form asks, from the agent's note and questions.
@@ -48,7 +58,7 @@ export function formFor(item) {
     questions: (item.questions || []).map((q) => ({ ...q, ...splitQuestion(q.label) })),
     signIn: SIGN_IN.test(note),
     verify: VERIFY.test(note),
-    nothing: NOTHING.test(note) || OLD_RESUME.test(item.note) || (UPLOAD_ONLY.test(note) && !item.questions?.length),
+    nothing: !!parseTailorTag(item.note) || NOTHING.test(note) || OLD_RESUME.test(item.note) || (UPLOAD_ONLY.test(note) && !item.questions?.length),
   };
 }
 
@@ -164,6 +174,7 @@ function NeedsFormBody({ item, form }) {
             {form.questions.map((q, i) => (
               <label key={q.label} className="field field-wide">
                 <span>
+                  {q.where && <small className="muted">{q.where} · </small>}
                   {q.label}
                   {q.required && !/[*✱]\s*$/.test(q.label) ? ' *' : ''}
                   {!values.has(q.label) && saved[i] && answers[i] && <small className="muted"> · Saved answer</small>}

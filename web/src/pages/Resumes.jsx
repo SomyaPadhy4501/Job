@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, apiBlob, formatBytes, formatDate, usePrivateQuery } from '../account.js';
 import {
@@ -15,12 +15,10 @@ import {
   syncExtension,
 } from '../tailored-local.js';
 import RequireAuth from '../components/RequireAuth.jsx';
+import { LocalResumePreview, ResumePreview } from '../components/ResumePreview.jsx';
 import { Link } from '../router.jsx';
 
 const KEY = ['resumes'];
-// Loaded only when someone opens a preview, so the board stays small.
-const PdfViewer = lazy(() => import('../components/PdfViewer.jsx'));
-const DocxViewer = lazy(() => import('../components/DocxViewer.jsx'));
 
 const PARSE_LABEL = {
   parsed: 'Read',
@@ -295,30 +293,7 @@ function LocalTailoredCard({ entry, store, onDeleted }) {
           Delete
         </button>
       </div>
-      {preview && <LocalPreview entry={entry} read={blob} />}
-    </div>
-  );
-}
-
-function LocalPreview({ entry, read }) {
-  const [data, setData] = useState(null);
-  useEffect(() => {
-    let cancelled = false;
-    read().then((b) => !cancelled && setData(b));
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.companyKey, entry.savedAt]);
-  return (
-    <div className="resume-preview">
-      {!data ? (
-        <div className="skeleton skeleton-row" />
-      ) : (
-        <Suspense fallback={<div className="skeleton skeleton-row" />}>
-          <PdfViewer data={data} label={`Preview of ${entry.title}`} />
-        </Suspense>
-      )}
+      {preview && <LocalResumePreview entry={entry} read={blob} />}
     </div>
   );
 }
@@ -591,7 +566,7 @@ function ResumeCard({ resume, tailored = null }) {
           </>
         )}
       </div>
-      {preview && <Preview resume={resume} />}
+      {preview && <ResumePreview resume={resume} />}
       {review && <ParsedDetails id={resume.id} />}
       {fits && <JobsThatFit resume={resume} />}
     </div>
@@ -634,26 +609,6 @@ function JobsThatFit({ resume }) {
             </li>
           ))}
         </ul>
-      )}
-    </div>
-  );
-}
-
-function Preview({ resume }) {
-  // Keyed by the row's last change, so a replaced file is fetched again.
-  const { data, isLoading, error } = usePrivateQuery(['resume-file', resume.id, resume.updatedAt || resume.sizeBytes], `/api/me/resumes/${resume.id}/file`, {
-    queryFn: () => apiBlob(`/api/me/resumes/${resume.id}/file`),
-    staleTime: 5 * 60_000,
-  });
-  const isPdf = resume.mimeType === 'application/pdf';
-  return (
-    <div className="resume-preview">
-      {isLoading && <div className="skeleton skeleton-row" />}
-      {error && <p className="error">{error.message}</p>}
-      {data && (
-        <Suspense fallback={<div className="skeleton skeleton-row" />}>
-          {isPdf ? <PdfViewer data={data} label={`Preview of ${resume.title}`} /> : <DocxViewer data={data} />}
-        </Suspense>
       )}
     </div>
   );

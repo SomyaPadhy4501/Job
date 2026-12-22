@@ -8,7 +8,7 @@ Build-time helper for the web app: packs the Chrome extension and the apply agen
 - Runs before every `npm run dev` / `npm run build` (see `../package.json`) and via `npm run pack-extension`.
 - Reads `../../extension/` (whole tree; hidden names skipped) and `../../agent/` (skipping `node_modules` and `checks`), plus `manifest.json` / `package.json` for versions.
 - First imports `../../scripts/sync-blocked-sites.mjs` (syncs the blocked-sites list before packing).
-- Writes into `../public/downloads/` (git-ignored): `job-board-extension.zip`, `extension.json` `{name, version, bytes, files, autofill, folder}`, `job-board-agent.zip`, `agent.json` `{version, bytes, files, folder}`.
+- Writes into `../public/downloads/` (git-ignored): `job-board-extension.zip`, `extension.json` `{name, version, bytes, files, autofill, folder, sha256}`, `job-board-agent.zip`, `agent.json` `{version, bytes, files, folder, sha256}`. `sha256` is the zip's: the agent installers check it before unpacking, and the agent's daily update check reads `agent.json`'s `version`.
 - Consumers: `src/extension.js` (`useLatestExtension` fetches `/downloads/extension.json`), `src/pages/Autofill.jsx`, `src/pages/AutoApply.jsx`, `src/components/ExtensionUpdate.jsx`.
 
 ## Files

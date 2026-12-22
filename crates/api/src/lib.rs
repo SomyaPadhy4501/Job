@@ -174,6 +174,10 @@ pub struct Config {
     /// searched is one. 5,000 a day keeps a month inside Pinecone Starter's
     /// free read/write units and embedding tokens.
     pub answer_index_ops_per_day: i64,
+    /// Idle apply agents ask for their queue at shared moments, every this
+    /// many minutes (`AGENT_POLL_SLOT_MINUTES`, 1 to 1440): one wake of the
+    /// database then serves every user's runner (`queue::next_poll_at`).
+    pub agent_poll_slot_minutes: i64,
 }
 
 impl Default for Config {
@@ -208,6 +212,7 @@ impl Default for Config {
             ai_scores_per_day: 60,
             alexa: alexa::Settings::default(),
             answer_index_ops_per_day: 5000,
+            agent_poll_slot_minutes: 60,
         }
     }
 }
@@ -296,6 +301,8 @@ impl Config {
                 "ANSWER_INDEX_OPS_PER_DAY",
                 d.answer_index_ops_per_day,
             ),
+            agent_poll_slot_minutes: env_int("AGENT_POLL_SLOT_MINUTES", d.agent_poll_slot_minutes)
+                .clamp(1, 24 * 60),
         }
     }
 

@@ -32,9 +32,11 @@ export default function LatexEditor() {
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
 // ?tailor=<board job id>[&from=<resume>][&mode=honest|aggressive][&go=1]
-// [&auto=honest|aggressive][&template=<format>|own][&fit=1|0]: tailor a resume
-// for that job (components/TailorPanel.jsx). &go starts at once; &auto is the
-// apply agent; &template and &fit override the remembered choice.
+// [&auto=honest|aggressive][&template=<format>|own][&fit=1|0][&apply=1]:
+// tailor a resume for that job (components/TailorPanel.jsx). &go starts at
+// once; &auto is the apply agent; &template and &fit override the remembered
+// choice; &apply is the board's Auto-apply step (approve the result or ask for
+// changes; the preview then keeps the changes in green).
 function tailorFromUrl() {
   const q = new URLSearchParams(window.location.search);
   const job = q.get('tailor');
@@ -42,7 +44,19 @@ function tailorFromUrl() {
   const mode = (v) => (v === 'honest' || v === 'aggressive' ? v : null);
   const template = (v) => (v === 'own' || FORMAT_KEYS.includes(v) ? v : null);
   const fit = q.get('fit') === '1' ? true : q.get('fit') === '0' ? false : null;
-  return { job, from: resumeId(q.get('from')), auto: mode(q.get('auto')), mode: mode(q.get('mode')), go: q.get('go') === '1', template: template(q.get('template')), fit };
+  return {
+    job,
+    from: resumeId(q.get('from')),
+    auto: mode(q.get('auto')),
+    mode: mode(q.get('mode')),
+    go: q.get('go') === '1',
+    template: template(q.get('template')),
+    fit,
+    apply: q.get('apply') === '1',
+    bg: q.get('bg') === '1',
+    review: q.get('review') === '1',
+    queue: resumeId(q.get('queue')),
+  };
 }
 // Tailoring's marks in the editor: every line changed since tailoring
 // started (the template), the changed words in it, and the newest change
@@ -161,6 +175,12 @@ function Editor() {
   const [showLog, setShowLog] = useState(false);
   const [fontNote, setFontNote] = useState(false);
   const [save, setSave] = useState({ status: 'idle', message: '' });
+  // The Auto-apply step's review: once tailored, the preview shows the
+  // changes in green (a compile of its own, never what's saved), or the PDF
+  // as it will be sent.
+  const reviewing = !!tailoring?.apply && tailorPhase === 'done';
+  const [marked, setMarked] = useState({ pdf: null, for: null });
+  const [showMarks, setShowMarks] = useState(true);
   const compiling = useRef(false);
   const view = useRef(null);
   const editorBox = useRef(null);
@@ -341,7 +361,7 @@ function Editor() {
   // preview, never the text or the PDF that's saved. One compile at a time;
   // a newer text is compiled next, the ones in between are skipped.
   useEffect(() => {
-    if (lowMem || engine.status !== 'ready' || tailorPhase !== 'live' || tailorBase.current == null || source === null) return undefined;
+    if (lowMem || tailoring?.bg || engine.status !== 'ready' || tailorPhase !== 'live' || tailorBase.current == null || source === null) return undefined;
     const t = setTimeout(async () => {
       const lp = livePreview.current;
       if (lp.running) {
@@ -365,6 +385,23 @@ function Editor() {
     }, 120);
     return () => clearTimeout(t);
   }, [source, tailorPhase, engine.status, lowMem]);
+
+  // The review's green copy, compiled after the clean one (one compile at a
+  // time), again whenever the text changes.
+  useEffect(() => {
+    if (!reviewing || !showMarks || lowMem || tailoring?.bg || engine.status !== 'ready' || source === null || tailorBase.current == null) return undefined;
+    if (marked.for === source) return undefined;
+    const text = source;
+    const t = setTimeout(async () => {
+      try {
+        const { result } = await compileSource(highlightChanges(tailorBase.current, text));
+        if (result.success && result.pdf && latest.current.source === text) setMarked({ pdf: new Uint8Array(result.pdf), for: text });
+      } catch {
+        // The review copy only: the clean PDF is still shown.
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [reviewing, showMarks, source, engine.status, lowMem, marked.for]);
 
   function start(text) {
     setDraftOffer(null);
@@ -544,6 +581,10 @@ function Editor() {
           go={tailoring.go}
           initialTemplate={tailoring.template}
           initialFit={tailoring.fit}
+          applyStep={tailoring.apply}
+          bg={tailoring.bg}
+          review={tailoring.review}
+          queueId={tailoring.queue}
           source={source}
           pdf={pdf}
           compiledFor={compiledFor}
@@ -687,9 +728,29 @@ function Editor() {
                   {showLog && <pre className="latex-log">{log.slice(-6000)}</pre>}
                 </div>
               )}
+              {reviewing && pdf && (
+                <div className="latex-preview-toggle" role="group" aria-label="What the preview shows">
+                  <button type="button" className={`btn btn-small btn-ghost${showMarks ? ' is-on' : ''}`} aria-pressed={showMarks} onClick={() => setShowMarks(true)}>
+                    Changes in green
+                  </button>
+                  <button type="button" className={`btn btn-small btn-ghost${showMarks ? '' : ' is-on'}`} aria-pressed={!showMarks} onClick={() => setShowMarks(false)}>
+                    As it will be sent
+                  </button>
+                  <span className="muted small">
+                    {showMarks
+                      ? marked.for === source
+                        ? 'Every changed bullet and skills line is in green; the PDF that’s sent has no colour.'
+                        : 'Marking the changes…'
+                      : 'The PDF that’s saved and attached.'}
+                  </span>
+                </div>
+              )}
               {pdf ? (
                 <Suspense fallback={<div className="skeleton skeleton-row" />}>
-                  <PdfViewer data={pdf} label="Compiled resume" />
+                  <PdfViewer
+                    data={reviewing && showMarks && marked.for === source ? marked.pdf : pdf}
+                    label={reviewing && showMarks ? 'Tailored resume, changes in green' : 'Compiled resume'}
+                  />
                 </Suspense>
               ) : (
                 engine.status === "ready" && !shownProblem && <p className="muted">The preview appears here after the first compile.</p>

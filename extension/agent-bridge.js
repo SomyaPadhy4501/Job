@@ -31,7 +31,7 @@
   // (`page`: the step, from 0; `title`: its heading).
   // `assist`: the stuck-page helper's choices, [{ label, value }], typed where
   // your own answer wasn't worded as the list words it (marked for you).
-  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '', assist = [] } = {}) => {
+  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '', assist = [], attach = [] } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
     // An application's first step reads your profile and saved answers
@@ -47,6 +47,12 @@
         page: Number(page) || 0,
         title: String(title || ''),
         assist: Array.isArray(assist) ? assist.slice(0, 20).map((a) => ({ label: String(a?.label || '').slice(0, 300), value: String(a?.value || '').slice(0, 200) })) : [],
+        attach: Array.isArray(attach)
+          ? attach
+              .filter((a) => a?.target === 'resume')
+              .slice(0, 5)
+              .map((a) => ({ label: String(a?.label || '').slice(0, 300), id: String(a?.id || '').slice(0, 120), target: 'resume' }))
+          : [],
       });
       return reply || { ok: false, error: 'no_form', message: 'No frame on this page holds an application form.' };
     } catch (err) {
@@ -119,7 +125,10 @@
   // storage (gone when this browser closes; content scripts can't read it,
   // they can only ask yes or no for their own page: autofill:agentAccounts).
   // No hosts: the approval is withdrawn.
-  globalThis.agentAccounts = async ({ hosts = [], minutes = 30 } = {}) => {
+  // `fresh`: you chose "Try my job-site login again" on the Queue page (the
+  // agent passes that reply's id): each site's sign-in count starts over once
+  // for it (autofill-api.js), as Retry does for auto-apply.
+  globalThis.agentAccounts = async ({ hosts = [], minutes = 30, fresh = '' } = {}) => {
     const list = [
       ...new Set((Array.isArray(hosts) ? hosts : []).map((h) => String(h).toLowerCase().trim()).filter((h) => /^[a-z0-9.-]{3,253}$/.test(h))),
     ].slice(0, 20);
@@ -128,8 +137,9 @@
       return { hosts: [] };
     }
     const until = Date.now() + Math.min(Math.max(Number(minutes) || 30, 1), 120) * 60_000;
-    await chrome.storage.session.set({ agentAccounts: { hosts: list, until } });
-    return { hosts: list, until };
+    const freshKey = String(fresh || '').slice(0, 120);
+    await chrome.storage.session.set({ agentAccounts: { hosts: list, until, ...(freshKey ? { fresh: freshKey } : {}) } });
+    return { hosts: list, until, fresh: freshKey };
   };
 
   // Whether this profile's extension is connected to the portal (never the

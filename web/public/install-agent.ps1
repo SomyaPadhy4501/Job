@@ -72,12 +72,18 @@ if (Test-Path $lock) {
 
 # Download and unzip in a temporary folder that is always removed. The
 # agent's packages (node_modules) are kept across updates.
-function Install-Folder($zipName, $target, $test, $keep) {
+function Install-Folder($zipName, $target, $test, $keep, $jsonName) {
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ('job-board-' + [guid]::NewGuid())
   New-Item -ItemType Directory $tmp | Out-Null
   try {
     $zip = Join-Path $tmp 'download.zip'
     Invoke-WebRequest "$site/downloads/$zipName" -OutFile $zip -UseBasicParsing
+    # The board publishes each zip's sha256 beside it: a download that doesn't
+    # match is never unpacked.
+    $want = ''
+    try { $want = "$((Invoke-RestMethod "$site/downloads/$jsonName" -UseBasicParsing).sha256)" } catch {}
+    $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($want -and $want -ne $got) { throw "The download ($zipName) doesn't match its checksum. Nothing was changed." }
     Expand-Archive $zip (Join-Path $tmp 'out')
     $src = Get-ChildItem (Join-Path $tmp 'out') -Directory | Select-Object -First 1
     if (-not $src -or -not (& $test $src.FullName)) { throw "The download ($zipName) isn't what it should be. Nothing was changed." }
@@ -103,8 +109,8 @@ if ($agentKey -notmatch $keyPattern -or $extensionKey -notmatch $keyPattern) {
 }
 
 Write-Host "Downloading from $site ..."
-Install-Folder 'job-board-agent.zip' $dir ${function:Test-Agent} 'node_modules'
-Install-Folder 'job-board-extension.zip' $extDir ${function:Test-Extension} ''
+Install-Folder 'job-board-agent.zip' $dir ${function:Test-Agent} 'node_modules' 'agent.json'
+Install-Folder 'job-board-extension.zip' $extDir ${function:Test-Extension} '' 'extension.json'
 @{ portal = $site } | ConvertTo-Json -Compress | Set-Content (Join-Path $extDir 'board.json') -Encoding ASCII
 
 Write-Host 'Installing (a minute or two; its browser is about 150 MB the first time) ...'

@@ -55,6 +55,17 @@ test('ambiguous disclosure choices survive a miss and an exact saved choice can 
   assert.ok(await adapter.write(d, F.answerValues(d, saved)));
   assert.equal(adapter.read(d), 'Woman');
 });
+test("Verizon's disclosures (live, 2026-12-21): \"Please provide your …\" is filled from the profile, not asked", async () => {
+  for (const [q, want] of [
+    [['gender', 'Please provide your Gender', ['Female', 'Male', 'Prefer Not to Say']], 'Female'],
+    [['veteranStatus', 'Please provide your veteran status', ['I am a Protected Veteran', 'I am NOT a Protected Veteran', 'Prefer not to say']], 'I am NOT a Protected Veteran'],
+  ]) {
+    const { adapter, d } = setup(q);
+    assert.equal(F.classify(d).kind, 'eeo', q[1]);
+    assert.equal(await adapter.write(d, F.resolve(d, profile)), true, q[1]);
+    assert.equal(adapter.read(d), want, q[1]);
+  }
+});
 test('a protected status answer cannot establish absence of all veteran service', () => {
   const d = { label: questions[2][1], type: 'combo' };
   assert.equal(F.pick(['I am not a veteran', 'I am a protected veteran'], F.resolve(d, profile)), -1);

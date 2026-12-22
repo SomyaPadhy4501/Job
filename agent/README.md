@@ -14,7 +14,7 @@ The agent runs without a window by default (`headless`), so it never takes over 
 
 For each job it:
 
-1. Gets the server's resume match, and the company's tailored resume from your tailored resumes folder if there is one (with `tailor` set, it makes one first and keeps it there; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)).
+1. Gets the server's resume match, and the company's tailored resume from your tailored resumes folder if there is one (with `tailor` set, it makes one first and keeps it there; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)). The resume you picked with the board's Auto-apply button comes first (1.9.2 or later): one of your resumes as it is, or the tailored one you approved, which must be in that folder; without it the job stops as Needs you instead of going out with another resume.
 2. Opens the application itself, not just the posting, in a Chromium window of its own with the Job Board extension.
 3. Gets through any sign-in. With `accounts` on, the extension uses the job-site login saved on the board to sign in or create the account, and fills emailed codes from Gmail.
 4. Fills every page with the extension (AI drafts for open questions), up to the page with Submit, which it never presses then.
@@ -26,7 +26,7 @@ The server sends each outcome to your linked Telegram chat. For `needs_you` it l
 **The agent's form (Queue page).** Every `needs_you` job has its form open under it (`web/src/components/NeedsForm.jsx`): a box for each open question (a dropdown when the page gave options), and, for a sign-in it couldn't do, a choice between *I'll sign in myself* (the agent opens the job, tells you on Telegram, and waits 15 minutes while you sign in in its window) and *Try my job-site login again* (with an optional new password). **Send to the agent** saves the answers to your answer bank and the password to the Autofill page, and puts the job back in the queue with your choices as a tag in its note (`[form: signin=self]`). Once it's filled, the whole application comes back to the Queue page for your approval.
 
 **What it learns (`lib/lessons.js`, `lessons.json`).** Per job site (e.g. `hpe.wd5.myworkdayjobs.com`, shared by every job at that company):
-- A failed sign-in, with what the site said. It isn't tried again the same way, on that job or any other there, until you answer its form. Repeating a wrong password is how accounts get locked. A sign-in that stopped because the board didn't answer (timed out, unreachable, key turned off) while the site said nothing isn't one: no password was refused, so the next job tries again (since agent 1.6.3 and 1.7.1, which also let go of such a hold kept by an older agent).
+- A failed sign-in, with what the site said. It isn't tried again the same way, on that job or any other there, until you answer its form. Repeating a wrong password is how accounts get locked. A sign-in that stopped because the board didn't answer (timed out, unreachable, key turned off) while the site said nothing isn't one: no password was refused, so the next job tries again (since agent 1.6.3 and 1.7.1, which also let go of such a hold kept by an older agent). Since 1.9.3 the same goes for the extension's brake (a few sign-ins per company in 10 minutes, refused before the site sees a password) and for a site that only wants the account's email verified: verify it, press Send to the agent, and it goes on. *Try my job-site login again* also starts that site's sign-in count over in the extension, once per reply, as auto-apply's Retry does. On a sign-in stop the Queue card shows no bare *Try again*: its form sends your choice.
 - A direct application link that showed no form: next time it starts from the posting.
 - A sign-in that worked, and the last problem it saw there.
 
@@ -45,7 +45,11 @@ Most people should follow the board's **Auto-apply** page (`/auto-apply`). It ha
    - Its extension connects with `extensionToken`; nothing to paste. (Without one, set `headless` to `false` and press **Connect to the job board** in its side panel.)
    - The browser keeps its own profile in `%USERPROFILE%\.jobboard-agent\chrome-profile`.
 5. **Optional:**
-   - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent.
+   - `npm run startup:on` starts the runner when you sign in. `startup:off` undoes it. On Windows this is a `.cmd` in your Startup folder; on a Mac, a LaunchAgent; on Linux, a systemd user service (`~/.config/systemd/user/jobboard-agent.service`), started at once and restarted a minute after a crash (`systemctl --user status jobboard-agent`, `journalctl --user -u jobboard-agent`). On a server or VM, `sudo loginctl enable-linger <you>` keeps it running with nobody logged in; startup:on prints that line when it's needed.
+
+**Linux, a server or a cloud VM.** The install command works there too (Ubuntu or Debian, x64 or Arm, Node 20+). With no browser on the machine it prints the Connect address for your phone. The agent's Chromium needs some system libraries once: run as root, the installer installs them (Playwright's `install-deps`); otherwise it prints the one `sudo` command to run first.
+
+**When it looks (1.8.0).** With nothing to do, the runner asks for your queue at the board's shared times (hourly by default), so one wake of the board's free database serves every user's runner; a job you queue starts at the next one (the Queue page shows when). While something is on the move it looks every 30 s: auto-apply jobs in its browser, or an application waiting for your approval or answer for under 10 minutes, so an approval made then is sent at once. `--window <minutes>` is for a platform that starts it on a schedule: it works the queue, watches what it filled for your approval, and exits when nothing moves or the time is up. See docs/agent-apply.md, "When the agent looks".
 
 **Continuing after a question (1.5.8).** Leave the application tab open. Answer on Queue and choose **Send to the agent**, or reply through Telegram. When the job returns to the PC agent, it refreshes your answers and checks the paused page again. It keeps the earlier steps for review. A closed, replaced or expired tab, a changed step or an agent restart may require starting again. The agent keeps at most 12 job tabs. Final submission still checks every step against the application you approved.
 
@@ -61,8 +65,13 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | `accounts` | `false` | Lets the extension sign in and create accounts on job sites with your saved job-site login. Off: those jobs come back as `needs_you`. |
 | `assist` | `true` | When a page won't go on, or a list doesn't word your answer the way you did, a screenshot of it goes to the board's Gemini, which names one step: the choice meaning your own answer, or a button to press (never Submit), or giving up. At most 3 tries a page; anything it picks is marked "Picked by AI" in the application you approve. `false`: those pages come to you. |
 | `drafts` | `true` | The AI writes answers to open questions; they're marked "Written by AI" in the application you approve, and you can change each one there. Questions only you can answer (sponsorship, EEO, pay…) are never drafted. `false`: open questions come to you empty. |
-| `watchIntervalMs` | 120000 | How often the runner looks at the queue. |
-| `busyIntervalMs` | 30000 | How often it looks while something is on the move: auto-apply jobs (Greenhouse, Lever, Ashby…) the extension in its own browser is doing, or applications that started waiting for your approval or answer in the last half hour. When the board says auto-apply jobs are waiting, the runner wakes that extension at once (it has no board page to wake it), and keeps the browser open while they run. |
+| `followBoardSlots` | `true` | With nothing to do, look at the queue at the board's shared times (`pollAfterSec`, hourly by default). `false`: every `watchIntervalMs`. |
+| `watchIntervalMs` | 120000 | How often the runner looks when `followBoardSlots` is off, or the board sends no shared time. |
+| `busyIntervalMs` | 30000 | How often it looks while something is on the move: auto-apply jobs (Greenhouse, Lever, Ashby…) the extension in its own browser is doing, a pass that just started work, or applications that started waiting for your approval or answer less than `approvalWatchMs` ago. When the board says auto-apply jobs are waiting, the runner wakes that extension at once (it has no board page to wake it), and keeps the browser open while they run. |
+| `approvalWatchMs` | 600000 | How long after an application starts waiting for you the runner keeps looking every 30 s. Approve within it and it's sent at once; later, at the next shared time. |
+| `quietHours` | `""` | `"00:00-07:00"`: no idle looks in those hours (work under way carries on). |
+| `timeZone` | `""` | The zone for `quietHours`, an IANA name like `America/New_York`. `""`: this computer's. |
+| `autoUpdate` | `"notify"` | Once a day it checks the board for a newer agent. `"notify"`: says so once, here and in Telegram. `"install"`: runs the board's installer again with your keys and settings, which checks each download's checksum and restarts the agent (never over a git checkout). `"off"`: never checks. |
 | `idleCloseMs` | 600000 | When it closes an idle browser. It never closes one that has a filled form waiting in a tab, or auto-apply jobs under way. |
 | `maxPerPass` | 10 | The most items in one pass. |
 | `tailoredFolder` | `""` | Where your tailored resumes are kept on this computer: a PDF and a `.tailored.json` record for each. `""`: `Documents/Tailored resumes` in your home folder. Pick the same folder on the board's Resumes page. |
@@ -99,6 +108,12 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
   - Next / Save and Continue is pressed three ways if the page doesn't move: a normal click, a mouse press where the button is (Workday lays a transparent `click_filter` over some buttons, and only that takes a press), then the button's own click. Which one worked goes to agent.log; when none moves it, a picture of the page is saved as `stuck-<item>.png` in the agent's home (on your computer only). When it stops on a page (questions for you, a page that won’t go on, or a send that found the form unlike what you approved), the page's layout is saved as `pages/<site>.html` in the agent's home, one per site, on your computer only, with every box's value, typed text and script taken out: what a fix for that site's form is made from.
   - A page that won't move on usually says why under a field (Workday's `inputAlert`: "Enter a valid format for Phone Number", "… is required and must have a value"), not in a banner. The agent reads those (`fieldErrors`): each marked field becomes a question on the Queue page, and the note quotes the page.
   - Pages with nothing to fill, like Workday's Review, are just stepped through.
+- **It corrects itself, within limits (`lib/loop.js`):**
+  - After a page is filled, its boxes are read back two seconds later. An answer the site changed (a resume parser rewriting your name or a date) is typed again from what the fill put there, once. If the site changes it again, it stops before Next and names the box. A page's own format of the same answer ("(202) 555-0100") isn't a change. Search-and-pick boxes (Workday's prompts such as Country Phone Code, comboboxes) are not read back: their answer is the tag beside the box, the box holds only search words, and typing into it only searches (1.9.1; in 1.9.0 Verizon's Country Phone Code stopped every run).
+  - A question the fill left open is looked at again once, two seconds later, before the AI helper or you are asked: on a signed-in return Workday draws your saved answers back after the page shows, so a box that was empty a moment ago may hold its answer now (1.9.1; Verizon's Phone Device Type, "Mobile").
+  - When Next doesn't move and the page marked fields, the page is filled again and the answers it had for those fields typed again, once, before the AI helper is asked.
+  - A page filled again keeps what the first fill said about each answer (an AI draft stays marked for your review, not "Already answered").
+  - Each page gets 12 tries (fills, presses, repairs), the whole fill 15 minutes, and a page seen a third time after moving past it means the application goes in circles: it stops, nothing is sent, and the note says why. agent.log gets one `loop` line per application (pages, tries, repairs, time).
 - **It notices:**
   - "already applied" and closed postings;
   - a minimized window, which it restores, because the sign-in helpers act only on a page you could see;
@@ -124,15 +139,19 @@ Every request to the live site waits at least 30 s after the previous one, becau
 
 | File | What it does |
 |---|---|
-| `run.js` | The background runner (`npm run watch`; `--once` makes one pass). |
+| `run.js` | The background runner (`npm run watch`; `--once` makes one pass; `--window <minutes>` works until nothing moves or the time is up). Exit code 3: nothing to run (another runner, or no key). |
+| `lib/poll.js` | When the runner looks next: shared times, busy looks, quiet hours, the `--window` stop. Pure, tested in `test/agent-poll.test.mjs`. |
+| `lib/updates.js` | Is a newer agent on the board, and the installer command that updates it. Pure, tested in `test/agent-updates.test.mjs`. |
+| `lib/service.js` | The Linux systemd user service file. Pure, tested in `test/agent-service.test.mjs`. |
 | `lib/pipeline.js` | One item end to end. It keeps `results.json`. |
 | `lib/chrome.js` | The agent browser: tabs, the lock, the path to the form, sign-in waits, the page loop, Submit. |
+| `lib/loop.js` | The page loop's budgets, revisits and read-back checks. Pure, tested in `test/agent-loop.test.mjs`. |
 | `lib/rules.js` | Direct application links and the CAPTCHA words. Pure, tested in `test/agent-rules.test.mjs`. |
 | `lib/portal.js` | The board and agent API client, paced and cached. |
 | `lib/lessons.js` | What it learned per site (`lessons.json`), and your form answers read from the item's note. Tested in `test/agent-lessons.test.mjs`. |
-| `lib/tailor.js` | The company's tailored resume: find it in the folder, hand it to the extension, or have the board make one and keep it in the folder. Tested in `test/agent-tailor.test.mjs`. |
+| `lib/tailor.js` | The company's tailored resume: find it in the folder, hand it to the extension, or have the board make one and keep it in the folder; the resume picked on the board's Auto-apply step first (`boardChoice`). Tested in `test/agent-tailor.test.mjs`. |
 | `lib/config.js` | Config file and environment overrides. |
-| `startup.js` | `startup:on` / `startup:off`. |
+| `startup.js` | `startup:on` / `startup:off` (Windows Startup folder, macOS LaunchAgent, Linux systemd user service). |
 | `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`. Real Chromium and the extension, on fake pages, with a temporary home. |
 
 The `checks/e2e.mjs` cases are:
@@ -150,6 +169,15 @@ The `checks/e2e.mjs` cases are:
 10. A Workday page that won't move on because of a field it didn't mark required: that field is asked, with Workday's message.
 11. Workday's transparent overlay over Save and Continue: pressed through it, every page reached.
 12. A step that draws its fields a few seconds after it appears: waited for, then filled.
+
+Injected faults for the fill loop, scored at the end (faults handled, and sends, which must be 0):
+
+22. The site rewrites Last Name after the fill, once: typed again, filled for approval with your name.
+23. It rewrites it every time: stopped before Next, naming the box; nothing sent.
+24. Save and Continue empties First Name: filled again and moved on, without the AI helper.
+25. Step 2 goes back to step 1 every time: stopped as a circle; nothing sent.
+26. A Workday search picker (Verizon's Country Phone Code) shows the pick as a tag and empties its box: not taken for a changed answer, nothing typed into the search box, filled for approval with the pick.
+27. A saved answer the page draws back a moment late (Verizon's Phone Device Type after a fresh sign-in): looked at again, not asked, filled for approval.
 
 The extension side is `extension/agent-bridge.js`: the worker functions `agentFill`, `agentSummary`, `agentCheck`, `agentSignIn`, `agentProbe`, `agentAccounts` and `agentStatus`. Only a program that already controls the browser can call them. Content scripts can only ask "is this page approved?" (`autofill:agentAccounts`).
 

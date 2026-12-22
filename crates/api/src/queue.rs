@@ -322,6 +322,26 @@ fn rfc(t: OffsetDateTime) -> String {
     t.format(&Rfc3339).unwrap_or_default()
 }
 
+/// The next moment an idle apply agent asks for its queue: the next
+/// multiple of `slot_minutes` since the Unix epoch, strictly after `now`.
+/// Every runner asks at the same moments, so one wake of the database serves
+/// them all and idle runners cost the same however many users there are
+/// (docs/agent-apply.md, "When the agent looks").
+pub fn next_poll_at(now: OffsetDateTime, slot_minutes: i64) -> OffsetDateTime {
+    let slot = slot_minutes.clamp(1, 24 * 60) * 60;
+    let next = (now.unix_timestamp().div_euclid(slot) + 1) * slot;
+    OffsetDateTime::from_unix_timestamp(next).unwrap_or(now)
+}
+
+/// What the agent and the Queue page are told about the slots: the next
+/// slot, the seconds until it (the runner counts from that, so a computer
+/// clock that is off doesn't move it off the slot) and the slot length.
+fn poll_slots(state: &AppState, now: OffsetDateTime) -> (String, i64, i64) {
+    let minutes = state.config.agent_poll_slot_minutes.clamp(1, 24 * 60);
+    let next = next_poll_at(now, minutes);
+    (rfc(next), (next - now).whole_seconds().max(0), minutes)
+}
+
 fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value> {
     let note = match &row.note {
         Some(enc) => Some(
@@ -347,6 +367,9 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "forAutoApply": for_auto_apply(row),
         "autoSystem": auto_apply_system(&row.apply_url),
         "resumeId": row.resume_id,
+        // The company's tailored resume, kept on the user's device (R-J6):
+        // `resumeId` is then the one it was made from.
+        "resumeTailored": row.resume_tailored,
         "hasSummary": row.summary_sha.is_some(),
         "approved": row.approved_sha.is_some(),
         // "pc" while the apply agent is filling a queued job; shown under In
@@ -594,11 +617,23 @@ pub(crate) async fn change(
 // The user (cookie routes)
 
 pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Json<Value>> {
-    let rows = db::queue::list_queue(state.pool()?, signed.user.id, None, MAX_ITEMS).await?;
+    let pool = state.pool()?;
+    let rows = db::queue::list_queue(pool, signed.user.id, None, MAX_ITEMS).await?;
+    // When the apply agent last asked for this queue (its key's last use,
+    // refreshed every AGENT_SEEN_MINUTES), and when an idle one asks next:
+    // the Queue page says so, so a job waiting for a stopped agent never
+    // reads as one in progress.
+    let seen = db::voice::agent_last_seen(pool, signed.user.id).await?;
+    let (next, _, slot) = poll_slots(&state, OffsetDateTime::now_utc());
     Ok(Json(json!({
         "items": items_json(&state, signed.user.id, &rows)?,
         "statuses": STATUSES,
         "max": MAX_ITEMS,
+        "agent": {
+            "seenAt": seen.map(rfc),
+            "nextPollAt": next,
+            "slotMinutes": slot,
+        },
     })))
 }
 
@@ -615,6 +650,10 @@ pub struct AddBody {
     /// The resume to attach ("" for the best match; absent: as it was).
     #[serde(default)]
     resume_id: Option<String>,
+    /// The company's tailored resume on the user's device instead, approved
+    /// on the board's Auto-apply step (`resumeId`: the one it was made from).
+    #[serde(default)]
+    resume_tailored: bool,
     /// For a link that isn't on the board: its title and company as the
     /// page that sent it shows them (else they're looked up).
     #[serde(default)]
@@ -667,24 +706,88 @@ async fn add_link(state: &AppState, user_id: Uuid, body: &AddBody) -> ApiResult<
     Ok((row, added))
 }
 
-/// A resume picked for auto-apply: absent (keep), "" (the best match), or
-/// one of the user's own resumes.
+/// The resume an application attaches, as the user picked it: one of their
+/// resumes as it is (`resume`; none: the best match for the job), or the
+/// company's tailored resume, which lives only on their device (R-J6), so
+/// only that choice is kept here (`resume`: the one it was made from).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub resume: Option<Uuid>,
+    pub tailored: bool,
+}
+
+/// A resume picked for an application: absent (keep), "" (the best match),
+/// one of the user's own resumes, or with `tailored` the company's tailored
+/// resume (made from that one, if it's still there).
 async fn picked_resume(
     state: &AppState,
     user_id: Uuid,
     raw: Option<&str>,
-) -> ApiResult<Option<Option<Uuid>>> {
-    let Some(raw) = raw.map(str::trim) else {
-        return Ok(None);
+    tailored: bool,
+) -> ApiResult<Option<Pick>> {
+    let raw = match raw.map(str::trim) {
+        Some(raw) => raw,
+        None if tailored => "",
+        None => return Ok(None),
     };
     if raw.is_empty() {
-        return Ok(Some(None));
+        return Ok(Some(Pick {
+            resume: None,
+            tailored,
+        }));
     }
     let id = Uuid::parse_str(raw).map_err(|_| ApiError::bad("Pick one of your resumes."))?;
     if db::get_resume(state.pool()?, user_id, id).await?.is_none() {
         return Err(ApiError::bad("Pick one of your resumes."));
     }
-    Ok(Some(Some(id)))
+    Ok(Some(Pick {
+        resume: Some(id),
+        tailored,
+    }))
+}
+
+/// The tailored resume is found by its company (one per company, R-J5), so
+/// a job with no company name can't have one.
+fn check_pick(row: &QueueRow, pick: Option<Pick>) -> ApiResult<()> {
+    if pick.is_some_and(|p| p.tailored) && crate::tailor::company_key(&row.company).is_empty() {
+        return Err(ApiError::bad(
+            "This job has no company name, so it can’t use a tailored resume.",
+        ));
+    }
+    Ok(())
+}
+
+/// The resume the extension attaches, as it names them: one of the user's
+/// resumes (null: the best match), or the company's tailored resume in its
+/// own storage, `local:<company key>` (web/src/tailored-local.js,
+/// extension/tailored-local.js). Without it there the fill stops and asks.
+pub fn resume_for_extension(row: &QueueRow) -> Value {
+    let key = crate::tailor::company_key(&row.company);
+    if row.resume_tailored && !key.is_empty() {
+        return json!(format!("local:{key}"));
+    }
+    json!(row.resume_id)
+}
+
+/// A resume picked for a job the apply agent fills: kept with it while
+/// nothing is filled (queued and not being filled, or back from Needs you
+/// or Skipped). A filled application keeps the resume it was filled with.
+async fn pick_for_agent(
+    state: &AppState,
+    user_id: Uuid,
+    row: QueueRow,
+    pick: Option<Pick>,
+) -> ApiResult<QueueRow> {
+    let Some(pick) = pick else { return Ok(row) };
+    check_pick(&row, Some(pick))?;
+    let open = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped");
+    if !open || (row.status == "queued" && row.filling_by.is_some()) {
+        return Err(ApiError::Conflict(
+            "This application is already being filled or waits for your approval: its resume can’t change now."
+                .into(),
+        ));
+    }
+    Ok(db::queue::set_resume(state.pool()?, user_id, row.id, pick.resume, pick.tailored).await?)
 }
 
 pub async fn add_web(
@@ -710,7 +813,13 @@ pub async fn add_web(
     }
     // Over the daily limit, or a resume that isn't theirs: refused before
     // anything is added.
-    let resume = picked_resume(&state, signed.user.id, body.resume_id.as_deref()).await?;
+    let resume = picked_resume(
+        &state,
+        signed.user.id,
+        body.resume_id.as_deref(),
+        body.resume_tailored,
+    )
+    .await?;
     if body.auto {
         check_auto_limit(&state, &signed).await?;
     }
@@ -718,10 +827,13 @@ pub async fn add_web(
         Some(job) => add(&state, signed.user.id, job, Actor::You).await?,
         None => add_link(&state, signed.user.id, &body).await?,
     };
+    // The resume goes with the job, whoever fills it: auto-apply, or the
+    // apply agent (the board's Auto-apply step, web/src/components/ApplyFlow.jsx).
     let row = if body.auto {
+        check_pick(&row, resume)?;
         start_auto(&state, &signed, row, false, resume).await?
     } else {
-        row
+        pick_for_agent(&state, signed.user.id, row, resume).await?
     };
     added_json(&state, signed.user.id, &row, added)
 }
@@ -797,15 +909,16 @@ async fn start_auto(
     signed: &Signed,
     row: QueueRow,
     redraft: bool,
-    resume: Option<Option<Uuid>>,
+    resume: Option<Pick>,
 ) -> ApiResult<QueueRow> {
     let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped")
         || (row.auto_apply && row.status == "prepared");
     let waiting = row.auto_apply && row.status == "queued";
     let user_id = signed.user.id;
     let row = match resume {
-        Some(resume) if restartable => {
-            db::queue::set_resume(state.pool()?, user_id, row.id, resume).await?
+        Some(pick) if restartable => {
+            db::queue::set_resume(state.pool()?, user_id, row.id, pick.resume, pick.tailored)
+                .await?
         }
         _ => row,
     };
@@ -875,6 +988,10 @@ pub struct AutoBody {
     /// The resume to attach ("" for the best match; absent: as it was).
     #[serde(default)]
     resume_id: Option<String>,
+    /// The company's tailored resume on the user's device instead
+    /// (`resumeId`: the one it was made from).
+    #[serde(default)]
+    resume_tailored: bool,
 }
 
 async fn save_answers(
@@ -1026,7 +1143,14 @@ pub async fn auto_web(
     let id = parse_id(&id)?;
     let user_id = signed.user.id;
     let row = auto_row(&state, user_id, id).await?;
-    let resume = picked_resume(&state, user_id, body.resume_id.as_deref()).await?;
+    let resume = picked_resume(
+        &state,
+        user_id,
+        body.resume_id.as_deref(),
+        body.resume_tailored,
+    )
+    .await?;
+    check_pick(&row, resume)?;
     if !body.answers.is_empty() {
         let answers = merge_answers(answers_json(&state, user_id, id).await?, &body.answers)?;
         save_answers(&state, user_id, id, &answers).await?;
@@ -1418,7 +1542,7 @@ pub async fn auto_next(State(state): State<AppState>, who: TokenUser) -> ApiResu
     });
     if task == "fill" {
         item["answers"] = json!(answers_json(&state, user_id, row.id).await?);
-        item["resumeId"] = json!(row.resume_id);
+        item["resumeId"] = resume_for_extension(&row);
     }
     if task == "submit" {
         // Only the summary the user approved is ever submitted.
@@ -1653,7 +1777,7 @@ pub async fn auto_item(
         "company": row.company,
         "title": row.title,
         "answers": answers_json(&state, user_id, id).await?,
-        "resumeId": row.resume_id,
+        "resumeId": resume_for_extension(&row),
         "status": row.status,
     }})))
 }
@@ -1878,12 +2002,17 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
         .chain(["submitting", "submitted"])
         .collect();
     let (ready, moving) = auto_apply_counts(&state, &who.user).await?;
+    let (next, after, slot) = poll_slots(&state, OffsetDateTime::now_utc());
     Ok(Json(json!({
         "items": items_json(&state, user_id, &mine)?,
         "maySet": may_set,
         // Auto-apply's jobs, as counts only: the agent wakes the extension in
         // its own browser for them, since no board page there does.
         "autoApply": { "ready": ready, "moving": moving },
+        // With nothing to do, ask again at the next shared slot.
+        "nextPollAt": next,
+        "pollAfterSec": after,
+        "pollSlotMinutes": slot,
     })))
 }
 
@@ -2113,6 +2242,44 @@ pub async fn agent_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_agents_ask_at_shared_slots() {
+        let at = |s: &str| OffsetDateTime::parse(s, &Rfc3339).unwrap();
+        // Hourly: the next full hour, whatever the minute.
+        assert_eq!(
+            next_poll_at(at("2026-12-21T13:07:42Z"), 60),
+            at("2026-12-21T14:00:00Z")
+        );
+        assert_eq!(
+            next_poll_at(at("2026-12-21T13:59:59Z"), 60),
+            at("2026-12-21T14:00:00Z")
+        );
+        // Exactly on a slot: the next one, never now (a runner that asked
+        // on the slot doesn't ask again at once).
+        assert_eq!(
+            next_poll_at(at("2026-12-21T14:00:00Z"), 60),
+            at("2026-12-21T15:00:00Z")
+        );
+        // Two runners at different moments land on the same slot.
+        assert_eq!(
+            next_poll_at(at("2026-12-21T14:01:00Z"), 30),
+            next_poll_at(at("2026-12-21T14:29:00Z"), 30)
+        );
+        assert_eq!(
+            next_poll_at(at("2026-12-21T14:31:00Z"), 30),
+            at("2026-12-21T15:00:00Z")
+        );
+        // Out-of-range settings are held to 1 minute .. 1 day.
+        assert_eq!(
+            next_poll_at(at("2026-12-21T14:00:30Z"), 0),
+            at("2026-12-21T14:01:00Z")
+        );
+        assert_eq!(
+            next_poll_at(at("2026-12-21T14:00:00Z"), 100_000),
+            at("2026-12-22T00:00:00Z")
+        );
+    }
 
     #[test]
     fn agent_errors_are_said_in_plain_words() {

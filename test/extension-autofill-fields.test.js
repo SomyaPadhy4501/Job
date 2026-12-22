@@ -566,6 +566,38 @@ test('EEO, visa, work-authorization and source questions in their common wording
     assert.deepEqual(F.resolve({ label, type: 'text' }, profile), ['LinkedIn']);
 });
 
+test("Verizon's Workday disclosures (live, 2026-12-21): \"Please provide your …\" is answered from your EEO choices", () => {
+  const profile = { eeo: { gender: 'Male', race: 'Asian', hispanicLatino: 'No', veteran: 'I am not a protected veteran', disability: 'No' } };
+  const choose = (label, options, p = profile) => options[F.pick(options, F.resolve({ label, type: 'radio' }, p))];
+  // Both were "Complete personally" (asked on the Queue page) though the
+  // profile had them.
+  assert.deepEqual(F.classify({ label: 'Please provide your Gender' }), { kind: 'eeo', field: 'gender' });
+  assert.equal(choose('Please provide your Gender', ['Female', 'Male', 'Prefer Not to Say']), 'Male');
+  assert.equal(choose('Please provide your Gender', ['Female', 'Male', 'Prefer Not to Say'], { eeo: { gender: 'Female' } }), 'Female');
+  assert.deepEqual(F.classify({ label: 'Please provide your veteran status' }), { kind: 'eeo', field: 'veteran' });
+  const verizonVeteran = ['I am a Protected Veteran', 'I am NOT a Protected Veteran', 'Prefer not to say'];
+  assert.equal(choose('Please provide your veteran status', verizonVeteran), 'I am NOT a Protected Veteran');
+  assert.equal(choose('Please provide your veteran status', verizonVeteran, { eeo: { veteran: 'I am a protected veteran' } }), 'I am a Protected Veteran');
+  // The same question asked with the other verbs.
+  for (const [label, field] of [
+    ['Please specify your gender', 'gender'],
+    ['Please share your gender identity', 'gender'],
+    ['Tell us your gender', 'gender'],
+    ['Please enter your veteran status', 'veteran'],
+    ['Please provide your race/ethnicity', 'race'],
+    ['Please provide your disability status', 'disability'],
+    ['I identify my gender as', 'gender'],
+    ['I identify my race as', 'race'],
+    ['Are you of Hispanic, Latino, or Spanish origin?', 'hispanicLatino'],
+  ])
+    assert.deepEqual(F.classify({ label }), { kind: 'eeo', field }, label);
+  assert.equal(choose('Are you of Hispanic, Latino, or Spanish origin?', ['Yes', 'No', 'I decline to self-identify']), 'No');
+  // A sentence that only mentions it is no such question.
+  assert.notDeepEqual(F.classify({ label: 'Please provide your veteran status documentation (DD-214)' }), { kind: 'eeo', field: 'veteran' });
+  // Questions the profile doesn't answer stay yours.
+  assert.notEqual(F.classify({ label: 'Are you currently an active military spouse, or has your spouse previously served in the U.S. Military?' }).kind, 'eeo');
+});
+
 test('field names inside other wordings fill from the profile', () => {
   const p = {
     identity: { firstName: 'Pat', lastName: 'Example', preferredName: 'P' },
@@ -1488,4 +1520,33 @@ test('Tyson Workday: match reworded self-identification to explicit profile choi
   assert.equal(pickRace({ race: 'Asian' }), -1);
   assert.equal(pickRace({ race: 'Asian', hispanicLatino: 'decline' }), -1);
   assert.equal(pickRace({}), -1);
+});
+
+test('Novartis Workday: Resume/CV/Other Attachments upload box is recognized as resume and unrecognized prompts keep section heading', () => {
+  const novartis = {
+    type: 'file',
+    label: 'Upload a file (5MB max)*',
+    section: 'Resume/CV/Other Attachments',
+    el: { id: 'resumeAttachments--attachments' },
+  };
+  assert.equal(F.classify(novartis).kind, 'resume');
+  assert.equal(F.attachmentLabel(novartis), 'Resume/CV/Other Attachments');
+
+  const portfolio = {
+    type: 'file',
+    label: 'Upload a file (5MB max)*',
+    section: 'Additional Portfolio',
+    el: { id: 'portfolio--file' },
+  };
+  assert.equal(F.classify(portfolio).kind, 'protected');
+  assert.equal(F.attachmentLabel(portfolio), 'Additional Portfolio');
+
+  // A cover-letter-only section or competing resume+cover-letter heading stays protected/exact.
+  const both = {
+    type: 'file',
+    label: 'Upload a file (5MB max)*',
+    section: 'Resume and Cover Letter',
+    el: { id: 'docs--file' },
+  };
+  assert.equal(F.classify(both).kind, 'protected');
 });

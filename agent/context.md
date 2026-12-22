@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.7.1). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; its one front end is the background runner (`run.js`). The Claude Code MCP server (`mcp.js`) was removed in 1.7.0 (owner's call, 2026-12-20): extension auto-apply and this runner are the only fillers.
+The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, package `jobboard-agent` 1.9.3; on Linux also a server or VM, as a systemd user service). It works the board's apply queue: opens each queued application in a Chromium profile of its own with the Job Board extension loaded, gets through sign-in, has the extension fill every page up to (not including) Submit, sends the full summary to the board's Queue page for approval, and later re-fills, checks and presses Submit only for what the user approved. The work is plain code (`lib/pipeline.js`), not Claude; its one front end is the background runner (`run.js`). The Claude Code MCP server (`mcp.js`) was removed in 1.7.0 (owner's call, 2026-12-20): extension auto-apply and this runner are the only fillers.
 
 ## How it fits
 - Calls the board's `/api/agent/*` (bearer `agentToken`, scope `agent`): queue list/add, claim (`POST /api/agent/queue/{id}/claim`), status moves, `PUT .../summary`, `assist` (stuck-page helper), `notify` (Telegram), jobs search/match. Client: `lib/portal.js` (paced 1 request / 30 s, R-G7).
@@ -13,10 +13,10 @@ The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| run.js | Background runner: every `watchIntervalMs` (2 min; `busyIntervalMs` 30 s while auto-apply jobs or fresh approvals are pending) polls queue, wakes its browser's auto-apply when the board counts jobs for it (`autoApply.ready`), claims, runs `applyItem`, closes idle browser | `npm run watch` (also `npm start`), `node run.js --once` | `runner.lock` in HOME enforces one runner; waits a pass while a check script holds `browser.lock` |
-| startup.js | Installs/removes run-at-login: Windows `.cmd` in Startup folder, macOS LaunchAgent `com.jobboard.agent` | `npm run startup:on` / `startup:off` | Touches nothing else |
-| config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, extensionToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
-| package.json | Package manifest, version, scripts | version 1.7.1; one dep, `playwright-core` | Bump on every agent change (R-G3); scripts: setup, start/watch, watch:once, startup:on/off; name `jobboard-agent` is what `web/public/install-agent.*` look for |
+| run.js | Background runner: polls the queue (idle: at the board's shared slot, `pollAfterSec`, `lib/poll.js`; `busyIntervalMs` 30 s while auto-apply jobs move, a pass just worked, or an item waits on the user under `approvalWatchMs`; `quietHours` skip idle looks), wakes its browser's auto-apply when the board counts jobs for it (`autoApply.ready`), claims, runs `applyItem`, closes idle browser; once a day idle, checks `/downloads/agent.json` (`lib/updates.js`: notify, or rerun the board's installer with `autoUpdate: "install"`) | `npm run watch` (also `npm start`), `node run.js --once`, `node run.js --window <min>` (scheduled platforms: stops when nothing moves) | `runner.lock` in HOME enforces one runner; waits a pass while a check script holds `browser.lock`; exit code 3 = nothing to run (another runner, no key, bad `--window`), which the Linux service doesn't restart |
+| startup.js | Installs/removes run-at-login: Windows `.cmd` in Startup folder, macOS LaunchAgent `com.jobboard.agent`, Linux systemd user service `jobboard-agent` (`lib/service.js`; `enable --now`, or only `enable` while a hand-started runner holds `runner.lock`; prints `loginctl enable-linger` when linger is off; no systemd: prints the `nohup` line) | `npm run startup:on` / `startup:off` | Touches nothing else |
+| config.example.json | Template for `~/.jobboard-agent/config.json` | keys portalUrl, agentToken, extensionToken, accounts, drafts, tailor, tailoredFolder, watchIntervalMs, quietHours, autoUpdate, browser | Full defaults in `lib/config.js` DEFAULTS; no secrets here |
+| package.json | Package manifest, version, scripts | version 1.9.3; one dep, `playwright-core` | Bump on every agent change (R-G3); scripts: setup, start/watch, watch:once, startup:on/off; name `jobboard-agent` is what `web/public/install-agent.*` look for |
 | package-lock.json | npm lockfile | n/a | Regenerate with npm, do not hand-edit |
 | README.md | User docs: setup, tools, lessons, e2e cases, logs | n/a | Verify against code before trusting version notes |
 
@@ -34,7 +34,7 @@ The apply agent that runs on the user's own PC (Windows/macOS/Linux, Node >=20, 
 - Config fields in the old auto-submit era (`mode`, `minScore`, ...) are gone; do not reintroduce.
 
 ## Change safely
-- Unit tests: `node --test test/agent-*.test.mjs` (agent-assist, agent-lessons, agent-rules, agent-tailor). E2E on fake pages: `node agent/checks/e2e.mjs` (needs Chromium via `npm run setup`).
+- Unit tests: `node --test test/agent-*.test.mjs` (agent-assist, agent-lessons, agent-loop, agent-navigation, agent-poll, agent-rules, agent-service, agent-tailor, agent-updates). E2E on fake pages: `node agent/checks/e2e.mjs` (needs Chromium via `npm run setup`).
 - Bump `agent/package.json` (and `extension/manifest.json` if extension changed) per R-G3; the web build packs `job-board-agent.zip`.
 - Update `agent/README.md` and `docs/agent-apply.md` for behaviour changes; add HANDOFF Done entry (R-G8).
 

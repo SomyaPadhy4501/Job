@@ -1,4 +1,5 @@
 import { api, apiBlob } from './account.js';
+import { resumeKind } from './apply-choice.js';
 import { layoutFromDocument, pdfToLatex } from './latex/fromPdf.js';
 
 // Any of the user's resumes as LaTeX, in the browser: one made in the LaTeX
@@ -7,12 +8,10 @@ import { layoutFromDocument, pdfToLatex } from './latex/fromPdf.js';
 // anywhere to do it.
 
 /** What a resume is to the LaTeX tools: 'latex' (made in the editor), 'pdf'
- * (can be read here) or 'other' (a Word file: save it as PDF first). */
-export function resumeKind(resume) {
-  if (resume?.hasSource) return 'latex';
-  if (resume?.mimeType === 'application/pdf' || /\.pdf$/i.test(resume?.fileName || '')) return 'pdf';
-  return 'other';
-}
+ * (can be read here) or 'other' (a Word file: save it as PDF first). Kept
+ * in apply-choice.js, which the board's Auto-apply step also uses without
+ * loading the PDF reader. */
+export { resumeKind };
 
 /**
  * The resume's LaTeX: { source, from: 'latex'|'pdf', missing: [words], lines }.

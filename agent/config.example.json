@@ -8,5 +8,7 @@
   "tailor": "",
   "tailoredFolder": "",
   "watchIntervalMs": 120000,
+  "quietHours": "",
+  "autoUpdate": "notify",
   "browser": "chromium"
 }

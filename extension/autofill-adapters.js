@@ -350,6 +350,14 @@
     }
     return { text: '', area: null };
   }
+  // Short instructional text inside a field's section before the control
+  // (e.g. Workday's "You may attach your resume or any other documents…").
+  function sectionHint(area, el) {
+    if (!area || !el) return '';
+    const hits = all(area, '[data-automation-id="instructionalText"],[role="note"],.help-text,.description')
+      .filter((n) => !n.contains(el) && n.compareDocumentPosition(el) & 4 && text(n));
+    return F.clean(text(hits.at(-1) || '')).slice(0, 240);
+  }
   // A page without layout (tests) has no sizes; treat everything as sized.
   function sized(el) {
     const box = el.getBoundingClientRect?.();
@@ -627,6 +635,7 @@
         }
       }
       d.section = heading.text;
+      d.hint = sectionHint(heading.area, d.el);
       d.area = heading.area;
       d.shown = visible(d.anchor) && sized(d.anchor);
     }
@@ -1151,6 +1160,15 @@
           );
       }
       fields.forEach((d, i) => contextualize(d, fields[i - 1]));
+      for (const d of fields) {
+        if (!d.section && !d.row && d.el) {
+          const heading = sectionHeading(d.el);
+          if (heading.text && F.clean(heading.text).toLowerCase() !== F.clean(d.label).toLowerCase()) {
+            d.section = heading.text;
+            if (!d.hint) d.hint = sectionHint(heading.area, d.el);
+          }
+        }
+      }
       return fields;
     }
 

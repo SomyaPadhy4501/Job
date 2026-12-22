@@ -66,6 +66,8 @@ test('boxes the agent types itself: typed boxes that refused a value it had, nev
       { id: 'r', label: 'Relocate?', type: 'radio', reason: 'Not in this list: choose one of its options', intended: 'Yes' },
       { id: 'q', label: 'Why us?', type: 'textarea', reason: 'New question: answer it', intended: '' },
       { id: '', label: 'No id', type: 'text', reason: 'Not in this list: choose one of its options', intended: 'x' },
+      // Workday's search picker looks like a text box: typing only searches.
+      { id: 'h', label: 'How Did You Hear About Us?', type: 'text', picker: true, reason: 'Not in this list: choose one of its options', intended: 'LinkedIn' },
     ],
   };
   assert.deepEqual(refusedBoxes(report).map((f) => f.id), ['m', 'p']);
@@ -82,4 +84,63 @@ test('the page it stopped on is saved without your answers', async () => {
   assert.match(src, /if \(open\.length\) \{\s*await this\.savePage\(\);/);
   // …and the page a send found unlike your approval.
   assert.match(src, /if \(r && !r\.ok\) await this\.savePage\(\);/);
+});
+
+test('AI context helper: unrecognized empty uploads, field context, and validated attach step', async () => {
+  const { fieldContext } = await import('../agent/lib/assist.js');
+  const uploadReport = {
+    fields: [
+      {
+        label: 'Upload a file (5MB max)*',
+        type: 'file',
+        required: true,
+        group: 'Needs you',
+        reason: 'Complete personally',
+        step: 'My Experience',
+        section: 'Resume/CV/Other Attachments',
+        hint: 'You may attach your resume or any other documents.',
+      },
+      {
+        label: 'Upload transcript',
+        type: 'file',
+        required: true,
+        group: 'Needs you',
+        value: 'transcript.pdf',
+      },
+      {
+        label: 'How Did You Hear About Us?',
+        type: 'select',
+        required: true,
+        group: 'Needs you',
+        value: '',
+        intended: 'LinkedIn',
+      },
+    ],
+  };
+  assert.equal(worthAsking('needs_you', [uploadReport.fields[0]]), true);
+  assert.equal(worthAsking('needs_you', [uploadReport.fields[1]]), false, 'already filled upload');
+  const page = stuckPage({ problem: 'needs_you', report: uploadReport, tried: [] });
+  assert.equal(page.fields[0].step, 'My Experience');
+  assert.equal(page.fields[0].section, 'Resume/CV/Other Attachments');
+  assert.equal(page.fields[0].hint, 'You may attach your resume or any other documents.');
+  assert.deepEqual(
+    usable({ type: 'attach', field: 'Upload a file (5MB max)*', target: 'resume', why: 'Resume section' }, page),
+    { type: 'attach', field: 'Upload a file (5MB max)*', target: 'resume', why: 'Resume section' }
+  );
+  assert.equal(usable({ type: 'attach', field: 'Upload a file (5MB max)*', target: 'transcript' }, page), null);
+  assert.equal(usable({ type: 'attach', field: 'Upload transcript', target: 'resume' }, page), null);
+  assert.equal(usable({ type: 'attach', field: 'How Did You Hear About Us?', target: 'resume' }, page), null);
+  assert.equal(stepText({ type: 'attach', field: 'Upload a file (5MB max)*', target: 'resume' }), 'attach: Upload a file (5MB max)*: resume');
+  assert.equal(
+    fieldContext({ step: 'My Experience', section: 'Resume/CV/Other Attachments', label: 'Upload a file (5MB max)*' }),
+    'My Experience · Resume/CV/Other Attachments'
+  );
+  assert.equal(
+    fieldContext({ step: 'My Experience', section: 'Education', row: 'Education 2', label: 'Field of Study*' }),
+    'My Experience · Education · Education 2'
+  );
+  assert.equal(
+    fieldContext({ step: 'My Experience', section: 'Education', row: 'Education 2', label: 'Field of Study*' }, { includeRow: false }),
+    'My Experience · Education'
+  );
 });

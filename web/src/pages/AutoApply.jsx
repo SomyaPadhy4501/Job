@@ -6,6 +6,7 @@ import ModePicker from '../components/ModePicker.jsx';
 import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
 import { agentInstallCommand, pasteInto, useInstalledExtension } from '../extension.js';
+import { agentLine, agentStatus } from '../agent-status.js';
 
 // Auto-apply, kept as short as the Autofill page. Greenhouse-type jobs are the
 // extension's, in this browser: nothing to set up. Every other site is the
@@ -49,15 +50,18 @@ const TAILOR_CHOICES = [
 // The install command carries no keys: the installer pairs with the board
 // (crates/api/src/pairing.rs) and opens this page with ?pair=<code>, where
 // PairApproval's Connect lets it collect the agent's two keys itself.
-function AgentSetup() {
+function AgentSetup({ agent }) {
   const [accounts, setAccounts] = useState(true);
   const [headless, setHeadless] = useState(true);
   const [tailor, setTailor] = useState('off');
   const command = agentInstallCommand({ accounts, tailor, headless });
+  const status = agentStatus(agent);
+  const line = agentLine(status);
   return (
     <section className="card section">
       <h3>Every other site</h3>
       <p className="muted small">Workday, Oracle, company sites and more, by the apply agent on your computer.</p>
+      {line && <p className={status.state === 'off' ? 'notice small' : 'small'}>{line}</p>}
       <p className="muted small">Paste into {pasteInto()}:</p>
       <div className="copy-row">
         <code>{command}</code>
@@ -127,6 +131,8 @@ function PairApproval({ code }) {
 function AutoApplyPage() {
   const resumes = usePrivateQuery(['resumes'], '/api/me/resumes');
   const profile = usePrivateQuery(['profile'], '/api/me/profile');
+  // The queue read says when the apply agent last checked.
+  const queue = usePrivateQuery(['queue'], '/api/me/queue', { refetchInterval: 60000 });
   const have = useInstalledExtension();
   const [pair] = useState(() => new URLSearchParams(window.location.search).get('pair'));
   const missing = [
@@ -161,14 +167,14 @@ function AutoApplyPage() {
         </p>
       </section>
 
-      <AgentSetup />
+      <AgentSetup agent={queue.data?.agent} />
 
       <details className="card section">
         <summary>
           <strong>How it works</strong>
         </summary>
         <ol className="substeps">
-          <li>New jobs in your queue are picked up within a few minutes.</li>
+          <li>New jobs in your queue are picked up at the agent’s next check (shown above once it’s connected).</li>
           <li>Every page is filled. Submit is never pressed.</li>
           <li>
             You read it on the <Link to="/queue">Queue</Link> page, change any answer and approve.

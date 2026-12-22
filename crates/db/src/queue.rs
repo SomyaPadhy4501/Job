@@ -33,8 +33,12 @@ pub struct QueueRow {
     pub approved_sha: Option<String>,
     /// When the extension took it (filling or submitting).
     pub claimed_at: Option<OffsetDateTime>,
-    /// The resume the user picked for auto-apply (none: the best match).
+    /// The resume the user picked (none: the best match). With
+    /// `resume_tailored`, the resume the tailored one was made from.
     pub resume_id: Option<Uuid>,
+    /// The user approved the company's tailored resume for this job
+    /// (migration 028). The resume itself is only on their device (R-J6).
+    pub resume_tailored: bool,
     /// The apply agent (`pc`) while its claim on the item lasts (migration
     /// 021), i.e. while it's filling it.
     pub filling_by: Option<String>,
@@ -42,7 +46,7 @@ pub struct QueueRow {
 
 pub(crate) const QUEUE_COLUMNS: &str =
     "id, job_id, company, title, apply_url, status, note, questions, added_via, created_at, updated_at,
-     auto_apply, summary_sha, approved_sha, claimed_at, resume_id,
+     auto_apply, summary_sha, approved_sha, claimed_at, resume_id, resume_tailored,
      CASE WHEN claimed_until > now() THEN claimed_by END AS filling_by";
 
 /// Statuses on the way to an approved submit: an approval outlives only these.
@@ -497,20 +501,25 @@ pub async fn update_summary(
     Ok(())
 }
 
-/// The resume picked for auto-apply (`None`: the best match). The caller
-/// checks it is one of the user's.
+/// The resume picked for the application (`None`: the best match), and
+/// whether it is the company's tailored resume on the user's device (then
+/// `resume_id` is the one it was made from). The caller checks the resume is
+/// one of the user's.
 pub async fn set_resume(
     db: impl PgExecutor<'_>,
     user_id: Uuid,
     id: Uuid,
     resume_id: Option<Uuid>,
+    tailored: bool,
 ) -> Result<QueueRow> {
     Ok(sqlx::query_as(&format!(
-        "UPDATE apply_queue SET resume_id = $3 WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
+        "UPDATE apply_queue SET resume_id = $3, resume_tailored = $4
+         WHERE id = $1 AND user_id = $2 RETURNING {QUEUE_COLUMNS}"
     ))
     .bind(id)
     .bind(user_id)
     .bind(resume_id)
+    .bind(tailored)
     .fetch_one(db)
     .await?)
 }

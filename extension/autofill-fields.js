@@ -856,7 +856,11 @@
   concept('disability', 'disability disabilities disabled');
   const words_ = (list) => new Set(list.split(' '));
   const ASK = 'a an the to for in at of on do does did will would are is be you your yours i am have has with by as please this that any';
-  const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state';
+  // "Please provide your Gender", "Please provide your veteran status"
+  // (Verizon's Workday, live 2026-12-21): provide, specify, share, enter,
+  // give and tell us ask for your answer as select and indicate do; "I
+  // identify my gender as" asks it too.
+  const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state provide specify share enter give tell us my';
   // "…which most accurately describes your status" (Workday's own wording).
   const DESCRIBE = 'which that most accurately best describes describe how yourself status';
   const INTENTS = [
@@ -894,7 +898,8 @@
     { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' value option response gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
     {
       need: ['hispanic'],
-      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic origin descent heritage ethnicity race or and'),
+      // "Are you of Hispanic, Latino, or Spanish origin?" (the Census wording).
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic latino latina latinx spanish origin descent heritage ethnicity race or and'),
       result: () => ({ kind: 'eeo', field: 'hispanicLatino' }),
     },
     {
@@ -1527,7 +1532,8 @@
     "(?:please )?(?:(?:upload|attach|add|submit|drop|choose|select|include|provide|drag (?:and|&) drop)(?: (?:a|an|your|the|my))?(?: (?:most recent|recent|current|latest|updated|up to date))? )?";
   const DOC = "r[eé]sum[eé]|cv|curriculum vitae";
   const TAIL = '(?: (?:upload|file|document|attachment))?(?: here)?';
-  const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\/|or|and|&) ?(?:${DOC}))?${TAIL}$`);
+  const OTHER_TAIL = '(?: ?(?:\\/|or|and|&) ?other (?:attachments?|documents?|files?))?';
+  const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\\/|or|and|&) ?(?:${DOC}))?${TAIL}${OTHER_TAIL}$`);
   const COVER_LABEL = new RegExp(`^${VERB}cover(?:ing)? ?letter${TAIL}$`);
   // A sentence that says to upload your resume ("Make completing your job
   // application easier by uploading your resume or CV.", Phenom's upload
@@ -1556,7 +1562,8 @@
     const resume = RESUME_WORD.test(raw);
     if (cover && resume) return 'excluded';
     if (cover) return NOT_RESUME.test(raw.replace(COVER_WORD, ' ')) ? 'excluded' : COVER_LABEL.test(n) ? 'coverLetter' : '';
-    if (NOT_RESUME.test(raw)) return 'excluded';
+    const rawNoOtherTail = resume ? raw.replace(/ ?(?:\/|or|and|&) ?other (?:attachments?|documents?|files?)\b/g, ' ') : raw;
+    if (NOT_RESUME.test(rawNoOtherTail)) return 'excluded';
     return resume && (RESUME_LABEL.test(n) || RESUME_SENTENCE.test(n)) ? 'resume' : '';
   }
   // A label that only says how to upload ("Attach", "Choose file", "Drop
@@ -1574,22 +1581,29 @@
     const own = labelKind(d.label);
     if (own === 'excluded') return 'protected';
     const coverId = ids.some((id) => /(?:^| )cover letter(?: |$)/.test(id));
-    const resumeId = ids.some((id) => ['systemfield resume', 'resume'].includes(id));
+    const resumeId = ids.some((id) => ['systemfield resume', 'resume', 'resumeattachments', 'resumeattachments attachments'].includes(id));
     const idKind = coverId && resumeId ? 'excluded' : coverId ? 'coverLetter' : resumeId ? 'resume' : '';
     if (own) return idKind && idKind !== own ? 'protected' : own;
     if (!uploadPrompt(d.label)) return 'protected';
     const section = labelKind(d.section);
     if (idKind === 'excluded') return 'protected';
-    if (idKind) return ['resume', 'coverLetter'].includes(section) && section !== idKind ? 'protected' : idKind;
+    if (idKind) {
+      if (['resume', 'coverLetter'].includes(section) && section !== idKind) return 'protected';
+      if (section === 'excluded') return 'protected';
+      return idKind;
+    }
     return ['resume', 'coverLetter'].includes(section) ? section : 'protected';
   }
   // The label to show for an attachment: its section heading when its own
-  // label is only an upload prompt and the heading names what it holds.
+  // label is only an upload prompt and the heading names what it holds (or
+  // gives context for an unrecognized upload box on Needs you).
   function attachmentLabel(d) {
     const kind = classify(d).kind;
-    return ['resume', 'coverLetter'].includes(kind) && uploadPrompt(d.label) && labelKind(d.section) === kind
-      ? clean(d.section)
-      : d.label;
+    if (['resume', 'coverLetter'].includes(kind) && uploadPrompt(d.label) && labelKind(d.section) === kind)
+      return clean(d.section);
+    if (kind === 'protected' && uploadPrompt(d.label) && clean(d.section))
+      return clean(d.section);
+    return d.label;
   }
   // Sort key for choosing one attachment target per kind (lower is better):
   // required first, then shown on screen when collected (d.shown, set by the

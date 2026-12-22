@@ -52,6 +52,8 @@ API and web config
 | `web-headers.test.js` | `vercel.json` security headers/CSP (no inline scripts/eval) | R-E7 |
 | `web-safe-url.test.mjs` | `web/src/safe-url.js` (`webHref`, `resumeId`) | |
 | `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |
+| `web-apply-choice.test.mjs` | `web/src/apply-choice.js`: the board's Auto-apply step (what each resume is, when an item can still take a resume, the queue requests carrying the pick for auto-apply or the agent, the full-load tailor link with `apply=1`, change requests and their limits equal to `crates/api/src/tailor.rs`, the Queue page's resume name, the list order with the company's tailored resume first, what can be tailored) | pure |
+| `web-agent-status.test.mjs` | `web/src/agent-status.js`: the Queue/Auto-apply apply-agent line (never connected, checked a moment ago, last/next check, not seen since after a slot and a margin) | formatters injected, any time zone |
 | `tailored-local.test.mjs` | `web/src/tailored-local.js` (picked folder, browser store, agent-readable files) | uses `fake-idb.mjs` |
 | `latex-from-profile.test.mjs` | `web/src/latex/fromProfile.js` | |
 | `latex-from-pdf.test.mjs` | `web/src/latex/fromPdf.js` on synthetic PDF layouts: a Jake's-style resume (links, two-row entries, bold words, hyphen joins, project, skills) and a word-processor one (wrapped headings, bullets without characters, wrapped skills, footers); nothing dropped | |
@@ -86,7 +88,11 @@ Agent (`agent/lib/`)
 | `agent-navigation.test.mjs` | `agent/lib/navigation.js` control rules and route keys; `rules.js` Apply labels, job boards, sign-in providers, bot checks, Workday Security Check | |
 | `agent-lessons.test.mjs` | Per-site lessons and Queue replies (`lessons.js`) | temp HOME |
 | `agent-rules.test.mjs` | `agent/lib/rules.js` helpers, portal client pacing | temp HOME |
-| `agent-tailor.test.mjs` | Agent tailored-resume handling | HOME read at import; temp dir |
+| `agent-tailor.test.mjs` | Agent tailored-resume handling, and the resume picked on the board's Auto-apply step (`boardChoice`: as it is wins over `"tailor"`; the approved tailored one is used even with tailoring off, and missing it stops the job) | HOME read at import; temp dir |
+| `agent-loop.test.mjs` | `agent/lib/loop.js`: same answer in a page's format, drifted boxes (typed only, no passwords/date parts/choices), repairable marked fields, page revisits (`no_progress`), per-page and time budgets; chrome.js/pipeline.js source checks | pure, no HOME |
+| `agent-poll.test.mjs` | `agent/lib/poll.js`: idle looks at the board's shared slot (counted from the read, spread, cap), busy every 30 s, quiet hours across midnight and zones, `--window` stop; `run.js` source checks (a pass that worked is watched) | pure, no HOME |
+| `agent-service.test.mjs` | `agent/lib/service.js` Linux systemd unit: ExecStart/WorkingDirectory/Environment, restart rules (not on exit 3, which `run.js` uses for nothing-to-run), systemd escaping of spaces, quotes, `%`, `$` | pure |
+| `agent-updates.test.mjs` | `agent/lib/updates.js`: version order, once a day, told once per version, install only when asked and never over a checkout, installer commands (bash, `systemd-run --scope`, PowerShell) with keys by env, unsafe site addresses refused | pure |
 
 Fixtures / helpers (no tests)
 | File | What it is | Notes |

@@ -26,6 +26,9 @@
   const LEDGER = 'workdayLogins';
   // The sites whose count a run you retried has started over (above).
   const FRESH_SITES = 'autoApplyFreshSites';
+  // The same for the apply agent, after you chose "Try my job-site login
+  // again" (agent-bridge.js agentAccounts `fresh`).
+  const AGENT_FRESH_SITES = 'agentFreshSites';
   // Sites where you have an account, as far as this browser knows: signed
   // in there, or an account made there (local storage, the site's name and
   // when only). There auto-apply signs in and never makes another.
@@ -350,6 +353,21 @@
           Object.assign(entry, { grants: [], failed: false });
           delete entry.lastError;
           await chrome.storage.session.set({ [FRESH_SITES]: { run: key, sites: [...sites, tenant].slice(-20) } });
+        }
+      }
+      // The agent's run after you chose "Try my job-site login again" (you
+      // verified the account, or fixed the password): the same fresh start,
+      // once per site for that reply.
+      if (agentRun) {
+        const key = (await chrome.storage.session.get('agentAccounts')).agentAccounts?.fresh;
+        if (key) {
+          const done = (await chrome.storage.session.get(AGENT_FRESH_SITES))[AGENT_FRESH_SITES];
+          const sites = done?.run === key && Array.isArray(done.sites) ? done.sites : [];
+          if (!sites.includes(tenant)) {
+            Object.assign(entry, { grants: [], failed: false });
+            delete entry.lastError;
+            await chrome.storage.session.set({ [AGENT_FRESH_SITES]: { run: key, sites: [...sites, tenant].slice(-20) } });
+          }
         }
       }
       // At most 3 fills per company per 10 minutes (5 in an auto-apply

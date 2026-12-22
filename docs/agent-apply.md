@@ -12,7 +12,9 @@ Two workers fill applications. The server assigns each job to one of them.
   Queue page.
 - **The apply agent** (`agent/`: a background runner on the user's computer,
   `npm run watch`, no Claude involved, driving one Chromium window with the
-  Job Board extension; see agent/README.md) takes every other job.
+  Job Board extension; see agent/README.md) takes every other job. It runs
+  on Windows, macOS and Linux (there as a systemd user service, so a machine
+  with nobody logged in can run it); see When the agent looks.
 
 Muse (Meta's cloud agent, over an MCP server at `/api/mcp`) and the apply
 agent's Claude Code tools (`agent/mcp.js`) were removed on 2026-12-20, once
@@ -33,8 +35,10 @@ sit.
 ## Troubleshooting a queued application
 
 A waiting job has no active claim. Check the worker named on Queue under
-Auto-apply. Start the PC runner with npm run watch in the agent folder if
-the job is the agent's. For the extension, enable "Open auto-apply windows
+Auto-apply. The Queue page's apply agent card says when the agent last
+checked and when it checks next ("not seen since 09:00" means it's stopped).
+Start the PC runner with npm run watch in the agent folder if the job is the
+agent's. For the extension, enable "Open auto-apply windows
 in front" to open new runs and retries with focus. The setting defaults off.
 Timeout messages describe visibility at startup, while form failures report
 visibility when the error occurred.
@@ -148,6 +152,39 @@ anywhere, with no job id. Statuses:
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
 
+### The resume an application attaches (2026-12-21, migration 028)
+
+A job's **Auto-apply** button on the board (`web/src/components/ApplyFlow.jsx`)
+asks which resume to attach before anything is filled, with a preview: one of
+the user's resumes as it is, or the company's tailored resume. Tailoring
+there ends with the tailored resume shown with its changes in green and
+**Approve** or **Request changes** (`docs/resume-tailoring.md`); only an
+approval queues the job. This step comes before filling and doesn't replace
+the approval of the filled application (R-A1 below).
+
+The pick rides on the queue item: `resume_id` (migration 023) is the resume
+as it is (null: the best match), and `resume_tailored` (migration 028) says
+the user approved the company's tailored resume, which lives only on their
+device (R-J6); `resume_id` is then the one it was made from. Set by
+`POST /api/me/queue {jobId, auto?, resumeId, resumeTailored}` (for the agent's
+jobs too, while nothing is filled: `queued` and not claimed, `needs_you` or
+`skipped`; else 409) and `POST /api/me/queue/{id}/auto {resumeId,
+resumeTailored}`. A plain add with no `resumeId` keeps it. The user's and the
+agent's queue reads show `resumeId` and `resumeTailored`.
+
+- **Extension auto-apply**: `POST /api/autofill/autoapply/next` and
+  `GET /api/autofill/autoapply/{id}` hand it `resumeId:
+  "local:<company key>"` for a tailored pick (`queue::resume_for_extension`,
+  `company_key` as in `web/src/latex/tailor.js`): its own copy, which the
+  board page gave it when the user approved (`extension/tailored-local.js`).
+  Without that copy the fill stops as `needs_you` ("The resume you picked is
+  no longer…"), never another resume.
+- **Apply agent**: `agent/lib/tailor.js` `boardChoice()` reads the item. A
+  resume as it is is attached as it is, whatever `"tailor"` says; a tailored
+  pick needs the company's tailored resume in `tailoredFolder` (the board saves
+  it there when that folder is picked on the Resumes page); without it, or
+  when its extension won't take it, the job stops as `needs_you` saying so.
+
 Every change, and every agent call (including refused ones and plain
 reads), is a row in `apply_events`: who (`you`, `telegram`, `extension`,
 `agent`), what, the status before and after, and when. The user sees it under
@@ -180,7 +217,7 @@ off, once there is room for the new one.
 
 | Call | What it does |
 |---|---|
-| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Also `autoApply: {ready, moving}`, counts only (never which jobs): `ready` is what `POST /api/autofill/autoapply/next` would hand out now, `moving` the auto-apply jobs under way or waiting on the user for under 30 minutes. With `ready` the runner wakes the extension in its own browser (`agentAutoApplyWake`), which has no board page to nudge it; while either count, or one of its own items waiting on the user for under 30 minutes, is above zero it looks every `busyIntervalMs` (30 s) instead of every 2 minutes. Logged as a `list` event. |
+| `GET /api/agent/queue` | The user's open items (`queued`, `prepared`, `needs_you`) and the ones the agent filled that the user approved (`approved`: to send now), at most 50, and `maySet`. Each item carries the resume the user picked (`resumeId`, `resumeTailored`: see The resume an application attaches). Also `autoApply: {ready, moving}`, counts only (never which jobs): `ready` is what `POST /api/autofill/autoapply/next` would hand out now, `moving` the auto-apply jobs under way or waiting on the user for under 30 minutes. With `ready` the runner wakes the extension in its own browser (`agentAutoApplyWake`), which has no board page to nudge it. `nextPollAt`, `pollAfterSec` and `pollSlotMinutes`: when an idle runner asks next (see When the agent looks). Logged as a `list` event. |
 | `POST /api/agent/queue` `{"jobId": 123}` or `{"url": "…"}` | Adds a board job to the queue (201 new, 200 already there). |
 | `PUT /api/agent/queue/{id}/summary` `{"summary": {...}}` | Everything the agent filled, in auto-apply's summary format (the extension in its browser writes it): `prepared` ("Approval needed") or `needs_you` when a required question is empty. Only from `queued`, `prepared` or `needs_you`, never for auto-apply's jobs. Sent to Telegram. |
 | `POST /api/agent/queue/{id}` `{"status": "needs_you" \| "submitting" \| "submitted", "note": "…", "questions": [{"label", "required"}]}` | Moves one item and stores a note (encrypted, at most 1,000 characters) for the user to read. `submitting` only from `approved`; `submitted` only from `submitting` and only while the stored summary is the approved one; `needs_you` from an open status or `submitting`. With `needs_you`, `questions` (at most 10, encrypted) are the form's open questions; the queue read returns them. Any other move answers 403 and is logged as `refused`. Each move is sent to the user's Telegram chat. |
@@ -192,6 +229,82 @@ answers, download resume files, or read an approved application: the
 extension in the agent's browser fills and checks the form with its own
 (autofill) token (`GET /api/autofill/queue/{id}/approved` answers only while
 the item is `approved` or `submitting`, with the approved summary).
+
+## When the agent looks
+
+Every queue read reaches the board's database (Neon Free: 100 compute-hours
+a month for the whole board, asleep after 5 idle minutes, the board down for
+everyone once they're used). A runner that never sleeps, asking every 2
+minutes, would keep it awake for good; one per user would make that certain.
+So (2026-12-21, agent 1.8.0):
+
+- **Idle, at shared slots.** `GET /api/agent/queue` returns `nextPollAt`, the
+  next multiple of `AGENT_POLL_SLOT_MINUTES` (server env, default 60, 1–1440;
+  the local compose API uses 2) since the Unix epoch, and `pollAfterSec`, the seconds until it. An idle
+  runner waits that long from when it read it (so a computer clock that's off
+  doesn't move it) plus up to 20 s of spread (`agent/lib/poll.js`). Every
+  runner asks at the same moments, and one database wake serves them all:
+  idle runners cost about 15 compute-hours a month at hourly slots, however
+  many users there are.
+- **Busy, every 30 s** (`busyIntervalMs`): auto-apply jobs moving in its
+  browser, a pass that just started work, or one of its items waiting on the
+  user for under `approvalWatchMs` (10 minutes). Approve within that and it's
+  sent at once; later, at the next slot.
+- **`quietHours`** ("00:00-07:00" in `timeZone` or the computer's zone): no
+  idle looks then; work under way carries on.
+- **`followBoardSlots: false`**, or a board without slots: every
+  `watchIntervalMs` (2 minutes), as before.
+- **`--once`**: one pass. **`--window <minutes>`**: for a platform that starts
+  the runner on a schedule; it works the queue, watches what it filled for the
+  approval, and exits once nothing is on the move or the window is up.
+- The user's queue read (`GET /api/me/queue`) carries `agent: {seenAt,
+  nextPollAt, slotMinutes}`: `seenAt` is the agent key's last use, refreshed
+  every 5 minutes (`AGENT_SEEN_MINUTES`). The Queue and Auto-apply pages say
+  "Apply agent: on, last checked 12:00. Next check about 13:00", or "not
+  seen since 09:00. Its jobs wait until it's back" once a slot and 10 minutes
+  have gone by (`web/src/agent-status.js`).
+- Once a day, idle, the runner reads `/downloads/agent.json` (a static file,
+  not the database). With a newer version, `autoUpdate: "notify"` (default)
+  says so once, in the console and Telegram; `"install"` runs the board's
+  installer again with the agent's keys, which checks each zip against the
+  `sha256` published beside it, stops the runner and starts the new one; a
+  copy in a git checkout is only told (`agent/lib/updates.js`).
+- On Linux, `npm run startup:on` installs a systemd user service
+  (`~/.config/systemd/user/jobboard-agent.service`): started at once and at
+  every start, restarted a minute after a crash, not after exit code 3
+  (another runner, no key). `loginctl enable-linger` keeps it running with
+  nobody logged in. Without systemd it prints the `nohup` line instead.
+
+## How the agent fills a page (its loop)
+
+The agent's page loop (`agent/lib/chrome.js` `fillAll`, budgets and checks in
+`agent/lib/loop.js`; agent 1.9.0, pick boxes and the recheck from 1.9.1). It
+corrects only what it can prove from its own fill, a limited number of times,
+and otherwise stops with `needs_you` and a note ending "Nothing was sent":
+
+- **Read back.** About 2 s after a page is filled, its typed boxes are read
+  back. An answer the site changed (a resume parser rewriting a name or a
+  date) is typed again once from the fill's report, which came from the
+  profile or saved answers. Changed again: stop `drift` before Next, naming
+  the boxes. The page's own format of the same answer ("(202) 555-0100") is no
+  change. Search-and-pick boxes (Workday's tag pickers) are never compared,
+  because their input empties after a pick.
+- **Recheck.** Before asking the AI helper or stopping on open questions, the
+  page is given a moment and filled again: a site that redraws a saved answer
+  late (Workday's Phone Device Type) is then answered, not asked.
+- **Next didn't move.** If the page marked fields, it is filled again and the
+  answers it had for them retyped, once, before the stuck-page helper (3
+  tries, `lib/assist.js`).
+- **Budgets.** 12 tries a page (fills, presses, repairs), 15 minutes a fill,
+  and a page seen a third time after moving past it (`no_progress`: the
+  application goes in circles). Stops: `drift`, `no_progress`, `step_limit`,
+  `time_limit`.
+- **Never.** The loop never presses Submit, never answers a question the
+  profile and saved answers don't (R-A2), and never re-sends (R-A6). A refill
+  keeps the first fill's labels, so AI drafts stay marked for review.
+- agent.log gets one `loop` line per application: pages, tries, repairs
+  (`drift`, `next`, `recheck`), time. Fault cases: `agent/checks/e2e.mjs`
+  22–27, with a scorecard (faults handled, sends = 0).
 
 ## Where the human approval sits
 

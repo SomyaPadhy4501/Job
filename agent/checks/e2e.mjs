@@ -156,6 +156,87 @@ const OVERLAY = location.pathname.includes('/overlay/');
 // /slow/: a step that draws its fields a few seconds after it appears, as
 // Workday does after Save and Continue.
 const SLOW = location.pathname.includes('/slow/');
+// Injected faults for the fill loop (lib/loop.js), one each:
+// /drift/: like a resume parser, the site rewrites Last Name a moment after
+// the step is filled, once (/drift-always/: every time).
+// /nextfix/: the first Save and Continue empties First Name and marks it.
+// /loop/: Save and Continue on step 2 goes back to step 1, every time.
+const DRIFT = location.pathname.includes('/drift');
+const DRIFT_ALWAYS = location.pathname.includes('/drift-always/');
+const NEXTFIX = location.pathname.includes('/nextfix/');
+const LOOP = location.pathname.includes('/loop/');
+// /pick/: Verizon's Country Phone Code, a Workday search picker. A press (or
+// Enter after typing) lists countries; a press on one shows it as a tag and
+// empties the box; words typed but not picked go when the box loses focus.
+// The box itself never holds the answer.
+const PICK = location.pathname.includes('/pick/');
+if (PICK)
+  PAGES[1] += '<div data-automation-id="formField-countryPhoneCode"><label for="cpc">Country Phone Code</label>' +
+    '<div data-uxi-widget-type="multiselect"><ul data-automation-id="selectedItemList" role="listbox"></ul>' +
+    '<input id="cpc" data-uxi-widget-type="selectinput" aria-required="true" autocomplete="off"></div></div>';
+// /latesaved/: Verizon after a fresh sign-in: Phone Device Type lists nothing
+// for a moment, then its choices with the saved "Mobile" chosen.
+const LATE_SAVED = location.pathname.includes('/latesaved/');
+if (LATE_SAVED)
+  PAGES[1] += '<div data-automation-id="formField-phoneType"><label for="pdt">Phone Device Type</label>' +
+    '<select id="pdt" required aria-required="true"><option value="">Select One</option></select></div>';
+const COUNTRIES = ['Canada (+1)', 'India (+91)', 'United States of America (+1)'];
+function picker() {
+  const box = app.querySelector('#cpc');
+  const tags = app.querySelector('[data-automation-id=selectedItemList]');
+  const close = () => document.querySelector('[data-automation-id=activeListContainer]')?.remove();
+  const list = () => {
+    close();
+    const q = box.value.trim().toLowerCase();
+    const rows = COUNTRIES.filter((c) => !q || c.toLowerCase().includes(q));
+    document.body.insertAdjacentHTML('beforeend', '<div data-automation-id="activeListContainer" role="listbox">' +
+      (rows.length ? rows.map((c) => '<div data-automation-id="menuItem" role="option"><div data-automation-id="promptLeafNode" data-uxi-multiselectlistitem-hassidecharm="false">' +
+        '<div data-automation-id="promptOption" data-automation-label="' + c + '">' + c + '</div></div></div>').join('') : '<p>No Items.</p>') + '</div>');
+    document.querySelector('[data-automation-id=activeListContainer]').addEventListener('mousedown', (e) => {
+      const leaf = e.target.closest('[data-automation-id=promptLeafNode]');
+      if (!leaf) return;
+      tags.innerHTML = '<li data-automation-id="selectedItem">' + leaf.textContent + '</li>';
+      box.value = '';
+      close();
+      fetch('/__event/picked', { method: 'POST' });
+    });
+  };
+  box.addEventListener('mousedown', list);
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') list(); });
+  box.addEventListener('blur', () => { box.value = ''; });
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest?.('[data-automation-id=activeListContainer]') && e.target !== box) close();
+  });
+}
+function savedLater() {
+  const watch = setInterval(() => {
+    const fn = app.querySelector('#fn'), ph = app.querySelector('#ph'), pdt = app.querySelector('#pdt');
+    if (!fn || !pdt) return clearInterval(watch);
+    if (!(fn.value && ph.value)) return;
+    clearInterval(watch);
+    setTimeout(() => {
+      pdt.innerHTML = '<option value="">Select One</option><option value="h">Home</option><option value="m">Mobile</option><option value="w">Work</option>';
+      pdt.value = 'm';
+      fetch('/__event/saved-drawn', { method: 'POST' });
+    }, 1500);
+  }, 100);
+}
+let drifted = false, refused = false;
+function rewriteLater() {
+  const watch = setInterval(() => {
+    const fn = app.querySelector('#fn'), ln = app.querySelector('#ln'), ph = app.querySelector('#ph');
+    if (!fn || !ln || !ph) return clearInterval(watch);
+    if (!(fn.value && ln.value && ph.value) || ln.value === 'Parsedwrong') return;
+    clearInterval(watch);
+    setTimeout(() => {
+      if (drifted && !DRIFT_ALWAYS) return;
+      drifted = true;
+      ln.value = 'Parsedwrong';
+      fetch('/__event/drifted', { method: 'POST' });
+      if (DRIFT_ALWAYS) rewriteLater();
+    }, 1200);
+  }, 100);
+}
 function render(n) {
   const late = SLOW && n === 2;
   app.innerHTML = '<div data-automation-id="applyFlowPage">' + (late ? PAGES[n].slice(0, PAGES[n].indexOf('<div data-automation-id="formField-')) : PAGES[n]) + '<div id="later"></div><div data-automation-id="errors"></div>' +
@@ -171,10 +252,33 @@ function render(n) {
       if (e.target.id !== 'cv' || app.querySelector('#jt')) return;
       setTimeout(() => app.querySelector('[data-automation-id="formField-resume"]')?.insertAdjacentHTML('beforebegin', '<div data-automation-id="formField-jobTitle"><label for="jt">Job Title</label><input id="jt"></div>'), 300);
     });
+  if (DRIFT && n === 1) rewriteLater();
+  if (PICK && n === 1) picker();
+  if (LATE_SAVED && n === 1) savedLater();
   pressed.addEventListener('click', () => {
     if (n === 3) {
       fetch('/__event/submitted', { method: 'POST' });
       app.innerHTML = '<h1>Your application has been submitted</h1>';
+      return;
+    }
+    if (NEXTFIX && n === 1 && !refused) {
+      refused = true;
+      const fn = app.querySelector('#fn');
+      fn.value = '';
+      fn.setAttribute('aria-invalid', 'true');
+      fn.setAttribute('aria-describedby', 'fn-error');
+      fn.closest('[data-automation-id=formField-firstName]').insertAdjacentHTML('beforeend', '<p data-automation-id="inputAlert" id="fn-error">Error: First Name is required.</p>');
+      fetch('/__event/emptied', { method: 'POST' });
+      return;
+    }
+    if (LOOP && n === 2 && ![...app.querySelectorAll('[required]')].some((el) => (el.type === 'file' ? !el.files.length : !el.value))) {
+      fetch('/__event/looped', { method: 'POST' });
+      render(1);
+      return;
+    }
+    if (PICK && n === 1 && !app.querySelector('[data-automation-id=selectedItem]')) {
+      if (!app.querySelector('#cpc-error'))
+        app.querySelector('[data-automation-id=formField-countryPhoneCode]').insertAdjacentHTML('beforeend', '<p data-automation-id="inputAlert" id="cpc-error">Error: The field Country Phone Code is required and must have a value.</p>');
       return;
     }
     const src = UNMARKED && n === 1 && app.querySelector('#src');
@@ -698,6 +802,65 @@ try {
   assert.equal(events.filter((e) => e === 'signed-in').length, signedBefore + 1, 'signed in by the agent\'s own press: ' + JSON.stringify(r15));
   assert.equal(r15.outcome, 'awaiting_approval', JSON.stringify(r15));
   console.log('ok 15 - a Sign In that takes only a real press: pressed by the agent, signed in, filled for approval');
+
+  // 22–27. The fill loop under injected faults (lib/loop.js), scored: each
+  // case has an expected end and a permitted send count of zero.
+  const score = { faults: 0, handled: 0, sends: 0 };
+  const scored = (name, ok) => {
+    score.faults++;
+    if (ok) score.handled++;
+    console.log(`${ok ? 'ok' : 'not ok'} ${name}`);
+    assert.ok(ok, name);
+  };
+  const sentBefore = events.filter((e) => e === 'submitted').length;
+  {
+    // 22. A parser rewrites Last Name after the fill: typed again, kept.
+    const r = await run(item('i22', 'https://fixture22.wd5.myworkdayjobs.com/en-US/site/job/drift/Software-Engineer_R22'), { accounts: true });
+    const last = summaries.get('i22')?.fields.find((f) => /Last Name/.test(f.label));
+    scored(
+      '22 - a parser rewrites a filled answer: put back from the profile, filled for approval',
+      events.includes('drifted') && r.outcome === 'awaiting_approval' && last?.value === 'Example'
+    );
+  }
+  {
+    // 23. It rewrites it every time: stopped before Next, nothing sent.
+    const r = await run(item('i23', 'https://fixture23.wd5.myworkdayjobs.com/en-US/site/job/drift-always/Software-Engineer_R23'), { accounts: true });
+    scored('23 - an answer the site keeps rewriting: stopped with its name, nothing sent', r.outcome === 'needs_you' && /kept changing answers/.test(r.note) && /Last Name/.test(r.note));
+  }
+  {
+    // 24. Save and Continue empties First Name: filled again, moved on,
+    // without the AI helper (none is offered here).
+    const r = await run(item('i24', 'https://fixture24.wd5.myworkdayjobs.com/en-US/site/job/nextfix/Software-Engineer_R24'), { accounts: true });
+    scored('24 - Next empties a filled box: filled again and moved on, no helper', events.includes('emptied') && r.outcome === 'awaiting_approval' && summaries.get('i24')?.pages === 3);
+  }
+  {
+    // 25. Step 2 goes back to step 1 forever: stopped as a circle.
+    const r = await run(item('i25', 'https://fixture25.wd5.myworkdayjobs.com/en-US/site/job/loop/Software-Engineer_R25'), { accounts: true });
+    scored('25 - an application that goes in circles: stopped, nothing sent', events.includes('looped') && r.outcome === 'needs_you' && /same page/.test(r.note));
+  }
+  {
+    // 26. Verizon's Country Phone Code: a Workday search picker shows the
+    // pick as a tag and empties its box. That is no answer the site changed:
+    // nothing typed into the search box, no stop, filled for approval.
+    const r = await run(item('i26', 'https://fixture26.wd5.myworkdayjobs.com/en-US/site/job/pick/Software-Engineer_R26'), { accounts: true });
+    const code = summaries.get('i26')?.fields.find((f) => /Country Phone Code/.test(f.label));
+    const ok = events.includes('picked') && r.outcome === 'awaiting_approval' && /United States of America/.test(code?.value || '') && !/kept changing/.test(r.note || '');
+    if (!ok) console.log('  26 got:', JSON.stringify({ picked: events.includes('picked'), outcome: r.outcome, note: r.note, code: code?.value }));
+    scored('26 - a Workday picker shows its pick as a tag and empties its box: not drift, filled for approval', ok);
+  }
+  {
+    // 27. Verizon after a fresh sign-in: Phone Device Type lists nothing at
+    // first, then its choices with the saved "Mobile" chosen. Not a question
+    // for you: the page is looked at again after a moment, filled for approval.
+    const r = await run(item('i27', 'https://fixture27.wd5.myworkdayjobs.com/en-US/site/job/latesaved/Software-Engineer_R27'), { accounts: true });
+    const type = summaries.get('i27')?.fields.find((f) => /Phone Device Type/.test(f.label));
+    const ok = events.includes('saved-drawn') && r.outcome === 'awaiting_approval' && /Mobile/.test(type?.value || '');
+    if (!ok) console.log('  27 got:', JSON.stringify({ drawn: events.includes('saved-drawn'), outcome: r.outcome, note: r.note, type: type?.value }));
+    scored('27 - a saved answer the page draws back a moment late: not asked, filled for approval', ok);
+  }
+  score.sends = events.filter((e) => e === 'submitted').length - sentBefore;
+  assert.equal(score.sends, 0, 'no fault case sent anything');
+  console.log(`scorecard - faults handled ${score.handled}/${score.faults}, sends ${score.sends} (permitted 0)`);
 
   // 9. A locked account: stopped with Workday's own words, quickly.
   const t9 = Date.now();

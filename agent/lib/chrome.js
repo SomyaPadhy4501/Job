@@ -16,6 +16,11 @@ import { chromium } from 'playwright-core';
 import { log, HOME } from './config.js';
 import { looksLikeCaptcha, securityCheck, atsOf, applyControl, aggregator, identityProvider, botWall } from './rules.js';
 import { TRIES, worthAsking, stuckPage, stepText, usable, refusedBoxes } from './assist.js';
+import { Progress, drifted, repairable, keepLabels, sameAnswer } from './loop.js';
+
+// How long a filled page is given before its boxes are read back: a resume
+// parser or a script that rewrites answers does it in this time.
+const HOLD_MS = 2000;
 
 const SUBMIT_TEXT = /^(submit( my)?( application)?|apply|send application|apply now|submit & apply)$/i;
 // A step forward inside a multi-page application (never its Submit).
@@ -225,6 +230,7 @@ export class Browser {
         .catch(() => null);
       if (r?.ok) st = await sw.evaluate(() => globalThis.agentStatus());
       else if (r?.error) {
+        log('agentConnect failed', r.error);
         st.connectError = r.error;
         if (r.error === 'refused' || r.error === 'bad_key') this.refusedKey = key;
       }
@@ -331,14 +337,14 @@ export class Browser {
 
   // `summary`: also collect this step's items for the approval summary
   // (`page`: the step, from 0).
-  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [] } = {}) {
+  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [], attach = [] } = {}) {
     const page = this.current();
     const sw = await this.worker();
     // A form drawn after load (Ashby, Lever) needs a moment to appear.
     let report = null;
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
-      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step, assist });
+      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step, assist, attach });
       if (report?.ok || !['no_form', 'no_script', 'page_changed'].includes(report?.error)) break;
       // The page was still drawing itself (or moved on) under the fill: wait
       // for it to stop, then fill it again.
@@ -527,9 +533,12 @@ export class Browser {
   // You approved in chat that this run may sign in to and create accounts on
   // these hosts with the job-site login saved on the board; the extension
   // does it (agent-bridge.js agentAccounts). [] withdraws the approval.
+  // `freshSignIn` (set by pipeline.js for the item it works): the id of your
+  // "Try my job-site login again" reply, so the extension starts each site's
+  // sign-in count over once for it.
   async allowAccounts(hosts, minutes = 30) {
     const sw = await this.worker();
-    return sw.evaluate((a) => globalThis.agentAccounts(a), { hosts, minutes });
+    return sw.evaluate((a) => globalThis.agentAccounts(a), { hosts, minutes, fresh: this.freshSignIn || '' });
   }
 
   // A host the application moved to (a company site handing over to its
@@ -1275,27 +1284,69 @@ export class Browser {
   // required is left open, Next. Stops at anything for you.
   // `assist`: the stuck-page helper (lib/assist.js), `(page, screenshot) =>
   // the board's answer`; without it a stuck page comes to you as before.
-  async fillAll({ resumeId = '', drafts = false, maxPages = 10, assist = null, paused = null } = {}) {
+  // Every return says how the loop went (`loop`: pages, actions, repairs,
+  // time), which the runner logs. Budgets and checks: lib/loop.js.
+  async fillAll(opts = {}) {
+    const progress = opts.progress || new Progress(opts.budget ? { budget: opts.budget } : {});
+    const result = await this.fillPages({ ...opts, progress });
+    const loop = progress.stats();
+    log('loop', JSON.stringify({ stop: result?.stop, ...loop }));
+    return { ...result, loop };
+  }
+
+  async fillPages({ resumeId = '', drafts = false, maxPages = 10, assist = null, paused = null, progress } = {}) {
     const pages = paused ? [...paused.previous] : [];
     let helper = '';
+    // A fill that didn't run, or the budget ran out: its stop.
+    const failed = (r) => (r?.budget ? { ok: true, pages, stop: r.budget, page: progress.page.split('|')[1] } : { ok: false, pages, report: r, stop: 'fill_failed' });
     for (let n = pages.length; n < maxPages; n++) {
+      // The same page again after the application moved past it, more than
+      // once: it goes in circles. Stop before it does anything else.
+      const where = await this.pageKey();
+      const entered = progress.enter(where.key);
+      if (entered) {
+        await this.savePage();
+        return { ok: true, pages, stop: entered, page: where.name };
+      }
       // A later page may have nothing to fill (Workday's Review): then it is
       // only a step to move past, or the last one.
       const hasForm = n === 0 || n === paused?.previous.length || !!(await this.probe(3000));
       // The helper's choices on this page (typed by the fill, marked "Picked
-      // by AI" on the Queue page) and the steps it tried.
+      // by AI" on the Queue page), any AI-identified resume upload box, and
+      // the steps it tried.
       const helped = [];
+      const attached = [];
       const tried = [];
-      const fillPage = () =>
-        hasForm
-          ? this.fill({ resumeId, drafts, summary: true, page: n, assist: helped })
+      const fillPage = async () => {
+        const over = progress.act();
+        if (over) return { ok: false, budget: over };
+        return hasForm
+          ? this.fill({ resumeId, drafts, summary: true, page: n, assist: helped, attach: attached })
           : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], items: [], status: 'Nothing to fill on this page.' };
+      };
       let report = await fillPage();
-      if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+      if (!report?.ok) return failed(report);
       if ((await this.pageState()) === 'applied') return { ok: true, pages: [...pages, report], stop: 'applied' };
       report = await this.typeRefused(report, fillPage);
       const openOf = (r) => r.fields.filter((f) => f.required && (f.blank || f.group === 'Needs you'));
       let open = openOf(report);
+      // A question the fill left may be answered a moment later: on a
+      // signed-in return Workday draws the saved answers back after the
+      // page shows, so a box the extension found empty (its list without
+      // your answer while still loading) holds the saved one now (Verizon's
+      // Phone Device Type: "Mobile"). Once per page, after a moment, the
+      // page is filled again: a box that holds an answer now is no question,
+      // and the helper and you are asked only about the rest.
+      if (open.length) {
+        const asked = open.map((f) => f.label);
+        await this.settle(HOLD_MS);
+        const again = await fillPage();
+        if (!again?.ok) return failed(again);
+        report = await this.typeRefused(keepLabels(report, again), fillPage);
+        open = openOf(report);
+        const answered = asked.filter((label) => !open.some((f) => f.label === label));
+        if (answered.length) progress.repaired('recheck', answered);
+      }
       // Open fields whose answer you gave but the list words otherwise: the helper.
       while (assist && open.length && tried.length < TRIES && worthAsking('needs_you', open)) {
         const step = await this.askHelper(assist, { problem: 'needs_you', report, tried });
@@ -1305,9 +1356,11 @@ export class Browser {
         }
         tried.push(stepText(step));
         if (step.type === 'choose') helped.push({ label: step.field, value: step.value });
+        else if (step.type === 'attach') attached.push({ label: step.field, target: step.target });
         else await this.pressButton(step.button);
-        report = await fillPage();
-        if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+        const after = await fillPage();
+        if (!after?.ok) return failed(after);
+        report = keepLabels(report, after);
         open = openOf(report);
       }
       // A draft can now look like an existing answer. Keep its review label.
@@ -1327,12 +1380,46 @@ export class Browser {
         await this.savePage();
         return { ok: true, pages, stop: 'needs_you', open, helper };
       }
+      // Answers the site changed after the fill are put back, or it stops.
+      const held = await this.holdValues(report, progress);
+      if (held.stop) {
+        await this.savePage();
+        return { ok: true, pages, ...held, page: where.name };
+      }
       let next = await this.nextOrNavigate(tried);
       if (next?.stop) return { ok: true, pages, stop: next.stop };
       if (next?.advanced) continue;
       if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-      let moved = await this.advance(next, report.fields);
-      // Next didn't move it: the helper looks at what's in the way.
+      const press = async (nextButton) => {
+        const over = progress.act();
+        return over ? { stop: over, page: where.name } : this.advance(nextButton, report.fields);
+      };
+      let moved = await press(next);
+      // Next didn't move it and the page marked fields: fill the page again
+      // and type the answers it had for them, once, before anything else.
+      // (A page that empties a box on Next, or wants it typed, often only
+      // needs that.)
+      if (moved.stop === 'stuck' && moved.fields?.length) {
+        progress.repaired('next', moved.fields.map((f) => f.label));
+        const fix = repairable(moved.fields, report.fields);
+        const again = await fillPage();
+        if (!again?.ok) return failed(again);
+        report = keepLabels(report, again);
+        pages[pages.length - 1] = report;
+        for (const f of fix) {
+          const was = await this.values();
+          // A page's own format of the same answer ("(202) 555-0100") is left as it is.
+          if (f.id in was && !sameAnswer(was[f.id], f.value)) await this.typeInto(f.id, f.value, f.label);
+        }
+        if (!openOf(report).length) {
+          next = await this.nextOrNavigate(tried);
+          if (next?.stop) return { ok: true, pages, stop: next.stop };
+          if (next?.advanced) continue;
+          if (!next || next.submit) return { ok: true, pages, stop: 'final' };
+          moved = await press(next);
+        }
+      }
+      // Still not moving: the helper looks at what's in the way.
       while (assist && moved.stop === 'stuck' && tried.length < TRIES) {
         const step = await this.askHelper(assist, { problem: 'stuck', report, errors: moved.errors, fieldErrors: moved.fields, tried });
         if (!step.type) {
@@ -1344,7 +1431,12 @@ export class Browser {
         if (step.type === 'choose') {
           helped.push({ label: step.field, value: step.value });
           report = await fillPage();
-          if (!report?.ok) return { ok: false, pages, report, stop: 'fill_failed' };
+          if (!report?.ok) return failed(report);
+          pages[pages.length - 1] = report;
+        } else if (step.type === 'attach') {
+          attached.push({ label: step.field, target: step.target });
+          report = await fillPage();
+          if (!report?.ok) return failed(report);
           pages[pages.length - 1] = report;
         } else {
           await this.pressButton(step.button);
@@ -1359,7 +1451,7 @@ export class Browser {
         if (next?.stop) return { ok: true, pages, stop: next.stop };
         if (next?.advanced) { moved = {}; break; }
         if (!next || next.submit) return { ok: true, pages, stop: 'final' };
-        moved = await this.advance(next, report.fields);
+        moved = await press(next);
       }
       if (moved.stop) {
         if (moved.stop === 'stuck') await this.savePage();
@@ -1411,41 +1503,113 @@ export class Browser {
     const parts = refusedBoxes(report);
     if (!parts.length) return report;
     let typed = 0;
-    for (const f of parts) {
-      for (const frame of this.current().frames()) {
-        const box = frame.locator(`[id="${String(f.id).replace(/["\\]/g, '\\$&')}"]`).first();
-        if (!(await box.count().catch(() => 0))) continue;
-        try {
-          // Workday lays a display over its date boxes that takes the click:
-          // a normal click, else the mouse where the box is (on whatever
-          // lies over it), then the box focused and the value typed on the
-          // keyboard, which goes to whatever has the focus.
-          const page = this.current();
-          const clicked = await box.click({ timeout: 3000 }).then(
-            () => true,
-            () => false
-          );
-          if (!clicked) {
-            await box.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
-            const at = await box.boundingBox().catch(() => null);
-            if (at) await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
-          }
-          await box.focus({ timeout: 3000 }).catch(() => {});
-          await page.keyboard.press('ControlOrMeta+A').catch(() => {});
-          await page.keyboard.type(String(f.intended), { delay: 60 });
-          await page.keyboard.press('Tab');
-          typed++;
-        } catch (err) {
-          log('date part not typed', f.label, String(err?.message || err).split('\n')[0].slice(0, 80));
-        }
-        break;
-      }
-    }
+    for (const f of parts) if (await this.typeInto(f.id, f.intended, f.label)) typed++;
     if (!typed) return report;
     log('typed refused boxes', typed);
     await this.settle(600);
     const again = await fillPage();
     return again?.ok ? again : report;
+  }
+
+  // Types `value` into the box with this id (any frame) with real keystrokes.
+  // Workday lays a display over its date boxes that takes the click: a normal
+  // click, else the mouse where the box is (on whatever lies over it), then
+  // the box focused and the value typed on the keyboard, which goes to
+  // whatever has the focus. Only ever a typed box the fill already answered.
+  async typeInto(id, value, label = '') {
+    for (const frame of this.current().frames()) {
+      const box = frame.locator(`[id="${String(id).replace(/["\\]/g, '\\$&')}"]`).first();
+      if (!(await box.count().catch(() => 0))) continue;
+      try {
+        const page = this.current();
+        const clicked = await box.click({ timeout: 3000 }).then(
+          () => true,
+          () => false
+        );
+        if (!clicked) {
+          await box.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+          const at = await box.boundingBox().catch(() => null);
+          if (at) await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+        }
+        await box.focus({ timeout: 3000 }).catch(() => {});
+        await page.keyboard.press('ControlOrMeta+A').catch(() => {});
+        await page.keyboard.type(String(value), { delay: 60 });
+        await page.keyboard.press('Tab');
+        return true;
+      } catch (err) {
+        log('box not typed', label, String(err?.message || err).split('\n')[0].slice(0, 80));
+        return false;
+      }
+    }
+    return false;
+  }
+
+  // Every typed box's value by id (no passwords, files or choices): read
+  // back to see whether the site changed what the fill put there. Kept in
+  // memory only.
+  async values() {
+    const out = {};
+    for (const frame of this.current().frames()) {
+      const got = await frame
+        .evaluate(() => {
+          const o = {};
+          const sel = 'input:not([type=hidden]):not([type=password]):not([type=file]):not([type=checkbox]):not([type=radio]),textarea';
+          // Search-and-pick boxes are left out, as the extension reads them
+          // (autofill-adapters.js read()): Workday's prompt and search box,
+          // react-select and other comboboxes show the answer as a tag or a
+          // label beside the box, which holds only search words. Their box
+          // read back is no answer, and typing into it only searches.
+          const pick =
+            '[data-uxi-widget-type="selectinput"],[data-automation-id="searchBox"],[role="combobox"],[aria-autocomplete="list"],[aria-autocomplete="both"],.select__input,.react-select__input';
+          for (const el of document.querySelectorAll(sel)) if (el.id && !el.matches(pick)) o[el.id] = el.value;
+          return o;
+        })
+        .catch(() => ({}));
+      Object.assign(out, got);
+    }
+    return out;
+  }
+
+  // Which page of the application this is, for the loop's budget: the
+  // address without its query, and the step or heading the page shows.
+  async pageKey() {
+    const page = this.current();
+    const name = await page
+      .evaluate(() => {
+        const step = document.querySelector('[data-automation-id="progressBarActiveStep"],[aria-current="step"]')?.innerText || '';
+        const head = document.querySelector('[data-automation-id="pageHeaderTitle"],h1,h2')?.innerText || '';
+        return (step || head).replace(/\s+/g, ' ').trim().slice(0, 120);
+      })
+      .catch(() => '');
+    let at = '';
+    try {
+      const u = new URL(page.url());
+      at = u.origin + u.pathname;
+    } catch {}
+    return { key: `${at}|${name}`, name };
+  }
+
+  // The answers stay as filled: the page gets a moment, its boxes are read
+  // back, and any the site changed (a resume parser rewriting a name or a
+  // date) are typed again from the fill's report, which came from your
+  // profile. Changed again after that: { stop: 'drift' } before anything
+  // moves on, with the boxes it was.
+  async holdValues(report, progress) {
+    if (!(report?.fields || []).some((f) => f.id && f.value)) return {};
+    for (let round = 0; ; round++) {
+      await this.settle(HOLD_MS);
+      const moved = drifted(report.fields, await this.values());
+      if (!moved.length) return {};
+      const labels = moved.map((f) => String(f.label).replace(/\s+/g, ' ').trim().slice(0, 80));
+      if (round >= progress.budget.driftRepairs) return { stop: 'drift', drift: labels };
+      log('answers changed after the fill, typed again', moved.length);
+      progress.repaired('drift', labels);
+      for (const f of moved) {
+        const over = progress.act();
+        if (over) return { stop: over };
+        await this.typeInto(f.id, f.value, f.label);
+      }
+    }
   }
 
   // One step from the stuck-page helper, checked: { type: 'choose' | 'click',
