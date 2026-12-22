@@ -248,6 +248,12 @@ test('a range asks its low end, spelled out or not', () => {
   assert.strictEqual(req('Requirements: between one and three years of experience in software engineering'), 1);
   assert.strictEqual(req('Requirements: one or two years of experience with Python'), 1);
   assert.strictEqual(req('Requirements: one (1) to three (3) years of experience in software development'), 1);
+  // Carbon Robotics "Sr. Software Engineer, Embedded Systems": the product's
+  // payback is no requirement (read as 3, then as 1 once ranges were read).
+  assert.strictEqual(req('Growers achieve weed control cost reductions of up to 80% and crop yield increases of 5–50%, with payback in one to three years.'), null);
+  // Banner Health "Cybersecurity Engineer II": "preferably in healthcare" names a field; the 4 years are required.
+  assert.strictEqual(req('Four to six years of experience of enterprise-scale information security engineering, preferably in healthcare. Must also possess one to three years’ experience in a healthcare environment or an equivalent combination of relevant education, technical, business and healthcare experience.'), 4);
+  assert.strictEqual(req('Requirements: 3+ years of Python experience preferred. 1+ year of SQL experience.'), 1, 'years the posting calls preferred stay preferred');
   // Not ranges: "N or more years", a degree path's "or".
   assert.strictEqual(req('Requirements: five or more years of experience in software development'), 5);
   assert.strictEqual(req("Bachelor's degree and 4 or more years of experience, or Master's degree and 2 years of experience"), 4);

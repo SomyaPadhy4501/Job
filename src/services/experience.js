@@ -71,8 +71,10 @@ const NOT_EXPERIENCE_AFTER =
 //   "Contract Duration: 1 year"                                 — SBT Global, a contract
 //   "…in 1 year here than 10 years in another place"            — a comparison
 //   "we have over 15 years of experience in fintech"            — the company's own
+//   "with payback in one to three years"                        — Carbon Robotics, a product's return
+// Each also covers a range's second number ("within 1-2 years").
 const NOT_EXPERIENCE_BEFORE =
-  /(?:\b(?:after|every|each|per|within|first|next)|\b(?:duration|contract(?:\s+(?:length|term))?|term|assignment)\s*:?|(?<!\b(?:more|less|fewer|greater|longer|no\s+less|not\s+less)\s)\bthan|\b(?:we|our\s+(?:team|company|founders?|leaders(?:hip)?))\s+(?:have|has|bring|brings)(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$/i;
+  /(?:\b(?:after|every|each|per|within|first|next)|\b(?:duration|contract(?:\s+(?:length|term))?|term|assignment)\s*:?|\bpayback(?:\s+period)?(?:\s+(?:in|of|under))?|(?<!\b(?:more|less|fewer|greater|longer|no\s+less|not\s+less)\s)\bthan|\b(?:we|our\s+(?:team|company|founders?|leaders(?:hip)?))\s+(?:have|has|bring|brings)(?:\s+(?:over|more\s+than|nearly|almost))?)(?:\s*\d{1,2}\s*(?:-|–|—|to|or))?\s*$/i;
 
 // "With 20+ years of experience, Acme is the leader in…": the employer's
 // experience, opening a sentence about itself.
@@ -262,9 +264,11 @@ function clauseAfter(t, mention, ceiling) {
 }
 
 // A requirement the posting itself calls optional: "2+ years of Go preferred",
-// "5+ years (preferred)", "Ideally 3+ years", "Bonus: 4+ years".
+// "5+ years (preferred)", "Ideally 3+ years", "Bonus: 4+ years". Not a field
+// it would rather see: "Four to six years of … security engineering,
+// preferably in healthcare" asks 4 (Banner Health).
 const PREFERRED_AFTER =
-  /\b(?:preferred|preferably|(?:is|are|would\s+be)\s+(?:a\s+|an\s+)?(?:big\s+|huge\s+|strong\s+|definite\s+)?(?:plus|bonus|advantage|asset)|a\s+plus\b|nice[\s-]to[\s-]have|desired|desirable|advantageous|beneficial|helpful|not\s+required|optional)\b/i;
+  /\b(?:preferred|preferably(?!\s+(?:in|with|within|at|from|on|using|for|as|across|including|working|an?|the)\b)|(?:is|are|would\s+be)\s+(?:a\s+|an\s+)?(?:big\s+|huge\s+|strong\s+|definite\s+)?(?:plus|bonus|advantage|asset)|a\s+plus\b|nice[\s-]to[\s-]have|desired|desirable|advantageous|beneficial|helpful|not\s+required|optional)\b/i;
 const PREFERRED_BEFORE =
   /\b(?:ideally|preferably|optionally|even\s+better|bonus(?:\s+points)?\s*(?:if|:)|nice[\s-]to[\s-]have\s*:?|(?:a\s+)?plus\s*:|preferred\s*:|desired\s*:)[^.;]{0,60}$/i;
 
