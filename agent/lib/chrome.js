@@ -475,8 +475,33 @@ export class Browser {
     if (!target) return { pressed: false, confirmed: false, why: 'No submit button found.' };
     const before = page.url();
     await target.scrollIntoViewIfNeeded().catch(() => {});
-    await target.click({ timeout: 10_000 });
-    log('submit pressed', before);
+    try {
+      await target.click({ timeout: 10_000 });
+      log('submit pressed', before);
+    } catch (err) {
+      // Workday places a transparent click_filter div over pageFooterNextButton
+      // Submit; Playwright refuses to click the button under it. Only fall back
+      // to a real mouse press when click() never fired and the cover is transparent.
+      if (!/intercepts pointer events/i.test(String(err?.message || ''))) throw err;
+      const box = await target.boundingBox();
+      if (!box) return { pressed: false, confirmed: false, why: 'The Submit button isn’t visible.' };
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      const cover = await target.evaluate((btn, { x, y }) => {
+        const el = document.elementFromPoint(x, y);
+        if (!el || el === btn || btn.contains(el)) return { transparent: true, id: '' };
+        const bg = getComputedStyle(el).backgroundColor || '';
+        const transparent =
+          el.getAttribute('data-automation-id') === 'click_filter' ||
+          getComputedStyle(el).opacity === '0' ||
+          bg === 'transparent' ||
+          /rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)/.test(bg);
+        return { transparent, id: el.getAttribute('data-automation-id') || el.tagName.toLowerCase() };
+      }, { x: cx, y: cy });
+      if (!cover.transparent) return { pressed: false, confirmed: false, why: 'Something is covering the Submit button.' };
+      await page.mouse.click(cx, cy);
+      log('submit pressed mouse (overlay)', cover.id || 'div', before);
+    }
     // Up to 30 s for a confirmation: new text, a new address, or the form gone.
     let until = Date.now() + 30_000;
     let resubmitted = false;
