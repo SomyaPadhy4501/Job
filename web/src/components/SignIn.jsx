@@ -56,6 +56,7 @@ export default function SignIn({ title = 'Sign in', reason, onDone }) {
           client_id: config.clientId,
           nonce: config.nonce,
           ux_mode: 'popup',
+          use_fedcm_for_button: true,
           callback: async ({ credential }) => {
             setBusy(true);
             setError('');

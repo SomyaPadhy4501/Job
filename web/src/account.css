@@ -79,6 +79,7 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .signin-card { max-width: 440px; display: flex; flex-direction: column; gap: 12px; }
 .signin-card h2 { margin: 0; }
 .signin-card p { margin: 0; }
+.gsi-button { align-self: flex-start; }
 .gsi-button:empty { display: none; }
 .dev-login { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .dev-login .field { width: 100%; }
