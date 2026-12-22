@@ -21,12 +21,14 @@ GitHub Actions), so the tagging moved to the site.
 3. Each call (`src/services/ai-tagger.js` `tagStored`, 45 s budget) reads US
    postings the model hasn't read yet: entry and mid-level first, then newest,
    first seen within the board's 30 days, hidden ones left out (a refusal or
-   clearance the rules read stands whatever the model says). Four requests at
-   a time over the paced pool: about 17 postings a call (measured).
-4. For each, the model (`src/services/ai-tags.js`) returns role, specialty,
-   sponsorship reason and the verbatim JD sentence as evidence. `validate()`
-   rejects answers whose evidence isn't really in the JD or doesn't support the
-   verdict, and gives the model one correction.
+   clearance the rules read stands whatever the model says). Postings go
+   **six to a request** (`AI_TAG_BATCH`, see "Batching"), four requests at a
+   time over the paced pool.
+4. For each posting, the model (`src/services/ai-tags.js`) returns role,
+   specialty, sponsorship reason and the verbatim JD sentence as evidence.
+   `validate()` checks each answer against that posting's own JD: it rejects
+   answers whose evidence isn't really in the JD or doesn't support the
+   verdict, and gives the model one correction for that posting alone.
 5. The verdict is saved with `ai_tag_key` = `<version>:md5(title|description)`
    of the text it read (migration 028), the model's name and the quote.
 
@@ -47,6 +49,38 @@ text changes, so an edited posting is read again. `backfill-derived` and
 and is marked `<version>-no:…`, so it isn't asked again until its text changes.
 Postings a call didn't reach (time budget, Gemini overloaded, every model's
 daily quota spent) stay unread and are read by a later call.
+
+## Batching
+
+Gemini's free tier counts requests a day, not postings: one request per
+posting spent both models' daily quota after about 470 postings
+(2026-12-22: the 08:17 UTC run tagged 354 and hit the quota at call 24 of 40,
+the 16:13 run tagged 12), so the 9,419-posting backlog would take about 20
+days. One request now carries several postings:
+
+- `classifyBatch` sends postings as a JSON array with ids `1`..`N` under a
+  batched system prompt (the same rules as the one-posting prompt, which is
+  unchanged and still used for corrections). The strict schema asks for
+  exactly `N` results and limits each `id` to the ids sent.
+- Each answer is matched to its posting by id and validated against **that
+  posting's** excerpt, so a quote copied from another posting in the batch is
+  rejected. A rejected answer gets its one correction alone (the one-posting
+  prompt with that answer and the check it failed). A posting the reply left
+  out, or answered twice, is asked alone from the start.
+- A batch stops growing at 6 postings or about 40,000 characters of JD text
+  (each JD is cut to 9,000 first). The stall limit grows 2 s per extra posting.
+- A batched request that fails as a whole (503s, stall, spent quota, the
+  call's budget) fails all its postings the same way: they stay unread.
+- Each call reports `requests` (answered requests, corrections included)
+  beside `asked`/`tagged`, so postings per request can be read off the log.
+- A call reads up to 200 unread postings from the DB (was 60).
+
+**Measured:** not yet. The batched prompt has passed only the unit tests and
+`--fixture`; `npm run tags:check` (7 labeled postings) and the 40-posting
+comparison against stored one-posting verdicts are still to run with the
+Gemini key. Expected if corrections stay as rare as before: about 5 postings
+per request, so roughly 2,000+ postings a day on the same quota instead of
+about 470.
 
 ## Models and limits
 
@@ -78,6 +112,7 @@ the next day's runs.
 | `AI_TAG_MODELS` | Vercel env, optional | Comma-separated model ids replacing the pool. |
 | `AI_TAG_RPM` | Vercel env, optional | Requests a minute per model (default 15, the free tier). |
 | `AI_TAG_CONCURRENCY` | Vercel env, optional | Requests in flight at once (default 4 for Gemini, 1 for `AI_MODEL_URL`). |
+| `AI_TAG_BATCH` | Vercel env, optional | Postings per request, 1-10 (default 6 for Gemini, 1 for `AI_MODEL_URL`). `1` goes back to one posting a request. |
 | `AI_TAG_CALL_SECONDS` | Vercel env, optional | One call's budget, 5-50 (default 45; the function's `maxDuration` is 60). |
 | `AI_MODEL_URL`, `AI_MODEL`, `AI_API_KEY`, `AI_STRUCTURED` | Vercel env, optional | Any other OpenAI-compatible chat endpoint instead of Gemini (wins when set). |
 | `CRON_SECRET` | repo secret + Vercel | The only secret the workflow sends. |
@@ -89,12 +124,13 @@ models change enough that every posting should be read again.
 
 ```sh
 npm run tags:check     # the configured model on 7 labeled postings (no DB); needs GEMINI_API_KEY in .env
+AI_TAG_BATCH=1 npm run tags:check   # the same, one posting a request
 ```
 
 The endpoint runs locally too (`npm start`, then `POST /admin/ai-tag` with
 `Authorization: Bearer $CRON_SECRET`) against SQLite or `DATABASE_URL`.
 
-Each call logs `tags.call` with `asked`, `tagged`, `failed`, `saved`,
+Each call logs `tags.call` with `asked`, `tagged`, `failed`, `saved`, `requests`,
 `remaining`, `unavailable`, `quota`, `byModel`, `setAside`, `roleChanged`,
 `sponsorshipChanged`; the workflow prints each reply.
 

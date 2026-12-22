@@ -22,6 +22,12 @@ const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat
 // so tagging never spends the quota of features people wait on.
 const GEMINI_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'];
 const FREE_RPM = 15;
+// Postings per request (AI_TAG_BATCH). The free tier's daily quota counts
+// requests, so a batch of N reads N times as many postings a day
+// (AI_TAGGING.md, "Batching"). Another endpoint gets one posting a request
+// unless AI_TAG_BATCH says otherwise.
+const GEMINI_BATCH = 6;
+const batchOf = (raw, fallback) => (Number(raw) >= 1 ? Math.min(10, Math.floor(Number(raw))) : fallback);
 
 const list = (s) => String(s || '').split(',').map((m) => m.trim()).filter(Boolean);
 
@@ -46,6 +52,7 @@ function modelOptions(env = process.env) {
       key: env.AI_API_KEY?.trim() || undefined,
       structured: env.AI_STRUCTURED === 'true', timeout: 30000, rpm,
       concurrency: Number(env.AI_TAG_CONCURRENCY) > 0 ? Number(env.AI_TAG_CONCURRENCY) : 1,
+      batch: batchOf(env.AI_TAG_BATCH, 1),
     };
   }
   const key = env.GEMINI_API_KEY?.trim();
@@ -54,7 +61,8 @@ function modelOptions(env = process.env) {
   // Requests in flight at once: answers take 0.6-7 s and some stall, so one at
   // a time used a fraction of the per-minute quota (6 postings in 45 s).
   const concurrency = Number(env.AI_TAG_CONCURRENCY) > 0 ? Number(env.AI_TAG_CONCURRENCY) : 4;
-  return { endpoint: GEMINI_URL, models, model: models[0], key, structured: true, timeout: 30000, rpm, concurrency };
+  const batch = batchOf(env.AI_TAG_BATCH, GEMINI_BATCH);
+  return { endpoint: GEMINI_URL, models, model: models[0], key, structured: true, timeout: 30000, rpm, concurrency, batch };
 }
 
 // True when modelOptions() would succeed: the endpoint answers 503 otherwise.
@@ -67,4 +75,4 @@ function configured(env = process.env) {
   }
 }
 
-module.exports = { modelOptions, configured, GEMINI_MODELS };
+module.exports = { modelOptions, configured, GEMINI_MODELS, GEMINI_BATCH };

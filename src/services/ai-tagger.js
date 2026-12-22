@@ -17,7 +17,7 @@
 //     again until its text changes. Postings a call didn't reach (budget, a
 //     model outage, every model's quota spent) stay unread for the next call.
 
-const { classify, modelPool } = require('./ai-tags');
+const { classify, classifyBatch, modelPool } = require('./ai-tags');
 const { tagKey, noTagKey } = require('./tag-key');
 const { approvalsFor, normSlug, USCIS_THRESHOLD } = require('./classifier');
 const { deriveRestriction } = require('./clearance');
@@ -60,6 +60,10 @@ const OUTAGE = /HTTP (?:408|429|5\d\d)|fetch failed|timeout|aborted|ECONN|ENOTFO
 const MISCONFIGURED = /HTTP (?:400|401|403)/;
 // A request needs about this long; a call doesn't start one with less left.
 const MIN_REQUEST_MS = 3000;
+// One batched request carries at most this many postings, and stops growing
+// at about this much JD text (each JD is cut to 9,000 characters first).
+const BATCH_MAX = 10;
+const BATCH_CHARS = 40000;
 
 /**
  * Tags up to `limit` unread postings within `budgetMs`.
@@ -69,16 +73,20 @@ const MIN_REQUEST_MS = 3000;
  * @param {number} opts.budgetMs  no request starts after this much time
  * @param {number} opts.limit     postings read from the store
  * @param {string} opts.since     ISO time: only postings first seen since
- * @param {Function} [opts.infer] test double for the model call
+ * @param {Function} [opts.infer] test double for the one-posting model call
+ * @param {Function} [opts.inferBatch] test double for the batched model call
  * @param {Function} [opts.onTag] (row, ruleTags, modelTag, job) after each accepted verdict
  * @param {Function} [opts.onError] (row, err) after each failed posting
  * @returns {Promise<object>} counts for the log and the caller
  */
-async function tagStored({ store, options, budgetMs, limit, since, infer, onTag, onError }) {
+async function tagStored({ store, options, budgetMs, limit, since, infer, inferBatch, onTag, onError }) {
   const deadline = Date.now() + budgetMs;
   const pool = options.pool || modelPool(options.models || [options.model], options.rpm);
+  const requestsBefore = pool.requests || 0;
+  // Postings per request (options.batch, model-options.js; 1 when unset).
+  const size = Math.max(1, Math.min(BATCH_MAX, Math.floor(options.batch) || 1));
   const stats = {
-    asked: 0, tagged: 0, failed: 0, saved: 0, remaining: 0, unavailable: false, quota: false,
+    asked: 0, tagged: 0, failed: 0, saved: 0, remaining: 0, requests: 0, unavailable: false, quota: false,
     roleChanged: 0, sponsorshipChanged: 0, byModel: {}, setAside: [], roles: {}, sponsorship: {},
   };
   const { rows, remaining } = await store.unreadForTags({ limit, since });
@@ -87,63 +95,98 @@ async function tagStored({ store, options, budgetMs, limit, since, infer, onTag,
   let stop = false;
   let fatal = null;
 
-  // One posting. Sets `stop` on an outage or spent quota, `fatal` on a refused key.
-  async function one(row) {
-    stats.asked++;
+  // An accepted verdict.
+  function accept(row, tag) {
+    const job = { ...row };
+    const rules = { role_type: row.role_type, sponsorship: row.sponsorship, restriction: row.restriction };
+    applyTag(job, tag);
+    const model = tag.model || options.model;
+    writes.push({
+      id: row.id, text_md5: row.text_md5, key: tagKey(row.job_title, row.description), model, quote: tag.quote,
+      role_type: job.role_type, sponsorship: job.sponsorship, restriction: job.restriction ?? '',
+    });
+    stats.tagged++;
+    stats.byModel[model] = (stats.byModel[model] || 0) + 1;
+    if (job.role_type !== rules.role_type) stats.roleChanged++;
+    if (job.sponsorship !== rules.sponsorship) stats.sponsorshipChanged++;
+    stats.roles[job.role_type] = (stats.roles[job.role_type] || 0) + 1;
+    stats.sponsorship[tag.reason] = (stats.sponsorship[tag.reason] || 0) + 1;
+    onTag?.(row, rules, tag, job);
+  }
+
+  // A posting without a verdict. Sets `stop` on an outage or spent quota,
+  // `fatal` on a refused key.
+  function reject(row, err) {
+    onError?.(row, err);
+    if (MISCONFIGURED.test(err.message)) {
+      fatal = new Error(`AI model rejected the request (${err.message}); check GEMINI_API_KEY / AI_TAG_MODELS`);
+      stop = true;
+      return;
+    }
+    // Cut off by this call's own budget, or no model slot left inside it:
+    // left for the next call, and no outage.
+    if (err.budget || (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS)) {
+      stats.asked--;
+      if (err.budget) stop = true;
+      return;
+    }
+    if (OUTAGE.test(err.message) || err.name === 'TimeoutError') {
+      stats.asked--;
+      stats.unavailable = true;
+      stats.quota ||= /no model left/.test(err.message);
+      stop = true;
+      return;
+    }
+    // The model answered, but twice not in a way validate() accepts.
+    stats.failed++;
+    writes.push({ id: row.id, text_md5: row.text_md5, key: noTagKey(row.job_title, row.description), model: err.model || options.model });
+  }
+
+  // One request's postings: one, or a batch (classifyBatch). A batched
+  // request that fails as a whole (outage, quota, budget) fails every posting
+  // in it the same way, so they all stay unread.
+  async function one(batch) {
+    stats.asked += batch.length;
+    const timeout = Math.max(1000, Math.min(options.timeout ?? 30000, deadline - Date.now()));
+    const settings = { ...options, pool, until: deadline, timeout };
+    let outcomes;
     try {
-      const timeout = Math.max(1000, Math.min(options.timeout ?? 30000, deadline - Date.now()));
-      const tag = await classify(row, { ...options, pool, until: deadline, timeout }, infer);
-      const job = { ...row };
-      const rules = { role_type: row.role_type, sponsorship: row.sponsorship, restriction: row.restriction };
-      applyTag(job, tag);
-      const model = tag.model || options.model;
-      writes.push({
-        id: row.id, text_md5: row.text_md5, key: tagKey(row.job_title, row.description), model, quote: tag.quote,
-        role_type: job.role_type, sponsorship: job.sponsorship, restriction: job.restriction ?? '',
-      });
-      stats.tagged++;
-      stats.byModel[model] = (stats.byModel[model] || 0) + 1;
-      if (job.role_type !== rules.role_type) stats.roleChanged++;
-      if (job.sponsorship !== rules.sponsorship) stats.sponsorshipChanged++;
-      stats.roles[job.role_type] = (stats.roles[job.role_type] || 0) + 1;
-      stats.sponsorship[tag.reason] = (stats.sponsorship[tag.reason] || 0) + 1;
-      onTag?.(row, rules, tag, job);
-    } catch (err) {
-      onError?.(row, err);
-      if (MISCONFIGURED.test(err.message)) {
-        fatal = new Error(`AI model rejected the request (${err.message}); check GEMINI_API_KEY / AI_TAG_MODELS`);
-        stop = true;
-        return;
-      }
-      // Cut off by this call's own budget, or no model slot left inside it:
-      // left for the next call, and no outage.
-      if (err.budget || (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS)) {
-        stats.asked--;
-        if (err.budget) stop = true;
-        return;
-      }
-      if (OUTAGE.test(err.message) || err.name === 'TimeoutError') {
-        stats.asked--;
-        stats.unavailable = true;
-        stats.quota ||= /no model left/.test(err.message);
-        stop = true;
-        return;
-      }
-      // The model answered, but twice not in a way validate() accepts.
-      stats.failed++;
-      writes.push({ id: row.id, text_md5: row.text_md5, key: noTagKey(row.job_title, row.description), model: err.model || options.model });
+      outcomes = size === 1
+        ? [{ row: batch[0], tag: await classify(batch[0], settings, infer) }]
+        : await classifyBatch(batch, settings, inferBatch, infer);
+    } catch (error) {
+      outcomes = batch.map((row) => ({ row, error }));
+    }
+    for (const { row, tag, error } of outcomes) {
+      if (error) reject(row, error);
+      else accept(row, tag);
     }
   }
 
-  // `options.concurrency` postings at a time (model-options.js; 1 when unset),
+  // The next request's postings: up to `size`, within BATCH_CHARS of JD text.
+  function take() {
+    const batch = [rows[next++]];
+    let chars = Math.min(9000, batch[0].description?.length || 0);
+    while (batch.length < size && next < rows.length) {
+      const more = Math.min(9000, rows[next].description?.length || 0);
+      if (chars + more > BATCH_CHARS) break;
+      chars += more;
+      batch.push(rows[next++]);
+    }
+    return batch;
+  }
+
+  // `options.concurrency` requests at a time (model-options.js; 1 when unset),
   // sharing one paced pool, so each model still stays within its quota.
   const worker = async () => {
-    while (!stop && next < rows.length && deadline - Date.now() >= MIN_REQUEST_MS) await one(rows[next++]);
+    while (!stop && next < rows.length && deadline - Date.now() >= MIN_REQUEST_MS) await one(take());
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency || 1, rows.length)) }, worker));
+  const workers = Math.max(1, Math.min(options.concurrency || 1, Math.ceil(rows.length / size)));
+  await Promise.all(Array.from({ length: workers }, worker));
   if (fatal) throw fatal;
   stats.saved = writes.length ? await store.saveTags(writes) : 0;
   stats.remaining = Math.max(0, remaining - stats.saved);
+  stats.requests = (pool.requests || 0) - requestsBefore;
   stats.setAside = pool.models.filter((m) => m.out).map((m) => `${m.id}: ${m.out}`);
   return stats;
 }

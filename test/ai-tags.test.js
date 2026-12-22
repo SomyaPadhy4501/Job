@@ -2,9 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, validate, excerpt, requestModel, modelPool } = require('../src/services/ai-tags');
+const { classify, classifyBatch, validate, excerpt, requestModel, requestBatch, modelPool } = require('../src/services/ai-tags');
 const { tagStored, sponsorshipFor } = require('../src/services/ai-tagger');
-const { modelOptions, configured, GEMINI_MODELS } = require('../src/services/model-options');
+const { modelOptions, configured, GEMINI_MODELS, GEMINI_BATCH } = require('../src/services/model-options');
 const { tagKey, noTagKey, textMd5 } = require('../src/services/tag-key');
 const samples = require('./tag-examples.json');
 
@@ -254,4 +254,113 @@ test('several postings run at once, and side-by-side requests never share a paci
   }
   starts.sort((a, b) => a - b);
   for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 900, `slot ${i} came ${starts[i] - starts[i - 1]} ms after the last`);
+});
+
+// A batched model double: answers each posting with its sample's label.
+const answerAll = async (postings) => Promise.all(postings.map(answer));
+
+test('one request carries several postings, each validated against its own JD', async () => {
+  const rows = samples.slice(0, 4);
+  const refused = samples.find((s) => s.expected.reason === 'refused');
+  const silent = samples.findIndex((s, i) => i < 4 && s.expected.reason === 'silent');
+  assert.ok(refused && silent >= 0, 'fixture needs a refused sample and a silent one among the first 4');
+  let batches = 0;
+  const alone = [];
+  const outcomes = await classifyBatch(rows, { model: 'fixture', timeout: 30000 }, async (postings) => {
+    batches++;
+    assert.equal(postings.length, 4);
+    const answers = await answerAll(postings);
+    // Posting `silent` gets another posting's refusal quote: not in its own JD.
+    answers[silent] = { ...answers[silent], reason: 'refused', quote: refused.expected.quote };
+    answers[3 === silent ? 2 : 3] = null; // left out of the reply
+    return answers;
+  }, async (posting, settings, correction) => {
+    alone.push({ title: posting.job_title, correction: correction?.problem || null });
+    return answer(posting);
+  });
+  assert.equal(batches, 1);
+  assert.equal(outcomes.length, 4);
+  for (const [i, o] of outcomes.entries()) {
+    assert.equal(o.row, rows[i]);
+    assert.ok(o.tag, `${rows[i].apply_url}: ${o.error?.message}`);
+    assert.equal(o.tag.reason, rows[i].expected.reason);
+  }
+  // The wrong quote earned one correction alone; the missing answer was asked alone from the start.
+  const missing = 3 === silent ? 2 : 3;
+  assert.deepEqual(alone.sort((a, b) => a.title.localeCompare(b.title)), [
+    { title: rows[silent].job_title, correction: 'Evidence does not match the posting' },
+    { title: rows[missing].job_title, correction: null },
+  ].sort((a, b) => a.title.localeCompare(b.title)));
+
+  // An answer rejected again after its correction fails that posting only.
+  const twice = await classifyBatch(rows.slice(0, 2), { model: 'fixture', timeout: 30000 },
+    async (postings) => [await answer(postings[0]), { role_type: 'SWE', specialty: '', reason: 'offered', quote: 'nowhere' }],
+    async () => ({ role_type: 'SWE', specialty: '', reason: 'offered', quote: 'nowhere' }));
+  assert.ok(twice[0].tag);
+  assert.match(twice[1].error.message, /Evidence/);
+
+  // The batched request failing as a whole rejects: every posting stays unread.
+  await assert.rejects(classifyBatch(rows, { model: 'fixture' }, async () => { throw new Error('Model HTTP 503 (overloaded)'); }), /503/);
+});
+
+test('a batched request sends ids and maps the reply back by id', async () => {
+  const want = { role_type: 'SWE', specialty: 'Backend', reason: 'silent', quote: '' };
+  const real = global.fetch;
+  let body;
+  global.fetch = async (url, init) => {
+    body = JSON.parse(init.body);
+    const results = [
+      { id: '3', ...want, specialty: 'three' },
+      { id: '1', ...want, specialty: 'one' },
+      { id: '2', ...want }, { id: '2', ...want }, // twice: no answer for 2
+      { id: '9', ...want },
+    ];
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ results }) } }] }), { status: 200 });
+  };
+  try {
+    const o = opts(['a']);
+    const postings = [1, 2, 3, 4].map((n) => ({ job_title: `t${n}`, description: `d${n}` }));
+    const got = await requestBatch(postings, o);
+    assert.deepEqual(JSON.parse(body.messages[1].content).map((p) => p.id), ['1', '2', '3', '4']);
+    assert.deepEqual(body.response_format.json_schema.schema.properties.results.items.properties.id.enum, ['1', '2', '3', '4']);
+    assert.equal(got.length, 4);
+    assert.deepEqual(got[0], { ...want, specialty: 'one' }); // no id: a correction sends it back as a one-posting answer
+    assert.equal(got[0].model, 'a');
+    assert.equal(got[1], null);
+    assert.equal(got[2].specialty, 'three');
+    assert.equal(got[3], null);
+    assert.equal(o.pool.requests, 1);
+  } finally {
+    global.fetch = real;
+  }
+});
+
+test('the tagger sends batches of options.batch postings and counts its requests', async () => {
+  const rows = samples.map((s, i) => row(s, i));
+  const sizes = [];
+  const { stats, saved } = await run(rows, {
+    options: { model: 'fixture', batch: 3, concurrency: 2 },
+    infer: async () => { throw new Error('not asked alone'); },
+    inferBatch: async (postings) => { sizes.push(postings.length); return answerAll(postings); },
+  });
+  assert.equal(sizes.reduce((a, b) => a + b, 0), rows.length);
+  assert.ok(sizes.every((n) => n <= 3));
+  assert.equal(sizes.length, Math.ceil(rows.length / 3));
+  assert.deepEqual([stats.tagged, stats.failed, saved.length], [rows.length, 0, rows.length]);
+  for (const w of saved) assert.equal(w.key, tagKey(rows[w.id - 1].job_title, rows[w.id - 1].description));
+
+  // A batch that fails as a whole leaves all its postings unread.
+  const down = await run(rows, {
+    options: { model: 'fixture', batch: 3 },
+    inferBatch: async () => { throw new Error('Model HTTP 429: no model left (a quota)'); },
+  });
+  assert.deepEqual([down.stats.asked, down.stats.quota, down.saved.length, down.stats.remaining], [0, true, 0, rows.length]);
+});
+
+test('Gemini batches postings by default; AI_TAG_BATCH changes it', () => {
+  assert.equal(modelOptions({ GEMINI_API_KEY: 'k' }).batch, GEMINI_BATCH);
+  assert.equal(modelOptions({ GEMINI_API_KEY: 'k', AI_TAG_BATCH: '4' }).batch, 4);
+  assert.equal(modelOptions({ GEMINI_API_KEY: 'k', AI_TAG_BATCH: '50' }).batch, 10);
+  assert.equal(modelOptions({ GEMINI_API_KEY: 'k', AI_TAG_BATCH: 'x' }).batch, GEMINI_BATCH);
+  assert.equal(modelOptions({ AI_MODEL_URL: 'https://other.example/v1', AI_MODEL: 'm' }).batch, 1);
 });

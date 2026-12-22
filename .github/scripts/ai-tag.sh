@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # AI role and sponsorship tags (AI_TAGGING.md): asks the live site's Node API
 # (POST /admin/ai-tag, src/api/server.js) to have Gemini read the postings it
-# hasn't read yet, about 20 a call, until none are left, every model's quota
-# is spent, the model is unreachable, or MAX_CALLS calls. The Gemini key is in
-# Vercel's env only; this script holds just CRON_SECRET.
+# hasn't read yet (several postings a request, AI_TAG_BATCH), until none are
+# left, every model's quota is spent, the model is unreachable, or MAX_CALLS
+# calls. The Gemini key is in Vercel's env only; this script holds just
+# CRON_SECRET.
 #
 #   CRON_SECRET=… SITE_URL=https://job-two-xi.vercel.app MAX_CALLS=40 ai-tag.sh
 #
