@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-Plain-SQL PostgreSQL (Neon, pgvector) schema history for the job board: the `jobs` table and collection log (001-003, 006, 012, 013, 022), the Rust-only account/queue/voice/Alexa tables (004+), and per-feature additions. Head is **028**. SQLite (local dev) is created by `src/db/index.js`, not from these files.
+Plain-SQL PostgreSQL (Neon, pgvector) schema history for the job board: the `jobs` table and collection log (001-003, 006, 012, 013, 022), the Rust-only account/queue/voice/Alexa tables (004+), and per-feature additions. Head is **029**. SQLite (local dev) is created by `src/db/index.js`, not from these files.
 
 ## How it fits
 - **Applied by:** `.github/workflows/migrate.yml` (manual, `verify` or `apply`; runs `psql -v ON_ERROR_STOP=1 -f` over `migrations/*.sql` in glob/name order, **every file every time**) and by `.github/workflows/rust.yml` (applies all files twice against `pgvector/pgvector:pg17` to prove re-run safety). Also `docker compose` local Postgres (compose.yaml) uses them.
@@ -40,14 +40,15 @@ Plain-SQL PostgreSQL (Neon, pgvector) schema history for the job board: the `job
 | `025_alexa.sql` | Alexa account linking | `alexa_codes` (hashed codes), `alexa_links` | Token = `api_tokens` scope 'alexa' |
 | `026_workday_to_muse.sql` | Muse handles Workday | `users.workday_to_muse BOOLEAN DEFAULT false` | Unused since Muse was retired (2026-12-20); kept, R-F1 |
 | `027_agent_pairings.sql` | Agent installer pairing (keys never in the install command) | `agent_pairings` (secret_hash PK, code_hash unique, user_id set on approval, expires_at; 15 min) | Hashes only; keys made at claim time |
-| `028_queue_resume_tailored.sql` | The resume a queued application attaches, picked on the board's Auto-apply step | `apply_queue.resume_tailored BOOLEAN NOT NULL DEFAULT false` (the user approved the company's tailored resume; `resume_id` is then the one it was made from) | Only the choice: the tailored resume stays on the device (R-J6). Every queue read selects it, so apply before deploying. Number set at merge time. Current head |
+| `028_queue_resume_tailored.sql` | The resume a queued application attaches, picked on the board's Auto-apply step | `apply_queue.resume_tailored BOOLEAN NOT NULL DEFAULT false` (the user approved the company's tailored resume; `resume_id` is then the one it was made from) | Only the choice: the tailored resume stays on the device (R-J6). Every queue read selects it, so apply before deploying. Number set at merge time |
+| `029_cloud_apify.sql` | Cloud auto-apply (Apify Actor, `agent/apify/`), one row per user who turns it on | `cloud_agents` (`user_id` PK -> `users` ON DELETE CASCADE, `enabled`, `secrets_enc` BYTEA, `last_run_at`, `last_run_id`, `last_error`, `updated_at`) | `secrets_enc` = agent key, extension key and profile key encrypted together (`Field::CloudAgent`, R-E4). Read only by `crates/db/src/cloud.rs`, which is not wired yet. Current head |
 
 ## Subfolders
 none
 
 ## Rules & gotchas
 - **R-F1: additive + idempotent.** Use `IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, `OR REPLACE`, guarded `DO $$` blocks, one transaction per file. Never edit an already-applied migration's meaning; add a new file. No destructive drops of user data.
-- **Ordering:** files run in name order. There are **two `021_` files** (`021_agent_claims.sql` then `021_embeddings_1024.sql`); both must apply cleanly in that order and again on re-run. Next new file is `029_*`.
+- **Ordering:** files run in name order. There are **two `021_` files** (`021_agent_claims.sql` then `021_embeddings_1024.sql`); both must apply cleanly in that order and again on re-run. Next new file is `030_*`.
 - **Renumbering history:** branch `015_auto_apply` became **023**, `016_ai_scores` became **024**. Because every file re-runs, `015_agent_submit.sql` must set the same full status list as 023 (a narrower CHECK would fail on rows auto-apply wrote). Change status lists in BOTH files together.
 - R-E4: new sensitive columns are BYTEA encrypted by the app and bound to table+column+owner; never plaintext user data.
 - Apply before code (R-F1); `migrate.yml` is manual only, never triggered by push (DDL must not be a merge side effect).

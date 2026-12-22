@@ -76,6 +76,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
 | `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
 | `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores, object deletions, expired agent pairings |
+| `cloud.rs` | Cloud auto-apply (Option A, Apify Actor in `agent/apify/`): `GET/POST/DELETE /api/me/cloud-agent` show, enable (own `agent` + `autofill` key pair, labels `CLOUD_AGENT_LABEL`/`CLOUD_BROWSER_LABEL`, random `profileKey`, all encrypted) and disable (revokes only the cloud keys); `trigger_if_enabled` starts one Apify run in the background | `Settings` (`APIFY_TOKEN`, `APIFY_ACTOR_ID`, `APIFY_PORTAL_URL`/`SITE_URL`, `APIFY_WINDOW_MINUTES` 1..45, `APIFY_RUNS_PER_DAY` 1..200), `show`, `enable`, `disable`, `trigger_if_enabled` | **Not wired yet:** not declared in `lib.rs`, no routes, and `Field::CloudAgent`/`Config::apify` do not exist yet, so it is not compiled. Run body keys must match `agent/apify/.actor/input_schema.json`; 120 s debounce per user |
 
 ## Subfolders
 - `bin/` -> `bin/context.md` (`dev.rs` local server)

@@ -92,6 +92,7 @@ Agent (`agent/lib/`)
 | `agent-loop.test.mjs` | `agent/lib/loop.js`: same answer in a page's format, drifted boxes (typed only, no passwords/date parts/choices), repairable marked fields, page revisits (`no_progress`), per-page and time budgets; chrome.js/pipeline.js source checks | pure, no HOME |
 | `agent-poll.test.mjs` | `agent/lib/poll.js`: idle looks at the board's shared slot (counted from the read, spread, cap), busy every 30 s, quiet hours across midnight and zones, `--window` stop; `run.js` source checks (a pass that worked is watched) | pure, no HOME |
 | `agent-service.test.mjs` | `agent/lib/service.js` Linux systemd unit: ExecStart/WorkingDirectory/Environment, restart rules (not on exit 3, which `run.js` uses for nothing-to-run), systemd escaping of spaces, quotes, `%`, `$` | pure |
+| `agent-apify.test.mjs` | `agent/apify/crypto.js` (cloud Actor): profile snapshot AES-256-GCM round trip bound to the user key (wrong key or user fails), log scrubber redacts `jbt_` keys and given secrets, config builder is headless by default, forces `tailor`/`autoUpdate` off and a per-run profile dir, refuses a non-board portal or empty token | pure, no HOME |
 | `agent-updates.test.mjs` | `agent/lib/updates.js`: version order, once a day, told once per version, install only when asked and never over a checkout, installer commands (bash, `systemd-run --scope`, PowerShell) with keys by env, unsafe site addresses refused | pure |
 
 Fixtures / helpers (no tests)

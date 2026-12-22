@@ -20,6 +20,9 @@ Apify Actor wrapper for running `agent/run.js --window <N>` in the cloud (Option
 | `main.js` | Actor entry point: decrypts input via `apify` SDK (`Actor.getInput()`), restores profile, writes config, starts Xvfb only for headed runs, runs `run.js --window`, scrubs logs, saves profile, deletes temp dir | CLI entry; `startXvfb` waits for the X socket | `apify` SDK installed only inside the Docker image |
 | `README.md` | Owner deploy steps, Vercel env vars, free-tier math | n/a | No secrets |
 
+## Subfolders
+- `.actor/` -> `.actor/context.md` (Actor manifest and input schema)
+
 ## Rules & gotchas
 - Never log `agentToken`, `extensionToken`, `profileKey`, or `APIFY_TOKEN`: always pipe child output through `scrubSecrets()`.
 - Never share a `chrome-profile` across users: each run uses a fresh `/tmp/jobboard-run-<rand>` dir deleted in `finally`, and an isolated named store `jobboard-p-<userKey>`.
