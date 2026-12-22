@@ -8,7 +8,8 @@
 //!   "which jobs fit this resume" is a plain nearest-neighbour search. The
 //!   same pair of vectors gives the match card's semantic part.
 //! - Job vectors are public data and live in Postgres with pgvector
-//!   (`job_embeddings`, an HNSW index), which does the nearest-neighbour
+//!   (`job_embeddings`, scanned directly: migration 030 dropped the unused
+//!   HNSW index), which does the nearest-neighbour
 //!   search. Resume vectors are personal: they're stored encrypted with the
 //!   resume ([`Stored`]) and only ever sent to Postgres as a query.
 //!

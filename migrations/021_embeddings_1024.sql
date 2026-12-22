@@ -26,7 +26,6 @@ BEGIN
   END IF;
 END $$;
 
-CREATE INDEX IF NOT EXISTS idx_job_embeddings_hnsw
-  ON job_embeddings USING hnsw (embedding vector_cosine_ops);
+-- The HNSW index is no longer rebuilt here: migration 030 dropped it.
 
 COMMIT;

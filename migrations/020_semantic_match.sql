@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS job_embeddings (
   embedding   vector(768) NOT NULL,
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_job_embeddings_hnsw
-  ON job_embeddings USING hnsw (embedding vector_cosine_ops);
+-- No HNSW index: migration 030 dropped it (never used, 151 MB of Neon's 0.5 GB);
+-- the nearest-job search scans the vectors directly.
 
 ALTER TABLE resumes ADD COLUMN IF NOT EXISTS embedding BYTEA;  -- encrypted
 
