@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // The agent's HOME is read at import.
 const home = mkdtempSync(join(tmpdir(), 'agent-tailor-'));
 process.env.JOBBOARD_AGENT_HOME = home;
-const { companyKey, findFor, folderOf, pageOptions, readFolder, safeFileName, tailoredFor, withTailored, writeToFolder } = await import('../agent/lib/tailor.js');
+const { boardChoice, companyKey, findFor, folderOf, pageOptions, readFolder, safeFileName, tailoredFor, withTailored, writeToFolder } = await import('../agent/lib/tailor.js');
 const web = await import('../web/src/latex/tailor.js');
 
 test.after(() => rmSync(home, { recursive: true, force: true }));
@@ -190,6 +190,68 @@ test('the rules see the tailored resume as the pick', () => {
   assert.equal(withTailored(match, { resumeId: '' }), match);
   assert.equal(findFor([{ companyKey: 'acme', company: 'Acme' }], 'acme inc.').company, 'Acme');
   assert.equal(findFor([{ companyKey: 'acme', company: 'Acme' }], ''), null);
+});
+
+// The board's Auto-apply step (web/src/components/ApplyFlow.jsx): the resume
+// the user picked rides on the queue item.
+const RESUME = '3f2c1a9e-7b4d-4c2e-9a1f-0d5e6b7c8a90';
+
+test('the board’s pick: the tailored resume approved, one resume as it is, or nothing', () => {
+  assert.deepEqual(boardChoice({ resumeTailored: true, resumeId: RESUME }), { tailored: true, resumeId: '' });
+  assert.deepEqual(boardChoice({ resumeTailored: false, resumeId: RESUME }), { tailored: false, resumeId: RESUME });
+  assert.equal(boardChoice({ resumeId: null }), null);
+  assert.equal(boardChoice({ resumeId: 'local:acme' }), null, 'only a resume id, never a device id');
+  assert.equal(boardChoice({ resumeTailored: 'yes' }), null);
+  assert.equal(boardChoice(undefined), null);
+});
+
+test('a resume picked as it is: used, nothing tailored or taken from the folder, whatever "tailor" says', async () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme', title: 'Acme - SWE - 2026-12-09 1430' });
+  const browser = fakeBrowser();
+  const item = { id: 'p1', jobId: 5, company: 'Acme', resumeId: RESUME, resumeTailored: false };
+  const t = await tailoredFor({ config: { portalUrl: 'https://x', tailor: 'aggressive', tailoredFolder: dir }, browser, item });
+  assert.deepEqual(t, { resumeId: '', chosen: RESUME, note: '' });
+  assert.equal(browser.put.length, 0);
+  const m = withTailored({ pick: { resumeId: 'best', weak: false } }, t);
+  assert.equal(m.pick.resumeId, RESUME);
+  assert.equal(m.pick.chosen, true);
+});
+
+test('the tailored resume approved on the board is attached even with tailoring off', async () => {
+  const dir = freshFolder();
+  keep(dir, { company: 'Acme', title: 'Acme - SWE - 2026-12-09 1430' });
+  const browser = fakeBrowser();
+  const t = await tailoredFor({ config: { tailor: 'off', tailoredFolder: dir }, browser, item: { id: 'p2', jobId: 5, company: 'Acme Inc', resumeTailored: true } });
+  assert.equal(t.resumeId, 'local:acme');
+  assert.equal(browser.put.length, 1);
+});
+
+test('the approved tailored resume missing or refused: stop and ask, never another resume, never a new one', async () => {
+  // Not in the folder: no page is opened to make one (fakeBrowser fails if asked).
+  const t = await tailoredFor({
+    config: { portalUrl: 'https://x', tailor: 'honest', tailoredFolder: freshFolder() },
+    browser: fakeBrowser(),
+    item: { id: 'p3', jobId: 5, company: 'Hooli', resumeTailored: true },
+  });
+  assert.equal(t.missing, true);
+  assert.equal(t.resumeId, '');
+  assert.match(t.note, /approved a tailored resume for Hooli, but it isn’t in your tailored resumes folder .*Try again/);
+  // In the folder, but the extension won't take it.
+  const dir = freshFolder();
+  keep(dir, { company: 'Hooli', title: 'Hooli - SWE - 2026-12-09 1430' });
+  const refused = await tailoredFor({ config: { tailor: '', tailoredFolder: dir }, browser: fakeBrowser({ extension: false }), item: { jobId: 5, company: 'Hooli', resumeTailored: true } });
+  assert.equal(refused.missing, true);
+  assert.match(refused.note, /which you approved, couldn’t be attached .*Nothing was filled/);
+  // Going on from an open tab ignores the pick: the form has its resume.
+  const open = await tailoredFor({ config: { tailor: 'off', tailoredFolder: freshFolder() }, browser: fakeBrowser(), item: { company: 'Hooli', resumeTailored: true }, choice: null });
+  assert.deepEqual(open, { resumeId: '', note: '' });
+});
+
+test('the pipeline stops as Needs you when the approved tailored resume is missing', () => {
+  const src = readFileSync(new URL('../agent/lib/pipeline.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(tailored\.missing\) return finish\(\{ outcome: 'needs_you'/);
+  assert.match(src, /tailored\.resumeId \|\| tailored\.chosen\) match = withTailored/);
 });
 
 test("the tailoring page gets the template and fit: Jake's and one page unless config says otherwise", () => {

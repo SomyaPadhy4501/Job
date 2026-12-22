@@ -5,10 +5,10 @@
 The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settings and daily caps), `AppState` (pool, keyring, storage, Google/Gmail verifiers, Gemini/Groq/embedder clients) and `router()`. Every other file is a handler module for one feature. Handlers authenticate, enforce quotas and status rules, call `db` for SQL and `accounts` for crypto/AI logic, and return JSON.
 
 ## How it fits
-- Shared by `/api/server.rs` (Vercel) and `bin/dev.rs`. Callers: web (cookie), extension (`autofill` token), apply agent (`agent`), Muse (`muse`), Siri (`voice`), Alexa (`alexa`/Amazon signature), Telegram, cron.
+- Shared by `/api/server.rs` (Vercel) and `bin/dev.rs`. Callers: web (cookie), extension (`autofill` token), apply agent (`agent`), Siri (`voice`), Alexa (`alexa`/Amazon signature), Telegram, cron.
 - Calls `db::*` (all SQL) and `accounts::*` (crypto, parsing, matching, AI bodies). Outbound HTTP via `reqwest` (Gemini/Groq/Cloudflare/Telegram/GitHub/Greenhouse/Lever/Ashby/Gmail/Google).
 - Logging: use `tracing::{info,warn,error}!`, not `eprintln!` (only `telemetry.rs` uses `eprintln!`, before a subscriber exists). An `error!` inside a request marks its trace failed.
-- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `muse::MuseUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: `telemetry::trace_request` (outermost, `from_fn_with_state`: it writes errors to `error_log`) and `CatchPanicLayer`, 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
+- Router layers (`lib.rs`): **cookie_routes** = `http::csrf` then `auth::session_layer`; **token_routes** = handlers with their own extractors (`autofill::TokenUser`, `queue::AgentUser`, `voice::VoiceUser`, cron secrets, Telegram secret header, Amazon signature); public: `/api/health`, `/api/health/db`, `/api/cron/cleanup`. Global: `telemetry::trace_request` (outermost, `from_fn_with_state`: it writes errors to `error_log`) and `CatchPanicLayer`, 256 KB JSON body limit (`MAX_JSON_BODY`; uploads/latex `MAX_UPLOAD_BODY`, assist `assist::MAX_BODY`), `Cache-Control: private, no-store`, `nosniff`.
 
 ## Route-group -> file map
 | Route group | Auth | File(s) |
@@ -24,7 +24,6 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/me/queue*`, `/me/agent-tokens` | session | `queue.rs` (+`links.rs`) |
 | `/api/me/alerts*`, `/api/me/chat*` | session | `alerts.rs`, `chat.rs` |
 | `/api/me/voice`, `/me/voice-tokens`, `/api/voice` | session / bearer `voice` | `voice.rs` (+`speech.rs`, `voice_ai.rs`) |
-| `/api/me/muse-tokens`, `/me/workday-muse`, `/api/mcp`, `/api/muse/resume` | session / bearer `muse` / signed link | `muse.rs` |
 | `/api/me/alexa*`, `/api/alexa`, `/alexa/token`, `/alexa/authorize` | session / Amazon-signed / OAuth | `alexa.rs`, `alexa_verify.rs` |
 | `/api/me/workday-login` | session | `workday_login.rs` |
 | `/api/me/story` | session | `story.rs` |
@@ -32,6 +31,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/autofill/{profile,resumes,resumes/{id}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
 | `/api/capture/jobs` | bearer `autofill` (opt-in sharing) | `capture.rs` |
 | `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
+| `/api/agent/pair`, `/api/agent/pair/claim` (no key yet), `/api/me/agent-pair` | per-IP limits / installer secret / session+CSRF+recent | `pairing.rs` |
 | `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
 | `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
 | `/api/admin/errors` | owner (404 else, 401 signed out) | `errors.rs` |
@@ -41,7 +41,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env` |
+| `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env`. `agent_poll_slot_minutes` (`AGENT_POLL_SLOT_MINUTES`, default 60, held to 1..1440) sets the apply agents' shared slots |
 | `error.rs` | `ApiError` -> JSON `{error, code}` with status; tags the response with `telemetry::ErrorCode` | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
 | `telemetry.rs` | OpenTelemetry: `tracing` subscriber (stderr + OTLP logs with file:line), a server span per request (`trace_request` middleware, honours `traceparent`, answers `x-trace-id`), `http.server.request.duration`, one `http.server_error` log per 5xx, panic hook + `CatchPanicLayer` handler, flush-before-answer on Vercel, browser error intake | `init`, `trace_request`, `panic_response`, `browser`, `ErrorCode`, `TRACE_HEADER`, `MAX_BROWSER_BODY` | Exports only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the owner's error page in `errors.rs` needs nothing); `x-trace-id` is always sent (random id when not exporting); route templates only, never bodies/ids/IPs (R-A8). Sends through workspace reqwest 0.12 (no aws-lc). Dashboard field names: `observability/grafana/context.md` |
 | `errors.rs` | The owner's error page with nothing to set up: `CaptureLayer` (tracing layer, installed by `telemetry::init`) copies a request's ERROR events (file:line, panic location) into a task-local buffer (`capturing`, run by `trace_request`); `rows_for_request` turns a 5xx + events into rows; `store` writes them to `error_log` (best effort, 1 s timeout, `Config::error_rows_per_minute` per instance); `scrub` blanks URL paths, e-mails, token-like runs; `route_shape` turns ids into `{id}`; `list` = `GET /api/admin/errors?days&group&trace` | `CaptureLayer`, `capturing`, `rows_for_request`, `store`, `scrub`, `route_shape`, `list`, `KEEP_DAYS 30`, `KEEP_ROWS 50000` | Works with OTel off. Only events inside a request are kept (not spawned tasks). Never store a user id/IP/body (R-A8); the store failure logs at `warn`, never `error` (would capture itself) |
@@ -61,8 +61,8 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `matching.rs` | Resume match endpoints (board, extension, agent), choice log | `for_board`, `for_agent`, `for_extension`, `choose_on_board`, `choose_in_extension`, `load_resumes`, `cron` | |
 | `semantic.rs` | Embeddings (Cloudflare/Gemini), pgvector search, AI review, embed cron | `Settings`, `Embedder`, `similarities`, `review`, `fit_for_list`, `jobs_for_resume`, `review_providers`, `forget_resume`, `cron` | Review chain Gemini -> Groq -> Cloudflare; embed cron answers `wait`/`capped`; review cache key takes resumes by id (old ranking-order keys still accepted) |
 | `board_check.rs` | `POST /api/cron/board-check` (CRON_SECRET) | `cron` | Uses `accounts::board_check` + `db::board_check` |
-| `queue.rs` | **Apply queue, status authority**, auto-apply, agent surface (~2400 lines) | `STATUSES`, `USER_TARGETS`, `SUBMIT_MOVES`, `EXTENSION_MOVES`, `AUTO_APPLY_READY/BLOCKED/KNOWN`, `AgentUser`, `add`, `list`, `approve`, `auto_next`, `auto_item`, `auto_result`, `agent_list/add/set/claim/summary/notify`, `for_extension`, `export_summaries`, `MAX_SUMMARY_BYTES` | R-A1/A5/J1/J2: see rules below |
-| `muse.rs` | Muse MCP server (JSON-RPC at `/api/mcp`), tokens, signed resume link, claim arbitration vs PC | `MUSE_SCOPE`, `MuseUser`, `create_token`, `mcp`, `resume_file`, `workday_setting`, tools `get_next_job`, `answer_fields`, `get_site_login`, `get_email_code`, `get_resume_link`, `report_submitted`, `report_result`, `release_job`, `queue_status` | `PC_FRESH_MINUTES 8`, `MUSE_CLAIM_MINUTES 30`, 800 calls/day; never gets profile/answer bank |
+| `queue.rs` | **Apply queue, status authority**, auto-apply, agent surface (~2500 lines) | `STATUSES`, `USER_TARGETS`, `SUBMIT_MOVES`, `EXTENSION_MOVES`, `AUTO_APPLY_READY/BLOCKED/KNOWN`, `AgentUser`, `add`, `list`, `approve`, `auto_next`, `auto_item`, `auto_result`, `agent_list/add/set/claim/summary/notify`, `PC`, `PC_CLAIM_MINUTES 20`, `for_extension`, `export_summaries`, `MAX_SUMMARY_BYTES`, `next_poll_at`, `Pick` (the resume picked on the board's Auto-apply step: `resumeId`, `resumeTailored`, migration 029), `resume_for_extension` (`local:<company key>` for a tailored pick) | R-A1/A5/J1/J2: see rules below. `agent_list` adds `nextPollAt`/`pollAfterSec`/`pollSlotMinutes` (idle agents ask at shared slots, so one Neon wake serves every runner); the user's `list` adds `agent: {seenAt, nextPollAt, slotMinutes}` (`db::voice::agent_last_seen`) |
+| `pairing.rs` | Agent installer pairing: `start` (code + secret, 15 min, 20/IP/day), `approve` (signed-in, recent, 20/user/day), `claim` (202 waiting, 200 once with the agent key + `AGENT_BROWSER` autofill key, 404 gone; turns off older agent keys only once there is room) | `start`, `approve`, `claim`, `PAIR_MINUTES`, `AGENT_BROWSER` | Migration 027; label must match `web/src/connections.js` |
 | `voice.rs` | Voice conversation core (Siri + web box) | `VOICE_SCOPE`, `VoiceIn`, `Said`, `VoiceUser`, `siri`, `web`, `converse` | ~1870 lines; also used by Alexa |
 | `voice_ai.rs` | Groq intent/answer for voice, pace budgets | `Pace`, `understand`, `read_command`, `spoken_answer`, `models` | Falls back to `speech::parse` |
 | `speech.rs` | Rule-based spoken-sentence parser | `Intent`, `Ask`, `Window`, `Target`, `parse`, `ask_of` | STT-mistake tolerant ("cue them") |
@@ -77,10 +77,10 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `form_schema.rs` | `GET /api/autofill/form-schema` from Greenhouse/Ashby public APIs | `form_schema`, `parse_target`, `greenhouse_fields`, `ashby_fields` | Only two fixed public APIs fetched |
 | `links.rs` | Pasted job links on Queue: clean, name via Greenhouse/Lever/Ashby | `clean_link`, `posting_api`, `names_for` | Nothing about the user sent out |
 | `story.rs` | `/api/me/story` | `load`, `for_drafts`, `show`, `save`, `remove`, `export_json` | |
-| `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, caps `TAILORS_PER_DAY 20` | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
+| `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, `clean_feedback`, caps `TAILORS_PER_DAY 20`, `MAX_FEEDBACK 5`/`MAX_FEEDBACK_CHARS 500` (the user's change requests, `feedback`, sent as `requests`) | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
 | `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
-| `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `login_of`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
-| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores/error log, object deletions |
+| `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
+| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores/error log, object deletions, expired agent pairings |
 
 ## Subfolders
 - `bin/` -> `bin/context.md` (`dev.rs` local server)
@@ -88,7 +88,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 ## Rules & gotchas
 - R-E3 no-store; R-E4 every `db::*` call passes `user_id`, "not found" for other users' ids; R-E5 token scopes strict and CSRF only on cookie routes.
 - R-A1/R-A5 status authority lives in `queue.rs`: extension only `EXTENSION_MOVES`; agent `PUT summary` -> `prepared`/`needs_you`, `submitting` only from `approved`, `submitted` only from `submitting` with the approved summary; nothing but the user sets `submitted_by_you`/`skipped`; every move incl. refused -> `apply_events`. Never weaken without owner approval (R-A9: human approval is the user's click).
-- Claim logic must change together: `queue.rs` (`for_auto_apply`, `AUTO_APPLY_READY`), `muse.rs` (`PC_FRESH_MINUTES`, claim), `db/src/claims.rs` (`on_auto_host`, `WORKDAY_HOSTS`), `web/src/pages/Queue.jsx`/extension routing (R-J1/J2).
+- Claim logic must change together: `queue.rs` (`for_auto_apply`, `AUTO_APPLY_READY`, `agent_claim`), `db/src/claims.rs` (`on_auto_host`), `web/src/pages/Queue.jsx`/extension routing (R-J1/J2). Muse (`muse.rs`, `/api/mcp`) was removed 2026-12-20.
 - `AUTO_APPLY_BLOCKED` is `include!("../../../blocked-sites.json")`: edit that file and run `node scripts/sync-blocked-sites.mjs` (R-B1/B5).
 - R-A8: AI sends minimum, redacted input and replies are validated (drafts/ai_scores/semantic/answer_match/assist). Daily caps default in `Config::default`; owners exempt from some caps.
 - Secrets/encryption: use `accounts::crypto::Field` bound to the right table/column; losing `DATA_KEYS` loses data (R-E2).

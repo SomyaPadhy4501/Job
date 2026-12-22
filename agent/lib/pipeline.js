@@ -5,14 +5,15 @@
 // note and the open questions. The server sends the Telegram message for
 // each status (crates/api: agent notifications).
 //
-// Used by the background runner (run.js) and Claude Code's tools (mcp.js).
+// Used by the background runner (run.js).
 // Results are kept in results.json (HOME), so a later look costs nothing.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, log } from './config.js';
-import { applicationUrl } from './rules.js';
+import { applicationUrl, aggregator } from './rules.js';
 import { tailoredFor, withTailored } from './tailor.js';
 import { Lessons, parseReply, heldNote, hostOf } from './lessons.js';
+import { fieldContext } from './assist.js';
 
 const RESULTS = join(HOME, 'results.json');
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -65,6 +66,11 @@ const questionOf = (f) => {
   const label = clean(f.label || f.name || '');
   return f.row && !label.startsWith(f.row + ' · ') ? f.row + ' · ' + label : label;
 };
+const uploadLabel = (f) => {
+  const label = clean(f.label || f.name || '');
+  const ctx = fieldContext(f);
+  return ctx ? `${ctx} · ${label}` : label;
+};
 const isUpload = (f) => ['file', 'drop'].includes(f.type) || ['resume', 'coverLetter'].includes(f.kind);
 function openQuestions(fields) {
   const seen = new Set();
@@ -76,37 +82,49 @@ function openQuestions(fields) {
     seen.add(bare.toLowerCase());
     const options = [...new Set((f.options || []).map(clean).filter(Boolean))];
     const searched = [...new Set((f.searched || []).map(clean).filter(Boolean))];
-    // Reserve space for the choices even for a full answer-bank question.
-    const fit = (list, word) => {
-      const room = 800 - bare.length - ` [${word}: ]`.length;
+    const where = fieldContext(f, { includeRow: false }).replace(/[[\]]/g, '').slice(0, 140);
+    // Reserve space for the choices and section context even for a full answer-bank question.
+    const fit = (list, word, extra = 0) => {
+      const room = 800 - bare.length - extra - ` [${word}: ]`.length;
       const kept = [];
       for (const o of list) if ([...kept, o].join(' | ').length <= room) kept.push(o);
       return kept;
     };
-    const choices = fit(options, 'options');
+    const whereTag = where && bare.length + where.length + 12 <= 800 ? ` [where: ${where}]` : '';
+    const choices = fit(options, 'options', whereTag.length);
     let tail = choices.length >= 2 ? ` [options: ${choices.join(' | ')}]` : '';
     if (!tail && searched.length) {
-      const kept = fit(searched, 'suggestions');
+      const kept = fit(searched, 'suggestions', whereTag.length);
       if (kept.length) tail = ` [suggestions: ${kept.join(' | ')}]`;
     }
-    const label = bare.slice(0, 500) + tail;
+    const label = bare.slice(0, 500) + tail + whereTag;
     out.push({ label, required: !!f.required });
     if (out.length >= 10) break;
   }
   return out;
 }
 
-// A question's label without the options openQuestions puts after it.
-const splitLabel = (label) => String(label || '').replace(/\s*\[(?:options|suggestions):.*\]$/, '');
+// A question's label without the options, suggestions or [where: ...] context tags.
+const splitLabel = (label) => String(label || '').replace(/\s*\[(?:options|suggestions|where):[^\]]*\]/g, '').trim();
 
 const STOPS = {
   needs_account: (a) =>
     a?.why ||
-    `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or sign in yourself.`,
+    `Signing in or creating an account on ${a?.host || 'this site'} is needed. Turn on "accounts" in the agent's config (it uses the job-site login saved on the Autofill page), or ${a?.headless ? 'apply on the site yourself' : 'sign in yourself'}.`,
   failed: (a) =>
     `Sign-in needed: the sign-in step didn't finish on ${a?.host || hostOf(a?.url) || 'the site'}: ${a?.why || 'check the password on the Autofill page'}${a?.pageSays ? ` The site said: "${a.pageSays}".` : ''}`,
+  no_window: (a) =>
+    `You chose to sign in yourself on ${a?.host || 'this site'}, but the agent runs without a window ("headless" in its config.json). Let it use your saved job-site login ("accounts"), set "headless" to false for a window, or apply on the site yourself. Nothing was sent.`,
   draft_steps: () => 'A draft opened midway through. I could not verify the earlier steps. Open it to review them yourself.',
-  no_form: () => 'No application form opened from this link. Open it and apply yourself.',
+  uncertain_navigation: () => 'I could not verify a safe next step. Review the current application on the employer site. Nothing was sent.',
+  security_check: () => 'The employer showed a Security Check before the application opened. Open the job to check access, then try again. Nothing was sent.',
+  bot_check: (a) =>
+    `The site showed a bot check (a CAPTCHA or browser verification) before the application. The agent never solves these. Open the job in your own browser to apply.${a?.headless ? ' The agent runs without a visible window ("headless" in its config.json), which these checks often flag. Set it to false to try again with a window.' : ''} Nothing was sent.`,
+  identity_sign_in: (a) =>
+    `This application needs a sign-in with ${a?.provider ? (/^[AEIOU]/i.test(a.provider) ? 'an ' : 'a ') + a.provider : 'an outside account'}. The agent never signs in with Apple, Google, Microsoft or LinkedIn accounts. Apply on the employer's site yourself. Nothing was sent.`,
+  aggregator: (a) =>
+    `${a?.host || 'The job board'} didn't open the employer's application from its Apply link (it may want its own profile or sign-in first). The agent never fills a job board's own forms. Open the job and apply on the employer's site. Nothing was sent.`,
+  no_form: () => 'The application form did not open. No safe next step was found.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
   stuck: (x) =>
@@ -114,6 +132,14 @@ const STOPS = {
   fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
   account_mid_way: () => 'Sign-in needed: the site asked to sign in part-way through the application.',
   too_many_pages: () => 'More than 10 pages: finish it yourself.',
+  // The fill loop's own stops (lib/loop.js). Nothing was sent in any of them.
+  drift: (x) =>
+    `The site kept changing answers after they were filled (${(x.drift || []).join(', ') || 'a box'}), as a resume parser can. They were typed again once and changed again, so the agent stopped. Nothing was sent: check those boxes on the site yourself.`,
+  no_progress: (x) =>
+    `The application kept coming back to the same page${x.page ? ` ("${x.page}")` : ''}, so the agent stopped instead of going round in circles. Nothing was sent.`,
+  step_limit: (x) =>
+    `A page${x.page ? ` ("${x.page}")` : ''} took too many tries without moving on, so the agent stopped. Nothing was sent.`,
+  time_limit: () => 'Filling took longer than the agent allows for one application (15 minutes), so it stopped. Nothing was sent.',
 };
 
 /**
@@ -134,6 +160,9 @@ const STOPS = {
 export async function applyItem({ config, portal, browser, item, accounts = false, drafts, resume = false, lessons = new Lessons(HOME) }) {
   // Your answers to the agent's form on the Queue page, if any.
   const reply = parseReply(item.note);
+  // "Try my job-site login again": the extension starts this reply's sites'
+  // sign-in counts over once (keyed by the item and when you sent it back).
+  browser.freshSignIn = reply?.signin === 'retry' ? `${item.id}:${item.updatedAt || ''}`.slice(0, 120) : '';
   const started = Date.now();
   const sending = item.status === 'approved';
   const base = { itemId: item.id, jobId: item.jobId, company: item.company, title: item.title, at: new Date().toISOString() };
@@ -162,23 +191,31 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     resume = true;
     log('continuing', item.id, 'step', paused.previous.length + 1);
   }
-  // The server's fit (precomputed there; nothing for Claude to read).
+  // The server's fit (precomputed there; nothing for Claude to read). A link
+  // you pasted has no job on the board (jobId null): nothing to ask, and the
+  // request would only cost a paced slot (portal.js) for a 404.
   let match = null;
   try {
-    if (!paused) match = await portal.match(item.jobId);
+    if (!paused && item.jobId != null && item.jobId !== '') match = await portal.match(item.jobId);
   } catch (err) {
     log('match failed', item.id, err.message);
   }
   const best = (match?.resumes || [])[0];
   base.score = best?.score ?? null;
-  // The company's tailored resume (docs/resume-tailoring.md), made first when
-  // config.tailor asks for it; else the match's pick. A send uses the resume
-  // the approved application names (the extension attaches it).
-  // Going on from an open tab never makes one: the form has its resume.
-  const tailored = sending || paused ? {} : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item });
+  // The resume you picked on the board's Auto-apply step (as it is, or the
+  // tailored one you approved), else the company's tailored resume
+  // (docs/resume-tailoring.md), made first when config.tailor asks for it;
+  // else the match's pick. A send uses the resume the approved application
+  // names (the extension attaches it). Going on from an open tab never makes
+  // one: the form has its resume.
+  const tailored = sending || paused
+    ? {}
+    : await tailoredFor({ config: resume ? { ...config, tailor: '' } : config, portal, browser, item, ...(resume ? { choice: null } : {}) });
   // "tailor": "ask": stop before the fill until you've tailored one (or not).
   if (tailored.ask) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
-  if (tailored.resumeId) match = withTailored(match, tailored);
+  // The tailored resume you approved isn't here: never another one instead.
+  if (tailored.missing) return finish({ outcome: 'needs_you', note: tailored.note, url: '', ats: null, pages: 0 }, 'needs_you', tailored.note);
+  if (tailored.resumeId || tailored.chosen) match = withTailored(match, tailored);
   if (tailored.note) base.tailored = tailored.note;
   const resumeId = paused?.resumeId ?? (match?.pick?.resumeId || '');
 
@@ -188,10 +225,14 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   // A direct link that showed no form on this site before: the posting.
   const firstUrl = lessons.postingFirst(site) ? postingUrl : direct;
   const signIn = lessons.signInPlan(site, reply);
-  const hosts = accounts && signIn === 'try' && hostOf(firstUrl) ? [hostOf(firstUrl)] : [];
+  // Never a job board's own sign-in (aggregator): only the employer's.
+  const hosts = accounts && signIn === 'try' && hostOf(firstUrl) && !aggregator(firstUrl) ? [hostOf(firstUrl)] : [];
   try {
     // Sending: the server knows it's on its way (a stop turns it to "needs you").
     if (sending) await portal.setStatus(item.id, 'submitting', 'Sending the application you approved.');
+    const assist = !sending && config.assist !== false && typeof portal.assist === 'function'
+      ? (page, shot) => portal.assist(item.id, page, shot) : null;
+    browser.beginNavigation({ assist, lessons, site, sending });
     await browser.allowAccounts(hosts);
     // A send always starts from a fresh application, as the approval was read.
     if (resume && !sending) browser.use(item.id);
@@ -212,8 +253,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const a = reach.account || reach;
       // Learned: a failed sign-in isn't repeated here until you say what to do.
       if (reach.stop === 'failed') lessons.signInFailed(site, a);
-      const note =
+      const reason =
         reach.stop === 'held' ? heldNote(a.host || site, lessons.get(site)) : (STOPS[reach.stop] || (() => reach.stop))(a);
+      const note = reach.helper ? reason + ' The AI helper: ' + clean(reach.helper).slice(0, 240) : reason;
       if (reach.stop !== 'held' && reach.stop !== 'closed' && reach.stop !== 'applied') lessons.problem(site, note);
       const closeTab = reach.stop === 'closed' || reach.stop === 'applied';
       const told = sending ? `Not sent: ${note}` : note;
@@ -225,9 +267,6 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
 
     // AI drafts (config.drafts, on by default) answer open questions; you
     // read and edit them with everything else before it's sent.
-    // The stuck-page helper (config.assist, on by default): the board's
-    // Gemini looks at a page the agent is stuck on and names one step.
-    const assist = config.assist !== false ? (page, shot) => portal.assist(item.id, page, shot) : null;
     const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist, paused });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
@@ -246,7 +285,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const why = (q) => clean((all.open || []).find((f) => questionOf(f) === splitLabel(q.label))?.reason || '');
       const uploads = (flagged ? all.fields.map(openAs) : all.open || []).filter(isUpload);
       const uploadNote = uploads.length
-        ? 'Check the attachment and try again. ' + uploads.map((f) => [questionOf(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
+        ? 'Check the attachment and try again. ' + uploads.map((f) => [uploadLabel(f), f.reason || f.error].filter(Boolean).join(' — ')).join('; ')
         : '';
       const stopNote = () => {
         if (uploadNote && !questions.length) return uploadNote;
@@ -315,29 +354,40 @@ async function sendApproved({ browser, item, finish }) {
     // A step with nothing to fill (Workday's Review) was a step in the fill
     // too: moved past, or the last one.
     if (n > 0 && !(await browser.probe(3000))) {
-      const next = await browser.nextButton();
+      const empty = await browser.approvedEmptyStep(item.id, n);
+      if (!empty) return stop('A step is missing or no longer matches the approved application.');
+      if (empty.final) {
+        const control = await browser.nextButton();
+        if (control && !control.submit) return stop('Another step appeared after the approved review.');
+        return submitNow(true);
+      }
+      const next = await browser.nextOrNavigate();
+      if (next?.stop) return stop(STOPS[next.stop]());
+      if (next?.advanced) continue;
       if (next && !next.submit) {
         const moved = await browser.advance(next);
         if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
         continue;
       }
-      return submitNow();
+      return stop('The application ended before all approved steps were checked.');
     }
     const r = await browser.checkApproved({ itemId: item.id, page: n });
     if (!r?.ok) return stop(r?.message || 'the form isn’t what you approved any more.', r?.problems || []);
     if (r.final) return submitNow();
-    const next = await browser.nextButton();
-    if (!next) return stop(`couldn't find how to go on from step ${n + 1}.`);
+    const next = await browser.nextOrNavigate();
+    if (next?.stop) return stop(STOPS[next.stop]());
+    if (next?.advanced) continue;
+    if (!next || next.submit) return stop(`couldn't find how to go on from step ${n + 1}.`);
     const moved = await browser.advance(next);
     if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
   }
   return stop('more steps than the application you approved.');
 
-  async function submitNow() {
-    const s = await browser.submit();
+  async function submitNow(reviewOnly = false) {
+    const s = await browser.submit({ reviewOnly });
     const url = browser.current().url();
     if (s.confirmed) return finish({ outcome: 'submitted', note: `Sent and confirmed (${s.how}).`, url }, 'submitted', `Sent the application you approved; the site confirmed it (${s.how}).`);
-    const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} Check the agent's window and finish it yourself.`;
+    const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} ${browser.config?.headless ? 'Check your email or the employer’s site to see whether it went through, and finish it there yourself.' : 'Check the agent’s window and finish it yourself.'}`;
     return finish({ outcome: 'needs_you', note, url }, 'needs_you', note);
   }
 }

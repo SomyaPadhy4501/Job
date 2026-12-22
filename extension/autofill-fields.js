@@ -856,7 +856,11 @@
   concept('disability', 'disability disabilities disabled');
   const words_ = (list) => new Set(list.split(' '));
   const ASK = 'a an the to for in at of on do does did will would are is be you your yours i am have has with by as please this that any';
-  const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state';
+  // "Please provide your Gender", "Please provide your veteran status"
+  // (Verizon's Workday, live 2026-12-21): provide, specify, share, enter,
+  // give and tell us ask for your answer as select and indicate do; "I
+  // identify my gender as" asks it too.
+  const PICK = 'what is your how would describe which identify as with please select indicate choose one best self identification voluntary state provide specify share enter give tell us my';
   // "…which most accurately describes your status" (Workday's own wording).
   const DESCRIBE = 'which that most accurately best describes describe how yourself status';
   const INTENTS = [
@@ -891,15 +895,16 @@
       allow: words_(ASK + ' how where hear first about us role position job opportunity opening posting listing ad advertisement company our'),
       result: () => ({ kind: 'profile', path: 'misc.howDidYouHear' }),
     },
-    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
+    { need: ['gender'], allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' value option response gender identity'), result: () => ({ kind: 'eeo', field: 'gender' }) },
     {
       need: ['hispanic'],
-      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic origin descent heritage ethnicity race or and'),
+      // "Are you of Hispanic, Latino, or Spanish origin?" (the Census wording).
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' hispanic latino latina latinx spanish origin descent heritage ethnicity race or and'),
       result: () => ({ kind: 'eeo', field: 'hispanicLatino' }),
     },
     {
       need: ['race'],
-      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' race background origin group category and or ethnicity'),
+      allow: words_(ASK + ' ' + PICK + ' ' + DESCRIBE + ' value option response race background origin group category and or ethnicity'),
       result: () => ({ kind: 'eeo', field: 'race' }),
     },
     // Workday's own: "Please select the ethnicity which most accurately
@@ -1311,7 +1316,9 @@
     flat.match = match;
     return flat;
   }
-  const norms = { degree: degreeNorm, name: nameNorm, month: monthNumber };
+  // Ignore only Workday's US country suffix. Keep other qualifiers and disable prefix matching.
+  const eeoChoice = (s) => key(key(s).replace(/\s*\(united states(?: of america)?\)$/, ''));
+  const norms = { eeoChoice, degree: degreeNorm, name: nameNorm, month: monthNumber };
 
   // "2026-05" / "2026" / "2026-05-15", shown the way the control wants it.
   function datePart(value, d) {
@@ -1445,6 +1452,7 @@
     if (['degree', 'school', 'field'].includes(field) && clean(answer)) return eduValues(field, { [field]: clean(answer) }, d);
     // "LinkedIn" is also "Job Board - LinkedIn", as from your profile.
     if (c.path === 'misc.howDidYouHear' && clean(answer)) return loose([clean(answer)]);
+    if (c.kind === 'eeo') return tiered([[answer]], 'eeoChoice');
     return [answer];
   }
 
@@ -1524,7 +1532,8 @@
     "(?:please )?(?:(?:upload|attach|add|submit|drop|choose|select|include|provide|drag (?:and|&) drop)(?: (?:a|an|your|the|my))?(?: (?:most recent|recent|current|latest|updated|up to date))? )?";
   const DOC = "r[eé]sum[eé]|cv|curriculum vitae";
   const TAIL = '(?: (?:upload|file|document|attachment))?(?: here)?';
-  const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\/|or|and|&) ?(?:${DOC}))?${TAIL}$`);
+  const OTHER_TAIL = '(?: ?(?:\\/|or|and|&) ?other (?:attachments?|documents?|files?))?';
+  const RESUME_LABEL = new RegExp(`^${VERB}(?:${DOC})(?: ?(?:\\/|or|and|&) ?(?:${DOC}))?${TAIL}${OTHER_TAIL}$`);
   const COVER_LABEL = new RegExp(`^${VERB}cover(?:ing)? ?letter${TAIL}$`);
   // A sentence that says to upload your resume ("Make completing your job
   // application easier by uploading your resume or CV.", Phenom's upload
@@ -1553,7 +1562,8 @@
     const resume = RESUME_WORD.test(raw);
     if (cover && resume) return 'excluded';
     if (cover) return NOT_RESUME.test(raw.replace(COVER_WORD, ' ')) ? 'excluded' : COVER_LABEL.test(n) ? 'coverLetter' : '';
-    if (NOT_RESUME.test(raw)) return 'excluded';
+    const rawNoOtherTail = resume ? raw.replace(/ ?(?:\/|or|and|&) ?other (?:attachments?|documents?|files?)\b/g, ' ') : raw;
+    if (NOT_RESUME.test(rawNoOtherTail)) return 'excluded';
     return resume && (RESUME_LABEL.test(n) || RESUME_SENTENCE.test(n)) ? 'resume' : '';
   }
   // A label that only says how to upload ("Attach", "Choose file", "Drop
@@ -1571,22 +1581,29 @@
     const own = labelKind(d.label);
     if (own === 'excluded') return 'protected';
     const coverId = ids.some((id) => /(?:^| )cover letter(?: |$)/.test(id));
-    const resumeId = ids.some((id) => ['systemfield resume', 'resume'].includes(id));
+    const resumeId = ids.some((id) => ['systemfield resume', 'resume', 'resumeattachments', 'resumeattachments attachments'].includes(id));
     const idKind = coverId && resumeId ? 'excluded' : coverId ? 'coverLetter' : resumeId ? 'resume' : '';
     if (own) return idKind && idKind !== own ? 'protected' : own;
     if (!uploadPrompt(d.label)) return 'protected';
     const section = labelKind(d.section);
     if (idKind === 'excluded') return 'protected';
-    if (idKind) return ['resume', 'coverLetter'].includes(section) && section !== idKind ? 'protected' : idKind;
+    if (idKind) {
+      if (['resume', 'coverLetter'].includes(section) && section !== idKind) return 'protected';
+      if (section === 'excluded') return 'protected';
+      return idKind;
+    }
     return ['resume', 'coverLetter'].includes(section) ? section : 'protected';
   }
   // The label to show for an attachment: its section heading when its own
-  // label is only an upload prompt and the heading names what it holds.
+  // label is only an upload prompt and the heading names what it holds (or
+  // gives context for an unrecognized upload box on Needs you).
   function attachmentLabel(d) {
     const kind = classify(d).kind;
-    return ['resume', 'coverLetter'].includes(kind) && uploadPrompt(d.label) && labelKind(d.section) === kind
-      ? clean(d.section)
-      : d.label;
+    if (['resume', 'coverLetter'].includes(kind) && uploadPrompt(d.label) && labelKind(d.section) === kind)
+      return clean(d.section);
+    if (kind === 'protected' && uploadPrompt(d.label) && clean(d.section))
+      return clean(d.section);
+    return d.label;
   }
   // Sort key for choosing one attachment target per kind (lower is better):
   // required first, then shown on screen when collected (d.shown, set by the
@@ -1897,7 +1914,8 @@
   }
   // A saved answer for this question: the same wording first, else the one
   // most similar wording. Answers saved for one company are used only there.
-  function savedAnswer(question, answers, company = '') {
+  // exactOnly: the same wording only (a retry of a saved answer).
+  function savedAnswer(question, answers, company = '', exactOnly = false) {
     const k = questionKey(question);
     if (!k) return null;
     const companyKey = (name) => clean(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -1913,10 +1931,11 @@
       return values.size === 1 ? values.values().next().value : values.size > 1 ? false : null;
     };
     for (const scoped of [ranked.filter((a) => clean(a.company)), ranked.filter((a) => !clean(a.company))]) {
-      const exact = decide(scoped.filter((a) => sameQuestion(k, questionKey(a.question))));
+      const exact = decide(scoped.filter((a) => exactOnly ? key(question) === key(a.question) : sameQuestion(k, questionKey(a.question))));
       if (exact === false) return null;
       if (exact) return exact;
     }
+    if (exactOnly) return null;
     let best = 0,
       found = [];
     for (const a of ranked) {
@@ -1968,6 +1987,7 @@
     'I prefer not to declare',
     "I don't wish to identify",
     'Do not wish to answer',
+    'I do not wish to answer',
     'Prefer not to disclose',
     'I prefer not to disclose',
     // SmartRecruiters and others.
@@ -1978,27 +1998,29 @@
     'Decline to state',
   ];
   const genderLabels = {
-    Female: ['Female', 'Woman', 'Female/Woman', 'Woman/Female', 'Cisgender woman'],
-    Male: ['Male', 'Man', 'Male/Man', 'Man/Male', 'Cisgender man'],
-    'Non-binary': ['Non-binary', 'Nonbinary', 'Non binary', 'Non-binary/non-conforming', 'Gender non-conforming'],
+    Female: ['Female', 'Woman', 'Female/Woman', 'Woman/Female'],
+    Male: ['Male', 'Man', 'Male/Man', 'Man/Male'],
+    'Non-binary': ['Non-binary', 'Nonbinary', 'Non binary'],
   };
   const disabilityLabels = {
     Yes: ['Yes', 'Yes, I have a disability (or previously had a disability)', 'Yes, I have a disability, or have had one in the past', 'Yes, I have a disability'],
     No: ['No', 'No, I do not have a disability and have not had one in the past', "No, I don't have a disability", 'No, I do not have a disability'],
   };
   const raceLabels = (race, hispanic) => {
-    const own = race ? [race, race + ' (Not Hispanic or Latino)', race + ' (not Hispanic or Latino)'] : [];
+    const own = race ? [race] : [];
     if (race === 'Two or More Races') own.push('Two or more races', 'Multiracial');
     // Rippling spells it "Alaskan".
     if (race === 'American Indian or Alaska Native') own.push('American Indian or Alaskan Native');
+    // A race alone does not establish a separate ethnicity answer.
+    if (hispanic === 'No') own.push(...own.map((label) => label + ' (Not Hispanic or Latino)'));
     // Forms that fold the Hispanic/Latino question into race.
-    return hispanic === 'Yes' ? tiered([['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'], own]) : own;
+    return tiered(hispanic === 'Yes' ? [['Hispanic or Latino', 'Hispanic/Latino', 'Hispanic or Latinx'], own] : [own], 'eeoChoice');
   };
   // The profile stores one wording per veteran answer; forms use others
   // (Ashby: "I identify as one or more of the classifications of protected
   // veteran listed above"). pick() still needs exactly one option to match.
   const veteranLabels = {
-    'I am not a protected veteran': ['I am not a protected veteran', 'Not a protected veteran', 'I am not a veteran'],
+    'I am not a protected veteran': ['I am not a protected veteran', 'Not a protected veteran', 'I am not a protected veteran as defined above'],
     'I am a protected veteran': [
       'I am a protected veteran',
       'I identify as one or more of the classifications of protected veteran listed above',
@@ -2150,14 +2172,14 @@
           const yours = value === 'decline' ? decline : disabilityLabels[value] || [];
           return yours.length && pick([clean(d.label)], yours) === 0 ? ['Checked'] : [];
         }
-        if (value === 'decline') return decline;
+        if (value === 'decline') return ['race', 'gender', 'veteran'].includes(c.field) ? tiered([decline], 'eeoChoice') : decline;
         if (c.field === 'veteran' && veteranLabels[value]) {
           // A Yes/No question ("Are you a protected veteran?"): Yes for a
           // protected veteran; No only when it asks about a protected one.
           const yesNo = value === 'I am a protected veteran' ? 'Yes' : /\bprotected\b/.test(key(d.label)) ? 'No' : '';
-          return yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value];
+          return tiered([yesNo ? [...veteranLabels[value], yesNo] : veteranLabels[value]], 'eeoChoice');
         }
-        if (c.field === 'gender' && genderLabels[value]) return genderLabels[value];
+        if (c.field === 'gender' && genderLabels[value]) return tiered([genderLabels[value]], 'eeoChoice');
         if (c.field === 'disability' && disabilityLabels[value]) return disabilityLabels[value];
         if (c.field === 'race' && (value || profile.eeo?.hispanicLatino === 'Yes'))
           return raceLabels(value, profile.eeo?.hispanicLatino);

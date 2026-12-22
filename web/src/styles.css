@@ -602,6 +602,16 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .bar-muted { background: var(--border-strong); }
 .bar-value { font-size: 12px; min-width: 80px; text-align: right; }
 
+/* Which environment this is, on every non-production build (components/EnvBanner.jsx).
+   Fixed and click-through, so it never moves or covers a control. */
+.env-banner {
+  position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 70; pointer-events: none;
+  padding: 3px 12px; border-radius: 0 0 var(--radius-sm) var(--radius-sm); border: 1px solid; border-top: 0;
+  font: 600 11px/1.4 var(--sans); letter-spacing: 0.04em; white-space: nowrap; box-shadow: var(--shadow-sm);
+}
+.env-test { background: var(--unknown-bg); color: var(--unknown-fg); border-color: var(--unknown-fg); }
+.env-preview, .env-local { background: var(--mid-bg); color: var(--mid-fg); border-color: var(--mid-fg); }
+
 /* "Add to Home Screen" tip for iPhone Safari (components/InstallHint.jsx). */
 .install-hint {
   position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 50;
@@ -757,88 +767,121 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
   .agent-dots::after { content: '…'; }
 }
 
-/* The tailor engine (components/TailorEngine.jsx) */
-.engine-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, #0d0c09 55%, transparent); backdrop-filter: blur(3px); animation: engine-in 0.2s ease-out; }
-.engine { width: min(1040px, 100%); max-height: calc(100vh - 40px); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28); padding: 18px 20px 20px; outline: none; animation: engine-rise 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
-.engine-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-.engine-top h3 { margin: 2px 0 0; font-family: var(--serif); font-size: 22px; }
-.engine-kicker { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent-fg); font-weight: 700; }
-.engine-choose fieldset { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 8px; }
-.engine-choose legend { font-weight: 700; margin-bottom: 6px; }
-.engine-option { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
-.engine-option.is-on { border-color: var(--accent); background: var(--accent-soft); }
-.engine-option small { display: block; color: var(--text-muted); margin-top: 2px; }
-.engine-option input { margin-top: 3px; }
-.engine-remember { display: flex; gap: 8px; align-items: center; margin: 4px 0 14px; font-size: 13px; }
-.engine-body { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 18px; }
-@media (max-width: 760px) { .engine-body { grid-template-columns: 1fr; } }
-
-.engine-paper-wrap { position: relative; }
-.engine-paper { position: relative; height: 480px; overflow: hidden auto; padding: 22px 24px; background: #fffefb; color: #1b1a16; border-radius: 6px; box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 10px 30px rgba(0,0,0,.14); font-family: var(--serif); font-size: 12.5px; line-height: 1.45; transform-origin: top center; transition: transform 0.5s ease; }
-.engine-paper-wrap.is-squeezing .engine-paper { animation: engine-squeeze 0.9s ease-in-out; }
-.engine-paper-head { text-align: center; margin-bottom: 10px; }
-.engine-paper-name { display: block; width: 42%; height: 14px; margin: 0 auto 6px; border-radius: 3px; background: #2b2a25; opacity: 0.85; }
-.engine-paper-contact { display: block; width: 66%; height: 6px; margin: 0 auto; border-radius: 3px; background: #b9b3a5; }
-.engine-paper-title { margin: 8px 0 0; font-family: var(--sans); font-size: 11px; color: #6d6862; }
-.engine-list { margin-top: 10px; }
-.engine-list-head { margin: 0 0 4px; font-variant: small-caps; font-weight: 700; letter-spacing: 0.03em; border-bottom: 1px solid #1b1a16; }
-.engine-list ul { margin: 0; padding-left: 16px; }
-.engine-item { position: relative; margin: 2px 0; }
-.engine-paper.is-running:not(.is-rewritten) .engine-item { animation: engine-read 2.4s ease-in-out infinite; animation-delay: calc(var(--i, 0) * 0.1s); }
-.engine-item.is-changed .engine-old { display: block; color: #9c3b30; text-decoration: line-through; animation: engine-out 0.6s ease forwards; animation-delay: var(--d); }
-.engine-item.is-dropped .engine-old { color: #9c3b30; text-decoration: line-through; }
-.engine-item.is-changed .engine-new { display: block; opacity: 0; animation: engine-type 0.7s ease forwards; animation-delay: calc(var(--d) + 0.45s); background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%); border-radius: 3px; }
-.engine-item.is-dropped { animation: engine-drop 0.8s ease forwards; animation-delay: calc(var(--d) + 0.4s); }
-.engine-item mark { background: color-mix(in srgb, #e9c46a 55%, transparent); color: inherit; padding: 0 1px; border-radius: 2px; }
-.engine-beam { position: absolute; left: 0; right: 0; height: 70px; pointer-events: none; background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--accent) 22%, transparent) 75%, color-mix(in srgb, var(--accent) 70%, transparent) 100%); animation: agent-scan 2.4s ease-in-out infinite; z-index: 1; }
-.engine-pages { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border-radius: 999px; font-family: var(--sans); font-size: 12px; font-weight: 700; background: var(--no-bg); color: var(--no-fg); box-shadow: 0 2px 8px rgba(0,0,0,.12); transition: background 0.3s, color 0.3s; }
-.engine-pages.is-one { background: var(--yes-bg); color: var(--yes-fg); }
-
-.engine-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.engine-scores { display: flex; align-items: center; gap: 14px; }
-.engine-model { margin: 0; color: var(--text-muted); }
-.engine-score { position: relative; width: 108px; height: 108px; flex: none; }
+/* The tailor engine's progress, inline in the tailor panel (components/TailorEngine.jsx) */
+.engine-strip { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); animation: engine-in 0.25s ease; }
+.engine-strip.is-running { border-color: var(--accent); }
+.engine-strip-main { display: grid; gap: 6px; min-width: 0; }
+.engine-score { position: relative; width: 76px; height: 76px; flex: none; }
 .engine-score svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 .engine-score circle { fill: none; stroke-width: 7; }
 .engine-score-track { stroke: var(--border-soft); }
 .engine-score-before { stroke: var(--border-strong); }
 .engine-score-fill { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.25s linear; }
-.engine-score-text { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; line-height: 1.1; }
-.engine-score-text strong { font-size: 24px; }
-.engine-score-text span { font-size: 9.5px; color: var(--text-muted); max-width: 70px; }
-.engine-score-text em { font-style: normal; font-size: 12px; font-weight: 700; margin-top: 2px; animation: engine-pop 0.5s ease; }
+.engine-score-text { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; line-height: 1.05; }
+.engine-score-text strong { font-size: 17px; }
+.engine-score-text span { font-size: 8.5px; color: var(--text-muted); max-width: 56px; }
+.engine-score-text em { font-style: normal; font-size: 11px; font-weight: 700; animation: engine-pop 0.5s ease; }
 .engine-score-text em.is-up { color: var(--yes-fg); }
 .engine-score-text em.is-down { color: var(--no-fg); }
-
-.engine-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.engine-step { display: flex; gap: 10px; align-items: flex-start; padding: 7px 10px; border-radius: 8px; border: 1px solid transparent; color: var(--text-subtle); transition: background 0.2s, border-color 0.2s, color 0.2s; }
-.engine-step.is-agent { border-style: dashed; border-color: var(--border); }
-.engine-step.is-now { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.engine-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.engine-step { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border-radius: 999px; border: 1px solid var(--border); font-size: 12.5px; color: var(--text-subtle); background: var(--panel); transition: background 0.2s, border-color 0.2s, color 0.2s; cursor: default; }
+.engine-step.is-agent { border-style: dashed; }
+.engine-step.is-now { color: var(--text); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
 .engine-step.is-done { color: var(--text); }
-.engine-step.is-fail .engine-step-label { color: var(--no-fg); }
-.engine-step-mark { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--border-strong); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.engine-step.is-skip { opacity: 0.7; }
+.engine-step.is-fail { color: var(--no-fg); border-color: var(--no-fg); }
+.engine-step-mark { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border-strong); display: grid; place-items: center; font-size: 10px; font-weight: 700; }
 .engine-step.is-now .engine-step-mark { border-color: var(--accent); border-top-color: transparent; animation: agent-spin 0.8s linear infinite; }
 .engine-step.is-done .engine-step-mark { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); animation: engine-pop 0.35s ease; }
 .engine-step.is-fail .engine-step-mark { border-color: var(--no-fg); color: var(--no-fg); }
-.engine-step-label { margin: 0; font-size: 13px; font-weight: 600; }
-.engine-step-detail { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
-.engine-agent-tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; background: var(--mid-bg); color: var(--mid-fg); vertical-align: 1px; }
-.engine-stackmap ul { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.engine-stackmap li { padding: 3px 9px; border-radius: 999px; background: var(--pill-bg); font-size: 12px; animation: engine-pop 0.4s ease backwards; }
+.engine-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.engine-now span { color: var(--text-muted); }
+.engine-elapsed { font-variant-numeric: tabular-nums; color: var(--text-subtle); }
+.engine-elapsed::before { content: '· '; }
+.engine-agent-tag { display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; background: var(--mid-bg); color: var(--mid-fg); }
+.engine-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.engine-stackmap { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.engine-stackmap li { padding: 2px 9px; border-radius: 999px; background: var(--pill-bg); font-size: 12px; animation: engine-pop 0.4s ease backwards; }
 .engine-stackmap li span:first-child { text-decoration: line-through; color: var(--text-muted); }
-.engine-done { display: grid; gap: 8px; animation: engine-in 0.3s ease; }
-.tailor-choice { margin-top: 6px; }
+.tailor-fit { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.tailor-progress { scroll-margin-top: 64px; }
+/* Pressing Tailor: which resume (TailorPanel) */
+.tailor-choose { margin: 0; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--bg); display: grid; gap: 10px; animation: engine-in 0.2s ease; }
+.tailor-choose legend { padding: 0 6px; font-weight: 700; font-size: 14px; }
+.tailor-choose-list { display: grid; gap: 6px; }
+.tailor-choose-option { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.tailor-choose-option:hover { border-color: var(--border-strong); }
+.tailor-choose-option.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.tailor-choose-option.is-disabled { cursor: not-allowed; opacity: 0.6; }
+.tailor-choose-title { font-weight: 600; overflow-wrap: anywhere; }
+.tailor-choose-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; font-size: 12px; color: var(--text-muted); }
+.tailor-kind { padding: 1px 8px; border-radius: 999px; font-weight: 600; background: var(--pill-bg); color: var(--pill-fg); }
+.tailor-kind.is-pdf { background: var(--mid-bg); color: var(--mid-fg); }
+.latex-start-pdfs { margin-top: 8px; align-items: center; }
+@media (max-width: 640px) { .tailor-choose-option { grid-template-columns: auto minmax(0, 1fr); } .tailor-choose-meta { grid-column: 2; justify-content: flex-start; } }
+/* The board's Auto-apply step: spacious modal picker + large preview (components/ApplyFlow.jsx) */
+.tailor-kind.is-tailored { background: var(--accent-soft); color: var(--accent-fg); }
+.apply-flow-backdrop { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--rail) 62%, transparent); display: flex; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(2px); }
+.apply-flow { width: min(1040px, 100%); max-height: 92vh; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--panel); box-shadow: 0 24px 64px color-mix(in srgb, var(--rail) 40%, transparent); display: flex; flex-direction: column; overflow: hidden; animation: engine-in 0.18s ease; }
+.apply-flow p { margin: 0; }
+.apply-flow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.apply-flow-head h3 { margin: 0 0 2px; font-size: 17px; }
+.apply-flow-empty { padding: 24px 20px; }
+.apply-flow-body { display: grid; grid-template-columns: minmax(270px, 340px) minmax(0, 1fr); gap: 18px; padding: 18px 20px; overflow: auto; min-height: 0; flex: 1; }
+.apply-flow-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.apply-flow-side .tailor-choose-option { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.apply-flow-side .tailor-choose-meta { grid-column: 2; justify-content: flex-start; }
+.apply-flow-preview { height: min(66vh, 660px); overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.apply-flow-preview .resume-preview { margin: 0; padding: 10px; border-top: 0; }
+.apply-flow-preview .pdf-viewer { max-height: none; overflow: visible; border: 0; padding: 0; background: transparent; }
+.apply-flow-preview .pdf-viewer canvas { width: 100% !important; height: auto !important; border-radius: 4px; }
+.apply-flow-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 20px; border-top: 1px solid var(--border); background: var(--panel); }
+.apply-flow-foot-left, .apply-flow-foot-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.apply-flow-error { padding: 0 20px 14px; }
+@media (max-width: 820px) {
+  .apply-flow-backdrop { padding: 10px; }
+  .apply-flow-body { grid-template-columns: 1fr; padding: 14px; }
+  .apply-flow-preview { height: 50vh; }
+  .apply-flow-head, .apply-flow-foot { padding: 12px 14px; }
+}
+/* Tailoring panel: calm, minimal header + inline metrics + folded details (TailorPanel, LatexEditor) */
+.tailor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tailor-head h3 { margin: 0 0 2px; }
+.tailor-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--text); }
+.tailor-stats .success-text { color: var(--accent-fg); font-weight: 600; }
+.tailor-folds { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: flex-start; }
+.tailor-folds .tailor-changes { margin-top: 0; }
+.tailor-folds > details[open] { width: 100%; }
+.tailor-details summary { cursor: pointer; }
+.tailor-details-body { margin-top: 6px; display: grid; gap: 4px; max-width: 72ch; }
+.tailor-approve { padding: 12px 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--bg); display: grid; gap: 10px; animation: engine-in 0.2s ease; }
+.tailor-approve-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.tailor-approve h4 { margin: 0 0 2px; font-size: 14px; }
+.tailor-approve p { margin: 0; }
+.tailor-ask { display: grid; gap: 8px; }
+.tailor-ask textarea { width: 100%; font: inherit; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); color: var(--text); resize: vertical; }
+.tailor-requests { margin: 0; padding-left: 18px; }
+.latex-preview-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.tailor-progress:empty { display: none; }
+@media (max-width: 640px) { .engine-strip { grid-template-columns: 1fr; } }
+
+/* Tailoring's changes as they land in the LaTeX editor (pages/LatexEditor.jsx).
+   The editor is white in both themes, so its text is dark in both (the rail's
+   ink), and the marks are tints of the accent, stronger where it is light. */
+.latex-editor .cm-editor { color: var(--rail); }
+.latex-editor-label { flex-wrap: wrap; }
+.latex-editor-note { display: inline-flex; flex-wrap: wrap; gap: 0 6px; min-width: 0; overflow-wrap: anywhere; }
+.latex-editor-hint { margin-left: auto; font-weight: 400; color: var(--text-muted); }
+.latex-editor .cm-tailor-line { background: color-mix(in srgb, var(--accent) 11%, transparent); }
+.latex-editor .cm-tailor-word { background: color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 2px; }
+.latex-editor .cm-tailor-fresh { box-shadow: inset 3px 0 0 var(--accent); animation: engine-flash 1.6s ease-out; }
+:root[data-appearance='dark'] .latex-editor .cm-tailor-line { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+:root[data-appearance='dark'] .latex-editor .cm-tailor-word { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+:root[data-appearance='dark'] .latex-editor .cm-tailor-fresh { box-shadow: inset 3px 0 0 var(--accent-ink); }
 
 @keyframes engine-in { from { opacity: 0; } }
-@keyframes engine-rise { from { opacity: 0; transform: translateY(14px) scale(0.98); } }
-@keyframes engine-read { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
-@keyframes engine-out { to { opacity: 0; height: 0; margin: 0; overflow: hidden; } }
-@keyframes engine-type { from { opacity: 0; clip-path: inset(0 100% 0 0); } to { opacity: 1; clip-path: inset(0 0 0 0); } }
-@keyframes engine-drop { 0% { opacity: 1; } 40% { background: color-mix(in srgb, #9c3b30 18%, transparent); } 100% { opacity: 0.25; } }
-@keyframes engine-squeeze { 0%, 100% { transform: scaleY(1); } 45% { transform: scaleY(0.93) scaleX(1.01); } }
+@keyframes engine-flash { from { background-color: color-mix(in srgb, var(--accent) 42%, transparent); } }
 @keyframes engine-pop { 0% { transform: scale(0.6); opacity: 0; } 70% { transform: scale(1.08); } 100% { transform: scale(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .engine-backdrop, .engine, .engine-beam, .engine-item, .engine-step-mark, .engine-paper, .engine-stackmap li, .engine-score-text em { animation: none !important; }
-  .engine-item.is-changed .engine-new { opacity: 1; }
-  .engine-item.is-changed .engine-old { display: none; }
+  .engine-strip, .engine-step-mark, .engine-stackmap li, .engine-score-text em, .latex-editor .cm-tailor-fresh { animation: none !important; }
 }

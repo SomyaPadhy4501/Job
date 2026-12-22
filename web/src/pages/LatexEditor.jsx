@@ -1,13 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { EditorView, basicSetup } from 'codemirror';
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state';
+import { Decoration } from '@codemirror/view';
 import { StreamLanguage } from '@codemirror/language';
 import { stex } from '@codemirror/legacy-modes/mode/stex';
 import { api, useAccount } from '../account.js';
 import RequireAuth from '../components/RequireAuth.jsx';
 import TailorPanel from '../components/TailorPanel.jsx';
+import { Elapsed } from '../components/TailorEngine.jsx';
+import { changedSpans, highlightChanges } from '../latex/diff.js';
+import { resumeKind, resumeLatex } from '../resume-latex.js';
 import { acquireCompiler, compileSource, firstError, lowMemoryDevice, releaseCompiler } from '../latex/engine.js';
 import { pageCount } from '../latex/fit.js';
+import { FORMAT_KEYS } from '../latex/formats.js';
 import { fromProfile, TEMPLATE } from '../latex/fromProfile.js';
 import { resumeId } from '../safe-url.js';
 
@@ -26,18 +32,91 @@ export default function LatexEditor() {
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
 // ?tailor=<board job id>[&from=<resume>][&mode=honest|aggressive][&go=1]
-// [&auto=honest|aggressive][&template=jake|own][&fit=1|0]: tailor a resume
-// for that job (components/TailorPanel.jsx). &go starts at once; &auto is the
-// apply agent; &template and &fit override the remembered choice.
+// [&auto=honest|aggressive][&template=<format>|own][&fit=1|0][&apply=1]:
+// tailor a resume for that job (components/TailorPanel.jsx). &go starts at
+// once; &auto is the apply agent; &template and &fit override the remembered
+// choice; &apply is the board's Auto-apply step (approve the result or ask for
+// changes; the preview then keeps the changes in green).
 function tailorFromUrl() {
   const q = new URLSearchParams(window.location.search);
   const job = q.get('tailor');
   if (!/^\d{1,10}$/.test(job || '')) return null;
   const mode = (v) => (v === 'honest' || v === 'aggressive' ? v : null);
-  const template = (v) => (v === 'jake' || v === 'own' ? v : null);
+  const template = (v) => (v === 'own' || FORMAT_KEYS.includes(v) ? v : null);
   const fit = q.get('fit') === '1' ? true : q.get('fit') === '0' ? false : null;
-  return { job, from: resumeId(q.get('from')), auto: mode(q.get('auto')), mode: mode(q.get('mode')), go: q.get('go') === '1', template: template(q.get('template')), fit };
+  return {
+    job,
+    from: resumeId(q.get('from')),
+    auto: mode(q.get('auto')),
+    mode: mode(q.get('mode')),
+    go: q.get('go') === '1',
+    template: template(q.get('template')),
+    fit,
+    apply: q.get('apply') === '1',
+    bg: q.get('bg') === '1',
+    review: q.get('review') === '1',
+    queue: resumeId(q.get('queue')),
+  };
 }
+// Tailoring's marks in the editor: every line changed since tailoring
+// started (the template), the changed words in it, and the newest change
+// flashed. They stay after the run, so the changes can be read there.
+const setMarkBase = StateEffect.define();
+const setFresh = StateEffect.define();
+const wordMark = Decoration.mark({ class: 'cm-tailor-word' });
+
+function buildMarks(doc, base, fresh) {
+  if (base == null) return Decoration.none;
+  const { lines, words } = changedSpans(base, doc.toString());
+  const cls = new Map(lines.map((n) => [n, 'cm-tailor-line']));
+  if (fresh) {
+    const a = doc.lineAt(Math.min(fresh.from, doc.length)).number;
+    const b = doc.lineAt(Math.min(Math.max(fresh.from, fresh.to), doc.length)).number;
+    for (let n = a; n <= b; n++) cls.set(n, `${cls.get(n) || ''} cm-tailor-fresh`.trim());
+  }
+  const ranges = [...cls].map(([n, c]) => Decoration.line({ class: c }).range(doc.line(n).from));
+  for (const w of words) if (w.to > w.from) ranges.push(wordMark.range(w.from, w.to));
+  return Decoration.set(ranges, true);
+}
+
+const tailorMarks = StateField.define({
+  create: () => ({ base: null, fresh: null, deco: Decoration.none }),
+  update(v, tr) {
+    let { base, fresh } = v;
+    let touched = tr.docChanged;
+    let flashed = false;
+    for (const e of tr.effects) {
+      if (e.is(setMarkBase)) {
+        base = e.value;
+        fresh = null;
+        touched = true;
+      } else if (e.is(setFresh)) {
+        fresh = e.value;
+        flashed = true;
+        touched = true;
+      }
+    }
+    if (!touched) return v;
+    // Typing ends the flash.
+    if (tr.docChanged && !flashed) fresh = null;
+    return { base, fresh, deco: buildMarks(tr.state.doc, base, fresh) };
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+});
+
+const reduceMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+// The one change that turns `from` into `to`: { from, to, insert }, or null.
+function smallestChange(from, to) {
+  if (from === to) return null;
+  const most = Math.min(from.length, to.length);
+  let a = 0;
+  while (a < most && from[a] === to[a]) a++;
+  let b = 0;
+  while (b < most - a && from[from.length - 1 - b] === to[to.length - 1 - b]) b++;
+  return { from: a, to: from.length - b, insert: to.slice(a, to.length - b) };
+}
+
 const draftKey = (userId, id) => `latex-draft:${userId}:${id || 'new'}`;
 function readDraft(key) {
   try {
@@ -67,10 +146,23 @@ function Editor() {
   const [loadError, setLoadError] = useState('');
   const [title, setTitle] = useState('LaTeX resume');
   const [draftOffer, setDraftOffer] = useState(null);
+  // Starting from an uploaded PDF: { status: 'idle'|'listing'|'list'|'reading'|'done'|'error', ... }.
+  const [fromPdf, setFromPdf] = useState({ status: 'idle' });
   // Tailoring: 'idle', 'working' (the agent is rewriting) or 'done' (the
   // editor holds the tailored LaTeX).
   const [tailorPhase, setTailorPhase] = useState('idle');
-  const split = useRef(null);
+  // What tailoring is doing now, shown over the editor: { note, since }.
+  const [live, setLive] = useState({ note: '', since: null });
+  const busy = tailorPhase === 'working' || tailorPhase === 'live' || tailorPhase === 'fitting';
+  // The text tailoring's marks count from, and what's in the editor now, for
+  // the preview's compiles while the changes land.
+  const tailorBase = useRef(null);
+  const latest = useRef({ source: null, phase: 'idle' });
+  latest.current = { source, phase: tailorPhase };
+  const livePreview = useRef({ running: false, again: false });
+  const editable = useRef(new Compartment());
+  // Text and marks sent before the editor exists (a run started on load).
+  const early = useRef({ doc: null, base: null });
 
   // Engine and compile state.
   const lowMem = lowMemoryDevice();
@@ -83,6 +175,12 @@ function Editor() {
   const [showLog, setShowLog] = useState(false);
   const [fontNote, setFontNote] = useState(false);
   const [save, setSave] = useState({ status: 'idle', message: '' });
+  // The Auto-apply step's review: once tailored, the preview shows the
+  // changes in green (a compile of its own, never what's saved), or the PDF
+  // as it will be sent.
+  const reviewing = !!tailoring?.apply && tailorPhase === 'done';
+  const [marked, setMarked] = useState({ pdf: null, for: null });
+  const [showMarks, setShowMarks] = useState(true);
   const compiling = useRef(false);
   const view = useRef(null);
   const editorBox = useRef(null);
@@ -123,12 +221,15 @@ function Editor() {
   useEffect(() => {
     if (source === null || view.current || !editorBox.current) return undefined;
     view.current = new EditorView({
-      doc: source,
+      doc: early.current.doc ?? source,
       parent: editorBox.current,
       extensions: [
         basicSetup,
         StreamLanguage.define(stex),
         EditorView.lineWrapping,
+        tailorMarks,
+        // Read-only while tailoring writes into it.
+        editable.current.of([EditorState.readOnly.of(busy), EditorView.editable.of(!busy)]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) setSource(u.state.doc.toString());
         }),
@@ -149,6 +250,9 @@ function Editor() {
         }),
       ],
     });
+    if (early.current.base != null) view.current.dispatch({ effects: setMarkBase.of(early.current.base) });
+    if (early.current.doc != null && early.current.doc !== source) setSource(early.current.doc);
+    early.current = { doc: null, base: null };
     return () => {
       view.current?.destroy();
       view.current = null;
@@ -156,6 +260,10 @@ function Editor() {
     // Only on first content: later edits flow from the editor itself.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source === null]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: editable.current.reconfigure([EditorState.readOnly.of(busy), EditorView.editable.of(!busy)]) });
+  }, [busy]);
 
   // Drafts: kept while typing, dropped once saved.
   useEffect(() => {
@@ -182,13 +290,23 @@ function Editor() {
 
   // The one-page fit compiles candidates without showing them: { ok, pages }.
   // It loads the engine if it isn't yet (never on a phone unless asked).
+  // Each version it keeps is shown in the preview as it's compiled, so the
+  // PDF changes along with the LaTeX.
   const compileText = useCallback(
     async (text) => {
       if (!engineWanted) return { ok: false, pages: null };
       try {
-        const { result } = await compileSource(text);
-        const ok = !!(result.success && result.pdf);
-        return { ok, pages: ok ? pageCount(result.log, new Uint8Array(result.pdf)) : null };
+        // Fresh: a cached result has no log to count the pages from.
+        const { result, usedLatinModern } = await compileSource(text, { fresh: true });
+        if (!result.success || !result.pdf) return { ok: false, pages: null };
+        const bytes = new Uint8Array(result.pdf);
+        const pages = pageCount(result.log, bytes);
+        setPdf(bytes);
+        setCompiledFor(text);
+        setLog(result.log || '');
+        setFontNote(usedLatinModern);
+        setProblem(null);
+        return { ok: true, pages };
       } catch {
         return { ok: false, pages: null };
       }
@@ -228,23 +346,107 @@ function Editor() {
     }
   }, [source, engine.status]);
 
-  // Compile 1.5 s after typing stops (desktop with the engine loaded).
+  // Compile 1.5 s after typing stops (desktop with the engine loaded). Not
+  // while tailoring's changes are landing: its page fit compiles each
+  // version itself, and the last one is compiled once it's done.
   useEffect(() => {
-    if (lowMem || engine.status !== 'ready' || source === null || source === compiledFor) return undefined;
+    if (lowMem || engine.status !== 'ready' || source === null || source === compiledFor || tailorPhase === 'live' || tailorPhase === 'fitting')
+      return undefined;
     const t = setTimeout(compile, 1500);
     return () => clearTimeout(t);
-  }, [source, engine.status, compiledFor, compile, lowMem]);
+  }, [source, engine.status, compiledFor, compile, lowMem, tailorPhase]);
+
+  // While the writer's changes land, the preview compiles each one with the
+  // changed lines in green (latex/diff.js highlightChanges): only for the
+  // preview, never the text or the PDF that's saved. One compile at a time;
+  // a newer text is compiled next, the ones in between are skipped.
+  useEffect(() => {
+    if (lowMem || tailoring?.bg || engine.status !== 'ready' || tailorPhase !== 'live' || tailorBase.current == null || source === null) return undefined;
+    const t = setTimeout(async () => {
+      const lp = livePreview.current;
+      if (lp.running) {
+        lp.again = true;
+        return;
+      }
+      lp.running = true;
+      try {
+        let text;
+        do {
+          lp.again = false;
+          text = latest.current.source;
+          const { result } = await compileSource(highlightChanges(tailorBase.current, text));
+          if (result.success && result.pdf && latest.current.phase === 'live') setPdf(new Uint8Array(result.pdf));
+        } while ((lp.again || latest.current.source !== text) && latest.current.phase === 'live');
+      } catch {
+        // The preview only: the result is compiled again once tailoring is done.
+      } finally {
+        lp.running = false;
+      }
+    }, 120);
+    return () => clearTimeout(t);
+  }, [source, tailorPhase, engine.status, lowMem]);
+
+  // The review's green copy, compiled after the clean one (one compile at a
+  // time), again whenever the text changes.
+  useEffect(() => {
+    if (!reviewing || !showMarks || lowMem || tailoring?.bg || engine.status !== 'ready' || source === null || tailorBase.current == null) return undefined;
+    if (marked.for === source) return undefined;
+    const text = source;
+    const t = setTimeout(async () => {
+      try {
+        const { result } = await compileSource(highlightChanges(tailorBase.current, text));
+        if (result.success && result.pdf && latest.current.source === text) setMarked({ pdf: new Uint8Array(result.pdf), for: text });
+      } catch {
+        // The review copy only: the clean PDF is still shown.
+      }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [reviewing, showMarks, source, engine.status, lowMem, marked.for]);
 
   function start(text) {
     setDraftOffer(null);
     setSource(text);
   }
 
-  // The whole document replaced (a tailored version), undoable in the editor.
+  // The document replaced (a tailored version), undoable in the editor: only
+  // the part that differs changes, so the scroll and the rest stay put.
   function replaceDoc(text) {
     const v = view.current;
-    if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
-    else start(text);
+    if (!v) {
+      early.current.doc = text;
+      start(text);
+      return;
+    }
+    const change = smallestChange(v.state.doc.toString(), text);
+    if (change) v.dispatch({ changes: change });
+  }
+
+  // Tailoring at work: `base`, the text its marks count from; `text`, the
+  // LaTeX now (the change flashes and is scrolled to inside the editor, never
+  // the page); `note` and `since`, what it's doing and since when.
+  function onLive({ base, text, note, since }) {
+    const v = view.current;
+    if (base !== undefined) {
+      tailorBase.current = base;
+      if (v) v.dispatch({ effects: setMarkBase.of(base) });
+      else early.current.base = base;
+    }
+    if (text != null) {
+      if (!v) replaceDoc(text);
+      else {
+        const change = smallestChange(v.state.doc.toString(), text);
+        if (change) {
+          v.dispatch({ changes: change, effects: setFresh.of({ from: change.from, to: change.from + change.insert.length }) });
+          requestAnimationFrame(() => {
+            if (view.current !== v) return;
+            const top = v.lineBlockAt(Math.min(change.from, v.state.doc.length)).top;
+            const box = v.scrollDOM;
+            box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: reduceMotion() ? 'auto' : 'smooth' });
+          });
+        }
+      }
+    }
+    if (note !== undefined) setLive({ note, since: since ?? null });
   }
 
   function jumpTo(line) {
@@ -304,6 +506,29 @@ function Editor() {
     }
   }
 
+  // "A resume I uploaded": its PDF read into LaTeX here, every line of it
+  // (resume-latex.js), unlike the profile, which keeps only some sections.
+  async function listPdfs() {
+    setFromPdf({ status: 'listing' });
+    try {
+      const { resumes } = await api('/api/me/resumes');
+      setFromPdf({ status: 'list', resumes: resumes.filter((r) => resumeKind(r) === 'pdf') });
+    } catch (err) {
+      setFromPdf({ status: 'error', message: err.message });
+    }
+  }
+  async function startFromPdf(resume) {
+    setFromPdf((f) => ({ ...f, status: 'reading', resume }));
+    try {
+      const got = await resumeLatex(resume);
+      setTitle(`${resume.title} (LaTeX)`.slice(0, 80));
+      setFromPdf({ status: 'done', resume, missing: got.missing, lines: got.lines });
+      start(got.source);
+    } catch (err) {
+      setFromPdf((f) => ({ ...f, status: 'error', message: err.message }));
+    }
+  }
+
   async function startFromProfile() {
     try {
       const { profile } = await api('/api/me/profile');
@@ -356,6 +581,10 @@ function Editor() {
           go={tailoring.go}
           initialTemplate={tailoring.template}
           initialFit={tailoring.fit}
+          applyStep={tailoring.apply}
+          bg={tailoring.bg}
+          review={tailoring.review}
+          queueId={tailoring.queue}
           source={source}
           pdf={pdf}
           compiledFor={compiledFor}
@@ -363,14 +592,12 @@ function Editor() {
           onBase={(base, text) => {
             setTitle(base.title);
             setSavedSource(text);
-            start(text);
+            // A later pick replaces what's in the editor.
+            replaceDoc(text);
           }}
           onTailored={replaceDoc}
-          onPhase={(phase) => {
-            setTailorPhase(phase);
-            // Show the tailored LaTeX once it's in.
-            if (phase === 'done') split.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
+          onLive={onLive}
+          onPhase={setTailorPhase}
         />
       )}
 
@@ -378,11 +605,43 @@ function Editor() {
         <div className="card latex-start">
           <h3>Start from</h3>
           <div className="row-actions">
-            <button className="btn" onClick={startFromProfile}>My profile</button>
+            <button className="btn" onClick={listPdfs} disabled={fromPdf.status === 'listing' || fromPdf.status === 'reading'}>
+              A resume I uploaded (PDF)
+            </button>
+            <button className="btn btn-ghost" onClick={startFromProfile}>My profile</button>
             <button className="btn btn-ghost" onClick={() => start(TEMPLATE)}>A blank template</button>
             <button className="btn btn-ghost" onClick={() => start('')}>Paste my own LaTeX</button>
           </div>
+          {(fromPdf.status === 'list' || fromPdf.status === 'reading') &&
+            (fromPdf.resumes.length ? (
+              <div className="row-actions latex-start-pdfs">
+                <span className="muted small">Which one?</span>
+                {fromPdf.resumes.map((r) => (
+                  <button key={r.id} className="btn btn-small btn-ghost" onClick={() => startFromPdf(r)} disabled={fromPdf.status === 'reading'}>
+                    {r.title}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="muted small">
+                No PDF resumes yet: upload one on the <a href="/resumes">Resumes</a> page.
+              </p>
+            ))}
+          {fromPdf.status === 'reading' && (
+            <p className="muted small" role="status">
+              <span className="agent-pulse" aria-hidden="true" /> Reading “{fromPdf.resume.title}” into LaTeX…
+            </p>
+          )}
+          {fromPdf.status === 'error' && <p className="error small">{fromPdf.message}</p>}
         </div>
+      )}
+
+      {fromPdf.status === 'done' && source !== null && !tailoring && (
+        <p className={fromPdf.missing.length ? 'warn small' : 'success small'} role="status">
+          {fromPdf.missing.length
+            ? `Read from “${fromPdf.resume.title}”, but these words didn’t come across: ${fromPdf.missing.slice(0, 20).join(', ')}. Add them below before saving.`
+            : `Read from “${fromPdf.resume.title}”: all ${fromPdf.lines} lines, every word, in Jake’s Resume. Look it over, then save it as a resume.`}
+        </p>
       )}
 
       {source !== null && (
@@ -406,27 +665,36 @@ function Editor() {
             )}
             <span className="muted small" role="status">
               {engine.status === 'loading' && engine.detail}
-              {engine.status === 'ready' && (upToDate ? (fontNote ? 'Preview is up to date (compiled with Latin Modern fonts, which look the same as the default ones).' : 'Preview is up to date.') : 'Compiling after you stop typing…')}
+              {engine.status === 'ready' &&
+                (upToDate
+                  ? fontNote
+                    ? 'Preview is up to date (compiled with Latin Modern fonts, which look the same as the default ones).'
+                    : 'Preview is up to date.'
+                  : tailorPhase === 'live'
+                    ? 'Tailoring: the preview shows each change in green as it lands…'
+                    : tailorPhase === 'fitting'
+                      ? 'Page fit: the preview shows each version it tries…'
+                      : 'Compiling after you stop typing…')}
               {save.status === 'saving' && ' Saving…'}
             </span>
           </div>
           {save.message && <p className={save.status === 'error' ? 'error' : 'success'}>{save.message}</p>}
           {resume?.sourceStale && !unsaved && <p className="warn small">This resume's PDF is older than its source: compile and save to update it.</p>}
 
-          <div className="latex-split" ref={split}>
-            <div className={`latex-editor-wrap${tailorPhase === 'working' ? ' is-working' : ''}${tailorPhase === 'done' ? ' is-fresh' : ''}`}>
-              {tailoring && tailorPhase !== 'idle' && (
-                <div className="latex-editor-label" role="status">
-                  {tailorPhase === 'working' ? (
-                    <>
-                      <span className="agent-pulse" aria-hidden="true" /> The agent is tailoring your LaTeX…
-                    </>
-                  ) : (
-                    <>Tailored LaTeX. Ctrl+Z in the editor brings back the original.</>
-                  )}
+          <div className="latex-split">
+            <div className={`latex-editor-wrap${busy ? ' is-working' : ''}${tailorPhase === 'done' ? ' is-fresh' : ''}`}>
+              {tailoring && (busy || live.note) && (
+                <div className={`latex-editor-label${busy ? ' is-busy' : ''}`} role="status">
+                  {busy && <span className="agent-pulse" aria-hidden="true" />}
+                  <span className="latex-editor-note">
+                    {live.note || 'The agent is tailoring your LaTeX'}
+                    {busy && <Elapsed since={live.since} />}
+                  </span>
+                  {tailorPhase === 'done' && <span className="latex-editor-hint">Ctrl+Z steps back through the changes.</span>}
                 </div>
               )}
               <div className="latex-editor" ref={editorBox} />
+              {/* Waiting on the writer: nothing has changed yet. */}
               {tailorPhase === 'working' && (
                 <div className="latex-editor-overlay" aria-hidden="true">
                   <div className="agent-scan" />
@@ -460,9 +728,29 @@ function Editor() {
                   {showLog && <pre className="latex-log">{log.slice(-6000)}</pre>}
                 </div>
               )}
+              {reviewing && pdf && (
+                <div className="latex-preview-toggle" role="group" aria-label="What the preview shows">
+                  <button type="button" className={`btn btn-small btn-ghost${showMarks ? ' is-on' : ''}`} aria-pressed={showMarks} onClick={() => setShowMarks(true)}>
+                    Changes in green
+                  </button>
+                  <button type="button" className={`btn btn-small btn-ghost${showMarks ? '' : ' is-on'}`} aria-pressed={!showMarks} onClick={() => setShowMarks(false)}>
+                    As it will be sent
+                  </button>
+                  <span className="muted small">
+                    {showMarks
+                      ? marked.for === source
+                        ? 'Every changed bullet and skills line is in green; the PDF that’s sent has no colour.'
+                        : 'Marking the changes…'
+                      : 'The PDF that’s saved and attached.'}
+                  </span>
+                </div>
+              )}
               {pdf ? (
                 <Suspense fallback={<div className="skeleton skeleton-row" />}>
-                  <PdfViewer data={pdf} label="Compiled resume" />
+                  <PdfViewer
+                    data={reviewing && showMarks && marked.for === source ? marked.pdf : pdf}
+                    label={reviewing && showMarks ? 'Tailored resume, changes in green' : 'Compiled resume'}
+                  />
                 </Suspense>
               ) : (
                 engine.status === "ready" && !shownProblem && <p className="muted">The preview appears here after the first compile.</p>

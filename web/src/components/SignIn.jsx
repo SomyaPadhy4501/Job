@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, useSignedIn } from '../account.js';
 import { Link } from '../router.jsx';
-import { SITE_HOST, signInWorksHere } from '../site.js';
+import { APP_ENV, SITE_HOST, signInWorksHere } from '../site.js';
 
 // Google Identity Services: the server hands out a nonce (also set in an
 // HttpOnly cookie); Google puts it in the ID token; the server checks both
@@ -109,7 +109,7 @@ export default function SignIn({ title = 'Sign in', reason, onDone }) {
       {config?.devLogin && (
         <form className="dev-login" onSubmit={devLogin}>
           <label className="field">
-            <span>Local sign-in (dev server only)</span>
+            <span>{APP_ENV === 'local' ? 'Local sign-in (dev server only)' : 'Test sign-in: any email, a separate test account (not your real one), read-only'}</span>
             <input type="email" required value={devEmail} onChange={(e) => setDevEmail(e.target.value)} placeholder="you@example.com" />
           </label>
           <button className="btn" disabled={busy}>Sign in</button>

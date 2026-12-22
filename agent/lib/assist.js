@@ -15,8 +15,36 @@ export const FORBIDDEN = /\b(?:submit|send|apply|finish|complete|confirm and|wit
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // A field the fill left open that the helper can do something with: one
-// where your own answer wasn't in the list (`intended`).
-export const helpable = (f) => !!clean(f?.intended);
+// where your own answer wasn't in the list (`intended`), OR an empty
+// unrecognized file/drop upload box (the AI reads its section heading,
+// instructions and screenshot to tell whether it is your resume slot).
+const PERSONAL = /\b(?:gender|sex|sexual|race|racial|ethnic\w*|hispanic|latino|veteran\w*|disabilit\w*|disabled|pronouns?|citizen\w*|visa|sponsor\w*|work authori\w*|legally|clearance|pay|salary|compensation|consent|agree|password|passcode|otp|verification code)\b/i;
+export const isFileField = (f) => /^(?:file|drop)$/i.test(clean(f?.type));
+export const helpable = (f) => {
+  if (!f || PERSONAL.test(f.label)) return false;
+  if (isFileField(f)) return !clean(f.value);
+  return !!clean(f.intended) && !/^(password|checkbox)$/i.test(f.type);
+};
+
+// Context prefix for a field ("My Experience · Resume/CV/Other Attachments",
+// or "My Experience · Education 2"), dropping parts already inside another
+// part or inside the field's own label.
+export function fieldContext(f, { includeRow = true } = {}) {
+  const parts = [];
+  const label = clean(f?.label || f?.name || '').toLowerCase();
+  const has = (v) => {
+    const n = clean(v).toLowerCase();
+    return !n || label.includes(n) || parts.some((p) => p.toLowerCase().includes(n));
+  };
+  for (const raw of [f?.step, f?.section, includeRow ? f?.row : '']) {
+    const v = clean(raw);
+    if (!v || has(v)) continue;
+    // If the new part is more specific than an existing one (e.g. "Education 2"
+    // after "Education"), keep both only when genuinely distinct.
+    parts.push(v);
+  }
+  return parts.join(' · ');
+}
 
 // Whether to ask: a page that won't move on, or open fields where your own
 // answer just wasn't worded as the list words it. Open questions only you
@@ -30,11 +58,17 @@ export function worthAsking(problem, open = []) {
 // profile or saved answers): "Not in this list" on a box you type into, such
 // as Workday's date boxes ("Desired Start Date (month)"), which take only
 // real keystrokes. The agent types those values itself (Browser.typeRefused).
-// Never a list, a choice or a box to tick.
+// Never a list, a choice or a box to tick, and never a search-and-pick box
+// (`picker`: Workday's prompt), where typing only searches.
 const TYPED = new Set(['text', 'number', 'tel', 'email', 'url', 'search', '']);
 export function refusedBoxes(report) {
   return (report?.fields || []).filter(
-    (f) => f.id && clean(f.intended) && /^Not in this list/.test(f.reason || '') && (f.datePart || (TYPED.has(clean(f.type)) && !(f.options || []).length))
+    (f) =>
+      f.id &&
+      !f.picker &&
+      clean(f.intended) &&
+      /^Not in this list/.test(f.reason || '') &&
+      (f.datePart || (TYPED.has(clean(f.type)) && !(f.options || []).length))
   );
 }
 
@@ -42,6 +76,7 @@ export function refusedBoxes(report) {
 export function stuckPage({ problem, url = '', report, errors = [], fieldErrors = [], buttons = [], tried = [] }) {
   const flagged = new Map(fieldErrors.map((e) => [clean(e.label).toLowerCase(), clean(e.error)]));
   const fields = (report?.fields || [])
+    .filter((f) => !PERSONAL.test(f.label) && f.type !== 'password')
     .filter((f) => f.required || f.group === 'Needs you' || flagged.has(clean(f.label).toLowerCase()))
     .slice(0, 40)
     .map((f) => ({
@@ -52,6 +87,10 @@ export function stuckPage({ problem, url = '', report, errors = [], fieldErrors 
       intended: clean(f.intended).slice(0, 200),
       reason: clean(flagged.get(clean(f.label).toLowerCase()) || f.reason).slice(0, 200),
       required: !!f.required,
+      ...(clean(f.step) ? { step: clean(f.step).slice(0, 120) } : {}),
+      ...(clean(f.section) ? { section: clean(f.section).slice(0, 120) } : {}),
+      ...(clean(f.row) ? { row: clean(f.row).slice(0, 120) } : {}),
+      ...(clean(f.hint) ? { hint: clean(f.hint).slice(0, 240) } : {}),
     }))
     .filter((f) => f.label);
   return {
@@ -67,6 +106,7 @@ export function stuckPage({ problem, url = '', report, errors = [], fieldErrors 
 // The step as the agent records it ("click: Close"), to never repeat it.
 export function stepText(step) {
   if (step?.type === 'choose') return `choose: ${clean(step.field)}: ${clean(step.value)}`;
+  if (step?.type === 'attach') return `attach: ${clean(step.field)}: ${clean(step.target)}`;
   if (step?.type === 'click') return `click: ${clean(step.button)}`;
   return 'give up';
 }
@@ -76,16 +116,27 @@ export function stepText(step) {
 // and come with a value; never a step already tried. Anything else: null.
 export function usable(step, page) {
   if (!step || typeof step !== 'object') return null;
-  if (page.tried.includes(stepText(step))) return null;
+  if (page.tried.some((t) => t.toLowerCase() === stepText(step).toLowerCase())) return null;
   if (step.type === 'click') {
     const b = clean(step.button);
     if (!b || FORBIDDEN.test(b) || !page.buttons.some((x) => x.toLowerCase() === b.toLowerCase())) return null;
     return { type: 'click', button: b, why: clean(step.why).slice(0, 300) };
   }
+  if (step.type === 'attach') {
+    const matches = page.fields.filter((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    if (matches.length !== 1) return null;
+    const [field] = matches;
+    const target = clean(step.target).toLowerCase();
+    if (target !== 'resume' || !isFileField(field) || clean(field.value) || PERSONAL.test(field.label)) return null;
+    return { type: 'attach', field: field.label, target: 'resume', why: clean(step.why).slice(0, 300) };
+  }
   if (step.type === 'choose') {
-    const field = page.fields.find((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    const matches = page.fields.filter((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    if (matches.length !== 1) return null;
+    const [field] = matches;
     const value = clean(step.value);
-    if (!field || !field.intended || !value) return null;
+    if (!helpable(field) || !value || value.length > 200) return null;
+    if (field.options?.length && !field.options.some((o) => clean(o).toLowerCase() === value.toLowerCase())) return null;
     return { type: 'choose', field: field.label, value, why: clean(step.why).slice(0, 300) };
   }
   return null;

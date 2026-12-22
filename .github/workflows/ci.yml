@@ -22,6 +22,7 @@ jobs:
             package-lock.json
             scraper/package-lock.json
             web/package-lock.json
+            agent/package-lock.json
 
       - name: Install root dependencies
         run: npm ci
@@ -32,6 +33,13 @@ jobs:
 
       - name: Install web dependencies
         working-directory: web
+        run: npm ci
+
+      # agent/ is its own package (playwright-core). test/agent-navigation.test.mjs
+      # imports agent/lib/chrome.js, which resolves it from agent/node_modules; without
+      # this step that test file fails to load.
+      - name: Install agent dependencies
+        working-directory: agent
         run: npm ci
 
       - name: Build web (Vite)

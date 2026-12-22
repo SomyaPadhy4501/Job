@@ -7,7 +7,7 @@ Crate root of `api`: the HTTP layer of the Rust backend (Axum 0.8). It is a libr
 ## How it fits
 - Top layer (accounts -> db -> api). Depends on `accounts`, `db`, axum (multipart), sqlx, reqwest, tower-http (catch-panic), tracing + OpenTelemetry (`opentelemetry*`, `tracing-opentelemetry`, `tracing-subscriber`; see `src/telemetry.rs`), jiff (Alexa time zones), rustls-webpki/pki-types/webpki-roots (Alexa signature verification). Dev-deps: `accounts` with feature `test-util`, tower `util`, url.
 - Binaries: `[[bin]] dev` = `src/bin/dev.rs` (local server, port 4100). The deployed entry is **not** here: it is `/api/server.rs` in the repo root package `jobboard-functions`, which calls `api::router(api::AppState::from_env())`; `vercel.json` rewrites `/api/:path*` to it (30 s max).
-- Callers of the HTTP surface: `web/` (cookie), `extension/` (token `autofill`), `agent/` (token `agent`), Muse (token `muse` via `/api/mcp`), Siri shortcut (`voice`), Alexa, Telegram, Vercel Cron / GitHub Actions (cron secrets).
+- Callers of the HTTP surface: `web/` (cookie), `extension/` (token `autofill`), `agent/` (token `agent`), Siri shortcut (`voice`), Alexa, Telegram, Vercel Cron / GitHub Actions (cron secrets).
 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
@@ -21,7 +21,7 @@ Crate root of `api`: the HTTP layer of the Rust backend (Axum 0.8). It is a libr
 
 ## Rules & gotchas
 - R-E3: every response is `Cache-Control: private, no-store` (set in `router`).
-- R-E5: cookie routes get CSRF + session layers; token routes read only bearer tokens, never cookies. Scopes are strict (`autofill`, `agent`, `muse`, `voice`, `alexa`) — a token cannot reach another surface.
+- R-E5: cookie routes get CSRF + session layers; token routes read only bearer tokens, never cookies. Scopes are strict (`autofill`, `agent`, `voice`, `alexa`) — a token cannot reach another surface. (`muse` keys made before Muse was retired, 2026-12-20, reach nothing.)
 - Deployed runtime is stateless per invocation (Vercel); the DB pool is lazy (`connect_lazy`, max 5) so health checks never wait on Neon.
 - `dev-login` is local only (`config.dev_login`, never when `VERCEL` is set).
 

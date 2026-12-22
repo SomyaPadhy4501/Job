@@ -71,6 +71,23 @@ export function installCommand(browser = 'chrome', origin = window.location.orig
     : posix(env, `${origin}/install-extension.sh`);
 }
 
+// The one-line agent install (public/install-agent.*), with the choices made
+// on the Auto-apply page and no keys: the script pairs with the board (the
+// page opens with ?pair=<code>, the user presses Connect) and collects the
+// keys itself. It installs the agent with the extension beside it and starts
+// it, now and at every sign-in.
+export function agentInstallCommand({ accounts = true, tailor = 'off', headless = true } = {}, origin = window.location.origin) {
+  const env = [
+    ...scriptEnv(origin),
+    ['JOB_BOARD_ACCOUNTS', accounts ? 'true' : 'false'],
+    ['JOB_BOARD_TAILOR', tailor],
+    ['JOB_BOARD_HEADLESS', headless ? 'true' : 'false'],
+  ];
+  return osName() === 'windows'
+    ? powershell(env, `${origin}/install-agent.ps1`)
+    : posix(env, `${origin}/install-agent.sh`);
+}
+
 // The one-line update for this computer. Mac and Windows updaters find the
 // folder the browser loads it from; on Linux the installer updates its own
 // folder in place.

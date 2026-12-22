@@ -7,6 +7,75 @@
 // Words on a page that mean a person has to act.
 const CAPTCHA = /recaptcha|hcaptcha|turnstile|captcha|are you a robot|verify you are human/i;
 
+// Workday sometimes serves a security interstitial instead of the posting.
+export function securityCheck(text) {
+  return /^\s*security check(?:\s*$|\s+(?:support id\s*:|verify\b|please\b|checking\b))/i.test(String(text || ''));
+}
+
+const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+// The control on a posting that opens its application.
+export const APPLY_TEXT =
+  /^(apply|apply now|apply for (this )?(job|position|role|opportunity)|apply to (this )?(job|position|role)|apply online|apply manually|i'?m interested|start (your |my )?application|begin (your )?application|continue to (the )?application)$/i;
+
+// Whether a control's visible text and its aria-label name an Apply. A label
+// may add the job's title ("Apply to Data Scientist"); a label that names a
+// different action ("SAVE" labelled "Apply to job") is never an Apply.
+export function applyControl(text, label = '') {
+  const t = tidy(text);
+  const l = tidy(label);
+  if (!t) return APPLY_TEXT.test(l);
+  if (!l || l.toLowerCase() === t.toLowerCase()) return APPLY_TEXT.test(t);
+  return APPLY_TEXT.test(t) && /^apply (?:to|for|now)\b/i.test(l) &&
+    !/\b(?:submit|send|save|sign ?(?:in|up)|log ?in|withdraw|delete|share|refer)\b|\b(?:with|using|via) (?:linkedin|indeed|google|apple|facebook|seek|xing)\b/i.test(l);
+}
+
+// Job boards that list other employers' jobs. A form on their own pages (a
+// profile, "upload your resume") is never the application: the agent only
+// follows their Apply link to the employer.
+const AGGREGATORS = /(^|\.)builtin\.com$/i;
+export function aggregator(url) {
+  try {
+    return AGGREGATORS.test(new URL(url).hostname.replace(/\.$/, ''));
+  } catch {
+    return false;
+  }
+}
+
+// Outside accounts the agent never signs in with, by the name people know.
+const PROVIDERS = [
+  [/(^|\.)(apple\.com|icloud\.com)$/i, 'Apple ID'],
+  [/(^|\.)google\.com$/i, 'Google account'],
+  [/(^|\.)(microsoftonline\.com|live\.com|outlook\.com)$/i, 'Microsoft account'],
+  [/(^|\.)linkedin\.com$/i, 'LinkedIn account'],
+  [/(^|\.)facebook\.com$/i, 'Facebook account'],
+  [/(^|\.)github\.com$/i, 'GitHub account'],
+  [/(^|\.)amazon\.com$/i, 'Amazon account'],
+  [/(^|\.)yahoo\.com$/i, 'Yahoo account'],
+];
+export function identityProvider(url) {
+  let host = '';
+  try {
+    host = new URL(url).hostname.replace(/\.$/, '');
+  } catch {
+    return '';
+  }
+  return PROVIDERS.find(([re]) => re.test(host))?.[1] || '';
+}
+
+// A bot check shown instead of the page (Cloudflare, DataDome, AWS WAF). Only
+// a near-empty page counts, so an invisible widget on a real form never does.
+// The agent never solves or works around one.
+const WALL_TEXT = /please complete (?:a|the) security check|verify (?:that )?you are (?:a )?human|checking (?:if the site connection is secure|your browser)|are you a robot|confirm (?:that )?you(?:'re| are) (?:a )?human|press (?:&|and) hold/i;
+export function botWall({ title = '', text = '', frames = [] } = {}) {
+  if (frames.some((u) => /^https:\/\/[^/]*captcha-delivery\.com\/captcha/i.test(String(u)))) return true;
+  const body = tidy(text);
+  if (body.length >= 600) return false;
+  if (/^\s*(?:just a moment|attention required|one more step)\b/i.test(title)) return true;
+  if (frames.some((u) => /^https:\/\/(?:challenges\.cloudflare\.com\/|[^/]+\/cdn-cgi\/challenge-platform\/)/i.test(String(u)))) return true;
+  return WALL_TEXT.test(body);
+}
+
 export function looksLikeCaptcha(text) {
   return CAPTCHA.test(String(text || ''));
 }

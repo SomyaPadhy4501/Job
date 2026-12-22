@@ -1235,6 +1235,28 @@
       const initial = adapter.collect();
       const isUpload = (d) => ['resume', 'coverLetter'].includes(F.classify(d).kind);
       const targets = F.attachmentTargets(initial);
+      const aiAttach = Array.isArray(opts.attach) ? opts.attach : [];
+      const aiResume = new Set();
+      if (!targets.resume && aiAttach.length) {
+        const picked = initial.find(
+          (d) =>
+            isFile(d) &&
+            !adapter.read(d) &&
+            aiAttach.some(
+              (a) =>
+                a?.target === 'resume' &&
+                ((a.id && d.el?.id === a.id) ||
+                  (a.label &&
+                    [d.label, F.fieldPrompt(d, 500), F.attachmentLabel(d)]
+                      .map((s) => F.clean(s).toLowerCase())
+                      .includes(F.clean(a.label).toLowerCase())))
+            )
+        );
+        if (picked) {
+          targets.resume = picked;
+          aiResume.add(picked);
+        }
+      }
       const started = initial.some(
         (d) => ['text', 'email', 'tel', 'textarea', 'url'].includes(d.type) && adapter.read(d)
       );
@@ -1270,6 +1292,7 @@
             const getFile = async () => (attached = await source());
             if (await adapter.write(d, [], getFile, active)) {
               group = 'Filled';
+              if (aiResume.has(d)) reason = 'Picked by AI: identified as your resume upload';
               if (kind === 'resume') {
                 attachedResume = true;
                 // Remembered for this tab: when the page confirms your
@@ -1282,7 +1305,7 @@
             reason = explain(err);
           }
         }
-        records.push({ d, group, reason, values: attached ? [attached.name] : [] });
+        records.push({ d, group, reason, values: attached ? [attached.name] : [], ...(aiResume.has(d) ? { attachment: 'resume' } : {}) });
       }
       if (attachedResume && resume && !local && matched)
         api('matchChoice', { binding: data.binding, job: { title: pageTitle() }, resumeId: resume.id }).catch(() => {});
@@ -1571,6 +1594,25 @@
           r.reason = 'The page cleared this after it was filled: check it';
         }
       }
+      // Resolve disclosure choices locally. They never need an AI draft.
+      for (const r of records) {
+        if (!active()) return;
+        if (r.group !== 'Needs you' || F.classify(r.d).kind !== 'eeo' ||
+            !['combo', 'select', 'radio'].includes(r.d.type)) continue;
+        const d = freshField(r);
+        if (!d.el?.isConnected || !adapter.blank(d)) continue;
+        const options = F.realOptions(await adapter.peekOptions(d, active).catch(() => []));
+        if (options.length < 2) {
+          if (d.type === 'combo') r.reason = 'The menu did not load. Try again or choose on the form';
+          continue;
+        }
+        r.options = options;
+        const answer = F.savedAnswer(d.label, data.answers, employer, true);
+        if (!answer || F.pick(options, r.values || []) >= 0) continue;
+        const saved = F.answerValues(d, answer);
+        if (F.pick(options, saved) >= 0 && await adapter.write(d, saved, null, active, { own: true }).catch(() => false))
+          Object.assign(r, { group: 'Filled', values: saved, reason: 'Your saved answer to this question' });
+      }
       let matching = null;
       try {
         if (active()) matching = await matchSaved(records, active, data.binding);
@@ -1732,15 +1774,23 @@
       // One box of a date split in three ("month"): the agent types it with
       // real keystrokes when the page didn't take the value (Workday).
       datePart: d.datePart || '',
+      // A search-and-pick box (Workday's prompt): its answer is the pick
+      // shown beside it as a tag, and the box itself holds only search words.
+      // The agent never reads it back as an answer or types into it again.
+      picker: !!d.picker,
       drafted: r.group === 'AI drafts',
       // A choice nothing settled: its options, for the agent's form for you.
       // A category's choices ("Job Board > LinkedIn") when your answer was
       // the category.
       options: (Array.isArray(r.choice) ? r.choice : Array.isArray(r.options) ? r.options : r.group === 'Needs you' && r.seen?.length ? r.seen : r.group === 'Needs you' && d.options?.length ? F.realOptions(d.options, 30) : [])
         .slice(0, 30)
-        .map((o) => F.clean(o).slice(0, 80)),
-      // The row it's in, as the page numbers it ("Education 2").
+        .map((o) => F.clean(o).slice(0, kind === 'eeo' ? 240 : 80)),
+      // The row it's in, as the page numbers it ("Education 2"), plus its
+      // section heading, step title and nearby instructions for full context.
       row: d.row?.name || '',
+      section: F.clean(d.section || '').slice(0, 120),
+      hint: F.clean(d.hint || '').slice(0, 240),
+      step: F.clean(Flows.stepTitle(document) || '').slice(0, 120),
       // What a search list showed when nothing in it was taken: offered as
       // suggestions (you may still type your own).
       searched: Array.isArray(r.seen) ? r.seen.slice(0, 20).map((o) => F.clean(o).slice(0, 80)) : [],
@@ -1773,7 +1823,10 @@
     const assist = (Array.isArray(opts.assist) ? opts.assist : [])
       .filter((a) => typeof a?.label === 'string' && typeof a?.value === 'string')
       .slice(0, 20);
-    const outcome = await runFill({ drafts: !!opts.drafts, assist });
+    const attach = (Array.isArray(opts.attach) ? opts.attach : [])
+      .filter((a) => a?.target === 'resume' && (typeof a?.label === 'string' || typeof a?.id === 'string'))
+      .slice(0, 5);
+    const outcome = await runFill({ drafts: !!opts.drafts, assist, attach });
     if (!outcome) return { ok: false, error: 'page_changed', message: F.clean(status.textContent) || 'The page changed during the fill.' };
     if (outcome.drafting && opts.drafts) {
       // Allow both bounded draft attempts to finish before reporting blanks.
@@ -2113,6 +2166,7 @@
   const CAPTCHA_STOP = 'This application has an “I’m not a robot” check, so auto-apply leaves it to you. Use Open to apply yourself.';
   const PICKED_GONE = 'The resume you picked is no longer on your Resumes page. Pick another on the Queue page and press Retry.';
   const APPROVED_GONE = 'The resume you approved is no longer on your Resumes page. Press Retry to fill it again.';
+  const TAILORED_GONE = 'The tailored resume you approved isn’t saved in this browser. Save it on this computer (Resumes page) or pick another resume on the Queue page and press Retry.';
   // The job's company as the board lists it, for an auto-apply run
   // (Bosch Group on SmartRecruiters' /oneclick-ui/ page).
   let autoCompany = '';
@@ -2173,7 +2227,7 @@
       const item = summaryItem(d);
       if (!item.options.length && r.options?.length) item.options = r.options;
       if (isFile(d)) {
-        item.attachment = F.classify(d).kind;
+        item.attachment = r.attachment || F.classify(d).kind;
         if (!item.value && r.group === 'Filled') item.value = F.clean(r.values?.[0]);
       }
       return { ...item, group: r.group, reason: r.reason || '', page, step };
@@ -2207,7 +2261,8 @@
     if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId))
       await api('getProfile', { binding: account.binding, fresh: true }).then(syncResumes, () => {});
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
-    else if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId)) throw new Error(gone);
+    else if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId))
+      throw new Error(resumeId.startsWith('local:') ? TAILORED_GONE : gone);
     picker.value = resumeId;
     return (autoResume = resumeId);
   }

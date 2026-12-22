@@ -350,6 +350,14 @@
     }
     return { text: '', area: null };
   }
+  // Short instructional text inside a field's section before the control
+  // (e.g. Workday's "You may attach your resume or any other documents…").
+  function sectionHint(area, el) {
+    if (!area || !el) return '';
+    const hits = all(area, '[data-automation-id="instructionalText"],[role="note"],.help-text,.description')
+      .filter((n) => !n.contains(el) && n.compareDocumentPosition(el) & 4 && text(n));
+    return F.clean(text(hits.at(-1) || '')).slice(0, 240);
+  }
   // A page without layout (tests) has no sizes; treat everything as sized.
   function sized(el) {
     const box = el.getBoundingClientRect?.();
@@ -627,6 +635,7 @@
         }
       }
       d.section = heading.text;
+      d.hint = sectionHint(heading.area, d.el);
       d.area = heading.area;
       d.shown = visible(d.anchor) && sized(d.anchor);
     }
@@ -1151,6 +1160,15 @@
           );
       }
       fields.forEach((d, i) => contextualize(d, fields[i - 1]));
+      for (const d of fields) {
+        if (!d.section && !d.row && d.el) {
+          const heading = sectionHeading(d.el);
+          if (heading.text && F.clean(heading.text).toLowerCase() !== F.clean(d.label).toLowerCase()) {
+            d.section = heading.text;
+            if (!d.hint) d.hint = sectionHint(heading.area, d.el);
+          }
+        }
+      }
       return fields;
     }
 
@@ -1433,6 +1451,9 @@
           el.dispatchEvent(new win.MouseEvent(type, { button: 0, bubbles: true, cancelable: true, view: win }));
       };
       let pressed = false;
+      const disclosure = ats === 'workday' && el.localName === 'button' && F.classify(d).kind === 'eeo';
+      let opened, previous = '', stable = 0;
+      if (disclosure) el.focus?.();
       if (el.localName === 'button' || ats === 'workday') el.click();
       else if (el.matches('[role="combobox"]:not(input),[data-pebble-searchable-select]')) {
         pressed = true;
@@ -1465,9 +1486,16 @@
         );
       }
       try {
-        for (let n = 0; n < 12; n++) {
+        for (let n = 0; n < (disclosure ? 48 : 12); n++) {
           let menu = menuFor(el);
-          if (!menu && ats === 'workday' && attr(el, 'aria-expanded') === 'true') {
+          // A Workday popover can be portalled to body with no controls or expanded attribute.
+          if (disclosure && (!menu || !visible(menu))) {
+            const added = all(doc, '[role="listbox"]').filter((m) =>
+              !before.has(m) && visible(m) && !m.matches('[data-automation-id="selectedItemList"]'));
+            menu = added.length === 1 ? added[0] : null;
+          }
+          if (disclosure && menu) opened = menu;
+          if (!menu && !disclosure && ats === 'workday' && attr(el, 'aria-expanded') === 'true') {
             const added = all(doc, '[role="listbox"]').filter((m) => !before.has(m) && visible(m));
             if (added.length === 1) menu = added[0];
           }
@@ -1480,6 +1508,19 @@
           // Once the filter text is typed the box holds it: that is not an answer.
           if (menu && (typed || available(d))) {
             const options = menuOptions(menu).filter((o) => visible(o.el) && safeButton(o.el));
+            if (disclosure) {
+              const labels = F.realOptions(options.map((o) => o.label));
+              const current = JSON.stringify(labels);
+              stable = current === previous ? stable + 1 : 0;
+              previous = current;
+              // A placeholder or a partially rendered list isn't the complete set of choices.
+              if (labels.length < 2 || stable < 3 || attr(menu, 'aria-busy') === 'true') {
+                await pause(35);
+                continue;
+              }
+              d.options = labels;
+              if (!values.peek && F.pick(options.map((o) => o.label), values) < 0) return false;
+            }
             // Only looking (peekOptions): read the labels, pick nothing.
             if (values.peek) {
               if (!options.length) {
@@ -1537,7 +1578,7 @@
         return false;
       } finally {
         if (typed && !picked && el.isConnected && el.value === values.query) type('');
-        if (el.isConnected && attr(el, 'aria-expanded') === 'true') {
+        if (el.isConnected && (attr(el, 'aria-expanded') === 'true' || (!picked && opened?.isConnected && visible(opened)))) {
           el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
           el.blur();
         }

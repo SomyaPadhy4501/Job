@@ -1,5 +1,5 @@
 // Everything connected to the account: the extension in each browser, the
-// apply agent (and its own browser), Siri, Muse and Alexa. Each holds its own
+// apply agent (and its own browser), Siri and Alexa. Each holds its own
 // key, locked to that app's routes (R-E5), but nobody should have to think
 // about keys: the extension connects in one click (board-version.js relays
 // the key, it's never shown), and making a new key for an app turns its old
@@ -10,7 +10,9 @@ export const KIND_LABEL = {
   autofill: 'Extension',
   agent: 'Apply agent',
   voice: 'Siri',
-  muse: 'Muse',
+  // Muse was retired on 2026-12-20 and its keys reach nothing; one made
+  // before then still shows in Settings, to disconnect.
+  muse: 'Muse (retired)',
   alexa: 'Alexa',
 };
 

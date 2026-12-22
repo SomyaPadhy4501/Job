@@ -2,7 +2,7 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-The Rust Cargo workspace (`members = ["crates/*"]` in the root `Cargo.toml`, resolver 3, edition 2024) that implements every `/api/*` route of the job board: Google sign-in, encrypted profile/resumes, AI match/embeddings, drafts, apply queue + auto-apply + agent/Muse arbitration, Gmail, Telegram, voice (Siri/Alexa), cron jobs. The Node code under `src/` (collectors, public `/jobs` API) is separate and untouched by these crates.
+The Rust Cargo workspace (`members = ["crates/*"]` in the root `Cargo.toml`, resolver 3, edition 2024) that implements every `/api/*` route of the job board: Google sign-in, encrypted profile/resumes, AI match/embeddings, drafts, apply queue + auto-apply + apply-agent claims, Gmail, Telegram, voice (Siri/Alexa), cron jobs. The Node code under `src/` (collectors, public `/jobs` API) is separate and untouched by these crates.
 
 ## How it fits
 Strict layering, one direction only: `accounts` -> `db` -> `api`.

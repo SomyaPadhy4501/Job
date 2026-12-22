@@ -331,6 +331,10 @@ won't go on without an agreement gets it ticked (nothing is sent) and listed.
    acknowledge the privacy notice") are left unticked. The window closes and
    the job shows as **Approval needed**, with everything that was filled:
    AI-written answers first, then the rest, then the agreements.
+   The window never takes over yours: it opens unfocused, and a search box
+   that lists nothing while it's hidden comes back to you as a question.
+   Tick **Open auto-apply windows in front** in Settings to have it open in
+   front and come forward for those boxes instead.
 3. Read it on the Queue page, change any answer with **Edit answers** (the
    AI's included), tick "I read all of it", and press **Submit**. Your
    changes go into the approved application itself.
@@ -365,8 +369,10 @@ beside it, filled the same way (with your Queue-page answers); you check it,
 tick the agreements, submit it yourself and mark it "I applied".
 
 The extension asks the job board for work right after its Queue or board
-page says there is some, and otherwise every 30 minutes (for a job approved
-on your phone). Off with **Run auto-apply in this browser** in Settings.
+page says there is some, in the apply agent's own browser right after the
+agent says the board has auto-apply jobs waiting, and otherwise every 5
+minutes (for a job approved on your phone). Off with **Run auto-apply in
+this browser** in Settings.
 
 ### Other sites (iCIMS, Taleo, SuccessFactors, Tesla, Amazon, company-built forms)
 

@@ -69,6 +69,11 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
         tracing::error!("ai scores sweep: {e:?}");
         0
     });
+    // Agent pairings (migration 027) nobody finished.
+    let pairings = db::pairing::delete_expired(pool).await.unwrap_or_else(|e| {
+        tracing::error!("pairing cleanup: {e:?}");
+        0
+    });
     // The owner's error log (migration 027): 30 days, at most 50k rows.
     let errors = db::errors::drop_old(pool, crate::errors::KEEP_DAYS, crate::errors::KEEP_ROWS)
         .await
@@ -79,7 +84,7 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
         "matching": matching, "voiceSessions": voice, "summariesDeleted": summaries, "aiScoresDeleted": ai_scores,
-        "alexaCodesDeleted": alexa_codes, "errorsDeleted": errors,
+        "alexaCodesDeleted": alexa_codes, "pairingsDeleted": pairings, "errorsDeleted": errors,
     })))
 }
 

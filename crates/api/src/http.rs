@@ -1,8 +1,8 @@
 //! Small HTTP helpers: cookies, the caller's IP, a JSON extractor with JSON
-//! errors, id parsing, quota periods, and the CSRF check.
+//! errors, id parsing, quota periods, the CSRF check and the read-only guard.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, Request};
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::error::ApiError;
 
 /// Reads one cookie from the request.
@@ -140,6 +141,37 @@ pub async fn csrf(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+/// What a read-only server (`Config::read_only`, the test site) refuses.
+pub const READ_ONLY_MESSAGE: &str = "This is the test site. It shows the real database, so it can't \
+     change account data. Make this change on the real site or on your local dev server.";
+
+/// On a read-only server, only reads and signing in or out get through. The
+/// test site shares production's database but encrypts with its own keys and
+/// stores files in its own bucket, so anything it wrote would be unreadable
+/// to production. Cron routes are refused whatever their method: they sweep
+/// and delete.
+pub async fn read_only(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if !state.config.read_only || read_only_allows(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    ApiError::Forbidden(READ_ONLY_MESSAGE.into()).into_response()
+}
+
+fn read_only_allows(method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/cron/") {
+        return false;
+    }
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        || (*method == Method::POST
+            && matches!(
+                path,
+                "/api/auth/google"
+                    | "/api/auth/dev-login"
+                    | "/api/auth/logout"
+                    | "/api/auth/logout-all"
+            ))
+}
+
 fn check_csrf(h: &HeaderMap) -> Result<(), &'static str> {
     let xrw = h
         .get("x-requested-with")
@@ -194,6 +226,20 @@ pub fn attachment(file_name: &str) -> String {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn read_only_lets_through_reads_and_sign_in_only() {
+        assert!(read_only_allows(&Method::GET, "/api/me/profile"));
+        assert!(read_only_allows(&Method::HEAD, "/api/health"));
+        assert!(read_only_allows(&Method::POST, "/api/auth/google"));
+        assert!(read_only_allows(&Method::POST, "/api/auth/logout"));
+        assert!(!read_only_allows(&Method::PUT, "/api/me/profile"));
+        assert!(!read_only_allows(&Method::POST, "/api/me/resumes"));
+        assert!(!read_only_allows(&Method::DELETE, "/api/me"));
+        assert!(!read_only_allows(&Method::POST, "/api/autofill/answers"));
+        assert!(!read_only_allows(&Method::GET, "/api/cron/cleanup"));
+        assert!(!read_only_allows(&Method::POST, "/api/cron/alerts"));
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();

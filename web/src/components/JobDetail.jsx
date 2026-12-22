@@ -27,6 +27,7 @@ import {
 import { STATUS_LABEL } from '../hooks/useTracking.js';
 import { useJobsById } from '../hooks/useJobs.js';
 import { autoApplySupported } from './AutoApply.jsx';
+import ApplyFlow from './ApplyFlow.jsx';
 import AiScores from './AiScores.jsx';
 import { useMatchReview } from '../hooks/useMatchReview.js';
 
@@ -446,19 +447,10 @@ function TailorLaunch({ job }) {
   );
 }
 
-// The queue button's tooltip: whether the job is queued, and who works on it.
-function queueButtonTitle(queued, auto) {
-  if (queued) {
-    return auto
-      ? 'In your apply queue: auto-apply in this browser works on it. Press to take it out (s).'
-      : 'In your apply queue: the apply agent works on it. Press to take it out (s).';
-  }
-  return auto
-    ? 'Add to your apply queue: auto-apply in this browser fills it, and you approve it on the Queue page before it is sent (s).'
-    : 'Add to your apply queue: the apply agent applies to queued jobs (s).';
-}
-
 export default function JobDetail({ job, filters, onClose, onSelect, tracking, isLoading, error }) {
+  // The Auto-apply step (pick the resume, maybe tailor it), open for this job.
+  const [applying, setApplying] = useState(false);
+  useEffect(() => setApplying(false), [job?.id]);
   if (error) {
     return (
       <div className="detail-empty">
@@ -522,26 +514,30 @@ export default function JobDetail({ job, filters, onClose, onSelect, tracking, i
           )}
           {tracking.signedIn && (
             <>
-              <button
-                type="button"
-                className={`btn btn-ghost${status === 'saved' ? ' is-on' : ''}`}
-                title={queueButtonTitle(status === 'saved', autoApplySupported(job.apply_url))}
-                aria-pressed={status === 'saved'}
-                onClick={() => set(status === 'saved' ? 'new' : 'saved')}
-              >
-                <Icon name="queue" size={13} /> {status === 'saved' ? 'In queue' : 'Add to queue'}
-              </button>
               <button type="button" className={`btn btn-ghost${status === 'applied' ? ' is-on' : ''}`} onClick={() => set(status === 'applied' ? 'saved' : 'applied')}>
                 <Icon name="check" size={13} /> {status === 'applied' ? 'Applied' : 'I applied'}
               </button>
               <button type="button" className={`btn btn-ghost${status === 'skipped' ? ' is-on' : ''}`} onClick={() => set(status === 'skipped' ? 'new' : 'skipped')}>
                 {status === 'skipped' ? 'Skipped' : 'Skip'}
               </button>
+              {href && status !== 'applied' && (
+                <button
+                  type="button"
+                  className={`btn btn-ghost${applying ? ' is-on' : ''}`}
+                  aria-expanded={applying}
+                  title={`Pick the resume (and tailor it if you like), then ${autoApplySupported(job.apply_url) ? 'auto-apply in this browser' : 'the apply agent'} fills the application. You approve it on the Queue page before it’s sent.`}
+                  onClick={() => setApplying((v) => !v)}
+                >
+                  <Icon name="check" size={13} /> Auto-apply
+                </button>
+              )}
               <TailorLaunch job={job} />
             </>
           )}
         </div>
       </header>
+
+      {applying && tracking.signedIn && <ApplyFlow key={job.id} job={job} item={item} onClose={() => setApplying(false)} />}
 
       <div className="detail-body">
         <dl className="facts">

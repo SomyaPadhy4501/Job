@@ -85,8 +85,13 @@ function vercelHeaders() {
 
 export default defineConfig({
   plugins: [react(), pdfjsAssets(), siglumWorker(), vercelHeaders(), dropFolderNotes()],
-  // Which Vercel environment built this ('production', 'preview', or '' locally).
-  define: { __VERCEL_ENV__: JSON.stringify(process.env.VERCEL_ENV || ''), global: 'globalThis' },
+  // Which Vercel environment built this ('production', 'preview', or '' locally)
+  // and from which git branch (dev: the test site, docs/environments.md).
+  define: {
+    __VERCEL_ENV__: JSON.stringify(process.env.VERCEL_ENV || ''),
+    __GIT_BRANCH__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_REF || ''),
+    global: 'globalThis',
+  },
   // Siglum (LaTeX engine) setup from its docs: its optional BLAKE3 entry
   // doesn't bundle, and one copy of its filesystem package.
   resolve: {

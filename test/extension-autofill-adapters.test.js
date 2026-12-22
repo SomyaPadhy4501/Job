@@ -2496,3 +2496,29 @@ test('nested and adjacent follow-ups carry their own parent questions and option
   assert.equal(more.label, 'How did you find this job? · Please specify');
   assert.equal(email.label, 'Email');
 });
+
+test('Tyson Workday opens both self-identification menus and retains the matching profile options', async () => {
+  const profile = { eeo: { gender: 'Female', race: 'White', hispanicLatino: 'No' } };
+  for (const [subject, choices] of [
+    ['gender', ['Male', 'Female', 'Not declared']],
+    ['race/ethnicity', ['Hispanic or Latino (United States of America)', 'White (Not Hispanic or Latino) (United States of America)']],
+  ]) {
+    const { adapter, document } = fixture('workday',
+      '<form data-automation-id="applicationForm"><label for="answer">Please select the value which most accurately describes your ' + subject + '.*</label>' +
+      '<button type="button" id="answer" aria-controls="choices" aria-haspopup="listbox">Select One</button></form>');
+    const [field] = adapter.collect();
+    field.el.onclick = () => {
+      const list = document.createElement('div');
+      list.id = 'choices';
+      list.setAttribute('role', 'listbox');
+      list.innerHTML = choices.map((c) => '<div role="option">' + c + '</div>').join('');
+      document.body.append(list);
+      list.onclick = (event) => {
+        field.el.textContent = event.target.textContent;
+        list.remove();
+      };
+    };
+    assert.ok(await adapter.write(field, F.resolve(field, profile)));
+    assert.equal(adapter.read(field), choices[1]);
+  }
+});

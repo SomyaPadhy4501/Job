@@ -2578,6 +2578,55 @@ fn agent_summary() -> Value {
 }
 
 #[tokio::test]
+async fn idle_agents_ask_at_shared_slots_and_the_queue_says_when_the_agent_last_checked() {
+    let Some(app) = app_with(|c| c.agent_poll_slot_minutes = 30) else {
+        return;
+    };
+    let parse = |v: &Value| {
+        time::OffsetDateTime::parse(
+            v.as_str().unwrap_or_default(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap_or_else(|_| panic!("a time: {v}"))
+    };
+    let mut web = Browser::new(&app);
+    web.sign_in().await;
+    // No agent has asked yet.
+    let queue = web.get("/api/me/queue").await.json();
+    assert!(queue["agent"]["seenAt"].is_null(), "{queue}");
+    assert_eq!(queue["agent"]["slotMinutes"], 30);
+
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+    let before = time::OffsetDateTime::now_utc();
+    let listed = agent.get("/api/agent/queue").await.json();
+    let next = parse(&listed["nextPollAt"]);
+    assert_eq!(
+        next.unix_timestamp() % (30 * 60),
+        0,
+        "on a shared slot: {listed}"
+    );
+    assert!(next > before && next - before <= time::Duration::minutes(30));
+    let after = listed["pollAfterSec"].as_i64().unwrap();
+    assert!((0..=30 * 60).contains(&after), "{after}");
+    assert_eq!(listed["pollSlotMinutes"], 30);
+
+    // The Queue page now knows the agent is up, and when it looks next.
+    let queue = web.get("/api/me/queue").await.json();
+    let seen = parse(&queue["agent"]["seenAt"]);
+    assert!(time::OffsetDateTime::now_utc() - seen < time::Duration::minutes(1));
+    assert_eq!(
+        parse(&queue["agent"]["nextPollAt"]).unix_timestamp() % (30 * 60),
+        0
+    );
+
+    // Another user's queue says nothing about this agent.
+    let mut other = Browser::new(&app);
+    other.sign_in().await;
+    assert!(other.get("/api/me/queue").await.json()["agent"]["seenAt"].is_null());
+}
+
+#[tokio::test]
 async fn the_agent_sends_only_the_application_you_approved_with_your_changes() {
     let Some(app) = app() else { return };
     let (mut web, mut ext) = auto_user(&app).await;
@@ -6630,482 +6679,6 @@ async fn the_ai_match_is_left_out_without_a_key() {
 }
 
 // ---------------------------------------------------------------------------
-// Muse: a cloud agent over MCP, for when the computer is off (muse.rs)
-
-fn rpc(id: i64, method: &str, params: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
-}
-
-fn tool(id: i64, name: &str, arguments: Value) -> Value {
-    rpc(
-        id,
-        "tools/call",
-        json!({ "name": name, "arguments": arguments }),
-    )
-}
-
-#[tokio::test]
-async fn muse_sends_only_the_application_you_approved() {
-    let Some(app) = app() else { return };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let made = a
-        .json(Method::POST, "/api/me/muse-tokens", json!({}))
-        .await
-        .json();
-    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
-    let job = insert_job(&app.pool, &unique("Musey"), "Engineer").await;
-    a.json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
-        .await;
-    let call = |n: i64, name: &str, args: Value| tool(n, name, args);
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", call(1, "get_next_job", json!({})))
-            .await,
-    );
-    let item = next["result"]["structuredContent"]["job"]["itemId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // Prepared needs every field it filled: that's what you approve.
-    let bare = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                call(
-                    2,
-                    "report_result",
-                    json!({ "itemId": item, "status": "prepared" }),
-                ),
-            )
-            .await,
-    );
-    assert_eq!(bare["result"]["isError"], true, "{bare}");
-    let filled = json!({
-        "itemId": item,
-        "status": "prepared",
-        "fields": [
-            { "label": "First name", "value": "Ada", "type": "text", "required": true },
-            { "label": "Why us?", "value": "Muse wrote this.", "type": "textarea", "page": 1 },
-        ],
-    });
-    let done = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", call(3, "report_result", filled))
-            .await,
-    );
-    assert_eq!(
-        done["result"]["structuredContent"]["status"], "prepared",
-        "{done}"
-    );
-    // Nothing to send before you approve.
-    let none = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", call(4, "get_next_job", json!({})))
-            .await,
-    );
-    assert_ne!(none["result"]["structuredContent"]["job"]["task"], "submit");
-    let early = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                call(
-                    5,
-                    "report_submitted",
-                    json!({ "itemId": item, "submitted": true }),
-                ),
-            )
-            .await,
-    );
-    assert_eq!(early["result"]["isError"], true);
-
-    // You read it, change one answer, and approve.
-    let shown = a.get(&format!("/api/me/queue/{item}/summary")).await.json();
-    assert_eq!(shown["summary"]["filledBy"], "muse");
-    assert_eq!(shown["summary"]["pages"], 2);
-    let ok = a
-        .json(
-            Method::POST,
-            &format!("/api/me/queue/{item}/approve"),
-            json!({
-                "summarySha": shown["summarySha"],
-                "edits": [{ "label": "Why us?", "type": "textarea", "n": 0, "page": 1, "value": "My words." }],
-            }),
-        )
-        .await;
-    assert_eq!(
-        ok.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&ok.body)
-    );
-
-    // Muse gets it back to send, with exactly what you approved.
-    let send = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", call(6, "get_next_job", json!({})))
-            .await,
-    );
-    let job = &send["result"]["structuredContent"]["job"];
-    assert_eq!(job["task"], "submit", "{send}");
-    assert_eq!(job["fields"][1]["value"], "My words.");
-    assert_eq!(status_of(&app.pool, &item).await, "submitting");
-    let sent = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                call(
-                    7,
-                    "report_submitted",
-                    json!({ "itemId": item, "submitted": true }),
-                ),
-            )
-            .await,
-    );
-    assert_eq!(
-        sent["result"]["structuredContent"]["status"], "submitted",
-        "{sent}"
-    );
-}
-
-#[tokio::test]
-async fn workday_jobs_go_to_muse_when_you_say_so() {
-    let Some(app) = app() else { return };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let agent_token = a
-        .json(Method::POST, "/api/me/agent-tokens", json!({}))
-        .await
-        .json()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut agent = bearer_browser(&app, &agent_token);
-    let made = a
-        .json(Method::POST, "/api/me/muse-tokens", json!({}))
-        .await
-        .json();
-    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
-    let workday = insert_job(&app.pool, &unique("Citi"), "Engineer").await;
-    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
-        .bind(workday)
-        .bind(format!(
-            "https://citi.wd5.myworkdayjobs.com/en-US/2/job/NY/{}",
-            unique("Engineer")
-        ))
-        .execute(&app.pool)
-        .await
-        .unwrap();
-    let other = insert_job(&app.pool, &unique("Initech"), "Engineer").await;
-    let mut ids = vec![];
-    for job in [workday, other] {
-        let res = a
-            .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
-            .await;
-        assert_eq!(res.status, StatusCode::CREATED);
-        ids.push(res.json()["item"]["id"].as_str().unwrap().to_owned());
-    }
-    let (wd_item, other_item) = (ids[0].clone(), ids[1].clone());
-    let listed = |v: &Value| -> Vec<String> {
-        v["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|i| i["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let next = |n: i64| tool(n, "get_next_job", json!({}));
-
-    // Off (the default): the computer's agent has both, and while it runs
-    // Muse gets nothing.
-    assert_eq!(a.get("/api/me/workday-muse").await.json()["on"], false);
-    let both = listed(&agent.get("/api/agent/queue").await.json());
-    assert!(
-        both.contains(&wd_item) && both.contains(&other_item),
-        "{both:?}"
-    );
-    let none = ok_json(&muse.json(Method::POST, "/api/mcp", next(1)).await);
-    assert!(
-        none["result"]["structuredContent"]["job"].is_null(),
-        "{none}"
-    );
-
-    // On: the computer's agent no longer lists or claims the Workday job.
-    let on = a
-        .json(Method::PUT, "/api/me/workday-muse", json!({ "on": true }))
-        .await;
-    assert_eq!(on.status, StatusCode::OK);
-    assert_eq!(on.json()["on"], true);
-    let mine = listed(&agent.get("/api/agent/queue").await.json());
-    assert!(
-        !mine.contains(&wd_item) && mine.contains(&other_item),
-        "{mine:?}"
-    );
-    let refused = agent
-        .json(
-            Method::POST,
-            &format!("/api/agent/queue/{wd_item}/claim"),
-            json!({}),
-        )
-        .await;
-    assert_eq!(refused.status, StatusCode::CONFLICT);
-    assert!(String::from_utf8_lossy(&refused.body).contains("Muse"));
-
-    // Muse takes it while the computer's agent runs, and only it.
-    let got = ok_json(&muse.json(Method::POST, "/api/mcp", next(2)).await);
-    assert_eq!(
-        got["result"]["structuredContent"]["job"]["itemId"], wd_item,
-        "{got}"
-    );
-    let then = ok_json(&muse.json(Method::POST, "/api/mcp", next(3)).await);
-    assert!(
-        then["result"]["structuredContent"]["job"].is_null(),
-        "{then}"
-    );
-    // The other job is still the computer's.
-    let claim = agent
-        .json(
-            Method::POST,
-            &format!("/api/agent/queue/{other_item}/claim"),
-            json!({}),
-        )
-        .await;
-    assert_eq!(claim.status, StatusCode::OK);
-
-    // Off again: the next queued Workday job is the computer's.
-    a.json(Method::PUT, "/api/me/workday-muse", json!({ "on": false }))
-        .await;
-    assert_eq!(a.get("/api/me/workday-muse").await.json()["on"], false);
-}
-
-#[tokio::test]
-async fn muse_fills_only_while_the_computer_is_off_and_never_submits() {
-    let Some(app) = app() else { return };
-    let mut a = Browser::new(&app);
-    a.sign_in().await;
-    let mut profile = a.get("/api/me/profile").await.json();
-    profile["profile"]["identity"]["firstName"] = json!("Ada");
-    let saved = a
-        .json(
-            Method::PUT,
-            "/api/me/profile",
-            json!({ "profile": profile["profile"], "version": 0 }),
-        )
-        .await;
-    assert_eq!(saved.status, StatusCode::OK);
-
-    let res = a.json(Method::POST, "/api/me/muse-tokens", json!({})).await;
-    assert_eq!(res.status, StatusCode::CREATED);
-    let made = res.json();
-    assert!(made["mcpUrl"].as_str().unwrap().ends_with("/api/mcp"));
-    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
-
-    // The MCP handshake.
-    let init = muse
-        .json(
-            Method::POST,
-            "/api/mcp",
-            rpc(1, "initialize", json!({ "protocolVersion": "2025-03-26" })),
-        )
-        .await;
-    let init = ok_json(&init);
-    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-    assert!(
-        init["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("Do NOT press")
-    );
-    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-    let res = muse.json(Method::POST, "/api/mcp", note).await;
-    assert_eq!(res.status, StatusCode::ACCEPTED);
-    let list = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", rpc(2, "tools/list", json!({})))
-            .await,
-    );
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
-    let unknown = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", rpc(3, "nope", json!({})))
-            .await,
-    );
-    assert_eq!(unknown["error"]["code"], -32601);
-
-    // Each token reaches only its own routes.
-    let agent = agent_token(&mut a).await;
-    let mut pc = bearer_browser(&app, &agent);
-    assert_eq!(
-        muse.get("/api/agent/queue").await.status,
-        StatusCode::UNAUTHORIZED
-    );
-
-    // Nothing queued yet.
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(4, "get_next_job", json!({})))
-            .await,
-    );
-    assert!(next["result"]["structuredContent"]["job"].is_null());
-
-    let job = insert_job(&app.pool, &unique("Acme"), "Engineer").await;
-    let res = a
-        .json(Method::POST, "/api/me/queue", json!({ "jobId": job }))
-        .await;
-    let item = res.json()["item"]["id"].as_str().unwrap().to_owned();
-
-    // The computer hasn't checked in: Muse takes the job.
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(5, "get_next_job", json!({})))
-            .await,
-    );
-    let got = &next["result"]["structuredContent"]["job"];
-    assert_eq!(got["itemId"], item.as_str(), "{next}");
-    assert_eq!(next["result"]["isError"], false);
-
-    // Signing in: none saved yet, then the one saved on the Autofill page.
-    let none = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                tool(41, "get_site_login", json!({ "itemId": item })),
-            )
-            .await,
-    );
-    assert_eq!(none["result"]["isError"], true, "{none}");
-    let saved = a
-        .json(
-            Method::PUT,
-            "/api/me/workday-login",
-            json!({"email": "ada-jobs@example.com", "password": "Ada-Secret-Pass-1"}),
-        )
-        .await;
-    assert_eq!(saved.status, StatusCode::OK);
-    let login = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                tool(42, "get_site_login", json!({ "itemId": item })),
-            )
-            .await,
-    );
-    let sc = &login["result"]["structuredContent"];
-    assert_eq!(sc["email"], "ada-jobs@example.com", "{login}");
-    assert_eq!(sc["password"], "Ada-Secret-Pass-1");
-    // Codes come from Gmail, which isn't connected here.
-    let code = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                tool(
-                    43,
-                    "get_email_code",
-                    json!({ "itemId": item, "kind": "code" }),
-                ),
-            )
-            .await,
-    );
-    assert_eq!(code["result"]["isError"], true, "{code}");
-
-    // While Muse holds it, the computer can't start it.
-    let claim = pc
-        .json(
-            Method::POST,
-            &format!("/api/agent/queue/{item}/claim"),
-            json!({}),
-        )
-        .await;
-    assert_eq!(claim.status, StatusCode::CONFLICT);
-    // The Queue page shows it as being filled by Muse.
-    let mine = a.get("/api/me/queue").await.json();
-    let shown = mine["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == item.as_str())
-        .unwrap()
-        .clone();
-    assert_eq!(shown["fillingBy"], "muse");
-
-    // Values for what the user told the board; the rest is left empty.
-    let fields = json!({
-        "itemId": item,
-        "fields": [
-            { "label": "First name", "required": true },
-            { "label": "Will you require sponsorship?", "options": ["Yes", "No"], "required": true },
-            { "label": "I certify that this is true", "type": "checkbox", "required": true },
-        ],
-    });
-    let ans = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(6, "answer_fields", fields))
-            .await,
-    );
-    let sc = &ans["result"]["structuredContent"];
-    assert_eq!(sc["answers"][0]["value"], "Ada", "{ans}");
-    assert!(sc["answers"][1]["value"].is_null());
-    assert!(sc["answers"][2]["value"].is_null());
-    assert_eq!(sc["leaveEmptyAndAskUser"].as_array().unwrap().len(), 2);
-
-    // Muse never submits.
-    let bad = json!({ "itemId": item, "status": "submitted_by_agent" });
-    let bad = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(7, "report_result", bad))
-            .await,
-    );
-    assert_eq!(bad["result"]["isError"], true);
-
-    let done = json!({
-        "itemId": item,
-        "status": "needs_you",
-        "note": "Stopped at the sponsorship question.",
-        "questions": [{ "label": "Will you require sponsorship?", "required": true }],
-    });
-    let done = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(8, "report_result", done))
-            .await,
-    );
-    assert_eq!(
-        done["result"]["structuredContent"]["status"], "needs_you",
-        "{done}"
-    );
-    let queue = a.get("/api/me/queue").await.json();
-    let row = queue["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == item.as_str())
-        .unwrap()
-        .clone();
-    assert!(row["note"].as_str().unwrap().starts_with("Muse: "), "{row}");
-    assert_eq!(row["questions"].as_array().unwrap().len(), 1);
-
-    // Once the computer checks in, Muse steps aside.
-    let job2 = insert_job(&app.pool, &unique("Globex"), "Engineer").await;
-    a.json(Method::POST, "/api/me/queue", json!({ "jobId": job2 }))
-        .await;
-    assert_eq!(pc.get("/api/agent/queue").await.status, StatusCode::OK);
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(9, "get_next_job", json!({})))
-            .await,
-    );
-    let sc = &next["result"]["structuredContent"];
-    assert!(sc["job"].is_null(), "{next}");
-    assert!(sc["reason"].as_str().unwrap().contains("computer"));
-}
-
-// ---------------------------------------------------------------------------
 // The board's AI check (POST /api/cron/board-check, migrations/022)
 
 /// A fake Groq that answers the board check for every posting it is sent:
@@ -7766,6 +7339,67 @@ async fn add_to_queue_is_enough_for_auto_apply_on_a_ready_system() {
             .is_null()
     );
     assert_eq!(status_of(&app.pool, &second_item).await, "queued");
+}
+
+#[tokio::test]
+async fn the_agent_hears_how_many_auto_apply_jobs_wait_but_never_which() {
+    let Some(app) = app_with(|c| c.auto_apply_per_day = 1) else {
+        return;
+    };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let agent = agent_token(&mut web).await;
+    let mut pc = bearer_browser(&app, &agent);
+    let counts = |listed: &Value| {
+        (
+            listed["autoApply"]["ready"].as_i64().unwrap(),
+            listed["autoApply"]["moving"].as_i64().unwrap(),
+        )
+    };
+    let listed = pc.get("/api/agent/queue").await.json();
+    assert_eq!(counts(&listed), (0, 0), "{listed}");
+
+    // A Greenhouse job queued: one for the extension to take, while the
+    // agent's list still shows nothing about it.
+    let company = unique("Wakeful");
+    let ready = insert_greenhouse_job(&app.pool, &company).await;
+    let item = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": ready }))
+        .await
+        .json()["item"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = pc.get("/api/agent/queue").await;
+    let text = String::from_utf8_lossy(&listed.body).to_string();
+    assert_eq!(counts(&listed.json()), (1, 1), "{text}");
+    assert!(
+        !text.contains(&item) && !text.contains(&company) && !text.contains("greenhouse"),
+        "{text}"
+    );
+
+    // The extension takes it: nothing more to hand out, one under way.
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    assert_eq!(next.json()["item"]["id"], item.as_str());
+    assert_eq!(counts(&pc.get("/api/agent/queue").await.json()), (0, 1));
+
+    // Over the day's limit (1 here) another ready job waits for tomorrow:
+    // neither ready nor under way, so nothing is woken for it.
+    let second = insert_greenhouse_job(&app.pool, &unique("Tomorrow")).await;
+    web.json(Method::POST, "/api/me/queue", json!({ "jobId": second }))
+        .await;
+    assert_eq!(counts(&pc.get("/api/agent/queue").await.json()), (0, 1));
+
+    // Another user's agent hears nothing of them.
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let other = agent_token(&mut b).await;
+    let listed = bearer_browser(&app, &other)
+        .get("/api/agent/queue")
+        .await
+        .json();
+    assert_eq!(counts(&listed), (0, 0), "{listed}");
 }
 
 #[tokio::test]
@@ -8463,6 +8097,165 @@ async fn auto_apply_uses_the_picked_resume_and_keeps_ai_drafts_across_refills() 
 }
 
 #[tokio::test]
+async fn the_auto_apply_steps_resume_reaches_both_fillers_and_a_tailored_one_stays_on_device() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let file = docx_resume(RESUME);
+    let resume = web.upload("cv.docx", &file, "Backend", "").await.json()["resume"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let find = |rows: &Value, id: &str| {
+        rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    // Auto-apply (a Greenhouse job) with the tailored resume the user
+    // approved: the server keeps only that choice, and the extension is told
+    // to attach the copy in its own storage, by the company's key.
+    let gh = insert_greenhouse_job(&app.pool, &unique("Tailored Co")).await;
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": gh, "auto": true, "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let item = added.json()["item"].clone();
+    assert_eq!(item["resumeTailored"], true);
+    assert_eq!(
+        item["resumeId"],
+        resume.as_str(),
+        "the one it was made from"
+    );
+    let id = item["id"].as_str().unwrap().to_owned();
+    let company: String = sqlx::query_scalar("SELECT company FROM apply_queue WHERE id = $1::uuid")
+        .bind(&id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let local = format!("local:{}", api::tailor::company_key(&company));
+
+    // Changed to the resume as it is, and back, before the extension takes it.
+    let plain = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{id}/auto"),
+            json!({ "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(plain.json()["resumeTailored"], false);
+    let back = web
+        .json(
+            Method::POST,
+            &format!("/api/me/queue/{id}/auto"),
+            json!({ "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(back.json()["resumeTailored"], true);
+    let opened = ext
+        .get(&format!("/api/autofill/autoapply/{id}"))
+        .await
+        .json();
+    assert_eq!(opened["item"]["resumeId"], local.as_str());
+    let next = ext
+        .json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await
+        .json();
+    assert_eq!(next["item"]["id"], id.as_str());
+    assert_eq!(next["item"]["resumeId"], local.as_str());
+
+    // The apply agent's job (not a ready system): the picked resume goes
+    // with it too (before, only auto-apply kept one).
+    let other = insert_job(&app.pool, &unique("Agent Co"), "Backend Engineer").await;
+    let theirs = {
+        let (mut eve, _) = auto_user(&app).await;
+        eve.upload("cv.docx", &file, "Theirs", "").await.json()["resume"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": theirs }),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(
+        added.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&added.body)
+    );
+    let agent_item = added.json()["item"].clone();
+    let aid = agent_item["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent_item["resumeId"], resume.as_str());
+    assert_eq!(agent_item["resumeTailored"], false);
+    assert_eq!(agent_item["forAutoApply"], false);
+    let token = agent_token(&mut web).await;
+    let mut pc = bearer_browser(&app, &token);
+    let listed = find(&pc.get("/api/agent/queue").await.json(), &aid);
+    assert_eq!(listed["resumeId"], resume.as_str());
+    assert_eq!(listed["resumeTailored"], false);
+
+    // Picked again, now the tailored one (still queued, nobody filling it).
+    let again = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": resume, "resumeTailored": true }),
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["item"]["resumeTailored"], true);
+    // A plain "Add to queue" (no resume named) keeps the choice.
+    let kept = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": other }))
+        .await;
+    assert_eq!(kept.json()["item"]["resumeTailored"], true);
+
+    // Once the agent is filling it, the resume can't change under it.
+    let claim = pc
+        .json(
+            Method::POST,
+            &format!("/api/agent/queue/{aid}/claim"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(claim.status, StatusCode::OK);
+    let busy = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": other, "resumeId": "" }),
+        )
+        .await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    let listed = find(&pc.get("/api/agent/queue").await.json(), &aid);
+    assert_eq!(listed["resumeTailored"], true);
+}
+
+#[tokio::test]
 async fn a_link_from_anywhere_joins_the_queue_and_greenhouse_lever_ashby_links_auto_apply() {
     let Some(app) = app() else { return };
     let (mut web, mut ext) = auto_user(&app).await;
@@ -8943,11 +8736,11 @@ async fn ai_scores_score_every_resume_once_per_job_and_again_when_resumes_change
 
 // ---------------------------------------------------------------------------
 // Who works which job (owner's call, 2026-12-10): auto-apply in the
-// extension on the systems it's ready for, the apply agent and Muse on
-// every other site.
+// extension on the systems it's ready for, the apply agent on every other
+// site.
 
 #[tokio::test]
-async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
+async fn the_agent_leaves_auto_apply_jobs_alone() {
     let Some(app) = app() else { return };
     let mut a = Browser::new(&app);
     a.sign_in().await;
@@ -8969,45 +8762,6 @@ async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
     let (gh, own) = (
         items[0]["id"].as_str().unwrap().to_owned(),
         items[1]["id"].as_str().unwrap().to_owned(),
-    );
-
-    // Muse (while the computer is off) skips the Greenhouse job.
-    let made = a
-        .json(Method::POST, "/api/me/muse-tokens", json!({}))
-        .await
-        .json();
-    let mut muse = bearer_browser(&app, made["token"].as_str().unwrap());
-    let next = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(1, "get_next_job", json!({})))
-            .await,
-    );
-    assert_eq!(
-        next["result"]["structuredContent"]["job"]["itemId"],
-        own.as_str(),
-        "{next}"
-    );
-    let again = ok_json(
-        &muse
-            .json(Method::POST, "/api/mcp", tool(2, "get_next_job", json!({})))
-            .await,
-    );
-    assert!(
-        again["result"]["structuredContent"]["job"].is_null(),
-        "{again}"
-    );
-    let freed = ok_json(
-        &muse
-            .json(
-                Method::POST,
-                "/api/mcp",
-                tool(3, "release_job", json!({ "itemId": own })),
-            )
-            .await,
-    );
-    assert_eq!(
-        freed["result"]["structuredContent"]["released"], true,
-        "{freed}"
     );
 
     // The computer's agent doesn't see it, can't claim it, can't move it.
@@ -9067,6 +8821,26 @@ async fn the_agent_and_muse_leave_auto_apply_jobs_alone() {
     };
     assert_eq!(shown(own.as_str()), "pc");
     assert!(shown(gh.as_str()).is_null());
+}
+
+/// Muse (Meta's cloud agent, reached over MCP) was retired on 2026-12-20:
+/// its routes are gone, so an old `muse` token reaches nothing.
+#[tokio::test]
+async fn muse_is_retired() {
+    let Some(app) = app() else { return };
+    let mut a = Browser::new(&app);
+    a.sign_in().await;
+    for (method, path) in [
+        (Method::POST, "/api/me/muse-tokens"),
+        (Method::PUT, "/api/me/workday-muse"),
+        (Method::POST, "/api/mcp"),
+    ] {
+        let res = a.json(method, path, json!({})).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in ["/api/me/workday-muse", "/api/mcp", "/api/muse/resume"] {
+        assert_eq!(a.get(path).await.status, StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -9496,6 +9270,226 @@ async fn alexa_without_a_secret_links_nobody_and_refuses_other_skills() {
         )
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+/// The test site (`read_only`) shares production's database: it signs people
+/// in and shows their data, but refuses every change and every cron route.
+#[tokio::test]
+async fn read_only_server_signs_in_but_changes_nothing() {
+    let Some(app) = app_with(|c| c.read_only = true) else {
+        return;
+    };
+    let mut b = Browser::new(&app);
+    assert_eq!(b.get("/api/health").await.json()["readOnly"], true);
+    assert_eq!(b.get("/api/auth/config").await.json()["readOnly"], true);
+    b.sign_in().await;
+    let profile = b.get("/api/me/profile").await;
+    assert_eq!(profile.status, StatusCode::OK);
+    let version = profile.json()["version"].clone();
+
+    let saved = b
+        .json(
+            Method::PUT,
+            "/api/me/profile",
+            json!({"profile": profile.json()["profile"], "version": version}),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+    assert!(
+        saved.json()["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("test site"),
+        "{}",
+        String::from_utf8_lossy(&saved.body)
+    );
+    assert_eq!(b.get("/api/me/profile").await.json()["version"], version);
+    let upload = b
+        .upload("r.txt", RESUME.join("\n").as_bytes(), "R", "")
+        .await;
+    assert_eq!(upload.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        b.json(Method::DELETE, "/api/me", json!({})).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        b.get("/api/cron/cleanup").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let out = b.json(Method::POST, "/api/auth/logout", json!({})).await;
+    assert_eq!(out.status, StatusCode::OK);
+}
+
+/// The test site offers email-only sign-in to separate `dev:` accounts. A
+/// server without it (production, sharing the database) refuses their
+/// sessions, so a test-site cookie can't be used on the real site.
+#[tokio::test]
+async fn test_site_dev_accounts_never_work_on_production() {
+    let Some(test_site) = app_with(|c| {
+        c.read_only = true;
+        c.dev_login = true;
+    }) else {
+        return;
+    };
+    let mut b = Browser::new(&test_site);
+    assert_eq!(b.get("/api/auth/config").await.json()["devLogin"], true);
+    let email = format!("{}@example.com", unique("anyone"));
+    let res = b
+        .json(
+            Method::POST,
+            "/api/auth/dev-login",
+            json!({ "email": email }),
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert_eq!(b.get("/api/auth/me").await.json()["user"]["email"], email);
+    let saved = b
+        .json(Method::PUT, "/api/me/answers", json!({"answers": []}))
+        .await;
+    assert_eq!(saved.status, StatusCode::FORBIDDEN);
+
+    let production = app().unwrap();
+    let mut stolen = Browser::new(&production);
+    stolen.jar = b.jar.clone();
+    assert!(stolen.get("/api/auth/me").await.json()["user"].is_null());
+    assert_eq!(
+        stolen.get("/api/me/profile").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pairing the apply agent (migration 027): its install command carries no
+// keys. The installer gets a code and a secret, the user approves the code,
+// the installer trades the secret for both keys once.
+
+#[tokio::test]
+async fn agent_installer_pairs_and_collects_its_keys_once() {
+    let Some(app) = app() else { return };
+    // The installer: no cookie, no key, no CSRF header.
+    let mut installer = Browser::new(&app);
+    installer.csrf = false;
+    let started = installer
+        .json(Method::POST, "/api/agent/pair", json!({}))
+        .await;
+    assert_eq!(started.status, StatusCode::CREATED);
+    let code = started.json()["code"].as_str().unwrap().to_owned();
+    let secret = started.json()["secret"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 9, "ABCD-EFGH");
+    let claim = |s: &str| json!({ "secret": s });
+    // Not approved yet: it waits.
+    let res = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED);
+    // A made-up or malformed secret is unknown.
+    for bad in ["A".repeat(43), "short".to_owned()] {
+        let res = installer
+            .json(Method::POST, "/api/agent/pair/claim", claim(&bad))
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    // Alice, signed in, with an older agent key; Bob with his own.
+    let mut alice = Browser::new(&app);
+    alice.sign_in().await;
+    let old = agent_token(&mut alice).await;
+    let mut bob = Browser::new(&app);
+    bob.sign_in().await;
+    let bobs = agent_token(&mut bob).await;
+    // The approval is a cookie route: no CSRF header, refused.
+    alice.csrf = false;
+    let res = alice
+        .json(Method::POST, "/api/me/agent-pair", json!({ "code": code }))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    alice.csrf = true;
+    // A wrong code isn't approved; the code as shown, any case, is; once.
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/me/agent-pair",
+            json!({ "code": "ZZZZ-ZZZZ" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/me/agent-pair",
+            json!({ "code": code.to_lowercase() }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = bob
+        .json(Method::POST, "/api/me/agent-pair", json!({ "code": code }))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "already approved");
+
+    // The installer collects both keys, once.
+    let keys = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(keys.status, StatusCode::OK);
+    let agent = keys.json()["agent"].as_str().unwrap().to_owned();
+    let extension = keys.json()["extension"].as_str().unwrap().to_owned();
+    let res = installer
+        .json(Method::POST, "/api/agent/pair/claim", claim(&secret))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND, "a secret works once");
+
+    // Each key reaches its own routes only, as Alice.
+    let mut a_agent = bearer_browser(&app, &agent);
+    assert_eq!(a_agent.get("/api/agent/queue").await.status, StatusCode::OK);
+    assert_eq!(
+        a_agent.get("/api/autofill/resumes").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut a_ext = bearer_browser(&app, &extension);
+    assert_eq!(
+        a_ext.get("/api/autofill/resumes").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        a_ext.get("/api/agent/queue").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Alice's older agent key is off; Bob's is untouched.
+    assert_eq!(
+        bearer_browser(&app, &old)
+            .get("/api/agent/queue")
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        bearer_browser(&app, &bobs)
+            .get("/api/agent/queue")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // Settings lists one agent and its browser, as the page names them.
+    let tokens = ok_json(&alice.get("/api/me/tokens").await)["tokens"].clone();
+    let labels: Vec<&str> = tokens
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels.iter().filter(|l| **l == "Apply agent").count(), 1);
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|l| **l == "Apply agent\u{2019}s browser")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -18,7 +18,10 @@
 //!   for approval; sending only what the user approved) and match scores
 //!   with the job's text and the picked resume's text
 //!   (`GET /api/agent/jobs/{id}/match`); `POST /api/agent/notify` sends a
-//!   short note to the user's linked Telegram chat (20 a day).
+//!   short note to the user's linked Telegram chat (20 a day). The agent's
+//!   installer gets its keys by pairing (`pairing.rs`): `POST /api/agent/pair`
+//!   and `/api/agent/pair/claim` (no key yet), approved by the user with
+//!   `POST /api/me/agent-pair`.
 //! - `/api/me/tailor`, `/api/me/tailored`: resume tailoring (`tailor.rs`,
 //!   docs/resume-tailoring.md): Honest or Aggressive rewrites of bullet and
 //!   skills text. The tailored resume is kept on the user's computer, never
@@ -59,8 +62,8 @@ pub mod housekeeping;
 pub mod http;
 pub mod links;
 pub mod matching;
-pub mod muse;
 pub mod notify;
+pub mod pairing;
 pub mod profile;
 pub mod queue;
 pub mod resumes;
@@ -116,11 +119,20 @@ pub struct Config {
     pub max_users: Option<i64>,
     /// `Secure` cookies with the `__Host-` prefix. On whenever `VERCEL` is set.
     pub secure_cookies: bool,
-    /// `POST /api/auth/dev-login`: only the local dev binary turns this on, and
-    /// never when `VERCEL` is set.
+    /// `POST /api/auth/dev-login`: email-only sign-in to a separate `dev:`
+    /// account. On in the local dev binary and on read-only Vercel deploys (the
+    /// test site); never on production. A server without it refuses sessions
+    /// of `dev:` accounts, so one made on the test site can't be used on the
+    /// real site (they share the database).
     pub dev_login: bool,
     /// Vercel Cron sends `Authorization: Bearer $CRON_SECRET`.
     pub cron_secret: Option<String>,
+    /// Refuse every request that could change data, except signing in and
+    /// out (`http::read_only`). On by default on Vercel builds that aren't
+    /// production: the test site shares production's database but has its
+    /// own `DATA_KEYS` and storage (docs/environments.md). `READ_ONLY=0|1`
+    /// overrides.
+    pub read_only: bool,
     pub max_resumes: i64,
     pub max_user_bytes: i64,
     pub uploads_per_day: i64,
@@ -130,7 +142,7 @@ pub struct Config {
     /// Total resume bytes across all users before uploads are refused.
     pub max_storage_bytes: i64,
     /// Active tokens per user, every kind together (extension, agent, voice,
-    /// muse): one for each browser, device and runner someone sets up.
+    /// Alexa): one for each browser, device and runner someone sets up.
     pub max_tokens: i64,
     pub signins_per_ip_per_day: i64,
     /// Users may share the listings their extension sees ("Share job
@@ -165,6 +177,10 @@ pub struct Config {
     /// searched is one. 5,000 a day keeps a month inside Pinecone Starter's
     /// free read/write units and embedding tokens.
     pub answer_index_ops_per_day: i64,
+    /// Idle apply agents ask for their queue at shared moments, every this
+    /// many minutes (`AGENT_POLL_SLOT_MINUTES`, 1 to 1440): one wake of the
+    /// database then serves every user's runner (`queue::next_poll_at`).
+    pub agent_poll_slot_minutes: i64,
     /// Error rows one function instance keeps per minute for the owner's
     /// error page (`errors.rs`); the rest are dropped. Not from the
     /// environment: tests raise it so a busy suite can't crowd out a check.
@@ -181,6 +197,7 @@ impl Default for Config {
             secure_cookies: false,
             dev_login: false,
             cron_secret: None,
+            read_only: false,
             max_resumes: 10,
             max_user_bytes: 12 * 1024 * 1024,
             uploads_per_day: 5,
@@ -202,6 +219,7 @@ impl Default for Config {
             ai_scores_per_day: 60,
             alexa: alexa::Settings::default(),
             answer_index_ops_per_day: 5000,
+            agent_poll_slot_minutes: 60,
             error_rows_per_minute: 120,
         }
     }
@@ -215,6 +233,16 @@ pub(crate) fn env_list(name: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// `READ_ONLY` if set, else true on any Vercel deployment that isn't
+/// production (`VERCEL_ENV` is `preview` or `development`).
+fn read_only_from_env() -> bool {
+    match std::env::var("READ_ONLY").ok().as_deref().map(str::trim) {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => std::env::var("VERCEL_ENV").is_ok_and(|env| !env.is_empty() && env != "production"),
+    }
 }
 
 fn env_int(name: &str, default: i64) -> i64 {
@@ -236,17 +264,19 @@ impl Config {
         let d = Config::default();
         let on_vercel = std::env::var_os("VERCEL").is_some();
         let max_users = env_int("MAX_USERS", d.max_users.unwrap_or(0));
+        let read_only = read_only_from_env();
         Self {
             signups_open: env_flag("SIGNUPS_OPEN"),
             signup_allowlist: env_list("SIGNUP_ALLOWLIST"),
             owner_subs: env_list("OWNER_SUBS"),
             max_users: (max_users > 0).then_some(max_users),
             secure_cookies: on_vercel || env_flag("COOKIE_SECURE"),
-            dev_login: false,
+            dev_login: read_only,
             cron_secret: std::env::var("CRON_SECRET")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| s.len() >= 16),
+            read_only,
             max_resumes: env_int("MAX_RESUMES", d.max_resumes),
             max_user_bytes: env_int("MAX_USER_BYTES", d.max_user_bytes),
             uploads_per_day: env_int("UPLOADS_PER_DAY", d.uploads_per_day),
@@ -279,6 +309,8 @@ impl Config {
                 "ANSWER_INDEX_OPS_PER_DAY",
                 d.answer_index_ops_per_day,
             ),
+            agent_poll_slot_minutes: env_int("AGENT_POLL_SLOT_MINUTES", d.agent_poll_slot_minutes)
+                .clamp(1, 24 * 60),
             error_rows_per_minute: d.error_rows_per_minute,
         }
     }
@@ -511,13 +543,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/queue/{id}/summary", get(queue::summary))
         .route("/api/me/queue/{id}/approve", post(queue::approve))
         .route("/api/me/agent-tokens", post(queue::create_agent_token))
+        // Approving an agent installer's pairing code (migration 027).
+        .route("/api/me/agent-pair", post(pairing::approve))
         .route("/api/me/voice", post(voice::web))
         .route("/api/me/voice-tokens", post(voice::create_token))
-        .route("/api/me/muse-tokens", post(muse::create_token))
-        .route(
-            "/api/me/workday-muse",
-            get(muse::workday_setting).put(muse::set_workday_setting),
-        )
         // Alexa: the page's settings and links, and allowing a link.
         .route("/api/me/alexa", get(alexa::show))
         .route("/api/me/alexa/link-code", post(alexa::link_code))
@@ -615,9 +644,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
-        // Muse (Meta's cloud agent): an MCP server, and its resume links.
-        .route("/api/mcp", post(muse::mcp).get(muse::mcp_get))
-        .route("/api/muse/resume", get(muse::resume_file))
+        // The agent installer pairing: no key yet, its own secret (pairing.rs).
+        .route("/api/agent/pair", post(pairing::start))
+        .route("/api/agent/pair/claim", post(pairing::claim))
         // Siri (an Apple Shortcut): a voice token.
         .route("/api/voice", post(voice::siri))
         // Alexa: the skill (signed by Amazon), and account linking (OAuth).
@@ -642,6 +671,10 @@ pub fn router(state: AppState) -> Router {
         .merge(cookie_routes)
         .merge(token_routes)
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http::read_only,
+        ))
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
         // A panic answers 500 (and is logged with its location) instead of
         // dropping the connection; then every request becomes a trace.
@@ -675,6 +708,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "runtime": "rust",
         "version": env!("CARGO_PKG_VERSION"),
         "database": state.db.is_some(),
+        "readOnly": state.config.read_only,
         "encryption": state.keys.is_ok(),
         "storage": state.storage.driver(),
         "googleSignIn": state.google.client_id().is_some(),

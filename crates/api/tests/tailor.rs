@@ -383,6 +383,29 @@ async fn tailoring_sends_only_the_units_and_one_resume_for_several_roles_is_hone
         rules.contains("XYZ") && rules.contains("ecosystem"),
         "{rules}"
     );
+    assert!(prompt["requests"].is_null(), "no change requests: {prompt}");
+
+    // "Request changes" on the board's Auto-apply step: the user's own notes
+    // go along with the same units (the page's truth check still runs).
+    let res = b
+        .json(
+            Method::POST,
+            "/api/me/tailor",
+            json!({ "jobId": job, "resumeId": base, "mode": "honest", "units": units,
+                "feedback": ["  Keep the payments wording ", "", "Shorter skills line"] }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let (sent, prompt) = last_request(&seen);
+    assert_eq!(
+        prompt["requests"],
+        json!(["Keep the payments wording", "Shorter skills line"])
+    );
+    assert_eq!(prompt["units"][0]["latex"], "Built a Java service");
+    let rules = sent["systemInstruction"]["parts"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(rules.contains("`requests`"), "{rules}");
 
     // Fit to one page: only the units and the cut are sent.
     let res = b

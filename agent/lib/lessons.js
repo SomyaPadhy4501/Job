@@ -5,7 +5,11 @@
 // - A sign-in that failed is not tried again the same way, on this job or
 //   any other at that company, until you answer the agent's form on the
 //   Queue page (a fresh try with your saved login, or you sign in yourself).
-//   Repeating a wrong password also gets accounts locked.
+//   Repeating a wrong password also gets accounts locked. Trouble on the
+//   board's side (the extension couldn't reach it, and the site said
+//   nothing), the extension's 10-minute brake, and a site that only wants
+//   the email verified are not failed sign-ins: no password was refused, so
+//   they hold nothing back (noLockout).
 // - A direct application link that showed no form: next time it starts from
 //   the posting.
 // - The last problem the site showed is kept, so the next note can say it.
@@ -24,6 +28,33 @@ export function hostOf(u) {
   } catch {
     return '';
   }
+}
+
+// The extension's own words when the board, not the job site, failed it
+// (extension/autofill-api.js `request`): a timeout, no connection, a key the
+// board turned off.
+const BOARD_TROUBLE = /job board took too long to answer|could not reach the job board|job board turned this connection off/i;
+
+// A sign-in that stopped because of the board, with nothing from the site:
+// it's no sign the login is wrong, and trying again can't lock an account.
+export function boardTrouble({ why = '', pageSays = '' } = {}) {
+  return !clean(pageSays) && BOARD_TROUBLE.test(clean(why));
+}
+
+// The extension's brake (extension/autofill-api.js: a few sign-ins per company
+// in 10 minutes, then it hands out no password): it refused before the site
+// saw a password, so it says nothing about the login and wears off by itself.
+const BRAKE = /stopped signing in here after several tries in 10 minutes|too many sign-in attempts here/i;
+// The site wants the account's email verified first: the password worked (the
+// extension doesn't mark it failed either), so trying again can't lock it.
+const VERIFY = /verify your (account|email)|an email has been sent to you|needs its email verified|confirm your email/i;
+
+// A stopped sign-in that is no sign of a wrong password: the board failed it,
+// the brake held it, or the site only wants the email verified. Not kept as a
+// failed login, so "Try again" after you verified goes straight on.
+export function noLockout({ why = '', pageSays = '' } = {}) {
+  const said = `${clean(why)} ${clean(pageSays)}`;
+  return boardTrouble({ why, pageSays }) || BRAKE.test(clean(why)) || VERIFY.test(said);
 }
 
 // Your answer to the agent's form, from the queue item's note.
@@ -86,10 +117,17 @@ export class Lessons {
   signInPlan(host, reply) {
     if (reply?.signin === 'self') return 'self';
     if (reply?.signin === 'retry') return 'try';
-    return this.get(host)?.signIn?.ok === false ? 'hold' : 'try';
+    const s = this.get(host)?.signIn;
+    // A hold kept by an older agent for something that wasn't a refused
+    // password (board trouble, the 10-minute brake, a verify-your-email step)
+    // is let go too.
+    return s?.ok === false && !noLockout(s) ? 'hold' : 'try';
   }
 
+  // Not kept when it was no refused password (noLockout): the next job tries
+  // the sign-in again. A real failure kept earlier stays as it was.
   signInFailed(host, { why, pageSays }) {
+    if (noLockout({ why, pageSays })) return this.get(host);
     return this.update(host, {
       signIn: { ok: false, why: clean(why).slice(0, 200), pageSays: clean(pageSays).slice(0, 300), at: new Date(this.now()).toISOString() },
     });

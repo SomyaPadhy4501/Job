@@ -1,15 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { units } from '../latex/tailor.js';
+import { useEffect, useRef, useState } from 'react';
+import { FORMAT_KEYS } from '../latex/formats.js';
 
-// The tailoring engine's window: the choice of template and page fit, then
-// the work as it happens: a preview of the resume whose bullets are read,
-// rewritten, checked and squeezed onto a page, the agent's steps (its
-// sub-agents included), and the keyword score moving from before to after.
-// TailorPanel runs the work; this only shows it.
+// The tailoring engine's progress, inside the tailor panel (no window): the
+// steps as a row (the sub-agents included), what the current one is doing
+// and for how long, and the keyword score moving from before to after. The
+// changes themselves land in the LaTeX editor beside it, marked as they come
+// (pages/LatexEditor.jsx). TailorPanel runs the work; this only shows it.
 
 const TEMPLATE_KEY = 'tailor-template';
 const FIT_KEY = 'tailor-fit';
-const REMEMBER_KEY = 'tailor-remember';
 
 const read = (key) => {
   try {
@@ -20,70 +19,37 @@ const read = (key) => {
 };
 const write = (key, value) => {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    localStorage.setItem(key, value);
   } catch {
-    // Storage blocked: the choice is asked again next time.
+    // Storage blocked: the choice lasts for this page only.
   }
 };
 
-/** The remembered choice: { template: 'jake'|'own', fit: bool, remembered }. */
+/** The last choice: { template: a format key ('jake', 'modern', ...) or
+ * 'own', fit: bool }. */
 export function savedChoice() {
-  const template = read(TEMPLATE_KEY) === 'own' ? 'own' : 'jake';
-  const fit = read(FIT_KEY) !== '0';
-  return { template, fit, remembered: read(REMEMBER_KEY) === '1' };
+  const t = read(TEMPLATE_KEY);
+  const template = t === 'own' || FORMAT_KEYS.includes(t) ? t : 'jake';
+  return { template, fit: read(FIT_KEY) !== '0' };
 }
 
-export function saveChoice({ template, fit, remember }) {
+export function saveChoice({ template, fit }) {
   write(TEMPLATE_KEY, template);
   write(FIT_KEY, fit ? '1' : '0');
-  write(REMEMBER_KEY, remember ? '1' : null);
 }
 
-export function forgetChoice() {
-  write(REMEMBER_KEY, null);
-}
-
-// ---------------------------------------------------------------------------
-
-/** The resume's lists for the preview: [{ list, section, kind, items: [{
- * before, after, state: 'same'|'changed'|'dropped' }] }]. */
-export function previewLists(base, tailored) {
-  const group = (us) => {
-    const m = new Map();
-    for (const u of us) {
-      if (!m.has(u.list)) m.set(u.list, []);
-      m.get(u.list).push(u);
-    }
-    return [...m.values()];
-  };
-  const bl = group(units(base || ''));
-  const tl = tailored ? group(units(tailored)) : null;
-  const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-  return bl.map((l, i) => ({
-    list: l[0].list,
-    section: l[0].section,
-    kind: l[0].kind,
-    items: l.map((u, k) => {
-      if (!tl) return { before: u.text, after: u.text, state: 'same' };
-      const t = tl[i]?.[k];
-      if (!t) return { before: u.text, after: '', state: 'dropped' };
-      return { before: u.text, after: t.text, state: norm(t.text) === norm(u.text) ? 'same' : 'changed' };
-    }),
-  }));
-}
-
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-
-// A bullet's text with the job's keywords marked.
-function Marked({ text, keywords }) {
-  const parts = useMemo(() => {
-    const names = (keywords || []).filter((k) => k && k.length > 1).sort((a, b) => b.length - a.length);
-    if (!names.length) return [text];
-    const re = new RegExp(`(?<![A-Za-z0-9])(${names.map(escapeRe).join('|')})(?![A-Za-z0-9+#])`, 'gi');
-    return String(text).split(re);
-  }, [text, keywords]);
-  return parts.map((p, i) => (i % 2 === 1 ? <mark key={i}>{p}</mark> : <span key={i}>{p}</span>));
+/** " · 12 s" once something has taken a few seconds; ticks while shown. */
+export function Elapsed({ since }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!since) return undefined;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [since]);
+  const s = since ? Math.floor((now - since) / 1000) : 0;
+  if (s < 3) return null;
+  return <span className="engine-elapsed">{s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}</span>;
 }
 
 function ScoreRing({ before, after, label }) {
@@ -93,18 +59,21 @@ function ScoreRing({ before, after, label }) {
   useEffect(() => {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduce) {
+      from.current = target;
       setShown(target);
       return undefined;
     }
     const start = performance.now();
     const a = from.current;
     let raf = 0;
+    // The score moves with each change; a new target starts from where it is.
     const tick = (now) => {
       const t = Math.min(1, (now - start) / 1200);
       const eased = 1 - (1 - t) ** 3;
-      setShown(Math.round(a + (target - a) * eased));
+      const v = Math.round(a + (target - a) * eased);
+      from.current = v;
+      setShown(v);
       if (t < 1) raf = requestAnimationFrame(tick);
-      else from.current = target;
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
@@ -132,200 +101,62 @@ function ScoreRing({ before, after, label }) {
 
 const STEP_MARK = { done: '✓', fail: '!', skip: '–' };
 
-function Step({ step }) {
-  return (
-    <li className={`engine-step is-${step.status}${step.agent ? ' is-agent' : ''}`}>
-      <span className="engine-step-mark" aria-hidden="true">
-        {STEP_MARK[step.status] || ''}
-      </span>
-      <div>
-        <p className="engine-step-label">
-          {step.agent && <span className="engine-agent-tag">sub-agent</span>}
-          {step.label}
-        </p>
-        {step.detail && <p className="engine-step-detail">{step.detail}</p>}
-      </div>
-    </li>
-  );
-}
-
-function Paper({ lists, phase, keywords, pages, title }) {
-  const box = useRef(null);
-  const changed = lists.some((l) => l.items.some((i) => i.state !== 'same'));
-  // Scroll the page slowly while it's being read, so every part is seen.
-  useEffect(() => {
-    const el = box.current;
-    if (!el || phase !== 'running' || changed) return undefined;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reduce) return undefined;
-    let dir = 1;
-    const t = setInterval(() => {
-      if (el.scrollHeight <= el.clientHeight) return;
-      el.scrollTop += dir * 2;
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) dir = -1;
-      else if (el.scrollTop <= 0) dir = 1;
-    }, 40);
-    return () => clearInterval(t);
-  }, [phase, changed]);
-  let delay = 0;
-  return (
-    <div className={`engine-paper-wrap${pages?.squeezing ? ' is-squeezing' : ''}`}>
-      <div className={`engine-paper is-${phase}${changed ? ' is-rewritten' : ''}`} ref={box}>
-        {phase === 'running' && !changed && <div className="engine-beam" aria-hidden="true" />}
-        <div className="engine-paper-head">
-          <span className="engine-paper-name" aria-hidden="true" />
-          <span className="engine-paper-contact" aria-hidden="true" />
-          {title && <p className="engine-paper-title">{title}</p>}
-        </div>
-        {lists.map((l, n) => (
-          <div key={l.list} className="engine-list">
-            {(n === 0 || lists[n - 1].section !== l.section) && <p className="engine-list-head">{l.kind === 'skills' ? 'Skills' : l.section}</p>}
-            <ul>
-              {l.items.map((item, k) => {
-                const d = item.state === 'same' ? 0 : (delay += 0.12);
-                return (
-                  <li key={k} className={`engine-item is-${item.state}`} style={{ '--d': `${d}s`, '--i': k }}>
-                    {item.state === 'changed' && <span className="engine-old">{item.before}</span>}
-                    {item.state === 'dropped' ? (
-                      <span className="engine-old">{item.before}</span>
-                    ) : (
-                      <span className="engine-new">
-                        <Marked text={item.after} keywords={keywords} />
-                      </span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
-      </div>
-      {pages && pages.now != null && (
-        <div className={`engine-pages${pages.now === 1 ? ' is-one' : ''}`} role="status">
-          {pages.now === 1 ? '1 page' : `${pages.now} pages`}
-          {pages.note ? ` · ${pages.note}` : ''}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /**
- * `engine`: { phase: 'choose'|'running'|'done'|'error', steps, lists,
- * keywords, before, after, stackMap, stack, pages, model, message,
- * summary }. `choice`: { template, fit, remember }. `jakeNote`: why Jake's
- * template may not apply.
+ * `engine`: { phase: 'running'|'done'|'error', steps: [{ key, label, short,
+ * agent, status: 'wait'|'now'|'done'|'skip'|'fail', detail, at }], before,
+ * after, stackMap, model, message, summary }.
  */
-export default function TailorEngine({ engine, job, modeLabel, choice, onChoice, onStart, onClose, onHide }) {
-  const dialog = useRef(null);
-  useEffect(() => {
-    dialog.current?.focus();
-  }, [engine.phase]);
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key === 'Escape') (engine.phase === 'running' ? onHide : onClose)?.();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [engine.phase, onClose, onHide]);
-
-  const title = `${job.company}: ${job.title}`;
+export default function TailorEngine({ engine, job, modeLabel }) {
+  const now = engine.steps.find((s) => s.status === 'now');
+  const last = [...engine.steps].reverse().find((s) => s.status !== 'wait');
+  const shown = now || last;
   return (
-    <div className="engine-backdrop" onMouseDown={(e) => e.target === e.currentTarget && engine.phase !== 'running' && onClose?.()}>
-      <div className="engine" role="dialog" aria-modal="true" aria-label={`Tailoring for ${title}`} tabIndex={-1} ref={dialog}>
-        <header className="engine-top">
-          <div>
-            <p className="engine-kicker">Tailor engine · {modeLabel}</p>
-            <h3>{title}</h3>
-          </div>
-          {engine.phase === 'running' ? (
-            <button className="btn btn-small btn-ghost" onClick={onHide}>Hide (keeps working)</button>
-          ) : (
-            <button className="btn btn-small btn-ghost" onClick={onClose} aria-label="Close">Close</button>
-          )}
-        </header>
-
-        {engine.phase === 'choose' ? (
-          <div className="engine-choose">
-            <fieldset>
-              <legend>Which LaTeX should the agent tailor?</legend>
-              <label className={`engine-option${choice.template === 'jake' ? ' is-on' : ''}`}>
-                <input type="radio" name="tpl" checked={choice.template === 'jake'} onChange={() => onChoice({ ...choice, template: 'jake' })} />
-                <span>
-                  <strong>Jake’s Resume template</strong> (default)
-                  <small>The one-page template recruiters know. Your content moves into it word for word; if it can’t be read for sure, your own LaTeX is used.</small>
-                </span>
-              </label>
-              <label className={`engine-option${choice.template === 'own' ? ' is-on' : ''}`}>
-                <input type="radio" name="tpl" checked={choice.template === 'own'} onChange={() => onChoice({ ...choice, template: 'own' })} />
-                <span>
-                  <strong>My resume’s own LaTeX</strong>
-                  <small>Your layout as it is; only bullet and skills text change.</small>
-                </span>
-              </label>
-            </fieldset>
-            <fieldset>
-              <legend>Length</legend>
-              <label className={`engine-option${choice.fit ? ' is-on' : ''}`}>
-                <input type="radio" name="fit" checked={choice.fit} onChange={() => onChoice({ ...choice, fit: true })} />
-                <span>
-                  <strong>Fit to one page</strong>
-                  <small>The agent makes it fit: tighter layout, then shorter bullets, then drops the bullets least relevant to this job.</small>
-                </span>
-              </label>
-              <label className={`engine-option${!choice.fit ? ' is-on' : ''}`}>
-                <input type="radio" name="fit" checked={!choice.fit} onChange={() => onChoice({ ...choice, fit: false })} />
-                <span>
-                  <strong>Let it run over</strong>
-                  <small>Nothing is cut; the PDF may be longer than a page.</small>
-                </span>
-              </label>
-            </fieldset>
-            <label className="engine-remember">
-              <input type="checkbox" checked={choice.remember} onChange={(e) => onChoice({ ...choice, remember: e.target.checked })} />
-              Always use these choices (change them later under the Tailor button)
-            </label>
-            <div className="row-actions">
-              <button className="btn" onClick={onStart}>Start tailoring</button>
-              <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-            </div>
-          </div>
-        ) : (
-          <div className="engine-body">
-            <Paper lists={engine.lists} phase={engine.phase} keywords={engine.keywords} pages={engine.pages} title={title} />
-            <div className="engine-side">
-              <div className="engine-scores">
-                <ScoreRing before={engine.before} after={engine.after} label={engine.after != null ? 'job keywords after' : 'job keywords now'} />
-                {engine.model && <p className="engine-model small">Writer: {engine.model}</p>}
-              </div>
-              <ol className="engine-steps">
-                {engine.steps.map((s) => (
-                  <Step key={s.key} step={s} />
+    <section className={`engine-strip is-${engine.phase}`} aria-label={`Tailoring for ${job.company}, ${modeLabel}`}>
+      <ScoreRing before={engine.before} after={engine.after} label={engine.after != null ? 'job keywords after' : 'job keywords now'} />
+      <div className="engine-strip-main">
+        <ol className="engine-steps">
+          {engine.steps.map((s) => (
+            <li key={s.key} className={`engine-step is-${s.status}${s.agent ? ' is-agent' : ''}`} title={s.detail ? `${s.label}: ${s.detail}` : s.label}>
+              <span className="engine-step-mark" aria-hidden="true">
+                {STEP_MARK[s.status] || ''}
+              </span>
+              <span className="engine-step-label">{s.short}</span>
+              <span className="sr-only">
+                {` ${s.status === 'now' ? 'working' : s.status === 'wait' ? 'waiting' : s.status}`}
+                {s.detail ? `: ${s.detail}` : ''}
+              </span>
+            </li>
+          ))}
+        </ol>
+        {engine.phase === 'running' && shown && (
+          <p className="engine-now" role="status">
+            {shown.agent && <span className="engine-agent-tag">sub-agent</span>}
+            <strong>{shown.label}</strong>
+            {shown.detail ? <span>{shown.detail}</span> : null}
+            {shown.status === 'now' && <Elapsed since={shown.at} />}
+          </p>
+        )}
+        {engine.phase === 'done' && engine.summary && (
+          <p className="engine-now" role="status">
+            {engine.summary}
+          </p>
+        )}
+        {engine.phase === 'error' && <p className="error small">{engine.message}</p>}
+        {(engine.model || engine.stackMap?.length > 0) && (
+          <div className="engine-meta small">
+            {engine.model && <span className="muted">Writer: {engine.model}</span>}
+            {engine.stackMap?.length > 0 && (
+              <ul className="engine-stackmap" aria-label={`Stack moved to ${job.company}’s`}>
+                {engine.stackMap.map((m) => (
+                  <li key={m.from} title={m.why}>
+                    <span>{m.from}</span> <span aria-hidden="true">→</span> <strong>{m.to}</strong>
+                  </li>
                 ))}
-              </ol>
-              {engine.stackMap?.length > 0 && (
-                <div className="engine-stackmap">
-                  <p className="small"><strong>Stack moved to {job.company}’s</strong></p>
-                  <ul>
-                    {engine.stackMap.map((m) => (
-                      <li key={m.from} title={m.why}>
-                        <span>{m.from}</span> <span aria-hidden="true">→</span> <strong>{m.to}</strong>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {engine.phase === 'error' && <p className="error">{engine.message}</p>}
-              {engine.phase === 'done' && (
-                <div className="engine-done">
-                  {engine.summary && <p className="small">{engine.summary}</p>}
-                  <button className="btn" onClick={onClose}>See the tailored resume</button>
-                </div>
-              )}
-            </div>
+              </ul>
+            )}
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

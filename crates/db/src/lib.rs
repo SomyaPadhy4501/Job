@@ -24,6 +24,7 @@ pub mod claims;
 pub mod connectors;
 pub mod errors;
 pub mod matching;
+pub mod pairing;
 pub mod queue;
 pub mod semantic;
 pub mod story;

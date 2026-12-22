@@ -13,7 +13,7 @@ import { Browser } from '../lib/chrome.js';
 const posting = process.argv[2];
 if (!posting) throw new Error('Give the posting URL.');
 const config = loadConfig();
-const browser = new Browser(config, 'mcp');
+const browser = new Browser(config, 'check');
 const say = (...a) => console.log(...a);
 
 function outline(root) {

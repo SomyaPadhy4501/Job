@@ -23,6 +23,13 @@
 // Before the fill, the PDF is handed to the extension in the agent's browser
 // (agentPutTailored in extension/tailored-local.js), which attaches it as
 // "local:<company key>".
+//
+// What the user picked on the board's Auto-apply step comes first, whatever
+// "tailor" says (the queue item's `resumeId` and `resumeTailored`, see
+// boardChoice): one of their resumes as it is (nothing tailored, nothing
+// from the folder), or the tailored resume they approved for the company,
+// which must then be in the folder: without it the job stops as Needs you
+// instead of going out with another resume.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +42,7 @@ export function folderOf(config = {}) {
   return f.startsWith('~') ? join(homedir(), f.slice(1)) : f;
 }
 const SIDECAR = '.tailored.json';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_TIMEOUT_MS = 4 * 60_000;
 const MODES = ['honest', 'aggressive'];
 const ASKED_FILE = join(HOME, 'tailor-asked.json');
@@ -81,6 +89,20 @@ export function safeFileName(name) {
     .slice(0, 150);
   if (!s) return 'Tailored resume.pdf';
   return /\.pdf$/i.test(s) ? s : `${s}.pdf`;
+}
+
+/**
+ * What the user picked for this application on the board's Auto-apply step
+ * (web/src/components/ApplyFlow.jsx; queue item `resumeTailored`,
+ * `resumeId`): { tailored: true } for the company's tailored resume they
+ * approved, { tailored: false, resumeId } for one of their resumes as it is,
+ * or null when nothing was picked (the match's pick, or the folder's
+ * tailored resume as "tailor" says).
+ */
+export function boardChoice(item) {
+  if (item?.resumeTailored === true) return { tailored: true, resumeId: '' };
+  const id = typeof item?.resumeId === 'string' && UUID.test(item.resumeId) ? item.resumeId : '';
+  return id ? { tailored: false, resumeId: id } : null;
 }
 
 /** The tailored resume for this company in `list` ({ companyKey, ... }), or null. */
@@ -200,15 +222,28 @@ const NOTES = {
  * The resume to attach for `item` ({ jobId, company, title }):
  * { resumeId: "local:<company key>", title, file, made, note } for the
  * company's tailored resume, or { resumeId: '', note } when there is none
- * (the match's pick is used). Never throws: any problem is a note and the
- * pick.
+ * (the match's pick is used). `choice` (boardChoice(item) unless given):
+ * one of the user's resumes as it is gives { resumeId: '', chosen: <id> };
+ * the tailored one they approved, when it can't be attached, gives
+ * { resumeId: '', missing: true, note } (stop and ask, never another
+ * resume). Never throws: any problem is a note and the pick.
  */
-export async function tailoredFor({ config, browser, item }) {
+export async function tailoredFor({ config, browser, item, choice = boardChoice(item) }) {
+  if (choice && !choice.tailored) return { resumeId: '', chosen: choice.resumeId, note: '' };
+  const approved = !!choice?.tailored;
   const mode = String(config.tailor || '').toLowerCase();
-  if (mode === 'off') return { resumeId: '', note: '' };
+  if (mode === 'off' && !approved) return { resumeId: '', note: '' };
   const dir = folderOf(config);
   let t = findFor(readFolder(dir), item.company);
   let made = false;
+  const company = item.company || 'this company';
+  if (!t && approved) {
+    return {
+      resumeId: '',
+      missing: true,
+      note: `You approved a tailored resume for ${company}, but it isn’t in your tailored resumes folder (${dir}). On the board, pick that folder on the Resumes page so tailored resumes are saved there (or move the PDF and its .tailored.json there), then press Try again; or press Auto-apply on the job again and choose another resume.`,
+    };
+  }
   if (!t && mode === 'ask' && item.jobId) {
     const key = String(item.id || item.jobId);
     if (!readAsked().includes(key)) {
@@ -243,15 +278,18 @@ export async function tailoredFor({ config, browser, item }) {
     if (!put?.ok) throw new Error(put?.error || 'the extension didn’t take it (update it to 1.30.0 or later)');
   } catch (err) {
     log('tailored to extension failed', err.message);
+    if (approved)
+      return { resumeId: '', missing: true, note: `${t.company}’s tailored resume, which you approved, couldn’t be attached (${err.message}). Nothing was filled: fix that, then press Try again.` };
     return { resumeId: '', note: `${t.company}’s tailored resume couldn’t be attached (${err.message}): used your resume as it is.` };
   }
   const how = made ? 'Tailored a resume for' : 'Used the tailored resume for';
   return { resumeId: `local:${t.companyKey}`, title: t.title, file: t.file, made, note: `${how} ${t.company}: “${t.title}”.` };
 }
 
-/** The match with the tailored resume as its pick, so the rules see the
- * resume that's attached. */
+/** The match with the resume that's attached as its pick (the tailored
+ * one, or the one the user picked on the board), so the rules see it. */
 export function withTailored(match, t) {
+  if (t?.chosen) return { ...(match || {}), pick: { ...(match?.pick || {}), resumeId: t.chosen, chosen: true } };
   if (!t?.resumeId) return match;
   return { ...(match || {}), pick: { ...(match?.pick || {}), resumeId: t.resumeId, tailored: true } };
 }

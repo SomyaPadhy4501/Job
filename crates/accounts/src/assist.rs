@@ -7,9 +7,12 @@
 //! Gemini may only:
 //! - choose, in a field the user already answered (`intended`), the choice
 //!   that means their answer;
+//! - attach, on an empty unrecognized file upload box whose section, heading,
+//!   instructions and screenshot clearly ask for the candidate's resume/CV;
 //! - press a button the page shows that isn't a final Submit (or Apply,
 //!   Withdraw, Delete, Sign out, …);
-//! - give up, saying why.
+//! - give up, saying why (citing the step/section/heading so the user knows
+//!   which field needs them).
 //!
 //! It never writes an answer, never answers a question the user hasn't, and
 //! never sends the application: the user approves it on the Queue page first.
@@ -52,6 +55,12 @@ pub struct FieldSeen {
     /// Why the fill left it ("Not in this list", "This field is required").
     pub reason: String,
     pub required: bool,
+    /// Where the field sits on the form (step title, section heading, row,
+    /// and nearby instructional text) so the AI and user know the context.
+    pub step: String,
+    pub section: String,
+    pub row: String,
+    pub hint: String,
 }
 
 /// What the agent sends about a stuck page.
@@ -76,6 +85,11 @@ pub enum Step {
     Choose {
         field: String,
         value: String,
+        why: String,
+    },
+    Attach {
+        field: String,
+        target: String,
         why: String,
     },
     Click {
@@ -124,6 +138,10 @@ pub fn clean(mut s: Stuck) -> Stuck {
             intended: cut(&f.intended, 200),
             reason: cut(&f.reason, 200),
             required: f.required,
+            step: cut(&f.step, 120),
+            section: cut(&f.section, 120),
+            row: cut(&f.row, 120),
+            hint: cut(&f.hint, 240),
         })
         .filter(|f| !f.label.is_empty())
         .collect();
@@ -161,20 +179,25 @@ static FORBIDDEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub const RULES: &str = "You help a job application agent that is stuck on a page of an \
-application form. You see a screenshot of the page and, as JSON, its fields (with what \
-each holds and why it was left), the errors it shows, its buttons, and the steps already \
-tried. Name ONE next step, by calling next_step:\n\
+application form. You see a screenshot of the page and, as JSON, its fields (with step, \
+section, row, nearby hint text, what each holds and why it was left), the errors it shows, \
+its buttons, and the steps already tried. Name ONE next step, by calling next_step:\n\
 - choose: only for a field that has an \"intended\" answer (the candidate's own answer \
 the list didn't take as worded): pick the choice that means the same, copied exactly \
 from its choices or from the screenshot.\n\
+- attach: only for an empty file/drop upload box whose section heading, hint text or \
+screenshot clearly asks for the candidate's resume or CV (even if it also allows optional \
+other attachments, like \"Resume/CV/Other Attachments\"): set target to \"resume\". Never \
+use attach for transcripts, portfolios, cover letters, photos, IDs, or recommendation-only \
+uploads.\n\
 - click: press one of the listed buttons, to close a pop-up or dialog in the way, \
 dismiss a notice, or move on when nothing is left to fill. Never a button that submits, \
 sends, applies, withdraws, deletes, cancels or signs out.\n\
 - give_up: when the page needs an answer only the candidate can give (a field with no \
-intended answer, an agreement, sponsorship, pay), a CAPTCHA, a sign-in, or when the \
-steps already tried didn't help. A field with an intended answer (a start date from the \
-candidate's profile, say) is not one of those: the agent types it. Say what the \
-candidate must do, in one sentence.\n\
+intended answer, an agreement, sponsorship, pay), a non-resume file upload, a CAPTCHA, a \
+sign-in, or when the steps already tried didn't help. A field with an intended answer (a \
+start date from the candidate's profile, say) is not one of those: the agent types it. \
+Name the step/section/row and say plainly what the candidate must do, in one sentence.\n\
 Never invent an answer. Never repeat a step that was already tried.";
 
 /// What the model reads with the screenshot.
@@ -199,9 +222,10 @@ fn step_schema() -> Value {
         "type": "OBJECT",
         "required": ["type", "why"],
         "properties": {
-            "type": { "type": "STRING", "enum": ["choose", "click", "give_up"] },
-            "field": { "type": "STRING", "description": "choose: the field's label, as given" },
+            "type": { "type": "STRING", "enum": ["choose", "attach", "click", "give_up"] },
+            "field": { "type": "STRING", "description": "choose/attach: the field's label, as given" },
             "value": { "type": "STRING", "description": "choose: the choice, copied exactly" },
+            "target": { "type": "STRING", "enum": ["resume"], "description": "attach: always \"resume\"" },
             "button": { "type": "STRING", "description": "click: the button's text, as given" },
             "why": { "type": "STRING", "description": "One short sentence." },
         },
@@ -287,6 +311,30 @@ pub fn check(raw: &Value, s: &Stuck) -> Step {
             Step::Choose {
                 field: f.label.clone(),
                 value,
+                why,
+            }
+        }
+        "attach" => {
+            let label = squash(&text("field"));
+            let Some(f) = s.fields.iter().find(|f| squash(&f.label) == label) else {
+                return refuse("a field the page doesn't have");
+            };
+            if !matches!(f.kind.as_str(), "file" | "drop") {
+                return refuse("not a file upload field");
+            }
+            if !f.value.is_empty() {
+                return refuse("an upload field that already has a file");
+            }
+            let target = text("target").to_lowercase();
+            if target != "resume" {
+                return refuse("only the resume may be attached here");
+            }
+            if tried.contains(&squash(&format!("attach: {}: {target}", f.label))) {
+                return refuse("a step already tried");
+            }
+            Step::Attach {
+                field: f.label.clone(),
+                target,
                 why,
             }
         }
@@ -421,6 +469,69 @@ mod tests {
         ));
         assert!(parse_text("```json\n{\"type\":\"give_up\",\"why\":\"x\"}\n```", &s).is_some());
         assert!(parse_text("nope", &s).is_none());
+    }
+
+    #[test]
+    fn attach_only_for_empty_file_field_and_resume() {
+        let s = clean(Stuck {
+            problem: "needs_you".into(),
+            fields: vec![
+                FieldSeen {
+                    label: "Upload a file (5MB max)*".into(),
+                    kind: "file".into(),
+                    required: true,
+                    step: "My Experience".into(),
+                    section: "Resume/CV/Other Attachments".into(),
+                    hint: "You may attach your resume or any other documents.".into(),
+                    ..Default::default()
+                },
+                FieldSeen {
+                    label: "Already uploaded".into(),
+                    kind: "file".into(),
+                    value: "cv.pdf".into(),
+                    ..Default::default()
+                },
+                FieldSeen {
+                    label: "Why us?".into(),
+                    kind: "textarea".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            check(
+                &json!({"type":"attach","field":"Upload a file (5MB max)*","target":"resume","why":"Section asks for resume"}),
+                &s
+            ),
+            Step::Attach {
+                field: "Upload a file (5MB max)*".into(),
+                target: "resume".into(),
+                why: "Section asks for resume".into()
+            }
+        );
+        // Non-resume target, filled upload, and non-file field are all refused.
+        assert!(matches!(
+            check(
+                &json!({"type":"attach","field":"Upload a file (5MB max)*","target":"transcript","why":"x"}),
+                &s
+            ),
+            Step::GiveUp { .. }
+        ));
+        assert!(matches!(
+            check(
+                &json!({"type":"attach","field":"Already uploaded","target":"resume","why":"x"}),
+                &s
+            ),
+            Step::GiveUp { .. }
+        ));
+        assert!(matches!(
+            check(
+                &json!({"type":"attach","field":"Why us?","target":"resume","why":"x"}),
+                &s
+            ),
+            Step::GiveUp { .. }
+        ));
     }
 
     #[test]

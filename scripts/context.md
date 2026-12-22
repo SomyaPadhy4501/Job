@@ -36,6 +36,7 @@ Operator tooling that is NOT part of the running app: one-shot discovery/probe s
 
 ## Subfolders
 - `live-form/` — live application-form inspection harness for the extension: see `live-form/context.md`
+- `sandbox/` — end-to-end apply sandbox: several made-up users, the real board, extension and agent runner, fake employers, every submission checked against its approval: see `sandbox/context.md`
 
 ## Rules & gotchas
 - R-F5: never auto-paste probe output into `src/config.js`; run `verify-yc-ats.js` (and review topstartups/probe-boards output). R-F6: entries must be verified live.
