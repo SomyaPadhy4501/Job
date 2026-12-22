@@ -28,6 +28,8 @@ function loadGsi() {
 
 export default function SignIn({ title = 'Sign in', reason, onDone }) {
   const button = useRef(null);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
   const signedIn = useSignedIn();
   const [config, setConfig] = useState(null);
   const [error, setError] = useState('');
@@ -60,14 +62,25 @@ export default function SignIn({ title = 'Sign in', reason, onDone }) {
             try {
               const data = await api('/api/auth/google', { method: 'POST', body: { credential } });
               signedIn(data);
-              onDone?.();
+              onDoneRef.current?.();
             } catch (e) {
               setError(e.message);
             } finally {
               setBusy(false);
             }
           },
+          error_callback: (err) => {
+            if (!alive) return;
+            const kind = err?.type;
+            if (kind === 'popup_failed_to_open')
+              setError('Your browser blocked the Google sign-in popup. Allow popups for this site and try again.');
+            else if (kind === 'popup_closed')
+              setError('The Google sign-in window closed before finishing.');
+            else
+              setError("Google sign-in couldn’t open. Check popup blockers or try signing out and back in.");
+          },
         });
+        button.current.replaceChildren();
         window.google.accounts.id.renderButton(button.current, { theme: 'outline', size: 'large', text: 'continue_with' });
       })
       .catch((e) => alive && setError(e.message));
