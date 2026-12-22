@@ -1,0 +1,63 @@
+name: ai-tag
+
+# AI role and sponsorship tags after every collect (AI_TAGGING.md): the live
+# site's POST /admin/ai-tag has Gemini read the postings it hasn't read yet,
+# about 20 a call, 30+ s apart (.github/scripts/ai-tag.sh). The Gemini key is
+# in Vercel's env, never here (AGENTS #4); this needs only CRON_SECRET.
+# Off unless the repository variable AI_TAGGING is 'true'.
+on:
+  workflow_run:
+    workflows: [collect, collect-source]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: Most calls (each reads about 20 postings, ~75 s apart)
+        default: '40'
+
+permissions:
+  contents: read
+
+jobs:
+  # Only after a collect that stored postings ("Run one-shot collect" ran),
+  # as in translate.yml: the 30-minute triggers that skip themselves succeed
+  # with nothing new.
+  gate:
+    if: vars.AI_TAGGING == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ "$EVENT" != workflow_run ]; then echo go=true >>"$GITHUB_OUTPUT"; exit 0; fi
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '[.jobs[].steps[] | select(.name == "Run one-shot collect") | .conclusion] | first // empty')
+          echo "collect step: ${result:-not run}"
+          case "$result" in success|failure|cancelled) go=true ;; *) go=false ;; esac
+          echo "go=$go" >>"$GITHUB_OUTPUT"
+
+  ai-tag:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    # On the job, as in translate.yml: only runs that passed the gate wait,
+    # and any of them reads everything that's pending.
+    concurrency:
+      group: ai-tag
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag new postings
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: https://job-two-xi.vercel.app
+          MAX_CALLS: ${{ inputs.calls || '40' }}
+        run: bash .github/scripts/ai-tag.sh

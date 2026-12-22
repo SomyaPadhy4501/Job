@@ -1,6 +1,6 @@
--- migrations/028_queue_resume_tailored.sql
--- Run with migrate.yml (verify, then apply), or: psql $DATABASE_URL -v ON_ERROR_STOP=1 -f migrations/028_queue_resume_tailored.sql
--- (Number set at merge time: rename it to the next free one if 028 is taken.)
+-- migrations/029_queue_resume_tailored.sql
+-- Run with migrate.yml (verify, then apply), or: psql $DATABASE_URL -v ON_ERROR_STOP=1 -f migrations/029_queue_resume_tailored.sql
+-- (Number set at merge time: 028 went to 028_ai_tags on main, so this is 029.)
 --
 -- The resume a queued application attaches, when the user chose it on the
 -- board's Auto-apply step (web/src/components/ApplyFlow.jsx): one of their

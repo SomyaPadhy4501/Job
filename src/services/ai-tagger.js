@@ -1,28 +1,26 @@
 'use strict';
 
-// AI tagging inside the collect cron. Runs between normalize and the bulk
-// upsert, so the model's role and sponsorship land in the same role_type /
-// sponsorship / restriction columns the rule classifiers fill: the board, its
-// filters and the API need no change.
+// AI role and sponsorship tags for stored postings, run by POST /admin/ai-tag
+// on Vercel (src/api/server.js) after each collect (.github/scripts/ai-tag.sh).
+// The model's verdict lands in the same role_type / sponsorship / restriction
+// columns the rule classifiers fill, so the board, its filters and the API
+// need no change.
 //
-//   - A posting already stored with the same title and description keeps its
-//     stored tags (no model call; this is what stops every 2-hour run from
-//     re-asking about thousands of unchanged jobs, and what keeps an earlier
-//     AI verdict from being overwritten by the rules).
-//   - A new or changed posting with a description is sent to the model,
-//     newest first, within a request cap and a time budget.
-//   - Anything the model can't answer (budget used up, MINA offline, an
-//     answer that fails validation twice) keeps the rule-based tags, exactly
-//     as before AI tagging existed.
-//
-// Enabled by AI_TAGGING=true plus the MINA_* (or AI_MODEL_*) settings read by
-// src/services/model-options.js.
+//   - Each call reads the US postings the model hasn't read yet (ai_tag_key,
+//     migration 028), entry and mid-level first, then newest, within a time
+//     budget, and writes each verdict with the key of the text it read.
+//   - The collect keeps a verdict while the posting's text is unchanged and
+//     clears the key when it changes (src/db upsertJob), so an edited
+//     posting is read again; so do the backfill scripts.
+//   - A posting the model can't answer for (an answer that fails validation
+//     twice) keeps its rule tags and is marked read, so it isn't asked about
+//     again until its text changes. Postings a call didn't reach (budget, a
+//     model outage, every model's quota spent) stay unread for the next call.
 
-const { classify } = require('./ai-tags');
+const { classify, modelPool } = require('./ai-tags');
+const { tagKey, noTagKey } = require('./tag-key');
 const { approvalsFor, normSlug, USCIS_THRESHOLD } = require('./classifier');
 const { deriveRestriction } = require('./clearance');
-
-const enabled = (env = process.env) => env.AI_TAGGING === 'true';
 
 // The JD's own statement decides; when it says nothing (or only "case by
 // case" / "transfers"), fall back to the employer's USCIS H-1B record, the
@@ -58,80 +56,76 @@ function applyTag(job, tag) {
   });
 }
 
-const OUTAGE = /HTTP (?:404|408|429|5\d\d)|fetch failed|timeout|aborted|ECONN|ENOTFOUND|EAI_AGAIN/i;
-
-// Section labels a collector added to text it already sent: amazon.js began
-// labelling its qualification fields ("Basic Qualifications: …") on
-// 2026-12-21. A stored text that differs from the new one only by these
-// labels is the same posting, so its tags are reused instead of asking the
-// model again for every Amazon row.
-const ADDED_LABELS = /\b(?:Basic|Preferred) Qualifications:\s*/g;
-const unlabelled = (s) => s.replace(ADDED_LABELS, ' ').replace(/\s+/g, ' ').trim();
-const sameText = (stored, fresh) => stored === fresh || unlabelled(stored) === unlabelled(fresh);
+const OUTAGE = /HTTP (?:408|429|5\d\d)|fetch failed|timeout|aborted|ECONN|ENOTFOUND|EAI_AGAIN/i;
 const MISCONFIGURED = /HTTP (?:400|401|403)/;
+// A request needs about this long; a call doesn't start one with less left.
+const MIN_REQUEST_MS = 3000;
 
 /**
- * Tags `jobs` (normalized, deduped rows) in place.
- * @param {object[]} jobs
+ * Tags up to `limit` unread postings within `budgetMs`.
  * @param {object} opts
- * @param {(urls: string[]) => Promise<object[]>} opts.lookup  stored rows by apply_url
+ * @param {object} opts.store     src/db (unreadForTags, saveTags)
  * @param {object} opts.options   model options (model-options.js)
- * @param {number} opts.limit     max model requests this run
- * @param {number} opts.deadline  epoch ms; no new request starts after it
+ * @param {number} opts.budgetMs  no request starts after this much time
+ * @param {number} opts.limit     postings read from the store
+ * @param {string} opts.since     ISO time: only postings first seen since
  * @param {Function} [opts.infer] test double for the model call
- * @param {Function} [opts.onTag] (job, ruleTags, modelTag) after each accepted verdict
- * @returns {Promise<object>} counts for the collect log
+ * @param {Function} [opts.onTag] (row, ruleTags, modelTag, job) after each accepted verdict
+ * @param {Function} [opts.onError] (row, err) after each failed posting
+ * @returns {Promise<object>} counts for the log and the caller
  */
-async function tagJobs(jobs, { lookup, options, limit, deadline, infer, onError, onTag }) {
+async function tagStored({ store, options, budgetMs, limit, since, infer, onTag, onError }) {
+  const deadline = Date.now() + budgetMs;
+  const pool = options.pool || modelPool(options.models || [options.model], options.rpm);
   const stats = {
-    reused: 0, requested: 0, tagged: 0, failed: 0, deferred: 0, unavailable: false,
-    roleChanged: 0, sponsorshipChanged: 0, roles: {}, sponsorship: {},
+    asked: 0, tagged: 0, failed: 0, saved: 0, remaining: 0, unavailable: false, quota: false,
+    roleChanged: 0, sponsorshipChanged: 0, byModel: {}, setAside: [], roles: {}, sponsorship: {},
   };
-  const urls = jobs.map((j) => j.apply_url).filter(Boolean);
-  const stored = new Map((await lookup(urls)).map((r) => [r.apply_url, r]));
-
-  const todo = [];
-  for (const job of jobs) {
-    const s = stored.get(job.apply_url);
-    if (s && s.job_title === job.job_title && (!job.description || sameText(s.description || '', job.description))) {
-      job.role_type = s.role_type;
-      job.sponsorship = s.sponsorship;
-      job.restriction = s.restriction;
-      stats.reused++;
-    } else if (job.description && job.description.trim()) {
-      todo.push(job);
-    }
-  }
-  const posted = (j) => j.date_posted || '';
-  todo.sort((a, b) => posted(b).localeCompare(posted(a)));
-
-  for (const job of todo) {
-    if (stats.unavailable || stats.requested >= limit || Date.now() >= deadline) {
-      stats.deferred++;
-      continue;
-    }
-    stats.requested++;
+  const { rows, remaining } = await store.unreadForTags({ limit, since });
+  const writes = [];
+  for (const row of rows) {
+    if (deadline - Date.now() < MIN_REQUEST_MS) break;
+    stats.asked++;
     try {
-      const timeout = Math.max(1000, Math.min(options.timeout ?? 25000, deadline - Date.now()));
-      const tag = await classify(job, { ...options, timeout }, infer);
-      const rules = { role_type: job.role_type, sponsorship: job.sponsorship, restriction: job.restriction };
+      const timeout = Math.max(1000, Math.min(options.timeout ?? 30000, deadline - Date.now()));
+      const tag = await classify(row, { ...options, pool, until: deadline, timeout }, infer);
+      const job = { ...row };
+      const rules = { role_type: row.role_type, sponsorship: row.sponsorship, restriction: row.restriction };
       applyTag(job, tag);
+      const model = pool.answeredBy || options.model;
+      writes.push({
+        id: row.id, text_md5: row.text_md5, key: tagKey(row.job_title, row.description), model, quote: tag.quote,
+        role_type: job.role_type, sponsorship: job.sponsorship, restriction: job.restriction ?? '',
+      });
       stats.tagged++;
+      stats.byModel[model] = (stats.byModel[model] || 0) + 1;
       if (job.role_type !== rules.role_type) stats.roleChanged++;
       if (job.sponsorship !== rules.sponsorship) stats.sponsorshipChanged++;
-      onTag?.(job, rules, tag);
       stats.roles[job.role_type] = (stats.roles[job.role_type] || 0) + 1;
       stats.sponsorship[tag.reason] = (stats.sponsorship[tag.reason] || 0) + 1;
+      onTag?.(row, rules, tag, job);
     } catch (err) {
-      if (MISCONFIGURED.test(err.message)) throw new Error(`AI model rejected the request (${err.message}); check MINA_BASE_URL / MINA_MODEL / MINA_API_KEY`);
-      // A request cut short by the run's own time budget isn't an outage.
-      if (Date.now() >= deadline - 1000) stats.deferred++;
-      else if (OUTAGE.test(err.message) || err.name === 'TimeoutError') stats.unavailable = true;
-      else stats.failed++;
-      onError?.(job, err);
+      onError?.(row, err);
+      if (MISCONFIGURED.test(err.message)) {
+        throw new Error(`AI model rejected the request (${err.message}); check GEMINI_API_KEY / AI_TAG_MODELS`);
+      }
+      // Cut off by this call's own budget: left for the next call.
+      if (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS) { stats.asked--; break; }
+      if (OUTAGE.test(err.message) || err.name === 'TimeoutError') {
+        stats.asked--;
+        stats.unavailable = true;
+        stats.quota = /no model left/.test(err.message);
+        break;
+      }
+      // The model answered, but twice not in a way validate() accepts.
+      stats.failed++;
+      writes.push({ id: row.id, text_md5: row.text_md5, key: noTagKey(row.job_title, row.description), model: pool.answeredBy || options.model });
     }
   }
+  stats.saved = writes.length ? await store.saveTags(writes) : 0;
+  stats.remaining = Math.max(0, remaining - stats.saved);
+  stats.setAside = pool.models.filter((m) => m.out).map((m) => `${m.id}: ${m.out}`);
   return stats;
 }
 
-module.exports = { enabled, tagJobs, sponsorshipFor, applyTag };
+module.exports = { tagStored, sponsorshipFor, applyTag };

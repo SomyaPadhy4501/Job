@@ -3,11 +3,12 @@
 // Model-backed classification of one posting: role family, specialty, and the
 // employer's stated visa-sponsorship policy with its verbatim evidence.
 // The model only reads; validate() decides what is accepted. Callers:
-// src/services/ai-tagger.js (DB runs) and src/scripts/preview-tags.js (labeled check).
+// src/services/ai-tagger.js (POST /admin/ai-tag) and src/scripts/preview-tags.js
+// (labeled check). Endpoint and models: src/services/model-options.js.
 
 const { classifySponsorship } = require('./classifier');
+const { VERSION } = require('./tag-key');
 
-const VERSION = 'role-sponsor-v2';
 const ROLES = ['SWE', 'MLE', 'AI', 'DS', 'DATA_ENG', 'SRE', 'SECURITY', 'MOBILE', 'OTHER'];
 const REASONS = { silent: 'UNKNOWN', conditional: 'UNKNOWN', refused: 'NO', offered: 'YES', conflicting: 'UNKNOWN' };
 const responseFormat = {
@@ -47,11 +48,11 @@ If you find an employer policy, copy the exact supporting sentence. Use "conditi
 only, case-by-case review or limited eligibility, "refused" for an explicit refusal, "offered" for
 an explicit offer, and "conflicting" for incompatible policies specific to the same opening.`;
 
-// MINA's Ollama runs qwen3:8b with a 4096-token context. Ollama silently drops
-// the oldest tokens on overflow, which would cut the instructions, so a long
-// JD is reduced to its opening (duties, which decide the role) plus every line
-// that touches sponsorship, work authorization or clearance (which decide the
-// visa verdict). Lines are copied verbatim, so quoted evidence still matches.
+// A long JD is reduced to its opening (duties, which decide the role) plus every
+// line that touches sponsorship, work authorization or clearance (which decide
+// the visa verdict): fewer tokens against the free tier's quota, and nothing
+// the verdict needs is lost. Lines are copied verbatim, so quoted evidence
+// still matches.
 const EXCERPT_CHARS = 9000;
 const HEAD_CHARS = 5000;
 const POLICY_LINE = /sponsor|visa|h-?1b|immigra|work authori[sz]|authori[sz]ed to work|citizen|green card|permanent resident|clearance|itar|export|u\.?s\.? person/i;
@@ -137,38 +138,102 @@ function validate(result, description) {
   return { role_type: result.role_type, specialty: result.specialty.trim(), sponsorship: REASONS[reason], reason, quote };
 }
 
-async function requestModel(posting, { model, endpoint, key, mina, timeout = 25000 }, correction) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// An overloaded model (503) rests this long before it's asked again.
+const BUSY_REST = 15000;
+// 503s, stalls and network errors, across the pool, before a request
+// counts as an outage.
+const BUSY_TRIES = 6;
+// The free tier sometimes stalls a request for a minute; one that hasn't
+// answered by then goes to the next model instead.
+const STALL_MS = 20000;
+
+// The models one run may ask, each paced to its per-minute quota. A model is
+// set aside for the rest of the run when its daily quota is spent, it has no
+// free quota at all, or it no longer exists; requests go to whichever model
+// is free first. answeredBy names the model behind the last answer.
+function modelPool(models, rpm = 15) {
+  return { gap: Math.ceil(60000 / rpm), answeredBy: '', models: models.map((id) => ({ id, nextAt: 0, out: '' })) };
+}
+
+// Gemini's 429 names the quota it hit. A per-minute one clears after its
+// retryDelay (or a minute); anything else (per day, a model with no free
+// quota) lasts the run. Other providers' 429s without a quota name: wait.
+function quotaWait(status, text, retryAfter) {
+  if (/PerDay|"quotaValue":\s*"0"|limit: 0\b/i.test(text)) return null;
+  const delay = text.match(/"retryDelay":\s*"(\d+(?:\.\d+)?)s"/);
+  if (delay) return Math.ceil(Number(delay[1]) * 1000) + 500;
+  const seconds = Number(retryAfter);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60000;
+}
+
+async function requestModel(posting, options, correction) {
+  const { endpoint, key, structured, timeout = 30000 } = options;
+  const pool = options.pool || modelPool(options.models || [options.model], options.rpm);
+  // No new attempt starts after this: the caller's time budget.
+  const until = options.until ?? Date.now() + timeout;
   const messages = [
-    { role: 'system', content: mina ? prompt + '\n/no_think' : prompt },
+    { role: 'system', content: prompt },
     { role: 'user', content: JSON.stringify(posting) },
   ];
   if (correction) {
     messages.push({ role: 'assistant', content: JSON.stringify(correction.result) });
     messages.push({ role: 'user', content: 'Review the posting again. Your previous result failed this check: ' + correction.problem });
   }
-  const body = JSON.stringify({ model, temperature: 0, ...(mina && { response_format: responseFormat }), messages });
-  const giveUp = Date.now() + timeout;
-  let res;
-  // MINA answers 429 while both of its model slots are busy (other MINA
-  // users share the GPU): wait and retry within this posting's budget.
-  for (let attempt = 0; ; attempt++) {
-    res = await fetch(endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(Math.max(1, giveUp - Date.now())),
-      headers: { 'content-type': 'application/json', ...(key && { authorization: 'Bearer ' + key }) },
-      body,
-    });
-    if (res.status !== 429 || attempt >= 4 || Date.now() + 5000 * (attempt + 1) >= giveUp) break;
-    await res.body?.cancel();
-    await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
-  }
-  if (!res.ok) throw new Error('Model HTTP ' + res.status);
-  const data = await res.json();
-  const content = String(data?.choices?.[0]?.message?.content ?? '')
-    .replace(/<think>[\s\S]*?<\/think>/g, '').trim();
-  try {
-    return JSON.parse(content);
-  } catch {
-    return null; // validate() rejects it, which earns the model one correction
+  let busy = 0;
+  for (;;) {
+    const live = pool.models.filter((m) => !m.out);
+    if (!live.length) {
+      throw new Error('Model HTTP 429: no model left (' + pool.models.map((m) => `${m.id} ${m.out}`).join(', ') + ')');
+    }
+    const model = live.reduce((a, b) => (b.nextAt < a.nextAt ? b : a));
+    const wait = Math.max(0, model.nextAt - Date.now());
+    if (Date.now() + wait >= until) {
+      throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError' });
+    }
+    if (wait) await sleep(wait);
+    model.nextAt = Date.now() + pool.gap;
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST', redirect: 'error',
+        signal: AbortSignal.timeout(Math.max(1000, Math.min(timeout, STALL_MS, until - Date.now()))),
+        headers: { 'content-type': 'application/json', ...(key && { authorization: 'Bearer ' + key }) },
+        body: JSON.stringify({ model: model.id, temperature: 0, ...(structured && { response_format: responseFormat }), messages }),
+      });
+    } catch (err) {
+      // A stall or a dropped connection: rest this model, try the next.
+      if (Date.now() >= until - 1000) throw err;
+      model.nextAt = Date.now() + BUSY_REST;
+      if (++busy >= BUSY_TRIES) throw err;
+      continue;
+    }
+    if (res.status === 429 || res.status === 503 || res.status === 404) {
+      const text = await res.text().catch(() => '');
+      if (res.status === 404) {
+        model.out = 'missing';
+      } else if (res.status === 429) {
+        const ms = quotaWait(res.status, text, res.headers.get('retry-after'));
+        if (ms === null) model.out = 'quota';
+        else model.nextAt = Date.now() + ms;
+      } else {
+        model.nextAt = Date.now() + BUSY_REST;
+        if (++busy >= BUSY_TRIES) throw new Error('Model HTTP 503 (overloaded)');
+      }
+      continue;
+    }
+    if (!res.ok) throw new Error(`Model HTTP ${res.status} (${model.id})`);
+    pool.answeredBy = model.id;
+    const data = await res.json();
+    // Reasoning models may wrap their answer; a model without a schema may fence it.
+    const content = String(data?.choices?.[0]?.message?.content ?? '')
+      .replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      .replace(/^```(?:json)?\s*|\s*```$/g, '');
+    try {
+      return JSON.parse(content);
+    } catch {
+      return null; // validate() rejects it, which earns the model one correction
+    }
   }
 }
 
@@ -182,12 +247,14 @@ async function classify(row, options, infer = requestModel) {
   try {
     return validate(result, description);
   } catch (error) {
-    const remaining = (options.timeout ?? 25000) - (Date.now() - started);
-    if (!options.mina || remaining <= 0) throw error;
-    const corrected = await infer(posting, { ...options, timeout: remaining }, { result, problem: error.message });
+    // One correction: the model sees its answer and the check it failed.
+    const remaining = (options.timeout ?? 30000) - (Date.now() - started);
+    if (options.until !== undefined ? Date.now() >= options.until : remaining <= 0) throw error;
+    const settings = options.until !== undefined ? options : { ...options, timeout: remaining };
+    const corrected = await infer(posting, settings, { result, problem: error.message });
     return validate(corrected, description);
   }
 }
 
-module.exports = { validate, classify, excerpt, requestModel, VERSION, ROLES };
+module.exports = { validate, classify, excerpt, requestModel, modelPool, quotaWait, VERSION, ROLES };
 

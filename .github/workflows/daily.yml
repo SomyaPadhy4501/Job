@@ -63,7 +63,3 @@ jobs:
           VISIBLE_DAYS:         '30'
           # RapidAPI key with the free JSearch Basic plan.
           JSEARCH_API_KEY:      ${{ secrets.JSEARCH_API_KEY }}
-          AI_TAGGING:           ${{ vars.AI_TAGGING }}
-          MINA_BASE_URL:        ${{ vars.MINA_BASE_URL }}
-          MINA_MODEL:           ${{ vars.MINA_MODEL }}
-          MINA_API_KEY:         ${{ secrets.MINA_API_KEY }}

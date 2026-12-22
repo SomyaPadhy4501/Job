@@ -42,12 +42,13 @@ Services, rules and DB (`src/services`, `src/db`, `src/scripts`)
 | `collect-robustness.test.js` | `collectAll` failing quietly (awaited run id, etc.) | stubs via `require.cache` |
 | `upsert-description.test.js` | SQLite `upsertJob` keeps stored description on empty re-fetch | throwaway SQLite |
 | `prune-rejected.test.js` | `prune-rejected` judging stored rows with structured countries | |
-| `ai-tags.test.js` | AI tag validation/classify, `tagJobs`, `modelOptions` | uses `tag-examples.json` |
+| `ai-tags.test.js` | AI tag validation/classify and its one correction, `tagStored` (verdicts keyed to text, no-answer marker, outage/quota/budget leave rows unread), `modelOptions` (Gemini default, generic endpoint), the model pool against a fake fetch (per-minute/per-day 429, 404, 503, stall) | uses `tag-examples.json` |
+| `ai-tag-store.test.js` | SQLite `upsertJob` keeps an AI verdict on the same text (also an empty re-fetch) and clears `ai_tag_key` on an edit; `saveTags` drops a stale write; `unreadForTags` offers only visible US rows with text, entry/mid first | throwaway SQLite; pg.js has the same SQL |
 
 API and web config
 | File | What it covers | Notes |
 |---|---|---|
-| `api-security.test.js` | `src/api/server.js`: `/admin` token, query limits, no leaked errors | fake db via `require.cache` |
+| `api-security.test.js` | `src/api/server.js`: `/admin` token, `/admin/ai-tag` CRON_SECRET bearer (404/401/503/200), query limits, no leaked errors | fake db via `require.cache` |
 | `companies-api.test.js` | `/companies` grouped view end to end | real SQLite temp file |
 | `level-filter.test.js` | `/jobs?level=` never lists a senior-flagged row under Entry or Mid (stale rows with both flags) | real SQLite temp file |
 | `web-headers.test.js` | `vercel.json` security headers/CSP (no inline scripts/eval) | R-E7 |
@@ -99,7 +100,7 @@ Fixtures / helpers (no tests)
 | File | What it is | Notes |
 |---|---|---|
 | `fake-idb.mjs` | In-memory IndexedDB + File System Access folder fakes | used by `tailored-local.test.mjs`, `extension-tailored-local.test.mjs` |
-| `tag-examples.json` | Labeled postings (company, title, url, location, description, `expected` role/specialty/reason/quote) | used by `ai-tags.test.js` and `npm run tags:mina` (`src/scripts/preview-tags.js`) |
+| `tag-examples.json` | Labeled postings (company, title, url, location, description, `expected` role/specialty/reason/quote) | used by `ai-tags.test.js` and `npm run tags:check` (`src/scripts/preview-tags.js`) |
 
 ## Subfolders
 none

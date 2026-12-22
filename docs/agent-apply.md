@@ -152,7 +152,7 @@ anywhere, with no job id. Statuses:
 | `submitted_by_you` | The user submitted it themselves. | **user only** |
 | `skipped` | The user decided not to apply. | **user only** |
 
-### The resume an application attaches (2026-12-21, migration 028)
+### The resume an application attaches (2026-12-21, migration 029)
 
 A job's **Auto-apply** button on the board (`web/src/components/ApplyFlow.jsx`)
 asks which resume to attach before anything is filled, with a preview: one of
@@ -163,7 +163,7 @@ approval queues the job. This step comes before filling and doesn't replace
 the approval of the filled application (R-A1 below).
 
 The pick rides on the queue item: `resume_id` (migration 023) is the resume
-as it is (null: the best match), and `resume_tailored` (migration 028) says
+as it is (null: the best match), and `resume_tailored` (migration 029) says
 the user approved the company's tailored resume, which lives only on their
 device (R-J6); `resume_id` is then the one it was made from. Set by
 `POST /api/me/queue {jobId, auto?, resumeId, resumeTailored}` (for the agent's

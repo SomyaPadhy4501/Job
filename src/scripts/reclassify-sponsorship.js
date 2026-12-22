@@ -14,14 +14,9 @@
 
 const { Pool } = require('pg');
 const { classifySponsorship } = require('../services/classifier');
+const { tagKey } = require('../services/tag-key');
 
 const APPLY = process.argv.includes('--apply');
-
-// Rule-based sponsorship would overwrite the AI tagger's verdicts.
-if (APPLY && process.env.AI_TAGGING === 'true') {
-  console.error('AI_TAGGING is on: sponsorship comes from the AI tagger in the collect cron. Not applying rule-based sponsorship.');
-  process.exit(1);
-}
 
 if (!process.env.DATABASE_URL) {
   console.error('DATABASE_URL is required');
@@ -39,7 +34,7 @@ const pool = new Pool({
 (async () => {
   const started = Date.now();
   const { rows } = await pool.query(
-    'SELECT id, job_title, description, company_name, sponsorship FROM jobs',
+    'SELECT id, job_title, description, company_name, sponsorship, ai_tag_key FROM jobs',
   );
   console.log(`Scanned ${rows.length} rows.`);
 
@@ -47,6 +42,8 @@ const pool = new Pool({
   const toUpdate = [];
 
   for (const r of rows) {
+    // The AI's verdict on this very text (POST /admin/ai-tag) stands.
+    if (r.ai_tag_key && r.ai_tag_key === tagKey(r.job_title, r.description)) continue;
     const text = `${r.job_title || ''}\n${r.description || ''}`;
     const next = classifySponsorship(text, r.company_name);
     if (next !== r.sponsorship) {

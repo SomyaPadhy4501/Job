@@ -1,24 +1,66 @@
 'use strict';
 
-// Keep generic provider credentials separate from the project-scoped Mina key.
-function modelOptions(env = process.env) {
-  if (env.AI_MODEL_URL) {
-    if (!env.AI_MODEL) throw new Error('Configure AI_MODEL for AI_MODEL_URL');
-    return { endpoint: env.AI_MODEL_URL, model: env.AI_MODEL, key: env.AI_API_KEY };
+// Where the AI tagger (src/services/ai-tags.js) sends postings. Read on Vercel
+// by POST /admin/ai-tag, and locally by `npm run tags:check`; the key lives in
+// Vercel's env only (AGENTS #4: no AI keys in GitHub Actions).
+//
+//   - GEMINI_API_KEY: Google's Gemini API through its OpenAI-compatible
+//     endpoint, with a pool of free-tier models. AI_TAG_MODELS
+//     (comma-separated) replaces the pool.
+//   - AI_MODEL_URL + AI_MODEL (+ AI_API_KEY): any other OpenAI-compatible
+//     chat-completions endpoint; wins when set. AI_MODEL may list several
+//     models. AI_STRUCTURED=true sends the strict JSON schema.
+
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+
+// Measured 2026-12-22 on the project's free-tier key with the labeled postings
+// (test/tag-examples.json): gemini-3.1-flash-lite 7/7 in ~1 s each, its
+// preview twin 6/7 (one 503). Each has its own quota of 15 requests a minute.
+// Gemma 4 and every full Flash model answered 503/429 on most requests, and
+// gemini-2.5-* is closed to new users. The models the drafts and match review
+// use (crates/accounts/src/gemini.rs DEFAULT_MODELS) are left out on purpose,
+// so tagging never spends the quota of features people wait on.
+const GEMINI_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'];
+const FREE_RPM = 15;
+
+const list = (s) => String(s || '').split(',').map((m) => m.trim()).filter(Boolean);
+
+function endpointUrl(raw) {
+  const url = new URL(raw);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) {
+    throw new Error('Use HTTPS (or a loopback address) for AI_MODEL_URL');
   }
-  // Trimmed: a secret pasted or piped with a trailing newline would otherwise
-  // make an invalid Authorization header.
-  const key = (env.MINA_API_KEY || '').trim();
-  if (!env.MINA_BASE_URL?.trim() || !key) throw new Error('Configure MINA_BASE_URL and MINA_API_KEY');
-  const base = new URL(env.MINA_BASE_URL.trim());
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
-  if (base.protocol !== 'https:' && !(loopback && base.protocol === 'http:')) {
-    throw new Error('Use HTTPS or a loopback address for Mina');
-  }
-  if (base.username || base.password || base.search || base.hash) throw new Error('Invalid MINA_BASE_URL');
-  base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';
-  return { endpoint: base.href, model: env.MINA_MODEL?.trim() || 'qwen3:8b', key,
-    mina: true, timeout: 90000, concurrency: 1 };
+  if (url.username || url.password || url.hash) throw new Error('Invalid AI_MODEL_URL');
+  return url.href;
 }
 
-module.exports = { modelOptions };
+function modelOptions(env = process.env) {
+  const rpm = Number(env.AI_TAG_RPM) > 0 ? Number(env.AI_TAG_RPM) : FREE_RPM;
+  if (env.AI_MODEL_URL?.trim()) {
+    const models = list(env.AI_MODEL);
+    if (!models.length) throw new Error('Configure AI_MODEL for AI_MODEL_URL');
+    return {
+      endpoint: endpointUrl(env.AI_MODEL_URL.trim()), models, model: models[0],
+      // Trimmed: a pasted secret often carries a newline, an invalid header.
+      key: env.AI_API_KEY?.trim() || undefined,
+      structured: env.AI_STRUCTURED === 'true', timeout: 30000, rpm,
+    };
+  }
+  const key = env.GEMINI_API_KEY?.trim();
+  if (!key) throw new Error('Configure GEMINI_API_KEY (or AI_MODEL_URL and AI_MODEL)');
+  const models = list(env.AI_TAG_MODELS).length ? list(env.AI_TAG_MODELS) : GEMINI_MODELS;
+  return { endpoint: GEMINI_URL, models, model: models[0], key, structured: true, timeout: 30000, rpm };
+}
+
+// True when modelOptions() would succeed: the endpoint answers 503 otherwise.
+function configured(env = process.env) {
+  try {
+    modelOptions(env);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { modelOptions, configured, GEMINI_MODELS };

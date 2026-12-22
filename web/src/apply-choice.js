@@ -3,7 +3,7 @@
 // application attaches, picked before anything is filled. One of the user's
 // resumes as it is, or the tailored resume they approved for the company,
 // which stays on this computer (R-J6): the queue keeps only that choice
-// (`resumeTailored`, migrations/028), and the fillers attach their own copy
+// (`resumeTailored`, migrations/029), and the fillers attach their own copy
 // (the extension's `local:<company key>`, the apply agent's folder).
 // Pure: no React, no DOM, no network, so test/web-apply-choice.test.mjs can
 // import it.

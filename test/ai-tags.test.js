@@ -2,22 +2,36 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, validate, excerpt } = require('../src/services/ai-tags');
-const { tagJobs, sponsorshipFor } = require('../src/services/ai-tagger');
+const { classify, validate, excerpt, requestModel, modelPool } = require('../src/services/ai-tags');
+const { tagStored, sponsorshipFor } = require('../src/services/ai-tagger');
+const { modelOptions, configured, GEMINI_MODELS } = require('../src/services/model-options');
+const { tagKey, noTagKey, textMd5 } = require('../src/services/tag-key');
 const samples = require('./tag-examples.json');
 
 const answer = async (posting) => samples.find((s) => posting.description.startsWith(s.description.slice(0, 200))).expected;
 
-function job(sample, extra = {}) {
+// A stored row as unreadForTags returns it.
+function row(sample, i, extra = {}) {
   return {
-    apply_url: sample.apply_url, job_title: sample.job_title, description: sample.description,
-    company_name: 'Tiny Startup Nobody Sponsors', source: 'greenhouse', date_posted: '2026-11-20',
-    role_type: 'SWE', sponsorship: 'UNKNOWN', restriction: '', ...extra,
+    id: i + 1, apply_url: sample.apply_url, job_title: sample.job_title, description: sample.description,
+    company_name: 'Tiny Startup Nobody Sponsors', source: 'greenhouse',
+    role_type: 'SWE', sponsorship: 'UNKNOWN', restriction: '', text_md5: textMd5(sample.job_title, sample.description), ...extra,
   };
 }
-const run = (jobs, opts = {}) => tagJobs(jobs, {
-  lookup: async () => [], options: { model: 'fixture' }, limit: 100, deadline: Date.now() + 60_000, infer: answer, ...opts,
-});
+// A store holding `rows`; saved writes land in store.saved.
+function store(rows) {
+  const s = {
+    saved: [],
+    unreadForTags: async ({ limit }) => ({ rows: rows.slice(0, limit), remaining: rows.length }),
+    saveTags: async (w) => { s.saved.push(...w); return w.length; },
+  };
+  return s;
+}
+const run = (rows, opts = {}) => {
+  const st = opts.store || store(rows);
+  return tagStored({ store: st, options: { model: 'fixture' }, budgetMs: 60_000, limit: 100, since: '', infer: answer, ...opts, store: st })
+    .then((stats) => ({ stats, saved: st.saved }));
+};
 
 test('requires literal, decision-relevant evidence', () => {
   const sample = samples[0];
@@ -41,92 +55,6 @@ test('a long JD keeps its opening and its sponsorship lines within the model con
   assert.equal(out.sponsorship, 'NO');
 });
 
-test('new postings get the model verdict in the existing columns', async () => {
-  const jobs = samples.map((s) => job(s));
-  const stats = await run(jobs);
-  assert.equal(stats.tagged, samples.length);
-  assert.equal(stats.failed, 0);
-  for (const [i, s] of samples.entries()) {
-    const want = s.expected.role_type === 'OTHER' ? 'SWE' : s.expected.role_type; // OTHER keeps the rule family
-    assert.equal(jobs[i].role_type, want, s.apply_url);
-    const sponsor = { offered: 'YES', refused: 'NO' }[s.expected.reason] || 'UNKNOWN';
-    assert.equal(jobs[i].sponsorship, sponsor, s.apply_url);
-  }
-  // A refusal in the JD becomes the board's no-sponsorship restriction.
-  const refused = samples.findIndex((s) => s.expected.reason === 'refused');
-  assert.equal(jobs[refused].restriction, 'NO_SPONSORSHIP');
-});
-
-test('an unchanged stored posting reuses its stored tags without a model call', async () => {
-  const s = samples[1];
-  const stored = { apply_url: s.apply_url, job_title: s.job_title, description: s.description, role_type: 'MLE', sponsorship: 'YES', restriction: '' };
-  const fresh = job(s);
-  const stats = await run([fresh], { lookup: async () => [stored], infer: () => assert.fail('model called') });
-  assert.deepEqual([stats.reused, stats.requested], [1, 0]);
-  assert.deepEqual([fresh.role_type, fresh.sponsorship], ['MLE', 'YES']);
-
-  // A re-fetch without a description is still the same posting.
-  const empty = job(s, { description: '' });
-  await run([empty], { lookup: async () => [stored], infer: () => assert.fail('model called') });
-  assert.equal(empty.role_type, 'MLE');
-
-  // Changed text is reviewed again.
-  const edited = job(s, { description: s.description + '\nNew paragraph.' });
-  const again = await run([edited], { lookup: async () => [stored], infer: async () => samples[0].expected });
-  assert.equal(again.requested, 1);
-});
-
-test('a stored Amazon posting from before its qualification labels keeps its tags', async () => {
-  // amazon.js began labelling its basic/preferred fields on 2026-12-21. Both
-  // texts go through normalizeJob, as stored and as freshly collected.
-  const { mapJob } = require('../src/collectors/amazon');
-  const { normalizeJob } = require('../src/services/normalize');
-  const raw = {
-    id_icims: '10612129', title: 'Robotics Software Engineer, Data Center Robotics',
-    normalized_location: 'Seattle, Washington, USA', job_path: '/en/jobs/10612129/robotics-software-engineer',
-    description: '<p>AWS Infrastructure Services owns the design, planning, delivery, and operation of all AWS global infrastructure.</p>',
-    basic_qualifications: '- 2+ years of non-internship design or architecture experience<br/>- 1+ years of software development engineer or related occupational experience',
-    preferred_qualifications: '- 3+ years of full software development life cycle experience<br/>- 1+ years experience with ROS 2',
-  };
-  const fresh = normalizeJob(mapJob(raw, 'Amazon'));
-  const before = normalizeJob({ ...mapJob(raw, 'Amazon'), description: [raw.description, raw.basic_qualifications, raw.preferred_qualifications].join('\n') });
-  assert.notEqual(fresh.description, before.description);
-  const stored = { apply_url: before.apply_url, job_title: before.job_title, description: before.description, role_type: 'SWE', sponsorship: 'YES', restriction: '' };
-
-  const stats = await run([fresh], { lookup: async () => [stored], infer: () => assert.fail('model called') });
-  assert.deepEqual([stats.reused, stats.requested], [1, 0]);
-  assert.equal(fresh.sponsorship, 'YES');
-
-  // A real change beside the labels is still read again.
-  const edited = normalizeJob(mapJob({ ...raw, basic_qualifications: raw.basic_qualifications.replace('2+', '5+') }, 'Amazon'));
-  const again = await run([edited], { lookup: async () => [stored], infer: async () => samples[0].expected });
-  assert.equal(again.requested, 1);
-});
-
-test('budget and outages leave rule tags in place and stop asking', async () => {
-  const jobs = samples.map((s) => job(s));
-  const capped = await run(jobs, { limit: 2 });
-  assert.deepEqual([capped.requested, capped.deferred], [2, samples.length - 2]);
-
-  const rules = samples.map((s) => job(s, { role_type: 'DS', sponsorship: 'UNKNOWN' }));
-  let calls = 0;
-  const down = await run(rules, { infer: async () => { calls++; throw new Error('Model HTTP 503'); } });
-  assert.equal(calls, 1);
-  assert.ok(down.unavailable);
-  assert.ok(rules.every((j) => j.role_type === 'DS' && j.sponsorship === 'UNKNOWN'));
-
-  await assert.rejects(run(samples.map((s) => job(s)), { infer: async () => { throw new Error('Model HTTP 401'); } }), /MINA_API_KEY/);
-
-  // A request cut off by the run's own time budget is deferred, not an outage.
-  const late = await run([job(samples[0])], {
-    deadline: Date.now() + 1500,
-    infer: async () => {
-      await new Promise((r) => setTimeout(r, 1600));
-      throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
-    },
-  });
-  assert.deepEqual([late.unavailable, late.deferred], [false, 1]);
-});
 
 test('a JD silent on sponsorship falls back to the employer H-1B record', () => {
   const silent = { reason: 'silent' };
@@ -136,35 +64,153 @@ test('a JD silent on sponsorship falls back to the employer H-1B record', () => 
   assert.equal(sponsorshipFor({ reason: 'conflicting' }, { company_name: 'Google' }), 'UNKNOWN');
 });
 
-test('Mina uses its own model-scoped key and v1 chat route', () => {
-  const { modelOptions } = require('../src/services/model-options');
-  const mina = { MINA_BASE_URL: 'https://example.org/v1/', MINA_API_KEY: 'project-test' };
-  const options = modelOptions(mina);
-  assert.equal(options.endpoint, 'https://example.org/v1/chat/completions');
-  assert.equal(options.model, 'qwen3:8b');
-  assert.equal(options.key, mina.MINA_API_KEY);
-  assert.throws(() => modelOptions({ ...mina, MINA_BASE_URL: 'http://example.org/v1' }));
-  assert.throws(() => modelOptions({ MINA_BASE_URL: mina.MINA_BASE_URL }));
-  assert.equal(modelOptions({ ...mina, MINA_BASE_URL: 'http://127.0.0.1:8091/v1' }).mina, true);
-  const generic = modelOptions({ ...mina, AI_MODEL_URL: 'https://other.example/chat/completions', AI_MODEL: 'other' });
-  assert.equal(generic.key, undefined);
-  assert.equal(generic.model, 'other');
+
+test('stored postings get the model verdict, keyed to the text it read', async () => {
+  const rows = samples.map((s, i) => row(s, i));
+  const { stats, saved } = await run(rows);
+  assert.deepEqual([stats.tagged, stats.failed, stats.saved, stats.remaining], [samples.length, 0, samples.length, 0]);
+  for (const [i, s] of samples.entries()) {
+    const w = saved.find((x) => x.id === i + 1);
+    const want = s.expected.role_type === 'OTHER' ? 'SWE' : s.expected.role_type; // OTHER keeps the rule family
+    assert.equal(w.role_type, want, s.apply_url);
+    assert.equal(w.sponsorship, { offered: 'YES', refused: 'NO' }[s.expected.reason] || 'UNKNOWN', s.apply_url);
+    assert.equal(w.key, tagKey(s.job_title, s.description));
+    assert.equal(w.text_md5, rows[i].text_md5);
+  }
+  // A refusal in the JD becomes the board's no-sponsorship restriction.
+  const refused = samples.findIndex((s) => s.expected.reason === 'refused');
+  assert.equal(saved.find((x) => x.id === refused + 1).restriction, 'NO_SPONSORSHIP');
 });
 
-test('Mina retries a rejected answer once and validates the replacement evidence', async () => {
-  const row = samples[2];
-  const wrong = { ...row.expected, reason: 'silent' };
-  const options = { model: 'qwen3:8b', mina: true, timeout: 90000 };
+test('an answer rejected twice keeps the rule tags and marks the posting read', async () => {
+  const r = row(samples[2], 0);
+  const { stats, saved } = await run([r], { infer: async () => ({ ...samples[2].expected, reason: 'silent' }) });
+  assert.deepEqual([stats.tagged, stats.failed], [0, 1]);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].key, noTagKey(r.job_title, r.description));
+  assert.equal(saved[0].role_type, undefined); // tags left as they are
+  assert.equal(saved[0].sponsorship, undefined);
+});
+
+test('an outage or spent quota stops the call and leaves the rest unread', async () => {
+  const rows = samples.map((s, i) => row(s, i));
   let calls = 0;
-  const tag = await classify(row, options, async (posting, settings, correction) => {
+  const down = await run(rows, { infer: async () => { calls++; throw new Error('Model HTTP 503 (overloaded)'); } });
+  assert.equal(calls, 1);
+  assert.ok(down.stats.unavailable);
+  assert.deepEqual([down.stats.asked, down.saved.length, down.stats.remaining], [0, 0, rows.length]);
+
+  const spent = await run(rows, { infer: async () => { throw new Error('Model HTTP 429: no model left (a quota, b quota)'); } });
+  assert.ok(spent.stats.quota);
+  assert.equal(spent.saved.length, 0);
+
+  await assert.rejects(run(rows, { infer: async () => { throw new Error('Model HTTP 401 (x)'); } }), /GEMINI_API_KEY/);
+
+  // The call's own budget: postings it didn't reach stay unread.
+  const late = await run(rows, {
+    budgetMs: 3500,
+    infer: async (posting) => { await new Promise((r) => setTimeout(r, 1000)); return answer(posting); },
+  });
+  assert.ok(late.stats.tagged >= 1 && late.stats.tagged < rows.length);
+  assert.equal(late.stats.unavailable, false);
+  assert.equal(late.stats.remaining, rows.length - late.stats.tagged);
+});
+
+test('Gemini is the default model setup; another OpenAI-compatible endpoint can replace it', () => {
+  const gemini = modelOptions({ GEMINI_API_KEY: ' key-with-newline\n' });
+  assert.equal(gemini.endpoint, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.deepEqual(gemini.models, GEMINI_MODELS);
+  assert.equal(gemini.key, 'key-with-newline');
+  assert.equal(gemini.structured, true);
+  assert.equal(gemini.rpm, 15);
+  assert.deepEqual(modelOptions({ GEMINI_API_KEY: 'k', AI_TAG_MODELS: 'a, b' }).models, ['a', 'b']);
+  assert.throws(() => modelOptions({}), /GEMINI_API_KEY/);
+  assert.equal(configured({}), false);
+  assert.equal(configured({ GEMINI_API_KEY: 'k' }), true);
+
+  const generic = modelOptions({ GEMINI_API_KEY: 'k', AI_MODEL_URL: 'https://other.example/v1/chat/completions', AI_MODEL: 'm1,m2' });
+  assert.deepEqual([generic.endpoint, generic.models, generic.key, generic.structured], ['https://other.example/v1/chat/completions', ['m1', 'm2'], undefined, false]);
+  assert.throws(() => modelOptions({ AI_MODEL_URL: 'http://other.example/v1/chat/completions', AI_MODEL: 'm' }), /HTTPS/);
+  assert.equal(modelOptions({ AI_MODEL_URL: 'http://127.0.0.1:11434/v1/chat/completions', AI_MODEL: 'm' }).endpoint, 'http://127.0.0.1:11434/v1/chat/completions');
+  assert.throws(() => modelOptions({ AI_MODEL_URL: 'https://other.example/x' }), /AI_MODEL/);
+});
+
+// requestModel against a fake fetch: `script` answers each call in turn.
+async function withFetch(script, fn) {
+  const real = global.fetch;
+  const seen = [];
+  global.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push(body.model);
+    const next = script.shift();
+    if (next instanceof Error) throw next;
+    const [status, payload] = next;
+    return new Response(typeof payload === 'string' ? payload : JSON.stringify(payload), { status });
+  };
+  try {
+    await fn(seen);
+  } finally {
+    global.fetch = real;
+  }
+}
+const ok = (result) => [200, { choices: [{ message: { content: JSON.stringify(result) } }] }];
+const quota = (id, extra = '') => [429, `[{"error":{"code":429,"details":[{"violations":[{"quotaId":"${id}"}]}${extra}]}}]`];
+const opts = (models) => ({ endpoint: 'https://ai.example/v1/chat/completions', key: 'k', structured: true, timeout: 5000, pool: modelPool(models, 60000) });
+
+test('the model pool moves past a busy model, a spent quota and a missing model', async () => {
+  const posting = { job_title: 'x', description: 'y' };
+  const want = { role_type: 'SWE', specialty: '', reason: 'silent', quote: '' };
+
+  // Per-minute quota: that model waits, the other answers.
+  await withFetch([quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', ',{"retryDelay":"30s"}'), ok(want)], async (seen) => {
+    const o = opts(['a', 'b']);
+    assert.deepEqual(await requestModel(posting, o), want);
+    assert.deepEqual(seen, ['a', 'b']);
+    assert.equal(o.pool.answeredBy, 'b');
+    assert.equal(o.pool.models[0].out, '');
+    assert.ok(o.pool.models[0].nextAt > Date.now() + 29000);
+  });
+
+  // Per-day quota and a retired model are set aside for the run.
+  await withFetch([quota('GenerateRequestsPerDayPerProjectPerModel-FreeTier'), [404, '{}'], ok(want)], async (seen) => {
+    const o = opts(['a', 'b', 'c']);
+    await requestModel(posting, o);
+    assert.deepEqual(seen, ['a', 'b', 'c']);
+    assert.deepEqual(o.pool.models.map((m) => m.out), ['quota', 'missing', '']);
+  });
+
+  // Overloaded (503) or stalled: the next model.
+  await withFetch([[503, '{}'], Object.assign(new Error('aborted'), { name: 'TimeoutError' }), ok(want)], async (seen) => {
+    const o = opts(['a', 'b', 'c']);
+    await requestModel(posting, o);
+    assert.deepEqual(seen, ['a', 'b', 'c']);
+  });
+
+  // Every model spent: an outage the tagger stops on.
+  await withFetch([quota('PerDay'), quota('PerDay')], async () => {
+    await assert.rejects(requestModel(posting, opts(['a', 'b'])), /no model left \(a quota, b quota\)/);
+  });
+
+  // A refused key is not retried.
+  await withFetch([[401, '{}']], async () => {
+    await assert.rejects(requestModel(posting, opts(['a', 'b'])), /HTTP 401 \(a\)/);
+  });
+});
+
+test('a rejected answer gets one correction, validated like the first', async () => {
+  const r = samples[2];
+  const wrong = { ...r.expected, reason: 'silent' };
+  const options = { model: 'fixture', timeout: 30000 };
+  let calls = 0;
+  const tag = await classify(r, options, async (posting, settings, correction) => {
     calls++;
     if (!correction) return wrong;
     assert.deepEqual(correction.result, wrong);
     assert.match(correction.problem, /empty quote/);
     assert.ok(settings.timeout <= options.timeout);
-    return row.expected;
+    return r.expected;
   });
   assert.equal(calls, 2);
   assert.equal(tag.sponsorship, 'NO');
-  await assert.rejects(classify(row, options, async () => wrong), /empty quote/);
+  await assert.rejects(classify(r, options, async () => wrong), /empty quote/);
 });
