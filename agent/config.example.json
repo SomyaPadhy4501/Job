@@ -9,6 +9,6 @@
   "tailoredFolder": "",
   "watchIntervalMs": 120000,
   "quietHours": "",
-  "autoUpdate": "notify",
+  "autoUpdate": "install",
   "browser": "chromium"
 }

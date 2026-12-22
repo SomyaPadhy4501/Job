@@ -173,7 +173,7 @@ if (!config.agentToken) {
 // version it told you about.)
 const UPDATE_STATE = join(HOME, 'update.json');
 async function lookForUpdate() {
-  const mode = config.autoUpdate || 'notify';
+  const mode = config.autoUpdate || 'install';
   if (mode === 'off') return;
   let state = {};
   try {

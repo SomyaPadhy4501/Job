@@ -264,11 +264,11 @@ So (2026-12-21, agent 1.8.0):
   seen since 09:00. Its jobs wait until it's back" once a slot and 10 minutes
   have gone by (`web/src/agent-status.js`).
 - Once a day, idle, the runner reads `/downloads/agent.json` (a static file,
-  not the database). With a newer version, `autoUpdate: "notify"` (default)
-  says so once, in the console and Telegram; `"install"` runs the board's
-  installer again with the agent's keys, which checks each zip against the
-  `sha256` published beside it, stops the runner and starts the new one; a
-  copy in a git checkout is only told (`agent/lib/updates.js`).
+  not the database). With a newer version, `autoUpdate: "install"` (default)
+  runs the board's installer again with the agent's keys, which checks each
+  zip against the `sha256` published beside it, updates both the agent and its
+  extension copy, stops the runner and starts the new one; a copy in a git
+  checkout or with `autoUpdate: "notify"` is only told (`agent/lib/updates.js`).
 - On Linux, `npm run startup:on` installs a systemd user service
   (`~/.config/systemd/user/jobboard-agent.service`): started at once and at
   every start, restarted a minute after a crash, not after exit code 3

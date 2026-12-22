@@ -68,7 +68,8 @@ function AgentSetup({ agent }) {
         <Copy value={command} />
       </div>
       <p className="muted small">
-        It opens this page to connect, installs the agent and starts it, now and whenever you sign in. Needs{' '}
+        It opens this page to connect, installs the agent and starts it, now and whenever you sign in. It updates itself
+        automatically once a day when idle. Needs{' '}
         <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">
           Node.js
         </a>{' '}

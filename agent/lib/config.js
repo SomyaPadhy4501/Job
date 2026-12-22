@@ -63,10 +63,11 @@ export const DEFAULTS = {
   quietHours: '',
   timeZone: '',
   // A newer agent on the board (lib/updates.js, looked for once a day):
-  // "notify" says so here and in Telegram; "install" runs the board's
-  // installer again with these keys and settings (it checks each download's
-  // sha256, then restarts the agent); "off" never looks.
-  autoUpdate: 'notify',
+  // "install" (default) runs the board's installer again with these keys and
+  // settings (it checks each download's sha256, updates the agent and its
+  // extension copy, then restarts; never over a git checkout); "notify" only
+  // says so here and in Telegram; "off" never looks.
+  autoUpdate: 'install',
   // Applications one runner pass works on before looking at the queue again.
   maxPerPass: 10,
   // "honest" or "aggressive": a company without a tailored resume gets one
