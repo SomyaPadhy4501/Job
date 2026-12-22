@@ -32,7 +32,7 @@ Services, rules and DB (`src/services`, `src/db`, `src/scripts`)
 |---|---|---|
 | `normalize.test.js` | `looksUS`, `normalizeJob`, URL canonicalizing, dedupe, role classification | |
 | `geo.test.js` | Location/country logic (`geo.js`), 2026-12-09 no-sponsorship/citizenship phrasings | |
-| `level.test.js` | `levelVerdict`/`passesLevel` from posting text; `prune-rejected` `reason` | R-C3/C4 |
+| `level.test.js` | `levelOf`/`levelFlags`/`storedLevelFlags` and `levelVerdict`/`passesLevel` from posting text: main requirement on real JD excerpts (Microsoft, Intuitive, Google, Cisco, Peloton...), spelled-out years, non-experience years, title words, flags never both entry and senior; `prune-rejected` `reason` | R-C3/C4 |
 | `experience.test.js` | Years-of-experience extraction and max-YOE | |
 | `sponsorship.test.js` | H-1B lookup and `scripts/refresh-h1b-data.js` build; pins named employers | reads `src/data/h1b-sponsors.json` |
 | `sponsorship-phrasing.test.js` | Classifier text rules, aliases, threshold | |
@@ -49,6 +49,7 @@ API and web config
 |---|---|---|
 | `api-security.test.js` | `src/api/server.js`: `/admin` token, query limits, no leaked errors | fake db via `require.cache` |
 | `companies-api.test.js` | `/companies` grouped view end to end | real SQLite temp file |
+| `level-filter.test.js` | `/jobs?level=` never lists a senior-flagged row under Entry or Mid (stale rows with both flags) | real SQLite temp file |
 | `web-headers.test.js` | `vercel.json` security headers/CSP (no inline scripts/eval) | R-E7 |
 | `web-safe-url.test.mjs` | `web/src/safe-url.js` (`webHref`, `resumeId`) | |
 | `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |

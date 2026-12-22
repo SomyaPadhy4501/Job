@@ -14,7 +14,7 @@ The storage layer for jobs, collection runs and repost history. Two interchangea
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
 | `index.js` | Backend router (`DATABASE_URL` ? pg : sqlite) | re-exports the backend | Header comment lists the API but omits `storedTags`; both backends export it. |
-| `sqlite.js` | SQLite backend: schema + inline `migrate()` (ALTER ... ADD COLUMN when missing), upsert, queries, prune, history | `getDb`, `upsertJob`, `bulkUpsert`, `startRun`, `finishRun`, `queryJobs`, `queryCompanies`, `queryNewestJobs`, `getJobById`, `statsSummary`, `pruneStaleJobs`, `deleteByApplyUrls`, `jobsForCompanies`, `recordMisses`, `describedApplyUrls`, `storedTags` | Functions are synchronous (some wrap results in `Promise.resolve`); callers must `await` anyway so both backends work. WAL mode. Tables: `jobs`, `collection_runs`, `job_history`. |
+| `sqlite.js` | SQLite backend: schema + inline `migrate()` (ALTER ... ADD COLUMN when missing), upsert, queries, prune, history | `getDb`, `upsertJob`, `bulkUpsert`, `startRun`, `finishRun`, `queryJobs`, `queryCompanies`, `queryNewestJobs`, `getJobById`, `statsSummary`, `pruneStaleJobs`, `deleteByApplyUrls`, `jobsForCompanies`, `recordMisses`, `describedApplyUrls`, `storedTags` | Functions are synchronous (some wrap results in `Promise.resolve`); callers must `await` anyway so both backends work. WAL mode. Tables: `jobs`, `collection_runs`, `job_history`. The boot pass re-derives role and level of every row (`storedLevelFlags`, English for German rows). |
 | `pg.js` | Postgres backend (async). Pool max 5, 30 s connect timeout (Neon cold start), chunked parallel upsert (`bulkUpsert` returns `{inserted, updated, failed}`) | same export list as `sqlite.js` | `getDb()` returns the pool. Needs the migrations applied first (R-F1); a missing column surfaces as error code `42703` (collect.js handles missing `missed_runs` softly). |
 | `reposts.js` | Repost-tracking rules shared by both backends (job_history kept 120 days; repost = back after a day+ gone, or re-dated within 3 days after a week+) | `windows`, `historyCutoff`, `HISTORY_DAYS` | Times are ISO strings compared as text. |
 
@@ -28,6 +28,7 @@ none
 - R-F1: migrations additive + idempotent, applied BEFORE deploying code that reads them (else 500/503). SQLite equivalents go in `migrate()`.
 - R-C8: `pruneStaleJobs(days)` deletes by `date_posted` (or `first_seen_at` when undated) and trims `job_history`.
 - R-F2: after any write, whoever calls it must clear `jobsCache` (not done in this layer).
+- Level filter (`buildWhere`): `entry`/`mid`/`early` also require `is_senior = 0`. Rows written before 2026-12-21 could carry an entry flag and `is_senior` at once (Microsoft's Senior SWE listed under Entry); `levelOf` makes the flags exclusive, the filter keeps stale rows out until a backfill rewrites them. `test/level-filter.test.js`.
 - Known drift: `pg.js` `buildWhere` supports the `abroad` filter, `sqlite.js` `buildWhere` does not (no `abroad` anywhere in sqlite.js), so `?abroad=` is ignored locally. Fix in both if you touch it.
 - Pool/SSL: pg uses `rejectUnauthorized: false` except for localhost (Neon dev branches); do not change globally (R-E6 is about NODE_TLS, separate).
 

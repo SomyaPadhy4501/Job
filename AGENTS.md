@@ -24,7 +24,8 @@ Non-negotiables in 20 seconds:
    reads them (head: 027; two `021_` files). Push `main` first, then branch.
    Stage named files only; check `git status` — uncommitted work is the owner's.
 6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
-   Level from posting text, no per-employer exceptions.
+   Level from posting text, no per-employer exceptions: one level per row
+   (`levelOf`), from the posting's main requirement, never its lowest number.
 
 ## Folder context (mandatory for every agent)
 

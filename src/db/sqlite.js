@@ -229,11 +229,11 @@ function migrate(database) {
   // YES/UNKNOWN on every boot. Never recompute sponsorship for these.
   const CURATED_SPONSORSHIP_SOURCES = ['ghlistings'];
   // eslint-disable-next-line global-require
-  const { extractExperience, levelFromYears } = require('../services/experience');
+  const { storedLevelFlags } = require('../services/normalize');
   const sponsorRows = database
     .prepare(
       `SELECT id, job_title, description, company_name, source, apply_url, sponsorship,
-              restriction, yoe_min, is_entry_level, is_mid_level
+              restriction, yoe_min, is_entry_level, is_mid_level, is_senior, country, title_en, description_en
          FROM jobs`,
     )
     .all();
@@ -243,8 +243,9 @@ function migrate(database) {
   const updSpons = database.prepare('UPDATE jobs SET sponsorship = ? WHERE id = ?');
   const updRestr = database.prepare('UPDATE jobs SET restriction = ? WHERE id = ?');
   const updYoe = database.prepare(
-    'UPDATE jobs SET yoe_min = ?, is_entry_level = ?, is_mid_level = ? WHERE id = ?',
+    'UPDATE jobs SET yoe_min = ?, is_entry_level = ?, is_mid_level = ?, is_senior = ? WHERE id = ?',
   );
+  const levelMode = CONFIG.entryLevelMode || 'permissive';
   const sponsorTx = database.transaction((list) => {
     for (const r of list) {
       const text = `${r.job_title || ''}\n${stripHtml(r.description || '')}`;
@@ -277,22 +278,24 @@ function migrate(database) {
         restrictionUpdated++;
       }
 
-      // Years of experience + the level flags derived from them. Rows whose
-      // level came from a curated source override can't be distinguished here
-      // (the override isn't persisted), so only overwrite the flags when the
-      // description actually states a number — otherwise leave them as the
-      // collector set them.
-      const years = extractExperience(text);
-      const nextYoe = years ? years.min : -1;
-      const lvl = levelFromYears(years);
-      const nextEntry = lvl ? lvl.is_entry_level : r.is_entry_level;
-      const nextMid = lvl ? lvl.is_mid_level : r.is_mid_level;
+      // The level, read as the collect reads it (normalize.js levelOf): the
+      // main requirement in years and one of entry / mid / senior. A source's
+      // label isn't persisted, so a row whose flags didn't come from stated
+      // years keeps them as its label when nothing else says (storedLevelFlags).
+      // German rows are read in English once translated.
+      const german = r.country === 'DE';
+      const lvl = storedLevelFlags(r, {
+        title: (german && r.title_en) || r.job_title || '',
+        description: stripHtml((german && r.description_en) || r.description || ''),
+        mode: levelMode,
+      });
       if (
-        nextYoe !== r.yoe_min ||
-        nextEntry !== r.is_entry_level ||
-        nextMid !== r.is_mid_level
+        lvl.yoe_min !== r.yoe_min ||
+        lvl.is_entry_level !== r.is_entry_level ||
+        lvl.is_mid_level !== r.is_mid_level ||
+        lvl.is_senior !== r.is_senior
       ) {
-        updYoe.run(nextYoe, nextEntry, nextMid, r.id);
+        updYoe.run(lvl.yoe_min, lvl.is_entry_level, lvl.is_mid_level, lvl.is_senior, r.id);
         yoeUpdated++;
       }
     }
@@ -627,9 +630,11 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
   //        'mid'   → is_mid_level=1
   //        'early' → either entry OR mid (entry + 1-2 YOE bucket)
   //        ''      → any level that passed collection filters (i.e. not senior)
-  if (level === 'entry') clauses.push('is_entry_level = 1');
-  else if (level === 'mid') clauses.push('is_mid_level = 1');
-  else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1)');
+  // A senior row is never listed as entry or mid, even one stored with both
+  // flags before levelOf made them exclusive (2026-12-21).
+  if (level === 'entry') clauses.push('is_entry_level = 1 AND is_senior = 0');
+  else if (level === 'mid') clauses.push('is_mid_level = 1 AND is_senior = 0');
+  else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1) AND is_senior = 0');
   else if (level === 'senior') clauses.push('is_senior = 1');
   else if (level !== 'any') clauses.push('is_senior = 0');
   // restriction: 'hide' → drop roles a sponsorship candidate is legally barred

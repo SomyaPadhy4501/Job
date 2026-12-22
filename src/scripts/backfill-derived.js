@@ -2,8 +2,9 @@
 
 // One-shot backfill: recompute the fields derived from a posting's text —
 // `sponsorship`, `restriction` (clearance / ITAR / citizenship / no-sponsorship
-// / defense employer) and `yoe_min` plus the
-// is_entry_level / is_mid_level flags it drives — and update rows that changed.
+// / defense employer), and the level: `yoe_min` (the posting's main
+// requirement) with the is_entry_level / is_mid_level / is_senior flags, read
+// by the same levelOf the collect uses — and update rows that changed.
 //
 // Usage (safe, dry-run by default):
 //   node src/scripts/backfill-derived.js                  # local SQLite
@@ -32,8 +33,8 @@ const { deriveRestriction, DISQUALIFYING } = require('../services/clearance');
 const { classifySponsorship } = require('../services/classifier');
 const { classifyGermanSponsorship } = require('../services/sponsorship-de');
 const { employerFromApplyUrl } = require('../collectors/getro');
-const { extractExperience, levelFromYears } = require('../services/experience');
-const { stripHtml, cleanCompanyName } = require('../services/normalize');
+const { stripHtml, cleanCompanyName, storedLevelFlags } = require('../services/normalize');
+const { CONFIG } = require('../config');
 
 const APPLY = process.argv.includes('--apply');
 const COUNTRY = (() => {
@@ -57,13 +58,17 @@ const englishText = (row) => (german(row) && row.description_en) || row.descript
 // sponsorship and carry no description, so recomputing would discard the label.
 const CURATED_SPONSORSHIP_SOURCES = ['ghlistings'];
 
-// Compute every derived field for one row. Level flags are only overwritten
-// when the description actually states a number — otherwise the collector's
-// value (which may come from a curated source override) is left alone.
+// Compute every derived field for one row. The level is read from the title
+// and text as the collect reads it (storedLevelFlags); a row whose flags didn't
+// come from stated years keeps them as its source's label when nothing in the
+// title or text says otherwise.
 function derive(row) {
   const text = textFor(row);
-  const years = extractExperience(text);
-  const lvl = levelFromYears(years);
+  const lvl = storedLevelFlags(row, {
+    title: englishTitle(row),
+    description: stripHtml(englishText(row)),
+    mode: CONFIG.entryLevelMode || 'permissive',
+  });
   // A headline stored as the employer ("Build your Career at Tesla") is fixed
   // here too: upserts match existing rows but never rewrite company_name, so a
   // re-capture alone can't repair it.
@@ -98,9 +103,12 @@ function derive(row) {
       // The curated label isn't stored separately; the stored verdict stands in.
       restriction_override: curated ? row.restriction : undefined,
     }),
-    yoe_min: years ? years.min : -1,
-    is_entry_level: lvl ? lvl.is_entry_level : row.is_entry_level,
-    is_mid_level: lvl ? lvl.is_mid_level : row.is_mid_level,
+    yoe_min: lvl.yoe_min,
+    is_entry_level: lvl.is_entry_level,
+    is_mid_level: lvl.is_mid_level,
+    is_senior: lvl.is_senior,
+    level: lvl.level,
+    reason: lvl.reason,
   };
 }
 
@@ -111,13 +119,45 @@ function changed(row, next) {
     next.restriction !== (row.restriction || '') ||
     next.yoe_min !== row.yoe_min ||
     next.is_entry_level !== row.is_entry_level ||
-    next.is_mid_level !== row.is_mid_level
+    next.is_mid_level !== row.is_mid_level ||
+    next.is_senior !== row.is_senior
   );
+}
+
+// A row's level as the board shows it. Stored rows could carry several flags
+// at once (entry and senior) before levelOf; senior wins there, as on the pill.
+function shownLevel(row) {
+  if (Number(row.is_senior)) return Number(row.is_entry_level) || Number(row.is_mid_level) ? 'senior+entry/mid' : 'senior';
+  if (Number(row.is_entry_level)) return 'entry';
+  if (Number(row.is_mid_level)) return 'mid';
+  return 'none';
+}
+
+// The words a level change rests on: the requirement sentence for the years
+// it asks, so a reviewer can check the reading against the posting.
+function excerptFor(row, next) {
+  const text = stripHtml(englishText(row));
+  if (next.yoe_min >= 0) {
+    const m = text.match(new RegExp(`[^.;]{0,110}\\b${next.yoe_min}\\s*\\+?\\s*(?:\\)|(?:-|–|—|to)\\s*\\d{1,2}\\s*\\+?)?\\s*(?:years?|yrs?)[^.;]{0,70}`, 'i'));
+    if (m) return m[0].trim();
+  }
+  return next.reason || '(no years stated)';
+}
+
+function sampleLevel(samples, key, row, next) {
+  const list = samples.get(key) || [];
+  if (list.length >= LEVEL_SAMPLES) return;
+  const yoe = (n) => (n < 0 ? '-' : n);
+  list.push(
+    `#${row.id} ${row.company_name} | ${englishTitle(row)} | yoe ${yoe(row.yoe_min)}->${yoe(next.yoe_min)} | ${next.reason || 'nothing stated'} | ${excerptFor(row, next).slice(0, 220)}`
+  );
+  samples.set(key, list);
 }
 
 // Rows a dry run would newly hide, with the words that decide it, so a new
 // pattern can be checked against real postings before --apply.
 const SAMPLES = 25;
+const LEVEL_SAMPLES = 30;
 const DECIDING = /[^.;\n]{0,140}(?:sponsor|citizen|green card|permanent|clearance|u\.?s\.? person|itar|authori[sz]|h-?1-?b|opt\b|cpt\b|usc|gc\b)[^.;\n]{0,140}/i;
 function sample(samples, key, row) {
   const list = samples.get(key) || [];
@@ -142,6 +182,13 @@ function tally(transitions, row, next, samples) {
     const yoe = (n) => (n < 0 ? 'none' : n);
     bump(`yoe ${yoe(row.yoe_min)}->${yoe(next.yoe_min)}`);
   }
+  const from = shownLevel(row);
+  const to = shownLevel(next);
+  if (from !== to) {
+    const key = `level ${from}->${to}`;
+    bump(key);
+    if (samples) sampleLevel(samples, key, row, next);
+  }
 }
 
 function printSamples(samples) {
@@ -149,6 +196,19 @@ function printSamples(samples) {
     console.log(`\nSample ${key}:`);
     for (const line of list) console.log(`  ${line}`);
   }
+}
+
+// Rows per level as the board shows them, before and after.
+function countLevels(counts, row, next) {
+  const bump = (side, key) => counts[side].set(key, (counts[side].get(key) || 0) + 1);
+  bump('before', shownLevel(row));
+  bump('after', shownLevel(next || row));
+}
+
+function printLevels(counts) {
+  console.log('\nLevels (rows):');
+  const keys = [...new Set([...counts.before.keys(), ...counts.after.keys()])].sort();
+  for (const k of keys) console.log(`  ${k.padEnd(18)} ${String(counts.before.get(k) || 0).padStart(7)} -> ${counts.after.get(k) || 0}`);
 }
 
 function report(rows, toUpdate, transitions, started) {
@@ -182,6 +242,7 @@ async function runPg() {
   const started = Date.now();
   const transitions = new Map();
   const samples = new Map();
+  const levels = { before: new Map(), after: new Map() };
   const toUpdate = [];
   let scanned = 0;
 
@@ -190,7 +251,7 @@ async function runPg() {
       // eslint-disable-next-line no-await-in-loop
       const { rows } = await pool.query(
         `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-                is_entry_level, is_mid_level, country, title_en, description_en
+                is_entry_level, is_mid_level, is_senior, country, title_en, description_en
            FROM jobs WHERE ($3::text IS NULL OR country = $3) ORDER BY id LIMIT $1 OFFSET $2`,
         [BATCH, offset, COUNTRY],
       );
@@ -198,13 +259,16 @@ async function runPg() {
       scanned += rows.length;
       for (const r of rows) {
         const next = derive(r);
-        if (!changed(r, next)) continue;
+        const isChanged = changed(r, next);
+        countLevels(levels, r, isChanged ? next : null);
+        if (!isChanged) continue;
         tally(transitions, r, next, samples);
         toUpdate.push({ id: r.id, next });
       }
     }
 
     report(scanned, toUpdate.length, transitions, started);
+    printLevels(levels);
     printSamples(samples);
 
     if (!APPLY) {
@@ -220,15 +284,30 @@ async function runPg() {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const u of toUpdate) {
+      // 500 rows per statement: a level-rule change touches thousands of
+      // rows, and one round trip each held the collect's row locks for minutes.
+      for (let i = 0; i < toUpdate.length; i += BATCH) {
+        const chunk = toUpdate.slice(i, i + BATCH);
+        const col = (f) => chunk.map((u) => f(u.next));
         // eslint-disable-next-line no-await-in-loop
         await client.query(
-          `UPDATE jobs
-              SET restriction = $1, yoe_min = $2,
-                  is_entry_level = $3, is_mid_level = $4, sponsorship = $5,
-                  company_name = $6
-            WHERE id = $7`,
-          [u.next.restriction, u.next.yoe_min, u.next.is_entry_level, u.next.is_mid_level, u.next.sponsorship, u.next.company_name, u.id],
+          `UPDATE jobs AS j
+              SET restriction = v.restriction, yoe_min = v.yoe_min,
+                  is_entry_level = v.is_entry_level::smallint, is_mid_level = v.is_mid_level::smallint,
+                  is_senior = v.is_senior, sponsorship = v.sponsorship, company_name = v.company_name
+             FROM UNNEST($1::int[], $2::text[], $3::int[], $4::int[], $5::int[], $6::int[], $7::text[], $8::text[])
+                  AS v(id, restriction, yoe_min, is_entry_level, is_mid_level, is_senior, sponsorship, company_name)
+            WHERE j.id = v.id`,
+          [
+            chunk.map((u) => u.id),
+            col((n) => n.restriction),
+            col((n) => n.yoe_min),
+            col((n) => n.is_entry_level),
+            col((n) => n.is_mid_level),
+            col((n) => n.is_senior),
+            col((n) => n.sponsorship),
+            col((n) => n.company_name),
+          ],
         );
       }
       await client.query('COMMIT');
@@ -249,8 +328,6 @@ function runSqlite() {
   const Database = require('better-sqlite3');
   // eslint-disable-next-line global-require
   const path = require('path');
-  // eslint-disable-next-line global-require
-  const { CONFIG } = require('../config');
 
   const dbPath = path.resolve(CONFIG.dbPath);
   const db = new Database(dbPath, { readonly: !APPLY });
@@ -271,22 +348,28 @@ function runSqlite() {
 
   const select = db.prepare(
     `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-            is_entry_level, is_mid_level, country, title_en, description_en
+            is_entry_level, is_mid_level, is_senior, country, title_en, description_en
        FROM jobs WHERE (@country IS NULL OR country = @country) ORDER BY id LIMIT @limit OFFSET @offset`,
   );
+  const samples = new Map();
+  const levels = { before: new Map(), after: new Map() };
   for (let offset = 0; ; offset += BATCH) {
     const rows = select.all({ country: COUNTRY, limit: BATCH, offset });
     if (rows.length === 0) break;
     scanned += rows.length;
     for (const r of rows) {
       const next = derive(r);
-      if (!changed(r, next)) continue;
-      tally(transitions, r, next);
+      const isChanged = changed(r, next);
+      countLevels(levels, r, isChanged ? next : null);
+      if (!isChanged) continue;
+      tally(transitions, r, next, samples);
       toUpdate.push({ id: r.id, next });
     }
   }
 
   report(scanned, toUpdate.length, transitions, started);
+  printLevels(levels);
+  printSamples(samples);
 
   if (!APPLY) {
     console.log('\nDry run. Re-run with --apply to write changes.');
@@ -302,13 +385,13 @@ function runSqlite() {
   console.log(`\nApplying ${toUpdate.length} updates...`);
   const upd = db.prepare(
     `UPDATE jobs
-        SET restriction = ?, yoe_min = ?, is_entry_level = ?, is_mid_level = ?, sponsorship = ?,
+        SET restriction = ?, yoe_min = ?, is_entry_level = ?, is_mid_level = ?, is_senior = ?, sponsorship = ?,
             company_name = ?
       WHERE id = ?`,
   );
   const tx = db.transaction((list) => {
     for (const u of list) {
-      upd.run(u.next.restriction, u.next.yoe_min, u.next.is_entry_level, u.next.is_mid_level, u.next.sponsorship, u.next.company_name, u.id);
+      upd.run(u.next.restriction, u.next.yoe_min, u.next.is_entry_level, u.next.is_mid_level, u.next.is_senior, u.next.sponsorship, u.next.company_name, u.id);
     }
   });
   tx(toUpdate);
