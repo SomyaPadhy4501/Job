@@ -81,7 +81,8 @@ const COMPANY_WITH_AFTER =
   /^[^.;]{0,80}?experience\s*,\s*(?:we|our|it|they|the\s+company|[A-Z][\w&.'’-]*(?:\s+[A-Z][\w&.'’-]*)?\s+(?:is|has|was|offers|provides|helps|delivers|serves|remains|continues))\b/;
 
 // Ranges first — "2-4 years", "2 to 4 years". Captures both ends.
-const RANGE = /\b(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*\+?\s*years?\b/gi;
+// "1 or 2 years" is a range too (its low end is the bar).
+const RANGE = /\b(\d{1,2})\s*(?:-|–|—|to|or)\s*(\d{1,2})\s*\+?\s*years?\b/gi;
 
 // Single values — "3+ years", "minimum of 5 years", "at least 2 years".
 const SINGLE = /\b(\d{1,2})\s*\+?\s*years?\b/gi;
@@ -123,10 +124,19 @@ const NUMBER_WORDS = {
 const WORDS = Object.keys(NUMBER_WORDS).join('|');
 const WORD_WITH_DIGITS = new RegExp(String.raw`\b(?:${WORDS})\s*\(\s*(\d{1,2})(\s*\+)?\s*\)`, 'gi');
 const WORD_BEFORE_YEARS = new RegExp(String.raw`\b(${WORDS})(?=\s*(?:\+|-?\s*plus|or\s+more)?\s*(?:years?|yrs?)\b)`, 'gi');
+// The low end of a spelled-out range: "Two to three years" (US Bank's
+// "Software Engineer 1" read as 3), "four to six years", "one or two years".
+const NUM = String.raw`(?:${WORDS}|\d{1,2})`;
+const WORD_STARTING_RANGE = new RegExp(String.raw`\b(${WORDS})(?=\s*(?:-|–|—|to|or)\s*${NUM}\s*\+?\s*(?:years?|yrs?)\b)`, 'gi');
+// "between one and three years" -> "1-3 years".
+const BETWEEN_YEARS = new RegExp(String.raw`\bbetween\s+(${NUM})\s*(?:and|&)\s*(${NUM})(?=\s*\+?\s*(?:years?|yrs?)\b)`, 'gi');
+const digitsOf = (w) => (/^\d+$/.test(w) ? w : String(NUMBER_WORDS[w.toLowerCase()]));
 function spellDigits(t) {
   return t
     .replace(WORD_WITH_DIGITS, '$1$2')
-    .replace(WORD_BEFORE_YEARS, (w) => String(NUMBER_WORDS[w.toLowerCase()]))
+    .replace(BETWEEN_YEARS, (_, lo, hi) => `${digitsOf(lo)}-${digitsOf(hi)}`)
+    .replace(WORD_STARTING_RANGE, (w) => digitsOf(w))
+    .replace(WORD_BEFORE_YEARS, (w) => digitsOf(w))
     .replace(/\ba\s+(?=year\s+of\s+(?:[\w-]+\s+){0,3}?experience\b)/gi, '1 ')
     .replace(/\b(\d{1,2})\s*(?:or\s+more|-?\s*plus)\s+(years?|yrs?)\b/gi, '$1+ $2')
     .replace(/\b(\d{1,2}\s*\+?\s*)yrs?\b\.?/gi, '$1years');

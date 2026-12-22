@@ -238,6 +238,21 @@ test('a degree offered instead of years asks a graduate for none, and "in lieu" 
   assert.strictEqual(req("Basic Qualifications: - Bachelor's degree in CS - In lieu of a degree, 4+ years of professional software development experience"), 0);
 });
 
+test('a range asks its low end, spelled out or not', () => {
+  const req = (text) => experienceProfile(text)?.required ?? null;
+  // US Bank "Software Engineer 1 - Infrastructure": read as 3 (senior), asks 2.
+  assert.strictEqual(req('Basic Qualifications : Bachelor’s degree, or equivalent work experience Two to three years of relevant experience Preferred Skills/Experience Strong Infrastructure Engineering experience'), 2);
+  // Northeastern University "Associate AI Engineer": read as 6.
+  assert.strictEqual(req("Bachelor's degree in Linguistics, Computational Linguistics, Computer Science, or related field; with four to six years of experience working with AI or machine learning"), 4);
+  assert.strictEqual(req('Requirements: between 1 and 3 years of professional software development experience'), 1);
+  assert.strictEqual(req('Requirements: between one and three years of experience in software engineering'), 1);
+  assert.strictEqual(req('Requirements: one or two years of experience with Python'), 1);
+  assert.strictEqual(req('Requirements: one (1) to three (3) years of experience in software development'), 1);
+  // Not ranges: "N or more years", a degree path's "or".
+  assert.strictEqual(req('Requirements: five or more years of experience in software development'), 5);
+  assert.strictEqual(req("Bachelor's degree and 4 or more years of experience, or Master's degree and 2 years of experience"), 4);
+});
+
 test('title words: seniority beats a trailing "I"; "Associate" counts only before the role', () => {
   const level = (job_title, description = 'Build services.') => levelOfRow({ job_title, description }).level;
   assert.strictEqual(level('Staff Machine Learning Engineer I'), 'senior', 'Etsy');
