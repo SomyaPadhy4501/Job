@@ -1,0 +1,13 @@
+{
+  "actorSpecification": 1,
+  "name": "jobboard-agent",
+  "title": "Job Board Apply Agent",
+  "description": "Runs the Job Board apply agent for one user per isolated ephemeral container (no idle polling, encrypted per-user browser profile).",
+  "version": "1.0",
+  "buildTag": "latest",
+  "dockerfile": "../Dockerfile",
+  "input": "./input_schema.json",
+  "environmentVariables": {
+    "NODE_ENV": "production"
+  }
+}
