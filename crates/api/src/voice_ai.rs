@@ -218,7 +218,7 @@ async fn send(
         let body = chat_body(&model, messages.clone(), json_out, max_tokens, temperature);
         match client.chat(&body, left).await {
             Ok(text) => return Some(text),
-            Err(e) => eprintln!("voice ai: {model}: {e}"),
+            Err(e) => tracing::warn!("voice ai: {model}: {e}"),
         }
     }
     None
@@ -349,7 +349,7 @@ pub async fn understand(
     let raw = send(state, messages, true, 300, 0.0, pace.understand()).await?;
     let intent = read_command(&raw);
     if intent.is_none() {
-        eprintln!("voice ai: an answer that isn't a command");
+        tracing::warn!("voice ai: an answer that isn't a command");
     }
     intent
 }

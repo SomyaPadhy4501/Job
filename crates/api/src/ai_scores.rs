@@ -250,9 +250,9 @@ async fn ask(state: &AppState, prompt: &str, ids: &[String]) -> ApiResult<(Strin
         {
             Ok(raw) => match scoring::parse(&raw, ids) {
                 Some(list) => return Ok((format!("groq:{}", settings.groq_model), list)),
-                None => eprintln!("ai scores: groq: the reply wasn't the scores asked for"),
+                None => tracing::warn!("ai scores: groq: the reply wasn't the scores asked for"),
             },
-            Err(e) => eprintln!("ai scores: groq: {e}"),
+            Err(e) => tracing::warn!("ai scores: groq: {e}"),
         }
     }
     let Some(gemini) = &state.gemini else {
@@ -274,7 +274,7 @@ async fn ask(state: &AppState, prompt: &str, ids: &[String]) -> ApiResult<(Strin
                 "The AI took too long this time. Try again in a minute.".into(),
             ),
             other => {
-                eprintln!("ai scores: {other}");
+                tracing::warn!("ai scores: {other}");
                 ApiError::Unavailable("AI scores aren't working right now. Try again later.".into())
             }
         })?;

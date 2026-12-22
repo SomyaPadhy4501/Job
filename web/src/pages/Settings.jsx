@@ -237,7 +237,10 @@ function Usage() {
   const u = data.usage;
   return (
     <section className="card section">
-      <h3>Usage (owner only)</h3>
+      <div className="section-head">
+        <h3>Usage (owner only)</h3>
+        <Link to="/settings/errors">Errors</Link>
+      </div>
       <dl className="parsed-grid">
         <dt>Users</dt><dd>{u.users} ({u.usersLast30Days} active in 30 days){data.maxUsers ? ` of ${data.maxUsers}` : ''}</dd>
         <dt>Sign-ups</dt><dd>{data.signupsOpen ? 'Open' : 'Closed (allowlist only)'}</dd>

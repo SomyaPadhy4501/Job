@@ -75,6 +75,16 @@
       connect(e.data);
       return;
     }
+    // Your resumes changed on the board (uploaded, renamed, made default,
+    // replaced, deleted), or the board just loaded them (1.32.3). Only a
+    // nudge: it carries nothing; the worker reads the list from the board
+    // and refreshes the side panel and open Autofill panels if it differs.
+    if (type === 'job-board:resumes') {
+      try {
+        if (chrome.runtime?.id) chrome.runtime.sendMessage({ type: 'autofill:resumesChanged' }).catch(() => {});
+      } catch {}
+      return;
+    }
     // Auto-apply (autoapply.js): the board's Queue page says there's work (a
     // job queued, or one you approved). Only a nudge: it carries nothing, and
     // the worker asks the board itself what to do.

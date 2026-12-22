@@ -98,3 +98,42 @@ export function updateCommand(origin = window.location.origin) {
   if (os === 'mac') return posix(env, `${origin}/update-extension.sh`);
   return installCommand('chrome', origin);
 }
+
+// Your resumes changed on this board (uploaded, renamed, made default,
+// replaced, deleted) or were just loaded: the extension (board-version.js,
+// 1.32.3 and later) reads its list again and updates its side panel and any
+// open Autofill panel at once. The nudge carries nothing; older copies
+// ignore it.
+export function tellExtensionResumes() {
+  window.postMessage({ type: 'job-board:resumes' }, window.location.origin);
+}
+
+const RESUME_WRITE = /^\/api\/me\/resumes(\/|$|\?)/;
+const resumesSig = (list) =>
+  (Array.isArray(list) ? list : [])
+    .map((r) => [r.id, r.title, r.isDefault ? 1 : 0, r.fileSha256, r.updatedAt].join('|'))
+    .join('\n');
+
+// Wired once in main.jsx: every resume write, and every time the resume list
+// this page holds comes back different (a change made on another device
+// shows as soon as the board loads it).
+// Other tabs of the board (a Queue page's resume picker, the Autofill page)
+// hear of it too and load the list again, so a new resume or a new title
+// shows everywhere at once.
+export function watchResumesForExtension(queryClient, onApiWrite) {
+  const tabs = typeof BroadcastChannel === 'function' ? new BroadcastChannel('job-board:resumes') : null;
+  if (tabs) tabs.onmessage = () => queryClient.invalidateQueries({ queryKey: ['resumes'] });
+  onApiWrite((path) => {
+    if (!RESUME_WRITE.test(path)) return;
+    tellExtensionResumes();
+    tabs?.postMessage('changed');
+  });
+  let last = null;
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (event?.type !== 'updated' || event.action?.type !== 'success' || event.query.queryKey.length !== 1 || event.query.queryKey[0] !== 'resumes') return;
+    const sig = resumesSig(event.query.state.data?.resumes);
+    if (sig === last) return;
+    last = sig;
+    tellExtensionResumes();
+  });
+}

@@ -189,6 +189,15 @@
         rows.length = 0;
         box.replaceChildren();
       },
+      // Takes out the rows of these resume ids (a list redrawn after a
+      // resume changed on the board); the other rows stay where they are.
+      drop(ids) {
+        for (let i = rows.length - 1; i >= 0; i--)
+          if (ids.has(rows[i].id)) {
+            rows[i].row.remove();
+            rows.splice(i, 1);
+          }
+      },
       add(option) {
         const id = option.value;
         const row = element('label');
@@ -523,6 +532,23 @@
       if (count) reply({ ok: true, url: location.href, ats, framed, count, step: step() });
     }
   });
+  // A resume added, renamed, replaced or deleted on the board (the worker's
+  // fingerprint of your resume list changed): an open panel redraws its list
+  // at once. During a Fill it waits: the Fill reads the list itself.
+  let resumesPending = false;
+  async function reloadResumes() {
+    if (!account || panel.hidden) return;
+    if (busy) return void (resumesPending = true);
+    resumesPending = false;
+    try {
+      const data = await api('getProfile', { binding: account.binding });
+      if (!busy) await syncResumes(data);
+      else resumesPending = true;
+    } catch {}
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.resumesRevision) reloadResumes();
+  });
   // Started from the popup (older path, scripts injected on demand): only
   // the frame holding the form opens its panel.
   if (globalThis.__jobAutofillOpen) openFromPanel();
@@ -556,6 +582,31 @@
     if (!server) return local();
     const ordered = server.map((r) => byId.get(r.id)).filter(Boolean);
     return [...new Set([...ordered, ...local()])];
+  }
+  // The panel's portal resumes against a fresh profile: when one was added,
+  // renamed, replaced or deleted since the panel opened, their options are
+  // drawn again (tailored ones stay). Your pick stays while it exists;
+  // otherwise, or when there was no resume before, the best match for this
+  // job is picked. Resolves to whether the list changed.
+  const resumesSig = (list) =>
+    (list || []).map((r) => [r.id, r.title, r.fileName, r.isDefault ? 1 : 0, r.updatedAt, r.parseStatus].join('|')).join('\n');
+  async function syncResumes(data) {
+    if (!account || !Array.isArray(data?.resumes)) return false;
+    if (resumesSig(data.resumes) === resumesSig(account.resumes)) {
+      account = data;
+      return false;
+    }
+    const before = picker.value,
+      hadNone = !rankedIds.length;
+    const { autofillDefault } = await chrome.storage.local.get('autofillDefault');
+    const ranked = await rank(data, pageTitle(), autofillDefault);
+    account = data;
+    picker.drop(new Set(rankedIds));
+    for (const r of ranked) picker.add(new Option(r.title || r.fileName, r.id));
+    rankedIds = ranked.map((r) => r.id);
+    const keep = before ? tailoredFor(before) || localFor(before) || rankedIds.includes(before) : !hadNone;
+    picker.value = keep ? before : rankedIds[0] || '';
+    return true;
   }
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
   // Let an ATS's own resume parser finish before filling what is still empty.
@@ -1034,6 +1085,7 @@
     } finally {
       busy = false;
       fill.disabled = false;
+      if (resumesPending) reloadResumes();
     }
     if (!live()) return;
     refresh();
@@ -1155,6 +1207,11 @@
       // Recheck the account binding and refresh answers after a previous save.
       const data = await api('getProfile', { binding: current.binding, refreshAnswers: true });
       const employer = jobCompany();
+      if (!active()) return;
+      // A resume changed on the board since the panel opened: the list (and
+      // a pick that was deleted) follows before anything is attached.
+      resumesPending = false;
+      await syncResumes(data);
       if (!active()) return;
       const app = opts.auto ? null : tailoredFor(picker.value);
       const local = app ? null : localFor(opts.resumeId ?? picker.value);
@@ -1674,6 +1731,7 @@
         busy = false;
         fill.disabled = false;
         picker.disabled = false;
+        if (resumesPending) reloadResumes();
       }
     }
   }
@@ -2198,6 +2256,10 @@
     if (!account) throw new Error(status.textContent || 'Couldn’t load your profile.');
     if (autoResume !== undefined) return autoResume;
     let resumeId = picked;
+    // A resume uploaded on the board a moment ago may not be in the list
+    // the panel opened with: read it again once before saying it's gone.
+    if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId))
+      await api('getProfile', { binding: account.binding, fresh: true }).then(syncResumes, () => {});
     if (resumeId === undefined) resumeId = rankedIds.includes(picker.value) ? picker.value : rankedIds[0] || '';
     else if (resumeId && !rankedIds.includes(resumeId) && !localFor(resumeId))
       throw new Error(resumeId.startsWith('local:') ? TAILORED_GONE : gone);

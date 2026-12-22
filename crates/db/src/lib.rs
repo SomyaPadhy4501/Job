@@ -22,6 +22,7 @@ pub mod board_check;
 pub mod chat;
 pub mod claims;
 pub mod connectors;
+pub mod errors;
 pub mod matching;
 pub mod pairing;
 pub mod queue;
@@ -56,7 +57,7 @@ impl From<sqlx::Error> for DbError {
                     // Postgres says `relation "<table>" does not exist`: the
                     // table's name only, no values, so it's safe to log. It
                     // tells the owner which migration is missing.
-                    eprintln!("db error: {} (apply the pending migrations)", db.message());
+                    tracing::error!("db error: {} (apply the pending migrations)", db.message());
                     return DbError::NotMigrated;
                 }
                 Some("23505") => {

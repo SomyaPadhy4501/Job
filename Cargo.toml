@@ -53,6 +53,20 @@ time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["set-header", "limit", "timeout"] }
+tracing = "0.1"
+# OpenTelemetry (crates/api/src/telemetry.rs): traces, logs and metrics sent
+# over OTLP/HTTP to Grafana Cloud. No built-in HTTP client: telemetry.rs sends
+# through the reqwest 0.12 above, so no second TLS stack (aws-lc) is built.
+async-trait = "0.1"
+http = "1"
+opentelemetry = "0.33"
+opentelemetry-http = { version = "0.33", default-features = false }
+opentelemetry_sdk = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "trace", "logs", "metrics"] }
+# experimental_metadata_attributes: each log record says the file and line it came from.
+opentelemetry-appender-tracing = { version = "0.33", features = ["experimental_metadata_attributes"] }
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "registry"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [profile.release]

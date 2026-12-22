@@ -86,14 +86,20 @@ async function autofill(type, params) {
   return response.data;
 }
 let resumes = [];
+// Several refreshes can overlap (a resume changed while the panel opened):
+// only the newest one draws the list.
+let shown = 0;
 async function showConnection() {
+  const mine = ++shown;
   const picker = $('defaultResume');
-  picker.replaceChildren();
-  picker.disabled = $('previewResume').disabled = true;
   let data;
   try {
     data = await autofill('getProfile');
+    if (mine !== shown) return;
   } catch (err) {
+    if (mine !== shown) return;
+    picker.replaceChildren();
+    picker.disabled = $('previewResume').disabled = true;
     $('ready').hidden = true;
     // The portal couldn't be reached (offline, a deploy, HTTP 5xx): say so
     // and offer Retry, instead of asking you to connect again.
@@ -117,7 +123,15 @@ async function showConnection() {
   $('ready').hidden = false;
   $('account').textContent = data.user.email;
   resumes = data.resumes;
-  const { autofillDefault } = await chrome.storage.local.get('autofillDefault');
+  let { autofillDefault } = await chrome.storage.local.get('autofillDefault');
+  if (mine !== shown) return;
+  picker.replaceChildren();
+  // The resume you picked here was deleted on the board: the account's
+  // default (a new upload becomes it when none is left) takes its place.
+  if (autofillDefault && !resumes.some((r) => r.id === autofillDefault)) {
+    autofillDefault = '';
+    chrome.storage.local.remove('autofillDefault').catch(() => {});
+  }
   if (!resumes.length) picker.add(new Option('No resumes yet: add one on the job board', ''));
   for (const resume of resumes)
     picker.add(new Option((resume.title || resume.fileName) + (resume.isDefault ? ' (default)' : ''), resume.id));
@@ -160,6 +174,16 @@ $('connectBoard').onclick = async () => {
 };
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'connection:changed') showConnection().then(showMoreJobs);
+});
+// A resume added, renamed, replaced or deleted on the board (the worker's
+// fingerprint of your resume list changed): the list here updates at once.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.resumesRevision && !$('ready').hidden) showConnection();
+});
+// Coming back to the side panel: the worker rechecks the board's list if
+// its copy is older than 30 s.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !$('ready').hidden) showConnection();
 });
 // The account's default resume is stored as '' so changing it on the site still applies.
 $('defaultResume').onchange = () => {

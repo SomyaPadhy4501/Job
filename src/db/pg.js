@@ -444,10 +444,12 @@ function buildWhere({ search, title, sponsorship, company, companies, role, leve
     params.push(source);
   }
   // No level: everything but senior roles (is_senior), the board's range
-  // until 2026-12-05. 'any' adds them back; 'senior' lists only them.
-  if (level === 'entry')  clauses.push('is_entry_level = 1');
-  else if (level === 'mid') clauses.push('is_mid_level = 1');
-  else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1)');
+  // until 2026-12-05. 'any' adds them back; 'senior' lists only them. A senior
+  // row is never listed as entry or mid, even one stored with both flags
+  // before levelOf made them exclusive (2026-12-21).
+  if (level === 'entry')  clauses.push('is_entry_level = 1 AND is_senior = 0');
+  else if (level === 'mid') clauses.push('is_mid_level = 1 AND is_senior = 0');
+  else if (level === 'early') clauses.push('(is_entry_level = 1 OR is_mid_level = 1) AND is_senior = 0');
   else if (level === 'senior') clauses.push('is_senior = 1');
   else if (level !== 'any') clauses.push('is_senior = 0');
   // restriction: 'hide' drops roles a sponsorship candidate is legally barred

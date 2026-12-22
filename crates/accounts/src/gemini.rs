@@ -197,7 +197,7 @@ impl GeminiClient {
                 .ok()
                 .and_then(|v| v.pointer("/error/status")?.as_str().map(short_code))
                 .unwrap_or_default();
-            eprintln!("gemini: {model}: HTTP {status} {google}");
+            tracing::warn!("gemini: {model}: HTTP {status} {google}");
             return Err(match status {
                 429 | 503 | 504 => GeminiError::Busy(status),
                 s if s >= 500 => GeminiError::Unavailable(format!("HTTP {s}")),
@@ -243,8 +243,8 @@ impl GeminiClient {
             .await
             .unwrap_or(Err(GeminiError::TimedOut));
         match &out {
-            Ok(_) => eprintln!("gemini live: {model}: ok"),
-            Err(e) => eprintln!("gemini live: {model}: {e}"),
+            Ok(_) => tracing::info!("gemini live: {model}: ok"),
+            Err(e) => tracing::warn!("gemini live: {model}: {e}"),
         }
         out
     }
@@ -313,7 +313,7 @@ impl GeminiClient {
         let reply = self.call(model, "generateContent", body, timeout).await?;
         if let Some(usage) = reply.get("usageMetadata") {
             let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
-            eprintln!(
+            tracing::info!(
                 "gemini: {model}: ok, {} in, {} out, {} thinking",
                 n("promptTokenCount"),
                 n("candidatesTokenCount"),
@@ -357,7 +357,7 @@ impl GeminiClient {
                 Ok(text) => return Ok(((*model).clone(), text)),
                 Err(GeminiError::Blocked) => return Err(GeminiError::Blocked),
                 Err(e) => {
-                    eprintln!("gemini: {model}: {e}; trying the next model");
+                    tracing::warn!("gemini: {model}: {e}; trying the next model");
                     self.rest(purpose, model, &e);
                     last_error = e;
                 }
@@ -392,11 +392,11 @@ impl GeminiClient {
             .and_then(|reply| parse_embeddings(&reply, inputs.len(), dims));
         match got {
             Ok(vectors) => {
-                eprintln!("gemini: {model}: embedded {}", vectors.len());
+                tracing::info!("gemini: {model}: embedded {}", vectors.len());
                 Ok(vectors)
             }
             Err(e) => {
-                eprintln!("gemini: {model}: embed: {e}");
+                tracing::warn!("gemini: {model}: embed: {e}");
                 self.rest("embed", model, &e);
                 Err(e)
             }

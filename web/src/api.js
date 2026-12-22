@@ -1,8 +1,11 @@
 // Thin API client. Every call returns a JSON body or throws — we let
 // TanStack Query handle retries, caching, and error state upstream.
 
+import { tracedFetch } from './telemetry.js';
+
 async function httpJson(url, init) {
-  const res = await fetch(url, { ...init, cache: 'no-store' });
+  // Reports 5xx/network failures with the server's trace id (telemetry.js).
+  const res = await tracedFetch(url, { ...init, cache: 'no-store' });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     throw new Error(`HTTP ${res.status} ${res.statusText}${txt ? `: ${txt.slice(0, 120)}` : ''}`);

@@ -1017,3 +1017,81 @@ test('an unconnected extension never moves to a site that is neither local nor t
   assert.equal(refused.local.data.portalUrl, 'https://portal.example');
   assert.equal(api.calls.length, 0);
 });
+
+// 1.32.3: a resume added, renamed or replaced on the board reaches the
+// extension without anyone updating or reconnecting it.
+function boardWithResumes(resumes) {
+  const account = { ...contractProfile, resumes };
+  const api = load({
+    routes: {
+      // The ranking route lists the same resumes, in its own order.
+      'GET /api/autofill/resumes': () => json({ resumes: [...account.resumes].reverse() })(),
+      'GET /api/autofill/profile': () => json(account)(),
+    },
+  });
+  return { api, account, profileCalls: () => api.calls.filter((c) => c.url.endsWith('/profile')).length };
+}
+const NEW_RESUME = { id: 'r-3', title: 'New grad 2026', tags: [], isDefault: true, fileName: 'new.pdf', mimeType: 'application/pdf', sizeBytes: 3 };
+
+test('the board saying its resumes changed drops the cached profile, and the next read has the new resume', async () => {
+  const { api, account, profileCalls } = boardWithResumes(contractProfile.resumes);
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  const before = await api.send({ type: 'autofill:getProfile' });
+  assert.deepEqual(before.data.resumes.map((r) => r.id), ['r-1', 'r-2']);
+  const firstRevision = api.local.data.resumesRevision;
+  assert.ok(firstRevision);
+  // Deleted both on the board, uploaded a new one.
+  account.resumes = [NEW_RESUME];
+  assert.deepEqual(await api.send({ type: 'autofill:resumesChanged' }, BOARD_TAB), { ok: true, data: { changed: true } });
+  assert.equal(api.session.data.autofillProfile, undefined);
+  // Panels watch this key and reload their list.
+  assert.notEqual(api.local.data.resumesRevision, firstRevision);
+  const after = await api.send({ type: 'autofill:getProfile' });
+  assert.deepEqual(after.data.resumes.map((r) => [r.id, r.title]), [['r-3', 'New grad 2026']]);
+  assert.equal(profileCalls(), 2);
+});
+
+test('a nudge with nothing changed keeps the cache, whatever order the board lists resumes in', async () => {
+  const { api, profileCalls } = boardWithResumes(contractProfile.resumes);
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  await api.send({ type: 'autofill:getProfile' });
+  const revision = api.local.data.resumesRevision;
+  assert.deepEqual(await api.send({ type: 'autofill:resumesChanged' }, BOARD_TAB), { ok: true, data: { changed: false } });
+  assert.ok(api.session.data.autofillProfile);
+  assert.equal(api.local.data.resumesRevision, revision);
+  await api.send({ type: 'autofill:getProfile' });
+  assert.equal(profileCalls(), 1);
+});
+
+test('a cached profile older than 30 s checks the board’s resume list first: a new title shows at once', async () => {
+  const { api, account, profileCalls } = boardWithResumes(contractProfile.resumes);
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  await api.send({ type: 'autofill:getProfile' });
+  const age = () => (api.session.data.autofillProfile.checked = Date.now() - 31_000);
+  // Unchanged: the cache stays, marked checked.
+  age();
+  await api.send({ type: 'autofill:getProfile' });
+  assert.equal(profileCalls(), 1);
+  assert.ok(api.session.data.autofillProfile.checked > Date.now() - 5000);
+  // Renamed on the board (on another device, no board tab open here).
+  account.resumes = [{ ...contractProfile.resumes[0], title: 'Backend, 2026' }, contractProfile.resumes[1]];
+  age();
+  const renamed = await api.send({ type: 'autofill:getProfile' });
+  assert.equal(renamed.data.resumes[0].title, 'Backend, 2026');
+  assert.equal(profileCalls(), 2);
+  // `fresh` (a panel that misses a resume) always reads the board.
+  await api.send({ type: 'autofill:getProfile', fresh: true });
+  assert.equal(profileCalls(), 3);
+});
+
+test('only the connected board’s top frame may say resumes changed', async () => {
+  const { api } = boardWithResumes(contractProfile.resumes);
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  const before = api.calls.length;
+  assert.match((await api.send({ type: 'autofill:resumesChanged' }, { ...BOARD_TAB, frameId: 2 })).error, /Unsupported site/);
+  assert.deepEqual(await api.send({ type: 'autofill:resumesChanged' }, { ...BOARD_TAB, url: 'https://evil.example/x' }), {
+    ok: true,
+    data: { changed: false },
+  });
+  assert.equal(api.calls.length, before);
+});

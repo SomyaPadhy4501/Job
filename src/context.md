@@ -14,9 +14,10 @@ The Node (CommonJS, Node 22) half of the job board: the config of every employer
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `index.js` | Process entry: `getDb()`, `startApi()`, `startScheduler()`, global unhandledRejection/uncaughtException loggers | none (runs `main()` on require) | Do not require it from tests; it starts a server. |
+| `index.js` | Process entry: `telemetry.init('jobboard-node-api')` first, then `getDb()`, `startApi()`, `startScheduler()`, global unhandledRejection/uncaughtException loggers | none (runs `main()` on require) | Do not require it from tests; it starts a server. |
 | `config.js` | `COMPANIES` list (~1,190 literal entries, more appended at load from data/*.json: ashby ~400, greenhouse ~330, workday ~257, lever ~98, gem, getro, oracle_hcm, smartrecruiters, jibe, ... ) and `CONFIG` (port, dbPath, cron, filters, retention/visible days, concurrency, cache TTL) | `COMPANIES`, `SCHEDULED_COMPANIES`, `CONFIG`, `discoveredWorkday`, `discoveredBoards` | 1.6k lines, mostly data. Appends companies from `data/workday-discovered.json` (cadence `wide`) and `data/freehire-discovered.json`; tags listed Workday with cadence `workday`. `SCHEDULED_COMPANIES` = entries with no `cadence`. |
-| `logger.js` | Timestamped console logger | `info/warn/error/debug` (debug only if `DEBUG` env) | Tiny; ERROR goes to stderr. |
+| `logger.js` | Timestamped console logger; every line also goes to `telemetry.emitLog` | `info/warn/error/debug` (debug only if `DEBUG` env) | Tiny; ERROR goes to stderr. Event names/meta keys feed dashboard panels (`collector.fail`, `collector.ok`, `http.server_error`). |
+| `telemetry.js` | OpenTelemetry for the Node side: http/express/pg instrumentation, `withSpan`, logger lines as OTel logs (warn/error with file:line), `x-trace-id` on every answer, `http.server_error` per 5xx, flush via `waitUntil` on Vercel, `shutdown` for CLI runs | `init(service)`, `withSpan`, `fail`, `recordException`, `emitLog`, `flush`, `shutdown`, `flushAfterResponse` | No-op (SDK not even loaded) unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set. `init` must run before express/pg are required: first line of `api/index.js`, `index.js`, `scripts/collect-once.js`. |
 | `scheduler.js` | node-cron wrapper running `collectAll()` then clearing `jobsCache`; one run at a time | `startScheduler`, `runOnce` | Cron from `CONFIG.collectCron` (`0 */2 * * *`); `RUN_ON_START` != `false` fires a collect at boot. |
 
 ## Subfolders

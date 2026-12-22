@@ -17,6 +17,9 @@
 // GitHub Actions sets REQUIRE_DATABASE_URL=1: without DATABASE_URL the run
 // would quietly write to a throwaway SQLite file on the runner and report
 // success while nothing reached the real database.
+// First, before pg loads, so its instrumentation applies.
+const telemetry = require('../telemetry');
+telemetry.init('jobboard-collector');
 const { COMPANIES } = require('../config');
 const { collectAll } = require('../services/collect');
 const { setDeadline } = require('../collectors/http');
@@ -69,13 +72,14 @@ function failureOf(result) {
     const result = await collectAll(companies ? { companies } : {});
     console.log(JSON.stringify({ ...result, errors: result.errors?.length ?? 0 }, null, 2));
     const failure = failureOf(result);
-    if (failure) {
-      console.error(`collect failed: ${failure}`);
-      process.exit(1);
-    }
-    process.exit(0);
+    if (failure) console.error(`collect failed: ${failure}`);
+    // process.exit doesn't wait for buffered spans/logs: send them first.
+    await telemetry.shutdown();
+    process.exit(failure ? 1 : 0);
   } catch (err) {
     console.error('collect failed:', err.message);
+    telemetry.recordException(err);
+    await telemetry.shutdown();
     process.exit(1);
   }
 })();

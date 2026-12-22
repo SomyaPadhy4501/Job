@@ -56,6 +56,7 @@ pub mod chat;
 pub mod connectors;
 pub mod drafts;
 pub mod error;
+pub mod errors;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
@@ -73,6 +74,7 @@ pub mod stack_scout;
 pub mod story;
 pub mod tailor;
 pub mod telegram;
+pub mod telemetry;
 pub mod voice;
 pub mod voice_ai;
 pub mod workday_login;
@@ -93,6 +95,7 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::error::ApiError;
@@ -178,6 +181,10 @@ pub struct Config {
     /// many minutes (`AGENT_POLL_SLOT_MINUTES`, 1 to 1440): one wake of the
     /// database then serves every user's runner (`queue::next_poll_at`).
     pub agent_poll_slot_minutes: i64,
+    /// Error rows one function instance keeps per minute for the owner's
+    /// error page (`errors.rs`); the rest are dropped. Not from the
+    /// environment: tests raise it so a busy suite can't crowd out a check.
+    pub error_rows_per_minute: u32,
 }
 
 impl Default for Config {
@@ -213,6 +220,7 @@ impl Default for Config {
             alexa: alexa::Settings::default(),
             answer_index_ops_per_day: 5000,
             agent_poll_slot_minutes: 60,
+            error_rows_per_minute: 120,
         }
     }
 }
@@ -303,6 +311,7 @@ impl Config {
             ),
             agent_poll_slot_minutes: env_int("AGENT_POLL_SLOT_MINUTES", d.agent_poll_slot_minutes)
                 .clamp(1, 24 * 60),
+            error_rows_per_minute: d.error_rows_per_minute,
         }
     }
 
@@ -422,7 +431,7 @@ impl AppState {
         });
         let keys = Keyring::from_env();
         if let Err(e) = &keys {
-            eprintln!("DATA_KEYS: {e}; account data routes will answer 503");
+            tracing::error!("DATA_KEYS: {e}; account data routes will answer 503");
         }
         let google = GoogleVerifier::new(std::env::var("GOOGLE_CLIENT_ID").ok());
         let gmail = GmailClient::from_env(&config.notify.site_url);
@@ -500,6 +509,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/export", get(account::export))
         .route("/api/me", delete(account::delete_account))
         .route("/api/admin/usage", get(housekeeping::usage))
+        .route("/api/admin/errors", get(errors::list))
         .route("/api/me/alerts", get(alerts::list).post(alerts::create))
         .route(
             "/api/me/alerts/{id}",
@@ -653,6 +663,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/health/db", get(health_db))
         .route("/api/cron/cleanup", get(housekeeping::cleanup))
+        // The web app's error reports (public: errors happen signed out too).
+        .route(
+            "/api/telemetry/browser",
+            post(telemetry::browser).layer(DefaultBodyLimit::max(telemetry::MAX_BROWSER_BODY)),
+        )
         .merge(cookie_routes)
         .merge(token_routes)
         .fallback(not_found)
@@ -661,6 +676,13 @@ pub fn router(state: AppState) -> Router {
             http::read_only,
         ))
         .layer(DefaultBodyLimit::max(MAX_JSON_BODY))
+        // A panic answers 500 (and is logged with its location) instead of
+        // dropping the connection; then every request becomes a trace.
+        .layer(CatchPanicLayer::custom(telemetry::panic_response))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            telemetry::trace_request,
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
@@ -717,7 +739,7 @@ async fn health_db(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     {
         Ok(jobs) => (StatusCode::OK, Json(json!({ "ok": true, "jobs": jobs }))),
         Err(err) => {
-            eprintln!("health_db: {err}");
+            tracing::error!("health_db: {err}");
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "ok": false, "error": "database unavailable" })),

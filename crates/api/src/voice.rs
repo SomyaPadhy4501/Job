@@ -407,7 +407,7 @@ async fn respond(state: &AppState, user_id: Uuid, body: &VoiceIn) -> Response {
             Json(say(why).json()).into_response()
         }
         Err(e) => {
-            eprintln!("voice: {e:?}");
+            tracing::error!("voice: {e:?}");
             let status = match e {
                 ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,

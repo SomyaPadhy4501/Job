@@ -225,9 +225,9 @@ async fn ask(
         {
             Ok(raw) => match answer_match::parse(&raw, questions, answered) {
                 Some(list) => return Some(list),
-                None => eprintln!("answer match: groq: the reply wasn't the JSON asked for"),
+                None => tracing::warn!("answer match: groq: the reply wasn't the JSON asked for"),
             },
-            Err(e) => eprintln!("answer match: groq: {e}"),
+            Err(e) => tracing::warn!("answer match: groq: {e}"),
         }
     }
     let gemini = state.gemini.as_ref()?;
@@ -240,7 +240,7 @@ async fn ask(
     {
         Ok((_, raw)) => answer_match::parse(&raw, questions, answered),
         Err(e) => {
-            eprintln!("answer match: gemini: {e}");
+            tracing::warn!("answer match: gemini: {e}");
             None
         }
     }

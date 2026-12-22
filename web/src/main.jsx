@@ -6,10 +6,16 @@ import EnvBanner from './components/EnvBanner.jsx';
 import InstallHint from './components/InstallHint.jsx';
 import Toasts from './components/Toasts.jsx';
 import './theme.js';
-import { ME } from './account.js';
+import { ME, onApiWrite } from './account.js';
+import { watchResumesForExtension } from './extension.js';
+import { MATCH_INPUTS, matchInputsChanged } from './hooks/useMatchReview.js';
 import './styles.css';
 import './account.css';
 import { SITE_HOST } from './site.js';
+import { startErrorReporting } from './telemetry.js';
+
+// Uncaught errors and failed server calls go to the dashboard (telemetry.js).
+startErrorReporting();
 
 // Every Vercel deploy also gets its own one-off address. Google sign-in only
 // works on the real one, so production builds send visitors there.
@@ -44,6 +50,14 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// A resume or profile change makes the saved match scores stale.
+onApiWrite((path) => {
+  if (MATCH_INPUTS.test(path)) matchInputsChanged(queryClient);
+});
+
+// A resume added, renamed or deleted here reaches the extension at once.
+watchResumesForExtension(queryClient, onApiWrite);
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

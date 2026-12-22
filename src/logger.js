@@ -1,5 +1,7 @@
 'use strict';
 
+const telemetry = require('./telemetry');
+
 function ts() {
   return new Date().toISOString();
 }
@@ -10,6 +12,9 @@ function log(level, msg, meta) {
     : `[${ts()}] ${level} ${msg}`;
   if (level === 'ERROR') console.error(line);
   else console.log(line);
+  // Also an OTel log record tied to the active trace (no-op without an
+  // OTLP endpoint; see telemetry.js).
+  telemetry.emitLog(level.trim(), msg, meta);
 }
 
 module.exports = {

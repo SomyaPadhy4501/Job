@@ -1,5 +1,7 @@
 'use strict';
 
+// First, before express and pg load, so their instrumentation applies.
+require('./telemetry').init('jobboard-node-api');
 const { startApi } = require('./api/server');
 const { startScheduler } = require('./scheduler');
 const { getDb } = require('./db');

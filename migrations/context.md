@@ -40,6 +40,7 @@ Plain-SQL PostgreSQL (Neon, pgvector) schema history for the job board: the `job
 | `025_alexa.sql` | Alexa account linking | `alexa_codes` (hashed codes), `alexa_links` | Token = `api_tokens` scope 'alexa' |
 | `026_workday_to_muse.sql` | Muse handles Workday | `users.workday_to_muse BOOLEAN DEFAULT false` | Unused since Muse was retired (2026-12-20); kept, R-F1 |
 | `027_agent_pairings.sql` | Agent installer pairing (keys never in the install command) | `agent_pairings` (secret_hash PK, code_hash unique, user_id set on approval, expires_at; 15 min) | Hashes only; keys made at claim time |
+| `027_error_log.sql` | Owner's error page (no Grafana needed) | `error_log` (source, kind, method, route, status, code, location, message, trace_id, release, fingerprint) + indexes on `occurred_at`, `(fingerprint, occurred_at)` | No user id/IP/body (R-A8); 30-day + 50k-row cleanup. Missing = errors not kept, error page 503 |
 | `028_queue_resume_tailored.sql` | The resume a queued application attaches, picked on the board's Auto-apply step | `apply_queue.resume_tailored BOOLEAN NOT NULL DEFAULT false` (the user approved the company's tailored resume; `resume_id` is then the one it was made from) | Only the choice: the tailored resume stays on the device (R-J6). Every queue read selects it, so apply before deploying. Number set at merge time. Current head |
 
 ## Subfolders
@@ -47,7 +48,7 @@ none
 
 ## Rules & gotchas
 - **R-F1: additive + idempotent.** Use `IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, `OR REPLACE`, guarded `DO $$` blocks, one transaction per file. Never edit an already-applied migration's meaning; add a new file. No destructive drops of user data.
-- **Ordering:** files run in name order. There are **two `021_` files** (`021_agent_claims.sql` then `021_embeddings_1024.sql`); both must apply cleanly in that order and again on re-run. Next new file is `029_*`.
+- **Ordering:** files run in name order. There are **two `021_` files** (`021_agent_claims.sql` then `021_embeddings_1024.sql`); both must apply cleanly in that order and again on re-run. Since the 2026-12-22 merge there are also **two `027_` files** (`027_agent_pairings.sql`, `027_error_log.sql`), independent of each other. Next new file is `029_*`.
 - **Renumbering history:** branch `015_auto_apply` became **023**, `016_ai_scores` became **024**. Because every file re-runs, `015_agent_submit.sql` must set the same full status list as 023 (a narrower CHECK would fail on rows auto-apply wrote). Change status lists in BOTH files together.
 - R-E4: new sensitive columns are BYTEA encrypted by the app and bound to table+column+owner; never plaintext user data.
 - Apply before code (R-F1); `migrate.yml` is manual only, never triggered by push (DDL must not be a merge side effect).

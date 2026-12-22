@@ -62,7 +62,11 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = self.parts();
-        (status, Json(json!({ "error": message, "code": code }))).into_response()
+        let mut res = (status, Json(json!({ "error": message, "code": code }))).into_response();
+        // For the request's trace and metrics (crate::telemetry).
+        res.extensions_mut()
+            .insert(crate::telemetry::ErrorCode(code));
+        res
     }
 }
 
@@ -75,7 +79,7 @@ impl From<db::DbError> for ApiError {
             db::DbError::Conflict(_) => ApiError::Conflict("That already exists.".into()),
             db::DbError::Other(e) => {
                 // The error kind only: sqlx messages can quote values.
-                eprintln!("db error: {}", sqlx_kind(&e));
+                tracing::error!("db error: {}", sqlx_kind(&e));
                 ApiError::Unavailable("The database is unavailable. Try again shortly.".into())
             }
         }
@@ -100,7 +104,7 @@ impl From<accounts::crypto::CryptoError> for ApiError {
                 ApiError::Unavailable("Encryption keys aren't configured on this server.".into())
             }
             other => {
-                eprintln!("crypto error: {other}");
+                tracing::error!("crypto error: {other}");
                 ApiError::Internal
             }
         }
@@ -117,7 +121,7 @@ impl From<accounts::storage::StorageError> for ApiError {
             }
             BadKey => ApiError::Internal,
             Backend(why) => {
-                eprintln!("storage error: {why}");
+                tracing::error!("storage error: {why}");
                 ApiError::Unavailable("File storage is unavailable. Try again shortly.".into())
             }
         }

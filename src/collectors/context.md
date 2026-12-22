@@ -52,7 +52,7 @@ Aggregators / list-style / relay sources (never `fullListing`)
 Custom single-employer collectors
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `amazon.js` | amazon.jobs JSON search, role-bucket queries | `fetchCompany` | |
+| `amazon.js` | amazon.jobs JSON search, role-bucket queries | `fetchCompany`, `mapJob`, `buildDescription` | Labels the `basic_qualifications` / `preferred_qualifications` fields in the description: the level reader needs them apart (R-C4). |
 | `apple.js` | jobs.apple.com server-rendered hydration data; walks all US postings newest-first | `fetchCompany`, `mapPosting`, `buildDescription`, `locationText`, `extractHydration`, `jobsDataFrom`, `searchUrl`, `isLastPage`, `cutoffMs` | Replaced the dead Playwright target in `scraper/`. |
 | `microsoft.js` | apply.careers.microsoft.com PCSX search | `fetchCompany` | Reuses `pcsx.js`; the insecure-TLS host exception lives in `http.js` (R-E6). |
 | `bytedance.js` | TikTok + ByteDance careers API (two sites) | `fetchCompany`, `mapPosting`, `postedAt`, `usCityCodes`, `locationText`, `isGraduateProgram` | |

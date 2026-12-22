@@ -9,6 +9,7 @@
 
 #[tokio::main]
 async fn main() {
+    api::telemetry::init("jobboard-api");
     let addr = std::env::var("API_ADDR").unwrap_or_else(|_| "127.0.0.1:4100".to_owned());
     let mut config = api::Config::from_env();
     config.dev_login =
@@ -21,6 +22,6 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .unwrap_or_else(|err| panic!("cannot bind {addr}: {err}"));
-    eprintln!("api dev server listening on http://{addr}");
+    tracing::info!("api dev server listening on http://{addr}");
     axum::serve(listener, app).await.expect("server error");
 }

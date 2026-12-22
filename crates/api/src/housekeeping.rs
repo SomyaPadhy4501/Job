@@ -1,5 +1,5 @@
 //! Deleting resume files, the daily cleanup (Vercel Cron), and the owner's
-//! usage page.
+//! usage page. (The owner's error page is `errors.rs`.)
 
 use axum::Json;
 use axum::extract::State;
@@ -43,12 +43,12 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
     let (deleted, failed) = delete_objects(&state, &keys).await;
     // Voice conversations (migration 017): not applied yet mustn't stop it.
     let voice = db::voice::delete_expired(pool).await.unwrap_or_else(|e| {
-        eprintln!("voice cleanup: {e:?}");
+        tracing::error!("voice cleanup: {e:?}");
         0
     });
     // Resume matching (migration 011): its failure mustn't stop the sweep.
     let matching = crate::matching::cron(&state).await.unwrap_or_else(|e| {
-        eprintln!("match cron: {e:?}");
+        tracing::error!("match cron: {e:?}");
         json!({ "error": "failed" })
     });
     // Auto-apply summaries (migration 023) of finished applications: kept
@@ -56,28 +56,35 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
     let summaries = db::queue::drop_old_summaries(pool, 30)
         .await
         .unwrap_or_else(|e| {
-            eprintln!("summary sweep: {e:?}");
+            tracing::error!("summary sweep: {e:?}");
             0
         });
     // Alexa linking codes (migration 025) past their few minutes.
     let alexa_codes = db::alexa::delete_expired(pool).await.unwrap_or_else(|e| {
-        eprintln!("alexa cleanup: {e:?}");
+        tracing::error!("alexa cleanup: {e:?}");
         0
     });
     // AI resume scores (migration 024): kept 30 days.
     let ai_scores = db::ai_scores::drop_old(pool, 30).await.unwrap_or_else(|e| {
-        eprintln!("ai scores sweep: {e:?}");
+        tracing::error!("ai scores sweep: {e:?}");
         0
     });
     // Agent pairings (migration 027) nobody finished.
     let pairings = db::pairing::delete_expired(pool).await.unwrap_or_else(|e| {
-        eprintln!("pairing cleanup: {e:?}");
+        tracing::error!("pairing cleanup: {e:?}");
         0
     });
+    // The owner's error log (migration 027): 30 days, at most 50k rows.
+    let errors = db::errors::drop_old(pool, crate::errors::KEEP_DAYS, crate::errors::KEEP_ROWS)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("error log sweep: {e:?}");
+            0
+        });
     Ok(Json(json!({
         "ok": true, "sweep": sweep, "filesDeleted": deleted, "filesFailed": failed,
         "matching": matching, "voiceSessions": voice, "summariesDeleted": summaries, "aiScoresDeleted": ai_scores,
-        "alexaCodesDeleted": alexa_codes, "pairingsDeleted": pairings,
+        "alexaCodesDeleted": alexa_codes, "pairingsDeleted": pairings, "errorsDeleted": errors,
     })))
 }
 

@@ -4,6 +4,22 @@ const assert = require('node:assert/strict');
 const { parseHTML } = require('linkedom');
 const A = require('../extension/autofill-adapters');
 const F = require('../extension/autofill-fields');
+
+// Time runs 20x fast in this file. The adapters wait by the clock for an ATS's
+// search results (up to 9 s a search, 30 s in a Workday picker), so a fake
+// page that never answers would cost that much real time. Every wait is scaled
+// alike, the adapters' and the fake pages' own setTimeout, so their order holds.
+// Each test file runs in its own process, so nothing else sees this.
+// TEST_SPEED=1 runs it in real time.
+{
+  const SPEED = Number(process.env.TEST_SPEED) || 20;
+  const realSetTimeout = setTimeout;
+  const realNow = Date.now;
+  const start = realNow();
+  globalThis.setTimeout = (fn, ms = 0, ...args) => realSetTimeout(fn, ms / SPEED, ...args);
+  Date.now = () => start + (realNow() - start) * SPEED;
+}
+
 function fixture(ats, html) {
   const { document, window } = parseHTML('<html><body>' + html + '</body></html>');
   return { document, window, adapter: A.create(document, ats) };

@@ -13,6 +13,8 @@
  * /admin/collect are refused. READ_ONLY=0|1 overrides, as in the Rust API
  * (docs/environments.md).
  */
+// First, before express and pg load, so their instrumentation applies.
+require('../src/telemetry').init('jobboard-node-api');
 const { createApp } = require('../src/api/server');
 
 function readOnly(env = process.env) {

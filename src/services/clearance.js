@@ -35,7 +35,9 @@
 // "U.S." is also folded to "us". Without that, every bounded [^.]{0,N} gap dies
 // on the periods inside the abbreviation — the single most common way these
 // patterns silently fail to match.
-function normalizeForMatch(s) {
+// `keepCase` leaves letters as they are, for readers that need a posting's
+// capitals (experience.js tells headings and list items apart by them).
+function normalizeForMatch(s, { keepCase = false } = {}) {
   if (!s) return '';
   let t = String(s);
   for (let i = 0; i < 2; i++) {
@@ -53,8 +55,10 @@ function normalizeForMatch(s) {
       .replace(/&#\d+;/g, ' ')
       .replace(/&[a-z]+;/gi, ' ');
   }
-  t = t.replace(/<[^>]+>/g, ' ').toLowerCase();
+  t = t.replace(/<[^>]+>/g, ' ');
+  if (keepCase) return t.replace(/\s+/g, ' ').trim();
   t = t
+    .toLowerCase()
     .replace(/\bu\.\s?s\.\s?a?\.?/g, ' us ')
     .replace(/\bunited states( of america)?\b/g, ' us ');
   return t.replace(/\s+/g, ' ').trim();

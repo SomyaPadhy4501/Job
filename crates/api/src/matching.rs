@@ -175,7 +175,7 @@ async fn corpus(state: &AppState) -> Arc<Corpus> {
             Arc::new(Corpus::new(u32::try_from(docs).unwrap_or(0), df))
         }
         Err(e) => {
-            eprintln!("skill counts unavailable: {e}");
+            tracing::warn!("skill counts unavailable: {e}");
             return Arc::new(Corpus::default());
         }
     };
@@ -339,7 +339,7 @@ async fn cache_job(state: &AppState, job_id: i32, profile: &JobProfile) {
         && let Err(e) =
             db::matching::cache_job_skills(pool, job_id, MATCH_VERSION, &skill_names(profile)).await
     {
-        eprintln!("job skills not cached: {e}");
+        tracing::warn!("job skills not cached: {e}");
     }
 }
 

@@ -110,7 +110,7 @@ impl GroqClient {
                         .map(short_code)
                 })
                 .unwrap_or_default();
-            eprintln!("groq: {model}: HTTP {status} {code}");
+            tracing::warn!("groq: {model}: HTTP {status} {code}");
             return Err(match status {
                 429 | 503 | 504 => GeminiError::Busy(status),
                 s if s >= 500 => GeminiError::Unavailable(format!("HTTP {s}")),
@@ -126,7 +126,7 @@ impl GroqClient {
         })?;
         if let Some(usage) = reply.get("usage") {
             let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
-            eprintln!(
+            tracing::info!(
                 "groq: {model}: ok, {} in, {} out",
                 n("prompt_tokens"),
                 n("completion_tokens")

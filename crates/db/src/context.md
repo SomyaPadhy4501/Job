@@ -27,6 +27,7 @@ All SQL of the backend, one module per table family. Functions are `async fn nam
 | `voice.rs` | Voice session memory (migration 017) plus read helpers for voice | `VoiceSession`, `session`, `save_session`, `answered_within`, `end_session`, `delete_expired`, `jobs_by_ids`, `job_postings`, `agent_last_seen`, `queue_counts`, `recent_changes` | Shared by Siri, web voice and Alexa |
 | `pairing.rs` | Agent installer pairing (migration 027): pending pairings by hashed code and secret | `create`, `approve`, `Claim` (`Gone`/`Waiting`/`Approved(user)`), `claim` (deletes on approval or expiry), `delete_expired` | No keys stored; approval sets `user_id`; claim is once |
 | `alexa.rs` | Alexa account linking (migration 025): codes and linked accounts | `CodeKind`, `create_code`, `take_code`, `drop_link_codes`, `Link`, `list_links`, `create_link`, `refreshing`, `renew_link`, `unlink`, `delete_expired` | Only hashes of codes/refresh tokens stored; access token is an `api_tokens` row scope `alexa` |
+| `errors.rs` | The owner's error log (migration 027): server failures and browser reports, grouped by `fingerprint` (md5 of source/kind/method/route/code/location + message with digits as `#`, made in SQL) | `NewError`, `ErrorRow`, `ErrorGroup`, `insert` (one UNNEST round trip), `groups(days, limit)`, `recent(fingerprint?, trace_id?, limit)`, `drop_old(days, keep)` | Cross-user, no user data: only `api::errors` capture, the owner route and the cleanup call it |
 | `workday.rs` | Workday login blob (migration 010) | `WorkdayLogin`, `workday_login`, `put_workday_login`, `delete_workday_login` | Encrypted; only date in clear (R-E10) |
 
 ## Subfolders
@@ -34,7 +35,7 @@ none
 
 ## Rules & gotchas
 - R-E4: `user_id` in every user-data WHERE clause; no function may fetch by row id alone for user data.
-- Cross-user functions (`due_alerts`, `claim_alert`, `to_check`, `jobs_to_embed`, `resumes_missing_text`, `sweep*`, `delete_expired`) are for cron/housekeeping only.
+- Cross-user functions (`due_alerts`, `claim_alert`, `to_check`, `jobs_to_embed`, `resumes_missing_text`, `sweep*`, `delete_expired`, `errors::*`) are for cron/housekeeping/owner only.
 - Claim logic here and the auto-apply routing in `crates/api/src/queue.rs` must change together (R-J1/J2).
 - Encrypted columns are opaque; do not decrypt here. Resume embeddings encrypted, job embeddings plaintext.
 - Prefer transactions (`Tx`, `lock_user`, `lock_item`) for quota-then-insert flows (resume uploads, queue moves).

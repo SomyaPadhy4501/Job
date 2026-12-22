@@ -4,7 +4,7 @@ const { classifySponsorship } = require('./classifier');
 const { classifyGermanSponsorship } = require('./sponsorship-de');
 const { classifyCategory } = require('./category');
 const { deriveRestriction } = require('./clearance');
-const { experienceProfile, levelFromYears, exceedsMaxYoe, MAX_YOE, SENIOR_YEARS } = require('./experience');
+const { experienceProfile, askedYears, MAX_YOE, SENIOR_YEARS } = require('./experience');
 const { officeVerdict, prefixVerdict, offices: geoOffices, remoteAbroad, bareRemote } = require('./geo');
 
 // Some APIs send the markup itself escaped: Greenhouse's content=true returns
@@ -566,9 +566,10 @@ const CORE_ROLE_HEAD =
 // of title words:
 //   - internships and people-management / executive titles: rejected
 //     whatever the posting says (INTERN_REJECT, MANAGEMENT_REJECT);
-//   - seniority words (SENIORITY_WORDS): usually too senior, so the posting
-//     must put the role in range: stated years, or a new-grad track
-//     (levelVerdict);
+//   - seniority words (SENIORITY_WORDS): senior unless the posting puts the
+//     role in range: stated years, or a new-grad track (levelOf). Even then
+//     such a role is mid-level, never entry, unless its title names the
+//     new-grad track (owner's call, 2026-12-21);
 //   - everything else: kept unless the posting asks for more than MAX_YOE.
 
 // Interns are rejected outright — user wants full-time only.
@@ -584,6 +585,14 @@ const MANAGEMENT_REJECT = [
   /\bchief\b/, // "Programs Chief Engineer", "Chief of Staff", etc.
 ];
 
+// A level number right after the role word ("Software Engineer 3", "SDE-2",
+// "Engineer II"), not a count that follows it: Comcast's "C++ Software
+// Engineer - 2 Days ONSITE" is no Engineer 2. `\b` after the digit keeps "3D"
+// and "5G" out.
+const NOT_A_COUNT = String.raw`(?![\s-]*(?:\+|days?|years?|yrs?|months?|weeks?|hours?|hrs?|shifts?|nights?|weekends?|openings?|positions?|roles?|locations?|offices?|sites?)\b)`;
+const roleNumeral = (numerals) =>
+  new RegExp(String.raw`\b(engineer|developer|scientist|sde|swe)(?:\s*-\s*|\s+)?(${numerals})\b${NOT_A_COUNT}`, 'i');
+
 // "II" is not here: at most companies it means 1-3 years, the user's range.
 const SENIORITY_WORDS = [
   // "Member of Technical Staff" is a level-less title at AI labs, not Staff.
@@ -591,23 +600,27 @@ const SENIORITY_WORDS = [
   /\blead\b/, /\barchitect\b/,
   /\s(iii|iv|v|vi)\b/i, // space + III/IV/…
   /\s-\s*(iii|iv|v|vi)\b/i,
-  // Numeric level 3+: "Software Engineer 3", "SDE3". The same rung as III,
-  // which was already here. `\b` after the digit keeps "3D" and "5G" out.
-  /\b(engineer|developer|scientist|sde|swe)\s*[3-6]\b/i,
+  // Numeric level 3+: "Software Engineer 3", "SDE3". The same rung as III.
+  roleNumeral('[3-6]'),
 ];
 
+// Entry-level title words. "Associate" counts only in front of the role
+// ("Associate Software Engineer"): after it, it is a bank's corporate title
+// ("Software Engineer - Associate" at Goldman Sachs asks for years), and
+// "Senior Associate" / "Principal Associate" are seniority words anyway.
 const ENTRY_POSITIVE = [
   /\bnew\s+grad(uate)?\b/, /\bnew\s+college\s+grad(uate)?\b/,
   /\b(early[\s-]career|early\s+in\s+career)\b/, /\buniversity\s+(hire|grad|program|student)\b/,
-  /\bentry[\s-]level\b/, /\bassociate\b/, /\bjunior\b/, /\bjr\.?\b/,
-  /\b(engineer|developer|scientist)\s+(i|1)\b/i,
-  /\bgraduate\s+(engineer|developer)\b/,
+  /\bentry[\s-]level\b/, /\bjunior\b/, /\bjr\.?\b/,
+  /\bassociate\s+(?:software|data|machine|ml|ai|cloud|back[\s-]?end|front[\s-]?end|full[\s-]?stack|devops|site|security|mobile|ios|android|web|applications?|platform|systems?|engineer|developer|scientist|programmer|research)\b/,
+  roleNumeral('i|1'),
+  /\bgraduate\s+(engineer|developer)\b/, /\bapprentice(ship)?\b/, /\btrainee\b/, /\bresiden(t|cy)\b/,
 ];
 
 // Explicit mid-level (1-3 YOE) signals. Used to stamp an is_mid_level flag so
 // the UI can show a "mid" pill and users can filter by level.
 const MID_POSITIVE = [
-  /\b(engineer|developer|scientist)\s+(ii|2)\b/i,
+  roleNumeral('ii|2'),
   /\bmid[\s-]?(level|career)\b/,
   /\b(1|2)\s*-\s*(2|3|4)\s+years?\b/i,
 ];
@@ -686,28 +699,91 @@ function levelRank(title) {
   return hasSeniorityWord(title) ? 2 : 1;
 }
 
-// The level decision, from everything the posting says. `years` is
-// experienceProfile(title + description); `description` is plain text.
-//   - a stated minimum above MAX_YOE: out, whatever the title;
-//   - a seniority word in the title: kept only if the posting puts the role in
-//     range, by a new-grad track (title or text), or a main requirement within
-//     MAX_YOE with nothing of SENIOR_YEARS+ anywhere. The main requirement is
-//     the one tied to a degree when given ("Bachelor's and 2 years, or 4 years
-//     without"), else the highest stated: Palantir's "3+ years of professional
-//     development; 1+ years of networking" is 3, not 1;
-//   - otherwise kept. Plain titles keep the lowest stated minimum on purpose:
-//     wrongly hiding a reachable job costs more than showing a stretch one.
+// ─── The posting's level ─────────────────────────────────────────────────────
+// One reading for the collect, the backfill, the SQLite boot pass and the
+// German translator, so they cannot disagree, and one answer: 'entry', 'mid',
+// 'senior', or null when nothing in the posting says. The board's flags
+// (is_entry_level / is_mid_level / is_senior) all come from it, so a row is
+// never "entry" and "senior" at once. It was, on 2026-12-21: Microsoft's
+// "Senior Software Engineer" (Required: Bachelor's AND 4+ years) was marked
+// senior, and also entry because a preferred "Have 1 year experience to
+// leverage AI" was the lowest number in it; Intuitive's "Staff Software
+// Engineer" (8-10+ years) was entry because SmartRecruiters labelled it so.
+// Both listed under Entry / new grad.
+//
+// `years` is experienceProfile(title + description); its `required` is the
+// posting's main requirement (preferred lines and alternative degree paths
+// left out). `description` is plain text. `sourceLevel` is a source's own
+// label ('entry' / 'mid'), used only when nothing else says. In order:
+//   1. a title naming the new-grad track ("Staff Software Engineer (New
+//      Grad)"): entry;
+//   2. a main requirement above MAX_YOE: senior, whatever the title or label;
+//   3. a seniority word in the title (Senior, Sr, Staff, Principal, Lead,
+//      Architect, III and up): senior, unless the posting puts the role in
+//      range: a main requirement within MAX_YOE with nothing of SENIOR_YEARS+
+//      anywhere, or a new-grad track in its text. In range it is mid-level,
+//      never entry: Rivian's "Sr. Software Engineer" asking 2+ years stays on
+//      the default board, but not under Entry / new grad;
+//   4. a mid-level title ("Software Engineer II"): mid;
+//   5. a main requirement: 0-1 years entry, 2 mid;
+//   6. nothing stated: an entry title ("Junior", "Software Engineer I"), a
+//      new-grad track in the text, then the source's label; else null.
+function levelOf({ title, description = '', years = null, sourceLevel = null, newGradText } = {}) {
+  const asked = askedYears(years);
+  const top = years && typeof years.top === 'number' ? years.top : null;
+  const textTrack = newGradText ?? NEW_GRAD_TEXT.test(description || '');
+  const plural = (n) => `${n} year${n === 1 ? '' : 's'}`;
+  if (NEW_GRAD_TRACK.test(lowerTitle(title))) return { level: 'entry', reason: 'new-grad track', asked };
+  if (asked != null && asked > MAX_YOE) return { level: 'senior', reason: `over ${MAX_YOE} years of experience`, asked };
+  if (hasSeniorityWord(title)) {
+    if (top != null && top >= SENIOR_YEARS) return { level: 'senior', reason: `senior title, the posting mentions ${top}+ years`, asked };
+    if (asked != null) return { level: 'mid', reason: `asks for ${plural(asked)}`, asked };
+    if (textTrack) return { level: 'mid', reason: 'new-grad track', asked };
+    return { level: 'senior', reason: 'senior title, nothing in the posting puts it in range', asked };
+  }
+  if (looksMidLevel(title)) return { level: 'mid', reason: 'mid-level title', asked };
+  if (asked != null) return { level: asked <= 1 ? 'entry' : 'mid', reason: `asks for ${plural(asked)}`, asked };
+  if (looksExplicitEntry(title)) return { level: 'entry', reason: 'entry-level title', asked };
+  if (textTrack) return { level: 'entry', reason: 'new-grad track', asked };
+  if (sourceLevel === 'entry' || sourceLevel === 'mid') return { level: sourceLevel, reason: 'the source labels it', asked };
+  return { level: null, reason: null, asked };
+}
+
+// The stored shape of levelOf: the three flags, at most one of them set, and
+// yoe_min (the main requirement, -1 when the posting asks for none). With the
+// level filter off (`mode` 'off') nothing is marked senior.
+function levelFlags({ title, description, years, sourceLevel, newGradText, mode = 'permissive' } = {}) {
+  const { level, reason, asked } = levelOf({ title, description, years, sourceLevel, newGradText });
+  return {
+    level,
+    reason,
+    yoe_min: asked ?? -1,
+    is_entry_level: level === 'entry' ? 1 : 0,
+    is_mid_level: level === 'mid' ? 1 : 0,
+    is_senior: level === 'senior' && mode !== 'off' ? 1 : 0,
+  };
+}
+
+// levelFlags for a stored row (backfill, SQLite boot pass). The source's label
+// isn't stored, so a row whose flags weren't read from stated years (yoe_min
+// -1) keeps them as its label; a row with years gets a fresh reading.
+// `title` / `description` override the stored ones (the English of a German
+// posting).
+function storedLevelFlags(row, { title, description, newGradText, mode } = {}) {
+  const ruleTitle = titleForRules(title ?? row.job_title ?? '');
+  const text = description ?? stripHtml(row.description || '');
+  const years = experienceProfile(`${ruleTitle}\n${text}`);
+  const unread = row.yoe_min == null || Number(row.yoe_min) < 0;
+  const sourceLevel = unread ? (Number(row.is_entry_level) ? 'entry' : Number(row.is_mid_level) ? 'mid' : null) : null;
+  return levelFlags({ title: ruleTitle, description: text, years, sourceLevel, newGradText, mode });
+}
+
+// Whether a posting is in the board's range, with the reason (prune-rejected,
+// tests): out only when levelOf calls it senior.
 function levelVerdict({ title, description, years }) {
-  if (exceedsMaxYoe(years)) return { keep: false, reason: `over ${MAX_YOE} years of experience` };
-  if (!hasSeniorityWord(title)) return { keep: true };
-  if (NEW_GRAD_TRACK.test(lowerTitle(title)) || NEW_GRAD_TEXT.test(description || '')) {
-    return { keep: true, reason: 'new-grad track' };
-  }
-  const main = years ? years.degree ?? years.top : null;
-  if (main != null && main <= MAX_YOE && !(years.top >= SENIOR_YEARS)) {
-    return { keep: true, reason: `asks for ${main} year${main === 1 ? '' : 's'}` };
-  }
-  return { keep: false, reason: 'senior title, nothing in the posting puts it in range' };
+  const { level, reason } = levelOf({ title, description, years });
+  if (level === 'senior') return { keep: false, reason };
+  return reason && hasSeniorityWord(title) ? { keep: true, reason } : { keep: true };
 }
 
 // Dedupe key has to survive cosmetic drift between sources for the same role:
@@ -778,17 +854,22 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
   const mode = entryLevelMode || 'permissive';
   if (!passesLevel(ruleTitle, mode)) return null;
 
-  // Years of experience stated in the description, e.g. "3+ years of
-  // professional android development experience". Titles alone leave most rows
-  // unlabelled — the majority read only "Software Engineer" — so a stated
-  // number is the better signal where one exists.
+  // Years of experience the posting asks for, e.g. "3+ years of professional
+  // android development experience". Titles alone leave most rows unlabelled —
+  // the majority read only "Software Engineer" — so a stated number is the
+  // better signal where one exists.
   const years = experienceProfile(`${ruleTitle}\n${description}`);
 
-  // Senior roles: more than MAX_YOE (0-2) years asked, or a seniority word in
-  // the title ("Staff", "Senior", "III") that nothing in the posting brings
-  // into range. Kept and marked; the board's Level filter hides them unless
-  // asked (they were dropped here until 2026-12-05).
-  const is_senior = mode !== 'off' && !levelVerdict({ title: ruleTitle, description, years }).keep ? 1 : 0;
+  // The level (levelOf): entry, mid or senior, or none stated, with yoe_min the
+  // posting's main requirement. Senior roles (more than MAX_YOE years asked, or
+  // a seniority word nothing in the posting brings into range) are kept and
+  // marked; the board's Level filter hides them unless asked (they were dropped
+  // here until 2026-12-05). A source's own label (the new-grad lists,
+  // SmartRecruiters' experienceLevel, Google's EARLY) counts only when the
+  // title and text say nothing: SmartRecruiters labels Intuitive's 8-10-year
+  // "Staff Software Engineer" entry-level.
+  const sourceLevel = raw.entry_level_override ? 'entry' : raw.mid_level_override ? 'mid' : null;
+  const { yoe_min, is_entry_level, is_mid_level, is_senior } = levelFlags({ title: ruleTitle, description, years, sourceLevel, mode });
 
   // A source can supply a pre-labeled sponsorship (e.g. the New-Grad-2027 repo
   // tags every posting). Trust it over the rule-based classifier when present.
@@ -805,29 +886,6 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
     sponsorship = classifyGermanSponsorship(description);
   } else {
     sponsorship = classifySponsorship(`${ruleTitle}\n${description}`, company_name, raw.sponsor_company_fallbacks || []);
-  }
-
-  const yoe_min = years ? years.min : -1; // -1 = not stated
-  const yearsLevel = levelFromYears(years);
-
-  // Level precedence:
-  //   1. Curated source override  (ghlistings/Uber tag the level explicitly)
-  //   2. Years stated in the description
-  //   3. Title heuristics
-  // The override stays on top: a new-grad feed that labels a posting is more
-  // authoritative than a number scraped out of its body text.
-  let is_entry_level;
-  if (raw.entry_level_override != null) is_entry_level = raw.entry_level_override ? 1 : 0;
-  else if (yearsLevel) is_entry_level = yearsLevel.is_entry_level;
-  else is_entry_level = looksExplicitEntry(ruleTitle) || NEW_GRAD_TEXT.test(description) ? 1 : 0;
-
-  // Mid-level stamp: Uber supplies this via its authoritative level field.
-  // Otherwise years, then title. Don't double-stamp if entry.
-  let is_mid_level = 0;
-  if (!is_entry_level) {
-    if (raw.mid_level_override != null) is_mid_level = raw.mid_level_override ? 1 : 0;
-    else if (yearsLevel) is_mid_level = yearsLevel.is_mid_level;
-    else if (looksMidLevel(ruleTitle)) is_mid_level = 1;
   }
 
   // Work-authorization restrictions (clearance / ITAR / citizenship). Kept in
@@ -863,7 +921,7 @@ function normalizeJob(raw, { filterUSOnly, filterSoftwareOnly, entryLevelMode, r
     restriction,
     yoe_min,
     // A level label doesn't outrank the posting's own text: a curated
-    // "entry" row that asks for 3+ years is still senior.
+    // "entry" row that asks for 3+ years is senior, and not also entry.
     is_senior,
     country: country || 'US',
     lang: country === 'DE' ? detectLang(`${job_title}\n${description}`) : null,
@@ -897,4 +955,7 @@ module.exports = {
   passesLevel,
   levelRank,
   levelVerdict,
+  levelOf,
+  levelFlags,
+  storedLevelFlags,
 };

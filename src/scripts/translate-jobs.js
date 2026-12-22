@@ -25,8 +25,8 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const readline = require('readline');
-const { experienceProfile, levelFromYears } = require('../services/experience');
-const { levelVerdict, looksExplicitEntry, looksMidLevel, passesLevel, stripGenderTag } = require('../services/normalize');
+const { experienceProfile } = require('../services/experience');
+const { levelFlags, passesLevel, stripGenderTag } = require('../services/normalize');
 const { classifyGermanSponsorship } = require('../services/sponsorship-de');
 const { CONFIG } = require('../config');
 
@@ -36,24 +36,21 @@ const MINUTES = Number(process.env.TRANSLATE_MINUTES || 25);
 const PYTHON = process.env.PYTHON || 'python3';
 const USE_PG = !!process.env.DATABASE_URL;
 
-// The same level reading normalizeJob does, from the English text.
+// The same level reading normalizeJob does (levelOf), from the English text.
+// Translated German postings word the new-grad track their own way
+// ("Berufseinsteiger" → "career starter", "Absolventen" → "graduates").
 const NEW_GRAD_TEXT = /\b(?:new\s+(?:college\s+)?grad(?:uate)?s?|recent\s+grad(?:uate)?s?|entry[\s-]level|career\s+(?:starter|entry)|graduates?|no\s+(?:prior\s+)?(?:professional\s+)?experience\s+(?:is\s+)?required)\b/i;
 function levels(title, text) {
   const years = experienceProfile(`${title}\n${text}`);
-  const fromYears = levelFromYears(years);
-  let is_entry_level = 0;
-  let is_mid_level = 0;
-  if (fromYears) ({ is_entry_level, is_mid_level } = fromYears);
-  else if (looksExplicitEntry(title) || NEW_GRAD_TEXT.test(text)) is_entry_level = 1;
-  else if (looksMidLevel(title)) is_mid_level = 1;
   const mode = CONFIG.entryLevelMode || 'permissive';
-  const senior = mode !== 'off' && !levelVerdict({ title, description: text, years }).keep;
-  return {
-    yoe_min: years ? years.min : -1,
-    is_entry_level,
-    is_mid_level,
-    is_senior: senior ? 1 : 0,
-  };
+  const { yoe_min, is_entry_level, is_mid_level, is_senior } = levelFlags({
+    title,
+    description: text,
+    years,
+    mode,
+    newGradText: NEW_GRAD_TEXT.test(text) || undefined,
+  });
+  return { yoe_min, is_entry_level, is_mid_level, is_senior };
 }
 
 // Sponsorship from the German and the English together. A "no" sets the

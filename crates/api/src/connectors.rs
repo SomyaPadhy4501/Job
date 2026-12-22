@@ -141,17 +141,17 @@ fn gmail_error(e: GmailError) -> ApiError {
     match e {
         GmailError::Revoked | GmailError::Unauthorized => ApiError::Conflict(RECONNECT.into()),
         GmailError::Unavailable(why) => {
-            eprintln!("gmail: unavailable: {why}");
+            tracing::warn!("gmail: unavailable: {why}");
             ApiError::Unavailable("Couldn't reach Gmail. Try again shortly.".into())
         }
         GmailError::Refused(why) => {
-            eprintln!("gmail: refused: {why}");
+            tracing::warn!("gmail: refused: {why}");
             ApiError::Unavailable(
                 "Gmail refused the request. Reconnect it in Alerts & Connectors.".into(),
             )
         }
         GmailError::BadResponse => {
-            eprintln!("gmail: bad response");
+            tracing::warn!("gmail: bad response");
             ApiError::Unavailable("Gmail gave an unexpected answer. Try again shortly.".into())
         }
     }
@@ -337,7 +337,7 @@ async fn finish(
         .ok_or("error")?;
     // 3. Trade the code (with the verifier and the secret).
     let grant = gmail.exchange(code, &flow.verifier).await.map_err(|e| {
-        eprintln!("gmail connect: exchange failed: {e}");
+        tracing::error!("gmail connect: exchange failed: {e}");
         "error"
     })?;
     // 4. The ID token: Google's signature, this client, this flow's nonce.
@@ -347,7 +347,7 @@ async fn finish(
         .verify(id_token, &flow.nonce)
         .await
         .map_err(|e| {
-            eprintln!(
+            tracing::warn!(
                 "gmail connect: id token: {}",
                 match e {
                     GoogleError::NonceMismatch => "nonce mismatch".to_owned(),
@@ -480,7 +480,7 @@ pub async fn revoke_row(state: &AppState, user_id: Uuid, row: &db::connectors::G
     if let Ok(grant) = keys.decrypt_json::<Grant>(Field::GmailGrant, &user_id, &row.grant_data)
         && let Err(e) = gmail.revoke(&grant.refresh_token).await
     {
-        eprintln!("gmail: revoke failed: {e}");
+        tracing::warn!("gmail: revoke failed: {e}");
     }
 }
 

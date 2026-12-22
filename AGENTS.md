@@ -15,17 +15,18 @@ Non-negotiables in 20 seconds:
    (one claim per job).
 2. Never LinkedIn/Indeed/Glassdoor (or wellfound/startup.jobs/iCIMS/
    workatastartup); check robots.txt before adding any source.
-3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB (sole
-   exception: the optional Pinecone answer index, R-D2).
+3. $0 hosting, no credit card anywhere. No orchestrator/VM/second DB (exceptions: the optional
+   Pinecone answer index and Grafana Cloud telemetry, R-D2).
    Collectors in GitHub Actions only; Playwright never on Vercel.
 4. Secrets only in Vercel env — never in GitHub Actions, never in git. Losing
    `DATA_KEYS` loses all encrypted user data. Tailored resumes live on users'
    devices only, never the server.
 5. Migrations additive + idempotent, applied **before** deploying code that
-   reads them (head: 028; two `021_` files). Push `main` first, then branch.
+   reads them (head: 028; two `021_` and two `027_` files). Push `main` first, then branch.
    Stage named files only; check `git status` — uncommitted work is the owner's.
 6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
-   Level from posting text, no per-employer exceptions.
+   Level from posting text, no per-employer exceptions: one level per row
+   (`levelOf`), from the posting's main requirement, never its lowest number.
 
 ## Folder context (mandatory for every agent)
 

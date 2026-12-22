@@ -199,12 +199,14 @@ export function years(job) {
   return typeof job.yoe_min === 'number' && job.yoe_min >= 0 ? job.yoe_min : null;
 }
 
+// One level per job. Senior comes first: a row stored with the entry flag too
+// (before 2026-12-21 the two were set apart) is a senior role.
 export function levelText(job) {
   const yrs = years(job);
   const suffix = yrs != null ? ` · ${yrs === 0 ? 'no exp' : `${yrs}+ yrs`}` : '';
+  if (job.is_senior) return `senior${suffix}`;
   if (job.is_entry_level) return `entry${suffix}`;
   if (job.is_mid_level) return `mid${suffix}`;
-  if (job.is_senior) return `senior${suffix}`;
   if (yrs != null) return `${yrs}+ yrs`;
   return null;
 }
@@ -213,7 +215,7 @@ export function LevelPill({ job }) {
   const text = levelText(job);
   if (!text) return null;
   const yrs = years(job);
-  const kind = job.is_entry_level ? 'entry' : job.is_mid_level ? 'mid' : 'senior';
+  const kind = job.is_senior ? 'senior' : job.is_entry_level ? 'entry' : job.is_mid_level ? 'mid' : 'senior';
   return (
     <span className={`tag tag-${kind}`} title={yrs != null ? `Posting states ${yrs}+ years` : 'Level inferred from the title'}>
       {text}

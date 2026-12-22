@@ -142,7 +142,7 @@ pub async fn store_text(state: &AppState, user_id: Uuid, id: Uuid, text: Option<
     let Ok(pool) = state.pool() else { return };
     let encrypted = text.map(|t| keys.encrypt(Field::ResumeText, &user_id, t.as_bytes()));
     if let Err(e) = db::matching::set_resume_text(pool, user_id, id, encrypted.as_deref()).await {
-        eprintln!("resume text not stored: {e}");
+        tracing::warn!("resume text not stored: {e}");
     }
     // The old text's vector and the reviews that quote it go with it.
     crate::semantic::forget_resume(state, user_id, Some(id)).await;

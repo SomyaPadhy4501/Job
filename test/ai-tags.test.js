@@ -76,6 +76,33 @@ test('an unchanged stored posting reuses its stored tags without a model call', 
   assert.equal(again.requested, 1);
 });
 
+test('a stored Amazon posting from before its qualification labels keeps its tags', async () => {
+  // amazon.js began labelling its basic/preferred fields on 2026-12-21. Both
+  // texts go through normalizeJob, as stored and as freshly collected.
+  const { mapJob } = require('../src/collectors/amazon');
+  const { normalizeJob } = require('../src/services/normalize');
+  const raw = {
+    id_icims: '10612129', title: 'Robotics Software Engineer, Data Center Robotics',
+    normalized_location: 'Seattle, Washington, USA', job_path: '/en/jobs/10612129/robotics-software-engineer',
+    description: '<p>AWS Infrastructure Services owns the design, planning, delivery, and operation of all AWS global infrastructure.</p>',
+    basic_qualifications: '- 2+ years of non-internship design or architecture experience<br/>- 1+ years of software development engineer or related occupational experience',
+    preferred_qualifications: '- 3+ years of full software development life cycle experience<br/>- 1+ years experience with ROS 2',
+  };
+  const fresh = normalizeJob(mapJob(raw, 'Amazon'));
+  const before = normalizeJob({ ...mapJob(raw, 'Amazon'), description: [raw.description, raw.basic_qualifications, raw.preferred_qualifications].join('\n') });
+  assert.notEqual(fresh.description, before.description);
+  const stored = { apply_url: before.apply_url, job_title: before.job_title, description: before.description, role_type: 'SWE', sponsorship: 'YES', restriction: '' };
+
+  const stats = await run([fresh], { lookup: async () => [stored], infer: () => assert.fail('model called') });
+  assert.deepEqual([stats.reused, stats.requested], [1, 0]);
+  assert.equal(fresh.sponsorship, 'YES');
+
+  // A real change beside the labels is still read again.
+  const edited = normalizeJob(mapJob({ ...raw, basic_qualifications: raw.basic_qualifications.replace('2+', '5+') }, 'Amazon'));
+  const again = await run([edited], { lookup: async () => [stored], infer: async () => samples[0].expected });
+  assert.equal(again.requested, 1);
+});
+
 test('budget and outages leave rule tags in place and stop asking', async () => {
   const jobs = samples.map((s) => job(s));
   const capped = await run(jobs, { limit: 2 });

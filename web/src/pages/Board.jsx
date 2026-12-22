@@ -10,6 +10,7 @@ import { useJobs, useCompanies, useCompanyRoles, useJobsById } from '../hooks/us
 import useUrlFilters from '../hooks/useUrlFilters.js';
 import { STATUS_LABEL, statusOf, useTracking } from '../hooks/useTracking.js';
 import { usePrivateQuery } from '../account.js';
+import { usePrefetchReviews } from '../hooks/useMatchReview.js';
 import { webHref } from '../safe-url.js';
 
 const PERSONAL = ['saved', 'applied', 'skipped'];
@@ -242,6 +243,15 @@ export default function Board() {
     enabled: fitIds.length > 0,
     staleTime: 5 * 60_000,
     retry: false,
+  });
+
+  // The AI score of the open job and the next few is asked for in the
+  // background, one at a time, so moving down the list finds it ready.
+  usePrefetchReviews({
+    list: visible,
+    openId: filters.job,
+    fits: fits.data?.scores,
+    enabled: tracking.signedIn && !!fits.data,
   });
 
   const cardProps = (job) => ({

@@ -29,6 +29,7 @@ import { useJobsById } from '../hooks/useJobs.js';
 import { autoApplySupported } from './AutoApply.jsx';
 import ApplyFlow from './ApplyFlow.jsx';
 import AiScores from './AiScores.jsx';
+import { useMatchReview } from '../hooks/useMatchReview.js';
 
 // The board's right pane: one job in full, what the user has done with it,
 // how their resumes match it (the rule-based matcher, plus embeddings and
@@ -77,21 +78,6 @@ const STATUS_MARK = {
   unknown: ['?', 'unknown', 'Can’t tell'],
 };
 
-// The AI's read of the user's best resumes for this job (Gemini, else Groq,
-// else Cloudflare Workers AI: the server falls back). Asked for when the
-// card opens (the server caches it, so a second look costs nothing). One
-// query, shared by the card's score and the review below it.
-function useAiReview(job, resumes, enabled) {
-  return useQuery({
-    queryKey: ['match-review', job.id, resumes.map((r) => r.id).join(',')],
-    queryFn: () => api(`/api/me/jobs/${job.id}/match/review`, { method: 'POST', body: {} }),
-    enabled,
-    staleTime: 30 * 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-}
-
 // Who wrote the review, from its model ("groq:qwen/…", "cloudflare:@cf/…",
 // or a bare Gemini model).
 function providerName(model = '') {
@@ -107,16 +93,10 @@ function reviewPick(q) {
   return r.resumes.find((x) => x.id === r.pick) || r.resumes[0];
 }
 
-// The review's reasons. Its score is the card's main score (ResumeMatch).
+// The review's reasons. Its score is the card's main score (MatchCard),
+// which also shows that it's on its way.
 function AiReview({ q }) {
-  if (q.isLoading) {
-    return (
-      <div className="ai-review">
-        <div className="ai-review-head"><strong>AI review</strong> <span className="muted small">Reading your resumes…</span></div>
-        <div className="skeleton skeleton-row" />
-      </div>
-    );
-  }
+  if (q.isFetching && !q.data) return null;
   if (q.error) {
     return (
       <div className="ai-review">
@@ -182,6 +162,9 @@ function AiReview({ q }) {
 
 function ResumeMatch({ job }) {
   const { data: account } = useAccount();
+  // Asked for alongside the rule match, not after it: the server answers a
+  // saved review at once, and "off" / "none" when there's nothing to review.
+  const review = useMatchReview(job.id, !!account?.user);
   const q = useQuery({
     queryKey: ['match', job.id],
     queryFn: () => api(`/api/me/jobs/${job.id}/match`),
@@ -219,13 +202,18 @@ function ResumeMatch({ job }) {
       </section>
     );
   }
-  return <MatchCard job={job} data={data} />;
+  return <MatchCard job={job} data={data} review={review} />;
 }
 
-function MatchCard({ job, data }) {
-  const reviewable = data.resumes.filter((r) => r.readable).slice(0, 3);
-  const review = useAiReview(job, reviewable, !!(data.ai?.allowed && data.job?.id && reviewable.length));
+function MatchCard({ job, data, review }) {
+  const aiOn = !!(data.ai?.allowed && data.job?.id && data.resumes.some((r) => r.readable));
   const pick = reviewPick(review);
+  // Until the AI's score is in, no number: the rule score would only be
+  // replaced a moment later. It leads only when there's no AI score to wait
+  // for (AI match off, no readable resume, the AI failed).
+  // (isFetching, not isLoading: a failed review asked again on reopening
+  // isn't "loading" in TanStack v5, and the old error would flash.)
+  const waiting = aiOn && !pick && review.isFetching && !review.data;
   // A new review changes this job's score on the list.
   const qc = useQueryClient();
   const fresh = review.data?.status === 'ok' && !review.data.cached;
@@ -233,7 +221,7 @@ function MatchCard({ job, data }) {
     if (fresh) qc.invalidateQueries({ queryKey: ['job-fit'] });
   }, [fresh, qc]);
   // With an AI review its score leads, for the resume it picked; the rule
-  // score (skills, keywords, meaning) stays below as the second opinion.
+  // score (skills, keywords, meaning) stays below it as a second opinion.
   const best = (pick && data.resumes.find((r) => r.id === pick.id)) || data.resumes[0];
   const has = best.matched.slice(0, 10).map((m) => m.skill);
   const lacks = best.missing.slice(0, 8).map((m) => m.skill);
@@ -244,22 +232,28 @@ function MatchCard({ job, data }) {
       <div className="match-head">
         {pick ? (
           <span className={`ring ring-${pick.band}`} aria-label={`AI match ${pick.fit} of 100`}>{pick.fit}</span>
+        ) : waiting ? (
+          <span className="ring ring-pending" role="status" aria-label="AI match on its way" />
         ) : (
           <MatchRing score={best.score} label={best.label} />
         )}
         <div>
           <div className="match-resume">{pick ? pick.title || best.title : best.title}</div>
-          <div className="muted small">
-            {pick ? `${LABEL_TEXT[pick.band] || 'Match'} · AI` : LABEL_TEXT[best.label] || 'Weak match'}
-            {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
-            {data.job?.titleOnly ? ' · from the title only' : ''}
-          </div>
-          {pick ? (
+          {waiting ? (
+            <div className="muted small">
+              The AI is reading {data.resumes.length > 1 ? 'your resumes' : 'your resume'} against this job…
+            </div>
+          ) : (
+            <div className="muted small">
+              {pick ? `${LABEL_TEXT[pick.band] || 'Match'} · AI` : LABEL_TEXT[best.label] || 'Weak match'}
+              {data.resumes.length > 1 ? ` · best of your ${data.resumes.length} resumes` : ''}
+              {data.job?.titleOnly ? ' · from the title only' : ''}
+            </div>
+          )}
+          {waiting ? null : pick ? (
             <div className="muted small" title="This site's own check: skills and keywords found in your resume, and how close it is in meaning.">
               Rule check {best.score}{meaning != null ? ` · meaning ${meaning}%` : ''}
             </div>
-          ) : review.isLoading && review.fetchStatus !== 'idle' ? (
-            <div className="muted small">Rule check · the AI score is on its way</div>
           ) : (
             meaning != null && (
               <div className="muted small" title="How close your resume is to this job in meaning (AI embeddings), beside the skill and keyword checks.">
@@ -274,7 +268,7 @@ function MatchCard({ job, data }) {
         <a href={`/resumes/latex?tailor=${job.id}`}>Tailor a resume for this job</a>
         <span className="muted"> · Honest or Aggressive, checked against your own resume before it’s saved</span>
       </p>
-      {data.resumes.length > 1 && !pick && (
+      {data.resumes.length > 1 && !pick && !waiting && (
         <ul className="match-others">
           {data.resumes.slice(1, 4).map((r) => (
             <li key={r.id}>
@@ -301,7 +295,7 @@ function MatchCard({ job, data }) {
           ))}
         </div>
       )}
-      {data.ai?.allowed && data.job?.id && reviewable.length > 0 && <AiReview q={review} />}
+      {aiOn && <AiReview q={review} />}
       {data.checks?.length > 0 && (
         <ul className="checks">
           {data.checks.map((c) => (

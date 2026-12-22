@@ -60,6 +60,9 @@ jobs:
         env:
           DATABASE_URL:         ${{ secrets.DATABASE_URL }}
           REQUIRE_DATABASE_URL: '1'
+          # Optional OpenTelemetry export (src/telemetry.js); unset = off.
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
           # Stops waiting on Workday's pacing in time to store what it has.
           FETCH_MINUTES:        '85'
           FILTER_US:            'true'

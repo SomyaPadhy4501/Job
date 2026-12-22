@@ -86,6 +86,9 @@ jobs:
           DATABASE_URL:      ${{ secrets.DATABASE_URL }}
           # Fail instead of writing to a throwaway SQLite file if the secret is missing.
           REQUIRE_DATABASE_URL: '1'
+          # Optional OpenTelemetry export (src/telemetry.js); unset = off.
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
           FETCH_MINUTES:     '45'
           FILTER_US:         'true'
           FILTER_SOFTWARE:   'true'

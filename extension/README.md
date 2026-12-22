@@ -177,6 +177,13 @@ loopback today; add a custom domain there if the portal moves).
    otherwise resume tags are matched against the job title and page here, with
    your default breaking ties. Choose **Leave resume empty** to attach a file
    yourself.
+
+   The list follows your Resumes page by itself (1.32.3): upload, rename,
+   replace, delete or change the default there and an open Autofill panel and
+   the side panel redraw at once (the board page tells the extension; changes
+   made on another device show within 30 seconds). If the resume you picked
+   was deleted, the best match for the job takes its place; a Fill always
+   reads the current list first. Nothing to reconnect or reload.
 2. Click **Fill this page** (Workday: **Fill this step**). The resume is
    attached first and the ATS's own resume parser gets a few seconds to
    settle; then the empty fields are filled. Afterwards every filled value is
