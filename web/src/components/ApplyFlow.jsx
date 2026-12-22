@@ -67,6 +67,7 @@ export default function ApplyFlow({ job, item, onClose }) {
   const picked = options.find((o) => o.id === pickedId) || options[0] || null;
   const can = choosable(item, auto);
   const blockedWhy = tailorBlocked(picked, { hasTailored: !!local, company });
+  const who = auto ? 'Auto-apply in this browser' : 'The apply agent on your computer';
   const loading = resumesQ.isLoading || localQ.isLoading;
 
   useEffect(() => {
