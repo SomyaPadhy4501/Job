@@ -21,7 +21,8 @@ GitHub Actions), so the tagging moved to the site.
 3. Each call (`src/services/ai-tagger.js` `tagStored`, 45 s budget) reads US
    postings the model hasn't read yet: entry and mid-level first, then newest,
    first seen within the board's 30 days, hidden ones left out (a refusal or
-   clearance the rules read stands whatever the model says). About 20 a call.
+   clearance the rules read stands whatever the model says). Four requests at
+   a time over the paced pool: about 17 postings a call (measured).
 4. For each, the model (`src/services/ai-tags.js`) returns role, specialty,
    sponsorship reason and the verbatim JD sentence as evidence. `validate()`
    rejects answers whose evidence isn't really in the JD or doesn't support the
@@ -53,7 +54,7 @@ daily quota spent) stay unread and are read by a later call.
 pool `gemini-3.1-flash-lite`, `gemini-3.1-flash-lite-preview` (each its own
 free quota, 15 requests a minute, measured on the project's key 2026-12-22).
 The pool paces each model, sends a request to whichever model is free, moves on
-from a model that answers 503 or stalls for 20 s, and sets aside a model whose
+from a model that answers 503 or stalls for 12 s, and sets aside a model whose
 daily quota is spent (Gemini's 429 names the quota) or that no longer exists.
 The models the drafts and match review use (`crates/accounts/src/gemini.rs`)
 are left out, so tagging never spends their quota.
@@ -76,6 +77,7 @@ the next day's runs.
 | `GEMINI_API_KEY` | **Vercel** env | Already there (drafts use it). Without it the endpoint answers 503. |
 | `AI_TAG_MODELS` | Vercel env, optional | Comma-separated model ids replacing the pool. |
 | `AI_TAG_RPM` | Vercel env, optional | Requests a minute per model (default 15, the free tier). |
+| `AI_TAG_CONCURRENCY` | Vercel env, optional | Requests in flight at once (default 4 for Gemini, 1 for `AI_MODEL_URL`). |
 | `AI_TAG_CALL_SECONDS` | Vercel env, optional | One call's budget, 5-50 (default 45; the function's `maxDuration` is 60). |
 | `AI_MODEL_URL`, `AI_MODEL`, `AI_API_KEY`, `AI_STRUCTURED` | Vercel env, optional | Any other OpenAI-compatible chat endpoint instead of Gemini (wins when set). |
 | `CRON_SECRET` | repo secret + Vercel | The only secret the workflow sends. |

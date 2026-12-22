@@ -164,9 +164,10 @@ test('the model pool moves past a busy model, a spent quota and a missing model'
   // Per-minute quota: that model waits, the other answers.
   await withFetch([quota('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', ',{"retryDelay":"30s"}'), ok(want)], async (seen) => {
     const o = opts(['a', 'b']);
-    assert.deepEqual(await requestModel(posting, o), want);
+    const got = await requestModel(posting, o);
+    assert.deepEqual(got, want);
+    assert.equal(got.model, 'b'); // the answering model rides along, not enumerable
     assert.deepEqual(seen, ['a', 'b']);
-    assert.equal(o.pool.answeredBy, 'b');
     assert.equal(o.pool.models[0].out, '');
     assert.ok(o.pool.models[0].nextAt > Date.now() + 29000);
   });
@@ -213,4 +214,38 @@ test('a rejected answer gets one correction, validated like the first', async ()
   assert.equal(calls, 2);
   assert.equal(tag.sponsorship, 'NO');
   await assert.rejects(classify(r, options, async () => wrong), /empty quote/);
+});
+
+test('several postings run at once, and side-by-side requests never share a pacing slot', async () => {
+  const rows = samples.map((smp, i) => row(smp, i));
+  let inFlight = 0;
+  let most = 0;
+  const { stats, saved } = await run(rows, {
+    options: { model: 'fixture', concurrency: 3 },
+    infer: async (posting) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 30));
+      inFlight--;
+      return answer(posting);
+    },
+  });
+  assert.equal(most, 3);
+  assert.deepEqual([stats.tagged, saved.length], [rows.length, rows.length]);
+
+  // Four requests at once over one model paced at 1 a second: four distinct slots.
+  const starts = [];
+  const real = global.fetch;
+  global.fetch = async () => {
+    starts.push(Date.now());
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }), { status: 200 });
+  };
+  try {
+    const o = { endpoint: 'https://ai.example/v1/chat/completions', timeout: 10000, pool: modelPool(['a'], 60) };
+    await Promise.all([1, 2, 3, 4].map(() => requestModel({ job_title: 'x', description: 'y' }, o)));
+  } finally {
+    global.fetch = real;
+  }
+  starts.sort((a, b) => a - b);
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 900, `slot ${i} came ${starts[i] - starts[i - 1]} ms after the last`);
 });
