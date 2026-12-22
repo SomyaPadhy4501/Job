@@ -6,6 +6,13 @@ const Database = require('better-sqlite3');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
 const { windows, historyCutoff } = require('./reposts');
+const { VERSION: TAG_VERSION, md5 } = require('../services/tag-key');
+
+// AI tags in upsertJob's UPDATE: the same rules as pg.js (AI_KEPT / AI_READ),
+// with md5() registered on the connection in getDb().
+const STORED_TEXT_MD5 = `md5(COALESCE(job_title,'') || '|' || CASE WHEN COALESCE(@description,'') = '' THEN COALESCE(description,'') ELSE @description END)`;
+const AI_KEPT = `ai_tag_key = @tag_version || ':' || ${STORED_TEXT_MD5}`;
+const AI_READ = `ai_tag_key IN (@tag_version || ':' || ${STORED_TEXT_MD5}, @tag_version || '-no:' || ${STORED_TEXT_MD5})`;
 
 let db = null;
 
@@ -16,6 +23,8 @@ function getDb() {
   db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  // Postgres has md5(); the AI tag key (src/services/tag-key.js) needs it here too.
+  db.function('md5', { deterministic: true }, (v) => (v == null ? null : md5(String(v))));
   initSchema(db);
   migrate(db);
   return db;
@@ -123,6 +132,10 @@ function migrate(database) {
   if (!cols.includes('lang')) database.exec('ALTER TABLE jobs ADD COLUMN lang TEXT');
   if (!cols.includes('title_en')) database.exec('ALTER TABLE jobs ADD COLUMN title_en TEXT');
   if (!cols.includes('description_en')) database.exec('ALTER TABLE jobs ADD COLUMN description_en TEXT');
+  // AI tags (migration 028).
+  if (!cols.includes('ai_tag_key')) database.exec('ALTER TABLE jobs ADD COLUMN ai_tag_key TEXT');
+  if (!cols.includes('ai_tag_model')) database.exec('ALTER TABLE jobs ADD COLUMN ai_tag_model TEXT');
+  if (!cols.includes('ai_tag_quote')) database.exec('ALTER TABLE jobs ADD COLUMN ai_tag_quote TEXT');
   database.exec(`
     CREATE TABLE IF NOT EXISTS job_history (
       role_key       TEXT    PRIMARY KEY,
@@ -170,18 +183,18 @@ function migrate(database) {
   // eslint-disable-next-line global-require
   const { classifyRole, passesLevel } = require('../services/normalize');
   const allRows = database
-    .prepare('SELECT id, source, job_title, role_type FROM jobs')
+    .prepare('SELECT id, source, job_title, role_type, ai_tag_key FROM jobs')
     .all();
   let reclassified = 0;
   const updRole = database.prepare('UPDATE jobs SET role_type = ? WHERE id = ?');
   const killIds = [];
-  // With AI tagging on, stored role / sponsorship may be the model's verdict
-  // (src/services/ai-tagger.js), which these rule passes must not overwrite.
-  const aiTags = process.env.AI_TAGGING === 'true';
+  // A role the AI read from the stored text (ai_tag_key, migration 028) is
+  // the model's verdict, which this rule pass must not overwrite.
+  const aiRead = (r) => String(r.ai_tag_key || '').startsWith(`${TAG_VERSION}:`);
   const tx = database.transaction((list) => {
     for (const r of list) {
       const nextRole = classifyRole(r.job_title, r.source);
-      if (!aiTags && nextRole !== r.role_type) {
+      if (!aiRead(r) && nextRole !== r.role_type) {
         updRole.run(nextRole, r.id);
         reclassified++;
       }
@@ -462,12 +475,15 @@ function upsertJob(job) {
              location       = @location,
              date_posted    = CASE WHEN date_posted IS NULL OR @date_posted < date_posted
                                    THEN COALESCE(@date_posted, date_posted) ELSE date_posted END,
-             sponsorship    = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN sponsorship ELSE @sponsorship END,
-             role_type      = @role_type,
+             sponsorship    = CASE WHEN ${AI_KEPT} THEN sponsorship
+                                   WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN sponsorship ELSE @sponsorship END,
+             role_type      = CASE WHEN ${AI_KEPT} THEN role_type ELSE @role_type END,
              category       = @category,
              is_entry_level = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN is_entry_level ELSE @is_entry_level END,
              is_mid_level   = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN is_mid_level ELSE @is_mid_level END,
-             restriction    = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE @restriction END,
+             restriction    = CASE WHEN ${AI_KEPT} THEN restriction
+                                   WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE @restriction END,
+             ai_tag_key     = CASE WHEN ${AI_READ} THEN ai_tag_key ELSE NULL END,
              yoe_min        = CASE WHEN COALESCE(@description,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE @yoe_min END,
              repost_count   = @repost_count,
              listed_since   = @listed_since,
@@ -477,7 +493,7 @@ function upsertJob(job) {
              description_en = CASE WHEN COALESCE(@description,'') = '' OR @description = description THEN description_en ELSE NULL END
          WHERE id = @id`
       )
-      .run({ ...extra(job), id: existing.id, repost_count: history.repost_count, listed_since: history.first_seen_at });
+      .run({ ...extra(job), id: existing.id, repost_count: history.repost_count, listed_since: history.first_seen_at, tag_version: TAG_VERSION });
     return { inserted: 0, updated: 1 };
   }
 
@@ -682,12 +698,41 @@ function queryJobs(filters) {
   return { total, rows };
 }
 
-// Stored text and tags for the given links (see storedTags in src/db/pg.js).
-function storedTags(urls) {
+// AI tags: the same selection and guarded write as pg.js unreadForTags / saveTags.
+const UNREAD = `country = 'US' AND COALESCE(description,'') <> ''
+  AND restriction NOT IN (${DISQUALIFYING_SQL})
+  AND (ai_tag_key IS NULL OR (ai_tag_key NOT LIKE @done AND ai_tag_key NOT LIKE @none))`;
+
+function unreadForTags({ limit, since }) {
+  const database = getDb();
+  const params = { done: `${TAG_VERSION}:%`, none: `${TAG_VERSION}-no:%`, since };
+  const rows = database.prepare(
+    `SELECT id, source, company_name, job_title, description, apply_url, role_type, sponsorship, restriction,
+            md5(COALESCE(job_title,'') || '|' || COALESCE(description,'')) AS text_md5
+       FROM jobs WHERE ${UNREAD} AND first_seen_at >= @since
+      ORDER BY is_senior ASC, first_seen_at DESC
+      LIMIT @limit`,
+  ).all({ ...params, limit });
+  const remaining = database.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE ${UNREAD} AND first_seen_at >= @since`).get(params).n;
+  return { rows, remaining };
+}
+
+function saveTags(tags) {
   const stmt = getDb().prepare(
-    'SELECT apply_url, job_title, description, role_type, sponsorship, restriction FROM jobs WHERE apply_url = ?',
+    `UPDATE jobs
+        SET role_type = COALESCE(@role_type, role_type), sponsorship = COALESCE(@sponsorship, sponsorship),
+            restriction = COALESCE(@restriction, restriction),
+            ai_tag_key = @key, ai_tag_model = @model, ai_tag_quote = @quote
+      WHERE id = @id AND md5(COALESCE(job_title,'') || '|' || COALESCE(description,'')) = @text_md5`,
   );
-  return urls.map((u) => stmt.get(u)).filter(Boolean);
+  let saved = 0;
+  for (const t of tags) {
+    saved += stmt.run({
+      id: t.id, role_type: t.role_type ?? null, sponsorship: t.sponsorship ?? null, restriction: t.restriction ?? null,
+      key: t.key, model: t.model, quote: t.quote ?? null, text_md5: t.text_md5,
+    }).changes;
+  }
+  return saved;
 }
 
 function getJobById(id) {
@@ -807,5 +852,6 @@ module.exports = {
   jobsForCompanies,
   recordMisses,
   describedApplyUrls,
-  storedTags,
+  unreadForTags,
+  saveTags,
 };

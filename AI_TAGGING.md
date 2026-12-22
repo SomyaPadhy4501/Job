@@ -1,88 +1,103 @@
 # AI job tags (role + visa sponsorship)
 
-The collect cron asks a model (qwen3:8b on MINA) to read each **new or changed**
-posting's JD and decide its role family and the employer's visa-sponsorship
-policy. The verdict is written into the same `role_type`, `sponsorship` and
-`restriction` columns the regex rules fill, in the same collect run, so the
-board, filters, API and Vercel deploy work exactly as before. No new table,
-column, migration, workflow or frontend change.
+Google's Gemini (free tier, Flash-Lite models) reads each posting's JD once and
+decides its role family and the employer's visa-sponsorship policy. The verdict
+is written into the same `role_type`, `sponsorship` and `restriction` columns the
+regex rules fill, so the board, its filters and the API work exactly as before.
+
+Until 2026-12-22 this ran inside the collect on MINA (qwen3:8b on a home PC
+reached through a Tailscale tunnel). The PC was off for every collect checked
+(2026-12-20 to 12-22: 0 postings tagged, 230-350 a run left on rules), so MINA
+was removed. The Gemini key stays in Vercel's env (AGENTS #4: no AI keys in
+GitHub Actions), so the tagging moved to the site.
 
 ## How it works
 
-`src/services/collect.js` → normalize (rule tags, as always) → dedupe →
-**`src/services/ai-tagger.js`** → bulk upsert.
+1. The collect (GitHub Actions) saves postings with rule tags, as always.
+2. `ai-tag.yml` runs after each collect that stored postings (and after
+   `collect-source`) and calls the live site's **`POST /admin/ai-tag`**
+   (`src/api/server.js`, Node function, `CRON_SECRET` bearer) every 30+ s
+   (`.github/scripts/ai-tag.sh`, up to 40 calls).
+3. Each call (`src/services/ai-tagger.js` `tagStored`, 45 s budget) reads US
+   postings the model hasn't read yet: entry and mid-level first, then newest,
+   first seen within the board's 30 days, hidden ones left out (a refusal or
+   clearance the rules read stands whatever the model says). About 20 a call.
+4. For each, the model (`src/services/ai-tags.js`) returns role, specialty,
+   sponsorship reason and the verbatim JD sentence as evidence. `validate()`
+   rejects answers whose evidence isn't really in the JD or doesn't support the
+   verdict, and gives the model one correction.
+5. The verdict is saved with `ai_tag_key` = `<version>:md5(title|description)`
+   of the text it read (migration 028), the model's name and the quote.
 
-- **Same posting as stored** (same link, title and description): keeps its stored
-  tags. No model call. This keeps each 2-hour run cheap, and stops the rules from
-  overwriting an earlier AI verdict.
-- **New or changed posting with a description**: newest first, one at a time, to
-  the model (`src/services/ai-tags.js`). The model returns role, specialty,
-  sponsorship reason and the verbatim JD sentence as evidence. `validate()`
-  rejects answers whose evidence isn't really in the JD or doesn't support the
-  verdict, and gives the model one correction.
-- **Sponsorship mapping**: JD offers → `YES`; JD refuses → `NO` (and the
-  board's no-sponsorship restriction); JD silent / case-by-case / transfers only →
-  the employer's USCIS H-1B record decides (≥3 approvals → `YES`, else `UNKNOWN`),
-  the same fallback the rules use; conflicting → `UNKNOWN`.
-- **Role**: the model's family. If it says `OTHER`, the rule family is kept
-  (the rules already admitted it as software, so one model answer doesn't hide it).
-- **Fallback**: anything the model doesn't answer keeps the rule tags: MINA
-  offline, the run's budget used up, or an answer rejected twice. Those postings
-  are **not** retried later unless their text changes (there is no "reviewed"
-  marker in the DB, by design).
-- Long JDs are cut to ≤9,000 characters (opening + every sponsorship /
-  authorization / clearance line), because MINA's Ollama context is 4,096 tokens
-  and overflow silently drops the instructions.
+**Sponsorship mapping**: JD offers → `YES`; JD refuses → `NO` (and the board's
+no-sponsorship restriction); JD silent / case-by-case / transfers only → the
+employer's USCIS H-1B record decides (≥3 approvals → `YES`, else `UNKNOWN`), the
+same fallback the rules use; conflicting → `UNKNOWN`.
+**Role**: the model's family. If it says `OTHER`, the rule family is kept.
 
-Existing jobs already in the DB keep their rule tags; only postings that arrive
-after you switch it on are AI-tagged. With 14-day retention the whole board is
-AI-tagged about two weeks after enabling.
+**Keeping verdicts.** Every later collect re-derives rule tags, but
+`upsertJob` (`src/db/pg.js`, `src/db/sqlite.js`) keeps the AI verdict while the
+posting's stored text still matches `ai_tag_key`, and clears the key when the
+text changes, so an edited posting is read again. `backfill-derived` and
+`reclassify` keep it the same way, per row. Workday, the scraper and
+`/admin/ingest` rows are covered too: all of them go through `upsertJob`.
 
-Numbers from real runs (Nov 2026): ~1,500 jobs kept per collect, of which 12–40
-are new; qwen3:8b takes ~4–12 s per JD. The default budget (150 requests / 15 min)
-covers that with room to spare.
+**When the model can't answer**: an answer rejected twice keeps the rule tags
+and is marked `<version>-no:…`, so it isn't asked again until its text changes.
+Postings a call didn't reach (time budget, Gemini overloaded, every model's
+daily quota spent) stay unread and are read by a later call.
+
+## Models and limits
+
+`src/services/model-options.js`: Gemini's OpenAI-compatible endpoint with the
+pool `gemini-3.1-flash-lite`, `gemini-3.1-flash-lite-preview` (each its own
+free quota, 15 requests a minute, measured on the project's key 2026-12-22).
+The pool paces each model, sends a request to whichever model is free, moves on
+from a model that answers 503 or stalls for 20 s, and sets aside a model whose
+daily quota is spent (Gemini's 429 names the quota) or that no longer exists.
+The models the drafts and match review use (`crates/accounts/src/gemini.rs`)
+are left out, so tagging never spends their quota.
+
+Measured 2026-12-22: the 7 labeled postings 7/7 (about 1 s each); 40 real
+recent postings from the live DB: 37 tagged, 3 rejected by validation (rule
+tags kept), 11 role changes (spot-checked: Meta "Software Engineer" for
+robotics AI infrastructure → MLE, Amgen "Associate Data Scientist" for
+cybersecurity AI → SECURITY), 0 sponsorship changes. Rejected outright: Gemma 4
+and every full Flash model (503/429 on most requests on the free tier) and
+`gemini-2.5-*` (closed to new users). Google publishes no daily cap for the free
+tier; when it's reached the call reports `quota: true` and the rest waits for
+the next day's runs.
 
 ## Settings
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `AI_TAGGING` | repo **variable** | `true` turns it on. Anything else = the old rule-only behavior. |
-| `MINA_BASE_URL` | repo **variable** | MINA's OpenAI-compatible base, e.g. `https://<host>/v1`. HTTPS required except `localhost`/`127.0.0.1`. |
-| `MINA_MODEL` | repo **variable** | Default `qwen3:8b`. |
-| `MINA_API_KEY` | repo **secret** | A MINA model API key (`mina_…`) scoped to that model. |
-| `AI_TAG_LIMIT` | repo variable, optional | Max model requests per collect (default 150). |
-| `AI_TAG_MINUTES` | repo variable, optional | Time budget per collect (default 15). |
+| `AI_TAGGING` | repo **variable** | `true` runs `ai-tag.yml`. Anything else: no AI tagging (stored verdicts stay). |
+| `GEMINI_API_KEY` | **Vercel** env | Already there (drafts use it). Without it the endpoint answers 503. |
+| `AI_TAG_MODELS` | Vercel env, optional | Comma-separated model ids replacing the pool. |
+| `AI_TAG_RPM` | Vercel env, optional | Requests a minute per model (default 15, the free tier). |
+| `AI_TAG_CALL_SECONDS` | Vercel env, optional | One call's budget, 5-50 (default 45; the function's `maxDuration` is 60). |
+| `AI_MODEL_URL`, `AI_MODEL`, `AI_API_KEY`, `AI_STRUCTURED` | Vercel env, optional | Any other OpenAI-compatible chat endpoint instead of Gemini (wins when set). |
+| `CRON_SECRET` | repo secret + Vercel | The only secret the workflow sends. |
 
-A generic OpenAI-compatible provider also works: `AI_MODEL_URL` (full
-chat-completions URL), `AI_MODEL`, `AI_API_KEY`. Setting `AI_MODEL_URL` selects it.
-
-Vercel needs **nothing** new: it only reads the DB. (`/admin/collect` on Vercel
-skips AI tagging, since functions can't wait minutes on a model.)
+Bump `VERSION` in `src/services/tag-key.js` when the prompt, validation or
+models change enough that every posting should be read again.
 
 ## Local
 
-Put the four settings in the git-ignored `.env` (local MINA: `MINA_BASE_URL=http://127.0.0.1:8091/v1`).
-
 ```sh
-npm run tags:mina      # check the model on 7 labeled postings (no DB)
-npm run collect        # a real collect with AI tagging (SQLite unless DATABASE_URL is set)
-DEBUG=1 npm run collect   # also logs every verdict: rule → AI, evidence quote
+npm run tags:check     # the configured model on 7 labeled postings (no DB); needs GEMINI_API_KEY in .env
 ```
 
-Each collect logs `tags.review` with `reused`, `requested`, `tagged`, `failed`,
-`deferred`, `unavailable`, `roleChanged`, `sponsorshipChanged`.
+The endpoint runs locally too (`npm start`, then `POST /admin/ai-tag` with
+`Authorization: Bearer $CRON_SECRET`) against SQLite or `DATABASE_URL`.
 
-## Going live
+Each call logs `tags.call` with `asked`, `tagged`, `failed`, `saved`,
+`remaining`, `unavailable`, `quota`, `byModel`, `setAside`, `roleChanged`,
+`sponsorshipChanged`; the workflow prints each reply.
 
-1. MINA must be reachable from GitHub's runners over HTTPS (the gateway listens on
-   `127.0.0.1:8091` only, so it needs a tunnel such as Tailscale Funnel or Cloudflare
-   Tunnel), and the PC running MINA must be on during the collect runs.
-2. Set the variables and secret above in GitHub → Settings → Secrets and variables → Actions.
-3. Run **collect → Run workflow** once and check its `tags.review` log line.
-4. If something's wrong, set `AI_TAGGING` to anything but `true`: the next run is back to rules only.
+## Turning it off
 
-`backfill-derived` and `reclassify` keep AI sponsorship while `AI_TAGGING=true`.
-`/admin/ingest` (Playwright scraper, extension sharing) still uses rule tags.
-`collect-source` tags like `collect` (since 2026-12-22; before, an on-demand run
-saved rule tags over the stored AI ones). `workday` and `workday-wide` don't tag:
-Workday rows keep rule tags.
+Set the repo variable `AI_TAGGING` to anything but `true`. Verdicts already
+stored stay until a posting's text changes; to drop them all, clear
+`ai_tag_key` and run `backfill-derived` (rules then decide every row).

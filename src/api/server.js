@@ -4,10 +4,14 @@ const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const { CONFIG } = require('../config');
-const { queryJobs, queryCompanies, queryNewestJobs, getJobById, statsSummary } = require('../db');
+const db = require('../db');
+
+const { queryJobs, queryCompanies, queryNewestJobs, getJobById, statsSummary } = db;
 const { jobsCache } = require('./cache');
 const { collectAll } = require('../services/collect');
 const { ingestRows } = require('../services/ingest');
+const { tagStored } = require('../services/ai-tagger');
+const { modelOptions, configured: aiConfigured } = require('../services/model-options');
 const log = require('../logger');
 const telemetry = require('../telemetry');
 
@@ -49,6 +53,25 @@ function requireAdmin(req, res, next) {
   if (verdict === 'unconfigured') return res.status(503).json({ error: 'Admin routes are off: COLLECT_TOKEN is not set.' });
   return res.status(401).json({ error: 'Unauthorized' });
 }
+
+// POST /admin/ai-tag answers the workflows' CRON_SECRET (Bearer), like the Rust
+// cron routes: a GitHub workflow may hold neither COLLECT_TOKEN nor an AI key
+// (AGENTS #4), so the key stays here in Vercel's env. Trimmed on both ends
+// (pasted secrets carry newlines); under 16 characters counts as unset.
+function cronAllowed(req) {
+  const expected = String(process.env.CRON_SECRET || '').trim();
+  if (expected.length < 16) return 'unconfigured';
+  const given = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  const digest = (v) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(digest(given), digest(expected)) ? 'ok' : 'denied';
+}
+
+// One call's time budget, inside the function's maxDuration (vercel.json, 60 s).
+const AI_TAG_SECONDS = Math.min(50, Math.max(5, Number(process.env.AI_TAG_CALL_SECONDS) || 45));
+// Postings read from the DB per call: more than one call can answer.
+const AI_TAG_ROWS = 60;
+// Seconds the caller waits before the next call (R-G7: >= 30 s).
+const AI_TAG_WAIT = 30;
 
 // Filter parsing shared by /jobs and /companies, so the grouped view and the
 // flat list always apply the same filters.
@@ -225,6 +248,33 @@ function createApp() {
       res.status(500).json({ ok: false, error: 'Ingest failed. See the server log.' });
     }
   });
+
+  // AI role and sponsorship tags for postings the model hasn't read
+  // (src/services/ai-tagger.js), called after each collect by
+  // .github/scripts/ai-tag.sh. Reply: counts, `remaining`, `wait`, and
+  // `quota` when every model's quota is spent.
+  app.post('/admin/ai-tag', safe(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const verdict = cronAllowed(req);
+    if (verdict === 'unconfigured') return res.status(404).json({ error: 'Not found' });
+    if (verdict !== 'ok') return res.status(401).json({ error: 'Unauthorized' });
+    if (!aiConfigured()) return res.status(503).json({ error: 'AI tagging is off: GEMINI_API_KEY is not set.' });
+    const since = new Date(Date.now() - CONFIG.visibleDays * 86_400_000).toISOString();
+    let stats;
+    try {
+      stats = await tagStored({
+        store: db, options: modelOptions(), budgetMs: AI_TAG_SECONDS * 1000, limit: AI_TAG_ROWS, since,
+        onError: (row, err) => log.debug('tags.error', { id: row.id, error: err.message }),
+      });
+    } catch (err) {
+      if (!/AI model rejected/.test(err.message)) throw err;
+      log.error('tags.misconfigured', { error: err.message });
+      return res.status(502).json({ error: 'The AI model refused the request: check GEMINI_API_KEY and AI_TAG_MODELS.' });
+    }
+    if (stats.saved) jobsCache.clear();
+    log.info('tags.call', stats);
+    return res.json({ ...stats, wait: AI_TAG_WAIT });
+  }));
 
   // On-demand trigger. Needs COLLECT_TOKEN (see requireAdmin).
   app.post('/admin/collect', requireAdmin, async (req, res) => {

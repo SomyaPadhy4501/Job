@@ -13,8 +13,20 @@ const { Pool } = require('pg');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
 const { windows, historyCutoff } = require('./reposts');
+const { VERSION: TAG_VERSION } = require('../services/tag-key');
 
 let pool = null;
+
+// AI tags (migration 028, src/services/tag-key.js) in upsertJob's UPDATE, where
+// $3 is the fetched description and $19 the tag version. The text a re-fetch
+// leaves stored: the stored title (never updated) and the new description, or
+// the stored one when the fetch has none.
+const STORED_TEXT_MD5 = `md5(COALESCE(job_title,'') || '|' || CASE WHEN COALESCE($3::text,'') = '' THEN COALESCE(description,'') ELSE $3::text END)`;
+// The model read exactly this text: its verdict stands over the rules' one.
+const AI_KEPT = `ai_tag_key = $19::text || ':' || ${STORED_TEXT_MD5}`;
+// The model read this text (verdict or none): keep the marker, else clear it so
+// POST /admin/ai-tag reads the changed posting again.
+const AI_READ = `ai_tag_key IN ($19::text || ':' || ${STORED_TEXT_MD5}, $19::text || '-no:' || ${STORED_TEXT_MD5})`;
 
 function getPool() {
   if (pool) return pool;
@@ -123,12 +135,15 @@ async function upsertJob(job, client) {
              description    = CASE WHEN COALESCE($3::text,'') = '' THEN description ELSE $3::text END,
              location       = $4,
              date_posted    = LEAST(date_posted, COALESCE($5, date_posted)),
-             sponsorship    = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN sponsorship ELSE $6 END,
-             role_type      = $7,
+             sponsorship    = CASE WHEN ${AI_KEPT} THEN sponsorship
+                                   WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN sponsorship ELSE $6 END,
+             role_type      = CASE WHEN ${AI_KEPT} THEN role_type ELSE $7 END,
              category       = $8,
              is_entry_level = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN is_entry_level ELSE $9 END,
              is_mid_level   = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN is_mid_level ELSE $10 END,
-             restriction    = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE $11 END,
+             restriction    = CASE WHEN ${AI_KEPT} THEN restriction
+                                   WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN restriction ELSE $11 END,
+             ai_tag_key     = CASE WHEN ${AI_READ} THEN ai_tag_key ELSE NULL END,
              yoe_min        = CASE WHEN COALESCE($3::text,'') = '' AND COALESCE(description,'') <> '' THEN yoe_min ELSE $12 END,
              repost_count   = $14,
              listed_since   = $15,
@@ -160,6 +175,7 @@ async function upsertJob(job, client) {
         job.is_senior ?? 0,
         job.country || 'US',
         job.lang ?? null,
+        TAG_VERSION,
       ],
     );
     return { inserted: 0, updated: 1 };
@@ -548,20 +564,46 @@ async function queryNewestJobs(filters, companies) {
   return rows;
 }
 
-// Stored text and tags for the given links. Read-only: the AI tagger (see
-// src/services/ai-tagger.js) reuses a stored row's tags when the posting is
-// unchanged instead of asking the model again on every collect.
-async function storedTags(urls) {
-  const out = [];
-  for (let i = 0; i < urls.length; i += 1000) {
-    const { rows } = await getPool().query(
-      `SELECT apply_url, job_title, description, role_type, sponsorship, restriction
-         FROM jobs WHERE apply_url = ANY($1)`,
-      [urls.slice(i, i + 1000)],
+// AI tags (POST /admin/ai-tag, src/services/ai-tagger.js). US postings with
+// text the model hasn't read under this tag version, hidden ones left out (a
+// refusal or clearance the rules read stands whatever the model says).
+// Entry and mid-level rows first, then newest. text_md5 lets saveTags skip a
+// row whose text changed in between.
+const UNREAD = `country = 'US' AND COALESCE(description,'') <> ''
+  AND restriction NOT IN (${DISQUALIFYING_SQL})
+  AND (ai_tag_key IS NULL OR (ai_tag_key NOT LIKE $1 AND ai_tag_key NOT LIKE $2))`;
+
+async function unreadForTags({ limit, since }) {
+  const params = [`${TAG_VERSION}:%`, `${TAG_VERSION}-no:%`, since];
+  const { rows } = await getPool().query(
+    `SELECT id, source, company_name, job_title, description, apply_url, role_type, sponsorship, restriction,
+            md5(COALESCE(job_title,'') || '|' || COALESCE(description,'')) AS text_md5
+       FROM jobs WHERE ${UNREAD} AND first_seen_at >= $3
+      ORDER BY is_senior ASC, first_seen_at DESC
+      LIMIT $4`,
+    [...params, limit],
+  );
+  const { rows: [{ n }] } = await getPool().query(
+    `SELECT COUNT(*)::int AS n FROM jobs WHERE ${UNREAD} AND first_seen_at >= $3`, params);
+  return { rows, remaining: n };
+}
+
+// Writes the model's verdicts, or its "no answer" marker with the tags left
+// as they are (null fields). Returns how many rows were written.
+async function saveTags(tags) {
+  let saved = 0;
+  for (const t of tags) {
+    const { rowCount } = await getPool().query(
+      `UPDATE jobs
+          SET role_type = COALESCE($2, role_type), sponsorship = COALESCE($3, sponsorship),
+              restriction = COALESCE($4, restriction),
+              ai_tag_key = $5, ai_tag_model = $6, ai_tag_quote = $7
+        WHERE id = $1 AND md5(COALESCE(job_title,'') || '|' || COALESCE(description,'')) = $8`,
+      [t.id, t.role_type ?? null, t.sponsorship ?? null, t.restriction ?? null, t.key, t.model, t.quote ?? null, t.text_md5],
     );
-    out.push(...rows);
+    saved += rowCount;
   }
-  return out;
+  return saved;
 }
 
 async function getJobById(id) {
@@ -619,5 +661,6 @@ module.exports = {
   jobsForCompanies,
   recordMisses,
   describedApplyUrls,
-  storedTags,
+  unreadForTags,
+  saveTags,
 };

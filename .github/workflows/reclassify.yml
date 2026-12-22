@@ -16,9 +16,8 @@ on:
           - 'false'
           - 'true'
 
-# The scripts keep AI-tagged sponsorship when AI tagging is on (see AI_TAGGING.md).
-env:
-  AI_TAGGING: ${{ vars.AI_TAGGING }}
+# The scripts keep a row's AI verdict while its text is the one the AI read
+# (ai_tag_key, migration 028; AI_TAGGING.md).
 
 jobs:
   reclassify:

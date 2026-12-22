@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const calls = { queryJobs: [], bulkUpsert: 0, collect: 0 };
+const calls = { queryJobs: [], bulkUpsert: 0, collect: 0, unread: 0 };
 const fakeDb = {
   queryJobs: async (q) => {
     calls.queryJobs.push(q);
@@ -19,6 +19,8 @@ const fakeDb = {
   getJobById: async () => null,
   statsSummary: async () => ({}),
   upsertJob: async () => ({}),
+  unreadForTags: async () => { calls.unread++; return { rows: [], remaining: 0 }; },
+  saveTags: async () => 0,
   bulkUpsert: async (rows) => {
     calls.bulkUpsert++;
     if (rows.some((r) => r.company_name === 'Explode Inc')) throw new Error('duplicate key value violates "jobs_pkey"');
@@ -74,6 +76,35 @@ test('admin: the right token works, a wrong or missing one is refused', async ()
       assert.equal((await post(base, path, 'correct-horse-battery-stapl')).status, 401, `${path} with a prefix`);
       assert.equal((await post(base, path, 'correct-horse-battery-staple')).status, 200, `${path} with the token`);
     }
+  });
+});
+
+test('ai-tag: only the CRON_SECRET bearer reaches the AI tagger, and only with a model key', async () => {
+  const secret = 'cron-secret-of-at-least-16';
+  const call = (base, auth) => fetch(base + '/admin/ai-tag', { method: 'POST', headers: auth ? { authorization: auth } : {} });
+  await withServer({ CRON_SECRET: undefined, GEMINI_API_KEY: 'k', AI_MODEL_URL: undefined }, async (base) => {
+    assert.equal((await call(base, `Bearer ${secret}`)).status, 404, 'no secret configured');
+  });
+  await withServer({ CRON_SECRET: 'short', GEMINI_API_KEY: 'k', AI_MODEL_URL: undefined }, async (base) => {
+    assert.equal((await call(base, 'Bearer short')).status, 404, 'a secret under 16 characters counts as unset');
+  });
+  await withServer({ CRON_SECRET: `${secret}\n`, GEMINI_API_KEY: undefined, AI_MODEL_URL: undefined }, async (base) => {
+    assert.equal((await call(base)).status, 401);
+    assert.equal((await call(base, 'Bearer wrong')).status, 401);
+    assert.equal((await call(base, `Bearer ${secret}`)).status, 503, 'no GEMINI_API_KEY');
+  });
+  const before = calls.unread;
+  await withServer({ CRON_SECRET: secret, GEMINI_API_KEY: 'k', AI_MODEL_URL: undefined }, async (base) => {
+    const res = await call(base, `Bearer ${secret}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const body = await res.json();
+    assert.deepEqual([body.saved, body.remaining, body.wait], [0, 0, 30]);
+  });
+  assert.equal(calls.unread, before + 1);
+  // The COLLECT_TOKEN header is not a way in.
+  await withServer({ CRON_SECRET: secret, COLLECT_TOKEN: 'correct-horse-battery-staple', GEMINI_API_KEY: 'k' }, async (base) => {
+    assert.equal((await post(base, '/admin/ai-tag', 'correct-horse-battery-staple')).status, 401);
   });
 });
 

@@ -35,6 +35,7 @@ const { classifyGermanSponsorship } = require('../services/sponsorship-de');
 const { employerFromApplyUrl } = require('../collectors/getro');
 const { stripHtml, cleanCompanyName, storedLevelFlags } = require('../services/normalize');
 const { CONFIG } = require('../config');
+const { tagKey } = require('../services/tag-key');
 
 const APPLY = process.argv.includes('--apply');
 const COUNTRY = (() => {
@@ -74,13 +75,11 @@ function derive(row) {
   // re-capture alone can't repair it.
   const company_name = cleanCompanyName(row.company_name);
   row = { ...row, company_name };
-  // With AI tagging on, stored sponsorship may be the model's verdict
-  // (src/services/ai-tagger.js): keep it, as for curated sources.
-  // Germany rows were stored with the US verdict (H-1B filings) before
-  // sponsorship-de.js existed, and the tagger has been unreachable, so they're
-  // re-read from the posting whatever AI_TAGGING says.
+  // A sponsorship the AI read from this very text (ai_tag_key, migration 028;
+  // POST /admin/ai-tag) is the model's verdict: keep it, as for curated
+  // sources. The AI reads only US rows.
   const curated =
-    CURATED_SPONSORSHIP_SOURCES.includes(row.source) || (process.env.AI_TAGGING === 'true' && !german(row));
+    CURATED_SPONSORSHIP_SOURCES.includes(row.source) || (!german(row) && row.ai_tag_key === tagKey(row.job_title, row.description));
   // Getro rows need the apply-URL employer as a second USCIS key, exactly as
   // the collector supplies it (see employerFromApplyUrl) — without it the dry
   // run proposed downgrading 279 Getro rows from YES to UNKNOWN.
@@ -251,7 +250,7 @@ async function runPg() {
       // eslint-disable-next-line no-await-in-loop
       const { rows } = await pool.query(
         `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-                is_entry_level, is_mid_level, is_senior, country, title_en, description_en
+                is_entry_level, is_mid_level, is_senior, country, title_en, description_en, ai_tag_key
            FROM jobs WHERE ($3::text IS NULL OR country = $3) ORDER BY id LIMIT $1 OFFSET $2`,
         [BATCH, offset, COUNTRY],
       );
@@ -348,7 +347,7 @@ function runSqlite() {
 
   const select = db.prepare(
     `SELECT id, job_title, description, company_name, source, apply_url, sponsorship, restriction, yoe_min,
-            is_entry_level, is_mid_level, is_senior, country, title_en, description_en
+            is_entry_level, is_mid_level, is_senior, country, title_en, description_en, ai_tag_key
        FROM jobs WHERE (@country IS NULL OR country = @country) ORDER BY id LIMIT @limit OFFSET @offset`,
   );
   const samples = new Map();

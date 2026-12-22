@@ -6,6 +6,9 @@
   "functions": {
     "api/server.rs": {
       "maxDuration": 30
+    },
+    "api/index.js": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

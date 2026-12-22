@@ -2,10 +2,10 @@
 > READ THIS FIRST before reading or editing any file in this folder. Indexed 2026-12-17 @ 7177e42.
 
 ## Purpose
-Bash helpers called by the workflows in `../workflows/`: the slot gate that gives collects a strict 3-hour cadence on top of GitHub's unreliable cron, and three loops that drive the live site's cron endpoints (alerts, job embeddings, board AI check) in small, paced batches.
+Bash helpers called by the workflows in `../workflows/`: the slot gate that gives collects a strict 3-hour cadence on top of GitHub's unreliable cron, and four loops that drive the live site's cron endpoints (alerts, job embeddings, board AI check, AI job tags) in small, paced batches.
 
 ## How it fits
-- **Called by:** `due.sh` from collect/workday/workday-wide/scrape workflows; `send-alerts.sh`, `embed-jobs.sh`, `board-check.sh` from collect.yml (after the collect) and from the on-demand alerts/embed/board-check workflows.
+- **Called by:** `due.sh` from collect/workday/workday-wide/scrape workflows; `send-alerts.sh`, `embed-jobs.sh`, `board-check.sh` from collect.yml (after the collect) and from the on-demand alerts/embed/board-check workflows; `ai-tag.sh` from `ai-tag.yml`.
 - **Calls:** `due.sh` uses `gh run list` / `gh api` (needs `GH_TOKEN`, `GITHUB_REPOSITORY`, `actions: read`). The other three `curl` the Vercel site: `POST $SITE_URL/api/cron/{alerts,embed,board-check}` with `Authorization: Bearer $CRON_SECRET` (Rust handlers in `crates/api/src/{alerts,semantic,board_check}.rs`); they need `jq`.
 - **Data in/out:** replies are JSON like `{remaining, wait, capped, error}`; scripts log only status and body, never the secret.
 
@@ -15,6 +15,7 @@ Bash helpers called by the workflows in `../workflows/`: the slot gate that give
 | `due.sh` | Decides if this trigger should do the work: time is cut into `<slot minutes>` slots from midnight UTC; due when no real run of `<step name>` has started this slot, or the slot's run failed at least `<retry>` minutes ago | `due.sh <workflow file> <step name> <slot min> <retry min>`; writes `due=true\|false` to `$GITHUB_OUTPUT` | Callers pass `180 55`. A run counts only if the named step concluded success/failure (a trigger that skipped itself is ignored). Step name must match the workflow's step text exactly |
 | `send-alerts.sh` | Runs due job alerts: up to 20 calls of `POST /api/cron/alerts`, 30 s apart, until `remaining` is 0 | env `CRON_SECRET`, `SITE_URL` | No `CRON_SECRET` -> exits 0 ("no alerts sent"). Retries 3x on timeout/5xx; 401 = secret mismatch with Vercel, 404 = secret unset or under 16 chars (both fail the step with `::error::`) |
 | `embed-jobs.sh` | Embeds new/changed jobs for the AI resume match: `POST /api/cron/embed` repeatedly up to `MAX_CALLS` (default 4), sleeping the reply's `wait` (min 30 s; 65 for Gemini) | env `CRON_SECRET`, `SITE_URL`, `MAX_CALLS` | Never fails the step (`set -uo pipefail`, always exits 0 on provider limits/cap/503). 503 = no AI key or migration 020/021 missing |
+| `ai-tag.sh` | AI role/sponsorship tags: `POST $SITE_URL/admin/ai-tag` (Node API, not `/api/cron`) up to `MAX_CALLS` (default 40), sleeping the reply's `wait` (min 30 s) | env `CRON_SECRET`, `SITE_URL`, `MAX_CALLS` | Never fails the step. Stops when nothing is left, `quota` (every model's daily quota), model unreachable with nothing tagged, 3 failures in a row; 404 = no/short `CRON_SECRET` on Vercel, 401 = mismatch (warning), 503 = no `GEMINI_API_KEY`, 502 = model refused the key |
 | `board-check.sh` | Board AI check: `POST /api/cron/board-check` up to `MAX_CALLS` (default 10; collect uses 6, the workflow default is 120), waits >=30 s (default 40) | env `CRON_SECRET`, `SITE_URL`, `MAX_CALLS` | Never fails the step. Stops on 429/413/refused, 3 failures in a row, daily cap (`BOARD_CHECKS_PER_DAY`) or nothing left. 503 = no `GROQ_API_KEY` or migration 022 missing |
 
 ## Subfolders
