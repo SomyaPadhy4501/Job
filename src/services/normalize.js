@@ -585,6 +585,14 @@ const MANAGEMENT_REJECT = [
   /\bchief\b/, // "Programs Chief Engineer", "Chief of Staff", etc.
 ];
 
+// A level number right after the role word ("Software Engineer 3", "SDE-2",
+// "Engineer II"), not a count that follows it: Comcast's "C++ Software
+// Engineer - 2 Days ONSITE" is no Engineer 2. `\b` after the digit keeps "3D"
+// and "5G" out.
+const NOT_A_COUNT = String.raw`(?![\s-]*(?:\+|days?|years?|yrs?|months?|weeks?|hours?|hrs?|shifts?|nights?|weekends?|openings?|positions?|roles?|locations?|offices?|sites?)\b)`;
+const roleNumeral = (numerals) =>
+  new RegExp(String.raw`\b(engineer|developer|scientist|sde|swe)(?:\s*-\s*|\s+)?(${numerals})\b${NOT_A_COUNT}`, 'i');
+
 // "II" is not here: at most companies it means 1-3 years, the user's range.
 const SENIORITY_WORDS = [
   // "Member of Technical Staff" is a level-less title at AI labs, not Staff.
@@ -592,9 +600,8 @@ const SENIORITY_WORDS = [
   /\blead\b/, /\barchitect\b/,
   /\s(iii|iv|v|vi)\b/i, // space + III/IV/…
   /\s-\s*(iii|iv|v|vi)\b/i,
-  // Numeric level 3+: "Software Engineer 3", "SDE3". The same rung as III,
-  // which was already here. `\b` after the digit keeps "3D" and "5G" out.
-  /\b(engineer|developer|scientist|sde|swe)\s*[3-6]\b/i,
+  // Numeric level 3+: "Software Engineer 3", "SDE3". The same rung as III.
+  roleNumeral('[3-6]'),
 ];
 
 // Entry-level title words. "Associate" counts only in front of the role
@@ -606,14 +613,14 @@ const ENTRY_POSITIVE = [
   /\b(early[\s-]career|early\s+in\s+career)\b/, /\buniversity\s+(hire|grad|program|student)\b/,
   /\bentry[\s-]level\b/, /\bjunior\b/, /\bjr\.?\b/,
   /\bassociate\s+(?:software|data|machine|ml|ai|cloud|back[\s-]?end|front[\s-]?end|full[\s-]?stack|devops|site|security|mobile|ios|android|web|applications?|platform|systems?|engineer|developer|scientist|programmer|research)\b/,
-  /\b(engineer|developer|scientist|sde|swe)\s*-?\s*(i|1)\b/i,
+  roleNumeral('i|1'),
   /\bgraduate\s+(engineer|developer)\b/, /\bapprentice(ship)?\b/, /\btrainee\b/, /\bresiden(t|cy)\b/,
 ];
 
 // Explicit mid-level (1-3 YOE) signals. Used to stamp an is_mid_level flag so
 // the UI can show a "mid" pill and users can filter by level.
 const MID_POSITIVE = [
-  /\b(engineer|developer|scientist|sde|swe)\s*-?\s*(ii|2)\b/i,
+  roleNumeral('ii|2'),
   /\bmid[\s-]?(level|career)\b/,
   /\b(1|2)\s*-\s*(2|3|4)\s+years?\b/i,
 ];

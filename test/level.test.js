@@ -151,7 +151,7 @@ test('spelled-out years count: "four (4) years", "five or more years"', () => {
   assert.strictEqual(experienceProfile('At least a year of hands-on experience with React.').required, 1);
 });
 
-test('the main requirement: every required number counts, alternatives and preferred lines do not', () => {
+test('the main requirement: every required number counts; alternative paths never, preferred lines only when nothing is required', () => {
   const req = (text) => experienceProfile(text).required;
   // Google "Senior Software Engineer": minimum 5, 3 and 1 years; preferred 5 and 1.
   assert.strictEqual(req("Minimum qualifications: Bachelor's degree or equivalent practical experience. 5 years of experience in object-oriented programming with Java, C++, or Python. 3 years of experience testing, maintaining, or launching software products. 1 year of experience with software design and architecture. Preferred qualifications: Master's degree or PhD in Computer Science. 1 year of experience in a technical leadership role."), 5);
@@ -169,7 +169,8 @@ test('the main requirement: every required number counts, alternatives and prefe
   assert.strictEqual(req('Requirements: 0-1 years of experience in software development. Nice to have: 3+ years of experience with Go.'), 0);
   assert.strictEqual(req('1+ years of experience with Python. 3+ years of experience with Go preferred.'), 1);
   assert.strictEqual(req('Ideally you have 4+ years of experience. You have 2+ years of professional experience with TypeScript.'), 2);
-  assert.strictEqual(req('Basic Qualifications: Experience with Java. Preferred Qualifications: 3+ years of experience with AWS.'), null);
+  // Years only under Preferred are all the posting says about experience.
+  assert.strictEqual(req('Basic Qualifications: Experience with Java. Preferred Qualifications: 3+ years of experience with AWS.'), 3);
   // A side skill doesn't lower the bar: Artemis "Senior Software Engineer".
   assert.strictEqual(req('Qualifications 6+ years of professional software engineering experience building and operating production systems. 1+ years with AI coding tools.'), 6);
 });
@@ -181,6 +182,36 @@ test('numbers about the company, a contract or a comparison are not experience',
   assert.strictEqual(req('Location: Plano, TX Contract Duration: 1 year Pay Rate: depending on experience. 9+ years of experience in enterprise application development.'), 9);
   assert.strictEqual(req('With 20+ years of experience, Acme is the leader in payments. 2+ years of experience with Go.'), 2);
   assert.strictEqual(req('Employees are eligible for a sabbatical after 5 years. 0-2 years of experience required.'), 0);
+  // Sierra "Software Engineer, Agent": stored as 20 years.
+  assert.strictEqual(req('Sierra was co-founded by Bret Taylor and Clay Bavor who first met while working together at Google over 20 years ago. Bret currently serves as Chairman of the Board of Open AI. Previously, he was co-CEO of Salesforce and CTO of Facebook. Clay spent 18 years at Google, where he most recently led Google Labs.'), null);
+});
+
+// The rows below are from the 2026-12-21 backfill dry run, where the first
+// version of the main-requirement reading got them wrong.
+test("a path without a bachelor's never sets the bar, even beside a bachelor's that states no years", () => {
+  const req = (text) => experienceProfile(text)?.required ?? null;
+  // Visa "Software Engineer, Agentic Developer": read as 3 (senior); the 3 years replace the degree.
+  assert.strictEqual(req("Qualifications Basic Qualifications: Bachelor's degree, OR 3+ years of relevant work experience. Preferred Qualifications: Bachelor's degree in Computer Science, Information Technology, Engineering, or a related field (recent graduates welcome), or equivalent practical experience. 1–2 years of experience in software development, automation, IT support engineering, or a related technical field; internships, co-ops, and"), 1);
+  // pae "Software Engineer 2": read as 9, the GED path.
+  assert.strictEqual(req("Minimum Education: Master's degree in Computer Science, Software Engineering, Information Systems, or related field and two (2) years of relevant experience OR Bachelor's degree in the same fields and five (5) years of relevant experience OR Associate's degree (or 18 semester hours of military coursework/training in a computer-related field) and seven (7) years of relevant experience OR High school diploma/GED and nine (9) years of relevant experience"), 5);
+  // Shaped like pae's "Software Engineer 1": only the longer paths state years.
+  assert.strictEqual(req("Minimum Education: Bachelor's degree in Computer Science OR Associate's degree and two (2) years of relevant experience OR High school diploma/GED and four (4) years of relevant experience"), null);
+  // An "or" that offers no degree path: Intuitive "Staff Software Engineer" asks 8.
+  assert.strictEqual(req("Required Education and Training: Solid quantitative background in Computer Science, Engineering, Physics, Math, or 8–10+ years of hands-on experience in a technically demanding role. Minimum a bachelor's or master's degree in computer science."), 8);
+});
+
+test('preferred years decide when the required lines ask none, and a requirement stops at the next heading', () => {
+  const req = (text) => experienceProfile(text)?.required ?? null;
+  // Anthropic "Security Software Engineer, Claude Code": lost its senior flag.
+  assert.strictEqual(req("You may be a good fit if you have Bachelor's degree in Computer Science or equivalent industry experience Strong programming skills in at least one language such as TypeScript, Rust, Go or C/C++. Preferred qualifications At least 8 years of software engineering experience with deep security expertise"), 8);
+  // Uber "Software Engineer II - Matching Platform": a degree or a 3-year path, then preferred 3+.
+  assert.strictEqual(req("Basic Qualifications Bachelor's degree or equivalent in Computer Science, Engineering, Mathematics or related field OR 3-year full-time Software Engineering work experience, WHICH INCLUDES 3-year total technical software engineering experience in one or more of the following areas: Programming language (e.g. C, C++, Java, Python, or Go). Preferred Qualifications 3+ years of technical software engineering experience in one or more of the following areas"), 3);
+  // SpaceX "Security Engineer, Kubernetes": the 3 years are basic, not preferred.
+  const spacex = 'BASIC QUALIFICATIONS: 3+ years in platform security, Kubernetes security, or offensive security against production infrastructure PREFERRED SKILLS AND EXPERIENCE: Deep knowledge of pod and workload security';
+  assert.strictEqual(req(spacex), 3);
+  assert.strictEqual(req(`${spacex}. 5+ years of experience with Go.`), 3, 'a preferred 5 does not replace the basic 3');
+  // Amazon's "do not meet all of the preferred qualifications" is prose, not a heading.
+  assert.strictEqual(req('Even if you do not meet all of the preferred qualifications and skills listed in the job below, we encourage candidates to apply. - 1+ years of non-internship professional software development experience - Experience programming with at least one software programming language. Preferred Qualifications: - 3+ years of full software development life cycle experience'), 1);
 });
 
 test('title words: seniority beats a trailing "I"; "Associate" counts only before the role', () => {
@@ -197,6 +228,21 @@ test('title words: seniority beats a trailing "I"; "Associate" counts only befor
   assert.strictEqual(level('SDE II'), 'mid');
   assert.strictEqual(level('Software Engineer III'), 'senior', 'rung III with nothing in range');
   assert.strictEqual(level('Junior Software Engineer', 'Requirements: 2+ years of experience with Python.'), 'mid', 'the stated years decide');
+});
+
+test('a number after the role word is a level only when it is not a count', () => {
+  const level = (job_title) => levelOfRow({ job_title, description: 'Build services.' }).level;
+  // Comcast/FreeWheel: read as "Engineer 2", a mid-level rung, in the 2026-12-21 dry run.
+  assert.strictEqual(level('C++ Software Engineer - 2 Days ONSITE - Reston, VA - FreeWheel'), null);
+  assert.strictEqual(level('Backend C++ Software Engineer - 2 Days ONSITE - Chicago, IL - FreeWheel'), null);
+  assert.strictEqual(level('Software Engineer - 1 Year Contract'), null);
+  assert.strictEqual(level('Software Engineer 4 Days Onsite'), null);
+  assert.strictEqual(level('SDE-2'), 'mid');
+  assert.strictEqual(level('Software Engineer II - Backend'), 'mid');
+  assert.strictEqual(level('SWE-1, Payments'), 'entry');
+  assert.strictEqual(level('Software Engineer 3 - Platform'), 'senior');
+  assert.strictEqual(level('SDE-3'), 'senior');
+  assert.strictEqual(level('Software Engineer, 3D Graphics'), null);
 });
 
 test('every reading gives at most one level', () => {

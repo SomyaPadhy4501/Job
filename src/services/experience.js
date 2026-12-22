@@ -194,13 +194,16 @@ function readMentions(t) {
 // Preferred / nice-to-have sections list what would help; required / minimum /
 // basic ones list what is asked. The preferred alternatives come first, so
 // "Preferred Qualifications" is not read as the bare "Qualifications".
+// Not after an article or "meet": Amazon's "Even if you do not meet all of the
+// preferred qualifications and skills listed in the job below" is prose.
+const NOT_PROSE = String.raw`(?<!\b(?:the|of|all|our|these|those|any|meet|meets|meeting)\s+)`;
 const HEADINGS = new RegExp(
   [
-    String.raw`(?<pref>\b(?:preferred|desired|desirable|bonus|nice[\s-]to[\s-]have|good[\s-]to[\s-]have)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|points|education)\b` +
+    String.raw`(?<pref>${NOT_PROSE}\b(?:preferred|desired|desirable|bonus|nice[\s-]to[\s-]have|good[\s-]to[\s-]have)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|points|education)\b` +
       String.raw`|\bnice[\s-]to[\s-]haves?\b|\bbonus\s+points\b|\bpluses\s*:|\beven\s+better\s+if\b|\bextra\s+credit\b` +
       String.raw`|\b(?:what\s+)?(?:will|would|could|might)\s+(?:make|set)\s+you\s+(?:stand\s+out|apart)\b|\bwhat\s+sets\s+you\s+apart\b|\bstand\s+out\s+(?:if|with)\b` +
       String.raw`|\b(?:preferred|bonus|plus|desired)\s*:|\bwe(?:'|’)?d\s+love\s+(?:it\s+)?if\b|\bit(?:'|’)?s\s+a\s+(?:big\s+)?plus\s+if\b)`,
-    String.raw`(?<req>\b(?:required|minimum|basic|must[\s-]have|key|essential|core|mandatory)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|education)\b` +
+    String.raw`(?<req>${NOT_PROSE}\b(?:required|minimum|basic|must[\s-]have|key|essential|core|mandatory)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|education)\b` +
       String.raw`|\b(?:qualifications?|requirements?)\s*:|\bwhat\s+you(?:'|’)?ll\s+(?:need|bring)\b|\bwhat\s+you\s+(?:need|bring|have)\b` +
       String.raw`|\bwhat\s+(?:we(?:'|’)?re|we\s+are)\s+looking\s+for\b|\bwho\s+you\s+are\b|\babout\s+you\b|\byou\s+(?:have|bring|should\s+have|will\s+have)\s*:` +
       String.raw`|\bmust[\s-]haves?\b|\byour\s+(?:background|experience|qualifications|profile|skills)\s*:|\b(?:the\s+)?ideal\s+candidate\b)`,
@@ -266,9 +269,26 @@ const ADVANCED_AFTER =
 // "…; or PhD with 3+ years", "OR Master's Degree in … AND 1+ year(s)".
 const OR_ADVANCED =
   /\bor\s+(?:an?\s+|the\s+|with\s+an?\s+)?(?:master|m\.\s?s\.|ms\b|ph\.?\s?d|doctor|advanced|graduate)[^.;]{0,100}$/i;
-// The longer path for candidates without a degree.
-const NO_DEGREE =
-  /\b(?:without\s+(?:an?\s+|the\s+)?(?:[\w'’]+\s+)?degree|in\s+lieu\s+of\s+(?:an?\s+)?(?:[\w'’]+\s+)?degree|instead\s+of\s+(?:an?\s+)?degree|no\s+degree)\b/i;
+// Credentials below a bachelor's, whose paths ask more years: "OR High school
+// diploma/GED and four (4) years of relevant experience" (pae).
+const LOWER_DEGREE = /\b(?:high\s+school|ged|h\.?s\.?\s+diploma|associate(?:['’]?s)?\s+degree)\b/i;
+// The longer path for candidates without a bachelor's.
+const NO_DEGREE = new RegExp(
+  String.raw`\b(?:without\s+(?:an?\s+|the\s+)?(?:[\w'’]+\s+)?degree|in\s+lieu\s+of\s+(?:an?\s+)?(?:[\w'’]+\s+)?degree|instead\s+of\s+(?:an?\s+)?degree|no\s+degree)\b|` +
+    LOWER_DEGREE.source,
+  'i',
+);
+
+// Where the last match of `re` in `s` starts, or -1.
+function lastMatch(re, s) {
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+  let at = -1;
+  for (let m; (m = g.exec(s)) !== null;) {
+    at = m.index;
+    if (m[0] === '') g.lastIndex += 1;
+  }
+  return at;
+}
 const OPTION_LABEL = /\boption\s*(?:\d|[a-d]\b|one|two|three)\s*[:.)\-–]/i;
 
 // The posting's main requirement in years, or null when it asks for none.
@@ -282,13 +302,25 @@ function mainRequirement(t, mentions) {
     }
     return kind;
   };
+  // A requirement's words stop at a heading: SpaceX's "BASIC QUALIFICATIONS:
+  // 3+ years in platform security … PREFERRED SKILLS AND EXPERIENCE: …" ran on
+  // into the next heading and read as a preferred line.
+  const headingAfter = (i) => marks.find((k) => k.index >= i)?.index ?? t.length;
+  const headingBefore = (i) => marks.reduce((end, k) => (k.end <= i ? Math.max(end, k.end) : end), 0);
   const read = mentions.map((m, i) => {
-    const prevEnd = i > 0 ? mentions[i - 1].end : 0;
-    const nextStart = i + 1 < mentions.length ? mentions[i + 1].index : t.length;
+    const prevEnd = Math.max(i > 0 ? mentions[i - 1].end : 0, headingBefore(m.index));
+    const nextStart = Math.min(i + 1 < mentions.length ? mentions[i + 1].index : t.length, headingAfter(m.end));
     const before = clauseBefore(t, m.index, prevEnd);
     const after = clauseAfter(t, m, nextStart);
     const lead = t.slice(Math.max(prevEnd, m.index - 160), m.index);
-    const bachelor = BACHELOR.test(before);
+    // The degree these years go with. A bachelor's named in the clause is that
+    // path ("Bachelor's degree AND 4+ years"), unless the years replace it
+    // ("Bachelor's degree, OR 3+ years", Visa) or go with a lower credential
+    // named after it ("… OR Associate's degree and 2 years").
+    const bachelorAt = lastMatch(BACHELOR, before);
+    const degreeOr = (bachelorAt >= 0 || ADVANCED.test(before)) && /\bor\s*$/i.test(before);
+    const lowerPath = lastMatch(LOWER_DEGREE, before) > bachelorAt;
+    const bachelor = bachelorAt >= 0 && !degreeOr && !lowerPath;
     return {
       ...m,
       section: sectionAt(m.index),
@@ -296,34 +328,59 @@ function mainRequirement(t, mentions) {
       after,
       lead,
       bachelor,
-      advanced: (!bachelor && ADVANCED.test(before)) || ADVANCED_AFTER.test(after),
+      advanced: (!bachelor && !degreeOr && !lowerPath && ADVANCED.test(before)) || ADVANCED_AFTER.test(after),
+      noDegree: degreeOr || lowerPath || NO_DEGREE.test(before + after),
       preferred: PREFERRED_AFTER.test(after) || PREFERRED_BEFORE.test(before),
     };
   });
 
+  // A bachelor's degree named anywhere is the path a degree-holder takes, even
+  // when it states no years: in Visa's "Bachelor's degree, OR 3+ years of
+  // relevant work experience" the 3 years are the way in without one.
+  const degreeNamed = BACHELOR.test(t);
+
+  // The years one list of mentions asks: the highest of its main path, or null
+  // when every number in it belongs to an alternative path.
+  const mainOf = (pool) => {
+    if (!pool.length) return null;
+    // Alternative paths. A higher degree's shorter path is one when it is
+    // offered beside another ("or …", or a bachelor's path in the same
+    // posting); alone, it is the requirement (Peloton: "Master's degree … and
+    // four (4) years"). A path without a bachelor's is one beside a bachelor's.
+    const anyBachelor = pool.some((m) => m.bachelor);
+    const advancedPath = (m) => m.advanced && (anyBachelor || OR_ADVANCED.test(m.lead) || ADVANCED_AFTER.test(m.after));
+    // A bare "or" before the years marks one only beside a bachelor's path that
+    // states years ("Bachelor's and 2 years, or 4 years"): Intuitive's "Solid
+    // quantitative background in Computer Science, …, Math, or 8–10+ years" is
+    // the requirement.
+    const noDegreePath = (m) =>
+      !m.bachelor && !m.advanced && (anyBachelor || degreeNamed) &&
+      (m.noDegree || OPTION_LABEL.test(m.before) || (anyBachelor && /\bor\s*$/i.test(m.lead)));
+    const main = pool.filter((m) => !advancedPath(m) && !noDegreePath(m));
+    if (main.length) {
+      const strong = main.filter((m) => m.strong);
+      return Math.max(...(strong.length ? strong : main).map((m) => m.n));
+    }
+    // Every number is a degree path. Higher degrees only ("Master's and 4
+    // years, or PhD and 2"): the lowest degree's path is the main one, and it
+    // asks the most years. Only paths without a bachelor's: a degree-holder is
+    // asked for no years.
+    const degreePaths = pool.filter((m) => m.advanced);
+    return degreePaths.length ? Math.max(...degreePaths.map((m) => m.n)) : null;
+  };
+
   // Required sections when the posting has them, else everything outside its
-  // preferred ones. Optional lines never count.
+  // preferred ones; optional lines never count. When those ask for no years,
+  // the rest (preferred lines) is all the posting says about experience:
+  // SpaceX, Amazon and Google list every number under Preferred, and a
+  // "Preferred: 5+ years" role is no entry-level one.
   const asked = (list) => list.filter((m) => !m.preferred);
   let pool = asked(read.filter((m) => m.section === 'req'));
   if (!pool.length) pool = asked(read.filter((m) => m.section !== 'pref'));
-  if (!pool.length) return null;
-
-  // Alternative paths. A higher degree's shorter path is one when it is offered
-  // beside another ("or …", or a bachelor's path in the same posting); alone,
-  // it is the requirement (Peloton: "Master's degree … and four (4) years").
-  const anyBachelor = pool.some((m) => m.bachelor);
-  const alternative = (m) =>
-    (m.advanced && (anyBachelor || OR_ADVANCED.test(m.lead) || ADVANCED_AFTER.test(m.after))) ||
-    (!m.bachelor && anyBachelor && (NO_DEGREE.test(m.before + m.after) || OPTION_LABEL.test(m.before) || /\bor\s*$/i.test(m.lead)));
-  const main = pool.filter((m) => !alternative(m));
-  if (!main.length) {
-    // Every requirement is a degree path: the lowest degree's is the main one,
-    // and it asks the most years.
-    const degreePaths = pool.filter((m) => m.advanced);
-    return degreePaths.length ? Math.max(...degreePaths.map((m) => m.n)) : Math.min(...pool.map((m) => m.n));
-  }
-  const strong = main.filter((m) => m.strong);
-  return Math.max(...(strong.length ? strong : main).map((m) => m.n));
+  const required = mainOf(pool);
+  if (required != null) return required;
+  const counted = new Set(pool);
+  return mainOf(read.filter((m) => !counted.has(m)));
 }
 
 // Every stated requirement, summarised:
