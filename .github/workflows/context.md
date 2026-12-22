@@ -12,7 +12,7 @@ All GitHub Actions workflows (17): CI, the scheduled data pipeline (collect, wor
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `ci.yml` | On every push/PR to any branch: `npm ci` (root, scraper, web), `vite build`, `node --check` over `src api scraper/src`, `npm test` | triggers: push `**`, pull_request `**`; 10 min | Node 22. Only job that executes the classifier tests |
+| `ci.yml` | On every push/PR to any branch: `npm ci` (root, scraper, web, agent), `vite build`, `node --check` over `src api scraper/src`, `npm test` | triggers: push `**`, pull_request `**`; 10 min | Node 22. Only job that executes the classifier tests |
 | `rust.yml` | Rust fmt, clippy `-D warnings`, `cargo test --workspace` against pgvector pg17 with all migrations applied twice | triggers: push/PR when `crates/**`, `api/server.rs`, `Cargo.*`, `migrations/**` or this file change; 20 min | Local test DB creds only (`postgres:postgres`); no repo secrets |
 | `collect.yml` | Main 3-hourly collect: `npm run collect`, then send-alerts, embed-jobs (continue-on-error), board-check (6 calls) | cron `11,41 * * * *` + gated dispatch; 75 min; concurrency `collect` | Env: `DATABASE_URL`, `REQUIRE_DATABASE_URL=1`, `FETCH_MINUTES=45`, `FILTER_US/FILTER_SOFTWARE`, `ENTRY_LEVEL_MODE=permissive`, `RETENTION_DAYS=45`, `VISIBLE_DAYS=30`, Adzuna + MINA keys, `CRON_SECRET`; repo vars `AI_TAGGING`, `MINA_*` |
 | `workday.yml` | Listed Workday employers apart from main collect: `npm run collect -- --cadence workday --rotate` | cron `17,47 * * * *` + gated; 100 min; `FETCH_MINUTES=85` | R-G6: do not fold back into collect (Cloudflare failed 244/256 inside it) |
