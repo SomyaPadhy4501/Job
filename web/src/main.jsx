@@ -13,6 +13,7 @@ import './styles.css';
 import './account.css';
 import { SITE_HOST } from './site.js';
 import { startErrorReporting } from './telemetry.js';
+import { watchForDeploy } from './version.js';
 
 // Uncaught errors and failed server calls go to the dashboard (telemetry.js).
 startErrorReporting();
@@ -77,3 +78,6 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
 }
+
+// Automatically reload open tabs when a new GitHub push finishes deploying.
+watchForDeploy();

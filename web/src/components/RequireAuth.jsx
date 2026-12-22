@@ -1,4 +1,4 @@
-import { useAccount } from '../account.js';
+import { useAccount, useSignOut } from '../account.js';
 import SignIn from './SignIn.jsx';
 
 export default function RequireAuth({ children, reason }) {
@@ -12,6 +12,18 @@ export default function RequireAuth({ children, reason }) {
 /// Shown when the server answers `reauth`: sensitive actions need a sign-in
 /// from the last few minutes.
 export function ReauthNotice({ error, onDone }) {
+  const signOut = useSignOut();
   if (error?.code !== 'reauth') return null;
-  return <SignIn title="Confirm it's you" reason={error.message} onDone={onDone} />;
+  return (
+    <div className="reauth-box">
+      <SignIn title="Confirm it's you" reason={error.message} onDone={onDone} />
+      <p className="muted small">
+        Button not opening?{' '}
+        <button type="button" className="link-button" onClick={() => signOut(false)}>
+          Sign out and sign back in
+        </button>{' '}
+        (keeps this page).
+      </p>
+    </div>
+  );
 }
