@@ -28,7 +28,6 @@ All SQL of the backend, one module per table family. Functions are `async fn nam
 | `pairing.rs` | Agent installer pairing (migration 027): pending pairings by hashed code and secret | `create`, `approve`, `Claim` (`Gone`/`Waiting`/`Approved(user)`), `claim` (deletes on approval or expiry), `delete_expired` | No keys stored; approval sets `user_id`; claim is once |
 | `alexa.rs` | Alexa account linking (migration 025): codes and linked accounts | `CodeKind`, `create_code`, `take_code`, `drop_link_codes`, `Link`, `list_links`, `create_link`, `refreshing`, `renew_link`, `unlink`, `delete_expired` | Only hashes of codes/refresh tokens stored; access token is an `api_tokens` row scope `alexa` |
 | `workday.rs` | Workday login blob (migration 010) | `WorkdayLogin`, `workday_login`, `put_workday_login`, `delete_workday_login` | Encrypted; only date in clear (R-E10) |
-| `cloud.rs` | Cloud auto-apply state per user (migration 029, `cloud_agents`) | `CloudAgent`, `get`, `enable` (upsert, stores the encrypted secrets), `disable` (clears them), `record_run` (last run id/time or error) | **Not wired yet:** `lib.rs` does not declare `mod cloud`, so it is not compiled. Secrets are an opaque `Field::CloudAgent` blob |
 
 ## Subfolders
 none

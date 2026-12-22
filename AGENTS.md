@@ -22,7 +22,7 @@ Non-negotiables in 20 seconds:
    `DATA_KEYS` loses all encrypted user data. Tailored resumes live on users'
    devices only, never the server.
 5. Migrations additive + idempotent, applied **before** deploying code that
-   reads them (head: 029; two `021_` files). Push `main` first, then branch.
+   reads them (head: 028; two `021_` files). Push `main` first, then branch.
    Stage named files only; check `git status` — uncommitted work is the owner's.
 6. US + Germany only. Interns/managers dropped; all levels kept, senior = flag.
    Level from posting text, no per-employer exceptions.
