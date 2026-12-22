@@ -190,7 +190,8 @@ async function requestModel(posting, options, correction) {
     const model = live.reduce((a, b) => (b.nextAt < a.nextAt ? b : a));
     const start = Math.max(Date.now(), model.nextAt);
     if (start >= until) {
-      throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError' });
+      // The budget, not an outage: every model's next slot is past it.
+      throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError', budget: true });
     }
     // The slot is taken before waiting, so requests running side by side
     // (ai-tagger.js) can't both take it.

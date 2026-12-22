@@ -115,8 +115,13 @@ async function tagStored({ store, options, budgetMs, limit, since, infer, onTag,
         stop = true;
         return;
       }
-      // Cut off by this call's own budget: left for the next call.
-      if (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS) { stats.asked--; return; }
+      // Cut off by this call's own budget, or no model slot left inside it:
+      // left for the next call, and no outage.
+      if (err.budget || (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS)) {
+        stats.asked--;
+        if (err.budget) stop = true;
+        return;
+      }
       if (OUTAGE.test(err.message) || err.name === 'TimeoutError') {
         stats.asked--;
         stats.unavailable = true;

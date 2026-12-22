@@ -106,6 +106,12 @@ test('an outage or spent quota stops the call and leaves the rest unread', async
 
   await assert.rejects(run(rows, { infer: async () => { throw new Error('Model HTTP 401 (x)'); } }), /GEMINI_API_KEY/);
 
+  // No model slot left inside the budget (a resting model): the call ends, no outage.
+  const resting = await run(rows, {
+    infer: async () => { throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError', budget: true }); },
+  });
+  assert.deepEqual([resting.stats.unavailable, resting.stats.asked, resting.saved.length], [false, 0, 0]);
+
   // The call's own budget: postings it didn't reach stay unread.
   const late = await run(rows, {
     budgetMs: 3500,
