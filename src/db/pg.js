@@ -12,7 +12,7 @@
 const { Pool } = require('pg');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
-const { windows, historyCutoff } = require('./reposts');
+const { windows, historyCutoff, pastRetention } = require('./reposts');
 const { VERSION: TAG_VERSION } = require('../services/tag-key');
 
 let pool = null;
@@ -111,6 +111,12 @@ async function upsertJob(job, client) {
   }
 
   const history = await trackHistory(db, job, !existing);
+
+  // Retention (CONFIG.retentionDays): an undated role first seen before the
+  // window isn't stored again once deleted; its history row is still kept.
+  if (!existing && !job.date_posted && pastRetention(history.first_seen_at, CONFIG.retentionDays)) {
+    return { inserted: 0, updated: 0 };
+  }
 
   if (existing) {
     // A re-fetch that comes back without a description (a rate-limited detail
@@ -317,7 +323,7 @@ async function pruneStaleJobs(days) {
   const { rowCount } = await getPool().query(
     `DELETE FROM jobs
       WHERE (date_posted IS NOT NULL AND date_posted < $1)
-         OR (date_posted IS NULL     AND first_seen_at < $1)`,
+         OR (date_posted IS NULL     AND COALESCE(listed_since, first_seen_at) < $1)`,
     [cutoff],
   );
   await getPool().query('DELETE FROM job_history WHERE last_seen_at < $1', [historyCutoff()]);

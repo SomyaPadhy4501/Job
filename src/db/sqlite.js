@@ -5,7 +5,7 @@ const fs = require('fs');
 const Database = require('better-sqlite3');
 const { CONFIG } = require('../config');
 const { DISQUALIFYING_SQL } = require('../services/clearance');
-const { windows, historyCutoff } = require('./reposts');
+const { windows, historyCutoff, pastRetention } = require('./reposts');
 const { VERSION: TAG_VERSION, md5 } = require('../services/tag-key');
 
 // AI tags in upsertJob's UPDATE: the same rules as pg.js (AI_KEPT / AI_READ),
@@ -458,6 +458,12 @@ function upsertJob(job) {
 
   const history = trackHistory(database, job, !existing);
 
+  // Retention: see pg.js upsertJob (an undated role first seen before the
+  // window isn't stored again once deleted).
+  if (!existing && !job.date_posted && pastRetention(history.first_seen_at, CONFIG.retentionDays)) {
+    return { inserted: 0, updated: 0 };
+  }
+
   if (existing) {
     database
       .prepare(
@@ -525,9 +531,10 @@ function upsertJob(job) {
 // is older than `days` days when date_posted is unknown. Returns the count
 // removed. Called at the end of every collect run.
 //
-// Why `first_seen_at` instead of `last_seen_at` for null-dated rows: we want
-// "30 days since we discovered it", not "30 days since we last saw it on an
-// upstream feed". The latter is effectively never-aging because last_seen_at
+// Why the first sighting instead of `last_seen_at` for null-dated rows: we want
+// "N days since we discovered the role" (`listed_since`, the role's first
+// sighting in job_history, else this row's `first_seen_at`), not "N days since
+// we last saw it on an upstream feed". The latter is effectively never-aging because last_seen_at
 // refreshes every successful collect run.
 function pruneStaleJobs(days) {
   if (!days || days <= 0) return 0;
@@ -536,7 +543,7 @@ function pruneStaleJobs(days) {
     .prepare(
       `DELETE FROM jobs
        WHERE (date_posted IS NOT NULL AND date_posted < @cutoff)
-          OR (date_posted IS NULL AND first_seen_at < @cutoff)`
+          OR (date_posted IS NULL AND COALESCE(listed_since, first_seen_at) < @cutoff)`
     )
     .run({ cutoff });
   getDb().prepare('DELETE FROM job_history WHERE last_seen_at < ?').run(historyCutoff());

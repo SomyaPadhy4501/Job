@@ -1635,18 +1635,17 @@ const CONFIG = {
   // Retention: only keep jobs posted (or last seen) within the last N days.
   // Enforced at normalize time (dated rows older than window are rejected)
   // and again at the end of each collect run (post-upsert sweep).
-  // Owner's call, 2026-12-05: delete after 45 days (shown for the first 30 —
-  // see visibleDays). Was 14 / 7 from 2026-10-31.
-  retentionDays: Number(process.env.RETENTION_DAYS || 45),
+  // Owner's call, 2026-12-22: delete after 7 days, so Neon's free 0.5 GB
+  // holds only the last week (was 45, shown for 30, from 2026-12-05). An
+  // undated posting ages from the role's first sighting in job_history, and
+  // once past the window it isn't stored again (upsertJob), so a still-open
+  // undated role doesn't come back as new.
+  retentionDays: Number(process.env.RETENTION_DAYS || 7),
 
   // Display window: the board only SHOWS jobs posted (or, for undated sources,
-  // first seen) within the last N days. Owner's call, 2026-12-05: the last
-  // 30 days (a week before that). Shorter than retentionDays on purpose — undated
-  // postings (Workday, Microsoft, the GitHub lists) are stamped with their
-  // first-seen date, and deleting one lets the next collect re-insert it as
-  // brand new. Kept but hidden in between, a still-open posting resurfaces
-  // once per retention cycle rather than every week.
-  visibleDays: Number(process.env.VISIBLE_DAYS || 30),
+  // first seen) within the last N days. Owner's call, 2026-12-22: 7, the same
+  // as retentionDays (nothing older is stored). Was 30 from 2026-12-05.
+  visibleDays: Number(process.env.VISIBLE_DAYS || 7),
 
   requestTimeoutMs: 20_000,
   fetchConcurrency: 4, // parallel companies per source per run (default)

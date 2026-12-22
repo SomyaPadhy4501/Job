@@ -31,4 +31,12 @@ function historyCutoff(now = Date.now()) {
   return new Date(now - HISTORY_DAYS * DAY).toISOString();
 }
 
-module.exports = { windows, historyCutoff, HISTORY_DAYS };
+// Whether an undated posting is past retention by the role's first sighting
+// (job_history), not its row's: a still-listed undated role deleted at the end
+// of the window would otherwise be stored again as new on the next collect.
+function pastRetention(firstSeen, days, now = Date.now()) {
+  if (!firstSeen || !days || days <= 0) return false;
+  return new Date(firstSeen).getTime() < now - days * DAY;
+}
+
+module.exports = { windows, historyCutoff, pastRetention, HISTORY_DAYS };

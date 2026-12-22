@@ -101,7 +101,8 @@ pub struct NearJob {
 }
 
 /// The `limit` jobs whose vectors are closest to `query` (text form), by
-/// the HNSW index, optionally on one country's board.
+/// an exact scan (no vector index since migration 030: ~19k rows), optionally
+/// on one country's board.
 pub async fn nearest_jobs(
     db: impl PgExecutor<'_>,
     query: &str,
