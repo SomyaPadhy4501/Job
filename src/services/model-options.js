@@ -45,12 +45,16 @@ function modelOptions(env = process.env) {
       // Trimmed: a pasted secret often carries a newline, an invalid header.
       key: env.AI_API_KEY?.trim() || undefined,
       structured: env.AI_STRUCTURED === 'true', timeout: 30000, rpm,
+      concurrency: Number(env.AI_TAG_CONCURRENCY) > 0 ? Number(env.AI_TAG_CONCURRENCY) : 1,
     };
   }
   const key = env.GEMINI_API_KEY?.trim();
   if (!key) throw new Error('Configure GEMINI_API_KEY (or AI_MODEL_URL and AI_MODEL)');
   const models = list(env.AI_TAG_MODELS).length ? list(env.AI_TAG_MODELS) : GEMINI_MODELS;
-  return { endpoint: GEMINI_URL, models, model: models[0], key, structured: true, timeout: 30000, rpm };
+  // Requests in flight at once: answers take 0.6-7 s and some stall, so one at
+  // a time used a fraction of the per-minute quota (6 postings in 45 s).
+  const concurrency = Number(env.AI_TAG_CONCURRENCY) > 0 ? Number(env.AI_TAG_CONCURRENCY) : 4;
+  return { endpoint: GEMINI_URL, models, model: models[0], key, structured: true, timeout: 30000, rpm, concurrency };
 }
 
 // True when modelOptions() would succeed: the endpoint answers 503 otherwise.

@@ -48,7 +48,7 @@ async function main() {
     }
     if (problem) failures++;
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
-    const got = tag ? `${tag.role_type} · ${tag.specialty || '-'} · ${tag.reason}${fixture ? '' : ` (${options.pool.answeredBy})`}` : 'no answer';
+    const got = tag ? `${tag.role_type} · ${tag.specialty || '-'} · ${tag.reason}${tag.model ? ` (${tag.model})` : ''}` : 'no answer';
     console.log(`${problem ? 'FAIL' : 'ok  '} ${seconds.padStart(5)}s  ${row.job_title} → ${got}${problem ? `  (${problem})` : ''}`);
     results.push({ apply_url: row.apply_url, job_title: row.job_title, tag: tag || null, problem });
   }

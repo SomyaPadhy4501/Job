@@ -145,15 +145,16 @@ const BUSY_REST = 15000;
 // counts as an outage.
 const BUSY_TRIES = 6;
 // The free tier sometimes stalls a request for a minute; one that hasn't
-// answered by then goes to the next model instead.
-const STALL_MS = 20000;
+// answered by then goes to the next model instead (answers took 0.6-7 s,
+// measured 2026-12-22).
+const STALL_MS = 12000;
 
 // The models one run may ask, each paced to its per-minute quota. A model is
 // set aside for the rest of the run when its daily quota is spent, it has no
 // free quota at all, or it no longer exists; requests go to whichever model
-// is free first. answeredBy names the model behind the last answer.
+// is free first. Each answer carries its model (a non-enumerable `model`).
 function modelPool(models, rpm = 15) {
-  return { gap: Math.ceil(60000 / rpm), answeredBy: '', models: models.map((id) => ({ id, nextAt: 0, out: '' })) };
+  return { gap: Math.ceil(60000 / rpm), models: models.map((id) => ({ id, nextAt: 0, out: '' })) };
 }
 
 // Gemini's 429 names the quota it hit. A per-minute one clears after its
@@ -187,12 +188,15 @@ async function requestModel(posting, options, correction) {
       throw new Error('Model HTTP 429: no model left (' + pool.models.map((m) => `${m.id} ${m.out}`).join(', ') + ')');
     }
     const model = live.reduce((a, b) => (b.nextAt < a.nextAt ? b : a));
-    const wait = Math.max(0, model.nextAt - Date.now());
-    if (Date.now() + wait >= until) {
-      throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError' });
+    const start = Math.max(Date.now(), model.nextAt);
+    if (start >= until) {
+      // The budget, not an outage: every model's next slot is past it.
+      throw Object.assign(new Error('No model free before the time budget ends'), { name: 'TimeoutError', budget: true });
     }
-    if (wait) await sleep(wait);
-    model.nextAt = Date.now() + pool.gap;
+    // The slot is taken before waiting, so requests running side by side
+    // (ai-tagger.js) can't both take it.
+    model.nextAt = start + pool.gap;
+    if (start > Date.now()) await sleep(start - Date.now());
     let res;
     try {
       res = await fetch(endpoint, {
@@ -223,17 +227,21 @@ async function requestModel(posting, options, correction) {
       continue;
     }
     if (!res.ok) throw new Error(`Model HTTP ${res.status} (${model.id})`);
-    pool.answeredBy = model.id;
     const data = await res.json();
     // Reasoning models may wrap their answer; a model without a schema may fence it.
     const content = String(data?.choices?.[0]?.message?.content ?? '')
       .replace(/<think>[\s\S]*?<\/think>/g, '').trim()
       .replace(/^```(?:json)?\s*|\s*```$/g, '');
+    let parsed;
     try {
-      return JSON.parse(content);
+      parsed = JSON.parse(content);
     } catch {
       return null; // validate() rejects it, which earns the model one correction
     }
+    // Which model answered, for the stored ai_tag_model; not sent back in a
+    // correction (JSON.stringify skips it).
+    if (parsed && typeof parsed === 'object') Object.defineProperty(parsed, 'model', { value: model.id });
+    return parsed;
   }
 }
 
@@ -245,14 +253,19 @@ async function classify(row, options, infer = requestModel) {
   const started = Date.now();
   const result = await infer(posting, options);
   try {
-    return validate(result, description);
+    return { ...validate(result, description), model: result?.model };
   } catch (error) {
     // One correction: the model sees its answer and the check it failed.
     const remaining = (options.timeout ?? 30000) - (Date.now() - started);
     if (options.until !== undefined ? Date.now() >= options.until : remaining <= 0) throw error;
     const settings = options.until !== undefined ? options : { ...options, timeout: remaining };
     const corrected = await infer(posting, settings, { result, problem: error.message });
-    return validate(corrected, description);
+    try {
+      return { ...validate(corrected, description), model: corrected?.model };
+    } catch (second) {
+      second.model = corrected?.model || result?.model;
+      throw second;
+    }
   }
 }
 

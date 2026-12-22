@@ -83,8 +83,12 @@ async function tagStored({ store, options, budgetMs, limit, since, infer, onTag,
   };
   const { rows, remaining } = await store.unreadForTags({ limit, since });
   const writes = [];
-  for (const row of rows) {
-    if (deadline - Date.now() < MIN_REQUEST_MS) break;
+  let next = 0;
+  let stop = false;
+  let fatal = null;
+
+  // One posting. Sets `stop` on an outage or spent quota, `fatal` on a refused key.
+  async function one(row) {
     stats.asked++;
     try {
       const timeout = Math.max(1000, Math.min(options.timeout ?? 30000, deadline - Date.now()));
@@ -92,7 +96,7 @@ async function tagStored({ store, options, budgetMs, limit, since, infer, onTag,
       const job = { ...row };
       const rules = { role_type: row.role_type, sponsorship: row.sponsorship, restriction: row.restriction };
       applyTag(job, tag);
-      const model = pool.answeredBy || options.model;
+      const model = tag.model || options.model;
       writes.push({
         id: row.id, text_md5: row.text_md5, key: tagKey(row.job_title, row.description), model, quote: tag.quote,
         role_type: job.role_type, sponsorship: job.sponsorship, restriction: job.restriction ?? '',
@@ -107,21 +111,37 @@ async function tagStored({ store, options, budgetMs, limit, since, infer, onTag,
     } catch (err) {
       onError?.(row, err);
       if (MISCONFIGURED.test(err.message)) {
-        throw new Error(`AI model rejected the request (${err.message}); check GEMINI_API_KEY / AI_TAG_MODELS`);
+        fatal = new Error(`AI model rejected the request (${err.message}); check GEMINI_API_KEY / AI_TAG_MODELS`);
+        stop = true;
+        return;
       }
-      // Cut off by this call's own budget: left for the next call.
-      if (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS) { stats.asked--; break; }
+      // Cut off by this call's own budget, or no model slot left inside it:
+      // left for the next call, and no outage.
+      if (err.budget || (err.name === 'TimeoutError' && Date.now() >= deadline - MIN_REQUEST_MS)) {
+        stats.asked--;
+        if (err.budget) stop = true;
+        return;
+      }
       if (OUTAGE.test(err.message) || err.name === 'TimeoutError') {
         stats.asked--;
         stats.unavailable = true;
-        stats.quota = /no model left/.test(err.message);
-        break;
+        stats.quota ||= /no model left/.test(err.message);
+        stop = true;
+        return;
       }
       // The model answered, but twice not in a way validate() accepts.
       stats.failed++;
-      writes.push({ id: row.id, text_md5: row.text_md5, key: noTagKey(row.job_title, row.description), model: pool.answeredBy || options.model });
+      writes.push({ id: row.id, text_md5: row.text_md5, key: noTagKey(row.job_title, row.description), model: err.model || options.model });
     }
   }
+
+  // `options.concurrency` postings at a time (model-options.js; 1 when unset),
+  // sharing one paced pool, so each model still stays within its quota.
+  const worker = async () => {
+    while (!stop && next < rows.length && deadline - Date.now() >= MIN_REQUEST_MS) await one(rows[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency || 1, rows.length)) }, worker));
+  if (fatal) throw fatal;
   stats.saved = writes.length ? await store.saveTags(writes) : 0;
   stats.remaining = Math.max(0, remaining - stats.saved);
   stats.setAside = pool.models.filter((m) => m.out).map((m) => `${m.id}: ${m.out}`);
