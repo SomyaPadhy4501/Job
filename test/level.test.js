@@ -254,6 +254,8 @@ test('a range asks its low end, spelled out or not', () => {
   // Banner Health "Cybersecurity Engineer II": "preferably in healthcare" names a field; the 4 years are required.
   assert.strictEqual(req('Four to six years of experience of enterprise-scale information security engineering, preferably in healthcare. Must also possess one to three years’ experience in a healthcare environment or an equivalent combination of relevant education, technical, business and healthcare experience.'), 4);
   assert.strictEqual(req('Requirements: 3+ years of Python experience preferred. 1+ year of SQL experience.'), 1, 'years the posting calls preferred stay preferred');
+  // Microsoft "Software Engineer" #42992: a misspelled heading still opens the preferred section.
+  assert.strictEqual(req("Qualifications: Required / minimum qualification Bachelor's Degree in Computer Science or related technical field AND 2+ years technical engineering experience with coding in languages including, but not limited to, C, C++, C#, Java, JavaScript, or Python OR equivalent experience. Preferred Qualificaitons 3–5 years of experience in software engineering, preferably in cloud-scale or AI-enhanced services."), 2);
   // Not ranges: "N or more years", a degree path's "or".
   assert.strictEqual(req('Requirements: five or more years of experience in software development'), 5);
   assert.strictEqual(req("Bachelor's degree and 4 or more years of experience, or Master's degree and 2 years of experience"), 4);

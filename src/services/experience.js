@@ -209,14 +209,17 @@ function readMentions(t) {
 // Not after an article or "meet": Amazon's "Even if you do not meet all of the
 // preferred qualifications and skills listed in the job below" is prose.
 const NOT_PROSE = String.raw`(?<!\b(?:the|of|all|our|these|those|any|meet|meets|meeting)\s+)`;
+// "Qualifications" as postings misspell it: Microsoft's "Preferred
+// Qualificaitons 3–5 years …" was read as required (Software Engineer #42992).
+const QUALIFICATIONS = String.raw`(?:qualifications?|qualificaitons?|qualifcations?|qualfications?|qualifiactions?)`;
 const HEADINGS = new RegExp(
   [
-    String.raw`(?<pref>${NOT_PROSE}\b(?:preferred|desired|desirable|bonus|nice[\s-]to[\s-]have|good[\s-]to[\s-]have)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|points|education)\b` +
+    String.raw`(?<pref>${NOT_PROSE}\b(?:preferred|desired|desirable|bonus|nice[\s-]to[\s-]have|good[\s-]to[\s-]have)\s+(?:${QUALIFICATIONS}|requirements?|skills?|experiences?|criteria|points|education)\b` +
       String.raw`|\bnice[\s-]to[\s-]haves?\b|\bbonus\s+points\b|\bpluses\s*:|\beven\s+better\s+if\b|\bextra\s+credit\b` +
       String.raw`|\b(?:what\s+)?(?:will|would|could|might)\s+(?:make|set)\s+you\s+(?:stand\s+out|apart)\b|\bwhat\s+sets\s+you\s+apart\b|\bstand\s+out\s+(?:if|with)\b` +
       String.raw`|\b(?:preferred|bonus|plus|desired)\s*:|\bwe(?:'|’)?d\s+love\s+(?:it\s+)?if\b|\bit(?:'|’)?s\s+a\s+(?:big\s+)?plus\s+if\b)`,
-    String.raw`(?<req>${NOT_PROSE}\b(?:required|minimum|basic|must[\s-]have|key|essential|core|mandatory)\s+(?:qualifications?|requirements?|skills?|experiences?|criteria|education)\b` +
-      String.raw`|\b(?:qualifications?|requirements?)\s*:|\bwhat\s+you(?:'|’)?ll\s+(?:need|bring)\b|\bwhat\s+you\s+(?:need|bring|have)\b` +
+    String.raw`(?<req>${NOT_PROSE}\b(?:required|minimum|basic|must[\s-]have|key|essential|core|mandatory)\s+(?:${QUALIFICATIONS}|requirements?|skills?|experiences?|criteria|education)\b` +
+      String.raw`|\b(?:${QUALIFICATIONS}|requirements?)\s*:|\bwhat\s+you(?:'|’)?ll\s+(?:need|bring)\b|\bwhat\s+you\s+(?:need|bring|have)\b` +
       String.raw`|\bwhat\s+(?:we(?:'|’)?re|we\s+are)\s+looking\s+for\b|\bwho\s+you\s+are\b|\babout\s+you\b|\byou\s+(?:have|bring|should\s+have|will\s+have)\s*:` +
       String.raw`|\bmust[\s-]haves?\b|\byour\s+(?:background|experience|qualifications|profile|skills)\s*:|\b(?:the\s+)?ideal\s+candidate\b)`,
   ].join('|'),
