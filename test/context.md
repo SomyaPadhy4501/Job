@@ -63,7 +63,7 @@ Extension (`extension/`)
 |---|---|---|
 | `extension-autofill-adapters.test.js` | Per-ATS autofill adapters (largest file, ~2.5k lines) | linkedom; time runs 20x fast (patched `setTimeout`/`Date.now`, `TEST_SPEED=1` for real time) |
 | `extension-autofill-fields.test.js` | Field matching/answer rules (`autofill-fields.js`) | |
-| `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling | vm |
+| `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling, resume-list sync (board nudge, 30 s recheck) | vm |
 | `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run | R-A1, R-A3 |
 | `extension-apply-flows.test.js` | `apply-flows.js` site rules vs live-markup fixtures; blocked sites | reads `blocked-sites.json` (R-B1) |
 | `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | vm; its `Date` and timers run 50x fast, timers unref'd |

@@ -3,8 +3,35 @@
 // Imported by the MV3 worker. Content scripts never receive the bearer token.
 (() => {
   const CACHE = 'autofillProfile',
-    TTL = 10 * 60_000;
+    TTL = 10 * 60_000,
+    // A cached profile older than this asks the board for its resume list
+    // (a light read) before it's used: a resume added, renamed, replaced or
+    // deleted on the board shows here within this time even with no board
+    // tab open. The board's own pages say so at once (resumesChanged below).
+    RESUMES_CHECK = 30_000,
+    // Fingerprint of the resume list last seen on the board, in local
+    // storage: the side panel and every open Autofill panel watch it
+    // (storage.onChanged) and reload their resume list when it changes.
+    REVISION = 'resumesRevision';
   let revision = 0;
+  // What a person sees of each resume, and what decides the file attached
+  // and the history filled from it, in any order. Short and opaque: pages
+  // that watch it learn nothing but "changed".
+  function resumesKey(list) {
+    const text = (Array.isArray(list) ? list : [])
+      .map((r) =>
+        [r?.id, r?.title, (Array.isArray(r?.tags) ? r.tags : []).join(','), r?.isDefault ? 1 : 0, r?.fileName, r?.fileSha256, r?.updatedAt, r?.parseStatus].join('\u0001')
+      )
+      .sort()
+      .join('\u0002');
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = (Math.imul(h, 33) ^ text.charCodeAt(i)) >>> 0;
+    return h.toString(36) + '.' + text.length.toString(36);
+  }
+  async function announce(key) {
+    const { [REVISION]: seen } = await chrome.storage.local.get(REVISION);
+    if (seen !== key) await chrome.storage.local.set({ [REVISION]: key });
+  }
   const popup = chrome.runtime.getURL('popup.html');
   const previewPage = chrome.runtime.getURL('preview.html');
   function origin(url) {
@@ -123,6 +150,37 @@
     } catch {}
     return { replaced: held && held !== token ? held.slice(0, 10) : '' };
   }
+  // The board's own page says its resume list changed (a resume uploaded,
+  // renamed, made default, replaced or deleted), or just loaded it. The
+  // nudge carries nothing: the worker reads the list from the board itself,
+  // and drops the cached profile only if it differs. Top frame of the board
+  // this copy is connected to only; at most every 2 s.
+  let lastResumesCheck = 0;
+  async function resumesChanged(sender, url) {
+    if (!sender.tab || sender.frameId !== 0) throw new Error('Unsupported site.');
+    const auth = await credentials();
+    if (!auth?.token || auth.origin !== url.origin) return { changed: false };
+    if (Date.now() - lastResumesCheck < 2000) return { changed: false };
+    lastResumesCheck = Date.now();
+    const version = revision;
+    const res = await fetch(auth.origin + '/api/autofill/resumes', {
+      headers: { Authorization: 'Bearer ' + auth.token },
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+    if (!res?.ok || version !== revision) return { changed: false };
+    const list = (await res.json().catch(() => null))?.resumes;
+    if (!Array.isArray(list)) return { changed: false };
+    const key = resumesKey(list);
+    const cached = (await chrome.storage.session.get(CACHE))[CACHE];
+    const changed = !cached || cached.resumesKey !== key;
+    if (cached && changed) await chrome.storage.session.remove(CACHE);
+    await announce(key);
+    return { changed };
+  }
   async function handle(msg, sender) {
     if (sender.id !== chrome.runtime.id) throw new Error('Unsupported sender.');
     // The extension's own pages: the popup, and the resume preview tab.
@@ -130,6 +188,7 @@
     if (!sender.url) throw new Error('Unsupported site.');
     const url = new URL(sender.url);
     if (msg.type === 'autofill:boardStatus' || msg.type === 'autofill:boardConnect') return boardConnect(msg, sender, url);
+    if (msg.type === 'autofill:resumesChanged') return resumesChanged(sender, url);
     // Autofill runs on every https page (1.22.0); its script shows itself
     // only on what looks like an application, and fills only on your click.
     // Plain http and anything outside a tab may not ask.
@@ -392,8 +451,20 @@
       const cached = (await chrome.storage.session.get(CACHE))[CACHE];
       // The Queue can save corrections outside this worker. Refresh on Fill,
       // except when opening the panel just fetched the same account.
-      const freshForFill = !msg.refreshAnswers || cached?.until > Date.now() + TTL - 5000;
+      // `fresh`: a panel saw the resume list change, or misses a resume.
+      const freshForFill = !msg.fresh && (!msg.refreshAnswers || cached?.until > Date.now() + TTL - 5000);
       let data = freshForFill && cached?.binding === auth.binding && cached.until > Date.now() && cached.data;
+      // Older than RESUMES_CHECK: is the board's resume list still the one
+      // cached? A resume added or renamed on the board shows at once.
+      if (data && !(cached.checked > Date.now() - RESUMES_CHECK)) {
+        const list = await request('resumes')
+          .then((r) => r.json())
+          .then((d) => d?.resumes, () => null)
+          .catch(() => null);
+        if (Array.isArray(list) && resumesKey(list) !== cached.resumesKey) data = null;
+        else if (Array.isArray(list) && version === revision)
+          await chrome.storage.session.set({ [CACHE]: { ...cached, checked: Date.now() } });
+      }
       if (!data) {
         data = await (await request('profile')).json();
         if (
@@ -405,9 +476,11 @@
           throw new Error('Invalid profile response.');
         if (version !== revision || (await credentials())?.binding !== auth.binding)
           throw new Error('Connection changed. Reopen Autofill.');
+        const key = resumesKey(data.resumes);
         await chrome.storage.session.set({
-          [CACHE]: { data, until: Date.now() + TTL, binding: auth.binding },
+          [CACHE]: { data, until: Date.now() + TTL, checked: Date.now(), resumesKey: key, binding: auth.binding },
         });
+        await announce(key);
       }
       return { ...data, binding: auth.binding };
     }

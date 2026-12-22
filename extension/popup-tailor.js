@@ -42,6 +42,11 @@
 
   // ─── Following the open page ─────────────────────────────────────────
   document.addEventListener('page-shown', (e) => onPage(e.detail));
+  // A resume added, renamed or deleted on the board: the job's best-resume
+  // score is worked out again with the new list.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.resumesRevision && job && !$('matchBox').hidden) score(jobKey);
+  });
   async function onPage(p) {
     page = p;
     const next = p?.posting || null;

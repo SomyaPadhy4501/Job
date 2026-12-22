@@ -6,6 +6,7 @@ import InstallHint from './components/InstallHint.jsx';
 import Toasts from './components/Toasts.jsx';
 import './theme.js';
 import { ME, onApiWrite } from './account.js';
+import { watchResumesForExtension } from './extension.js';
 import { MATCH_INPUTS, matchInputsChanged } from './hooks/useMatchReview.js';
 import './styles.css';
 import './account.css';
@@ -53,6 +54,9 @@ const queryClient = new QueryClient({
 onApiWrite((path) => {
   if (MATCH_INPUTS.test(path)) matchInputsChanged(queryClient);
 });
+
+// A resume added, renamed or deleted here reaches the extension at once.
+watchResumesForExtension(queryClient, onApiWrite);
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
