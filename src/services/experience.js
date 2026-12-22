@@ -279,6 +279,21 @@ const NO_DEGREE = new RegExp(
   'i',
 );
 
+// A no-degree phrase that opens the years' own path: at the start of their
+// clause or after an "or" ("Without a degree: 4+ years", "…; or, without a
+// bachelor's degree, 5+ years"). Not one that ends the words of the number
+// before (SpaceX: "… building software in lieu of a degree 1+ years of …").
+const NO_DEGREE_LEAD =
+  /(?:^\s*(?:[-–—•*]\s*)?|\bor,?\s+)(?:without|in\s+lieu\s+of|instead\s+of|no)\s+(?:an?\s+|the\s+)?(?:[\w'’]+\s+)?degree\b[^.;]{0,40}$/i;
+// "… with a Bachelor's Degree", "… with MSc/BSc": the degree these years go with
+// named after them (Visa: "2 or more years of work experience with a Bachelor's
+// Degree or 1 or more years with an Advanced Degree").
+const BACHELOR_AFTER =
+  /^[^.;]{0,80}?\b(?:with|holding|having|plus|and)\s+(?:an?\s+|your\s+|the\s+)?(?:[\w.'’]+\s*\/\s*)?(?:bachelor|b\.\s?s\b|b\.?sc\b|basc\b|b\.\s?a\b|bs\b|ba\b|undergraduate)/i;
+// An "or" that opens another degree path.
+const NEXT_PATH =
+  /\s(?:or|OR|Or)\s+(?=(?:an?\s+|the\s+)?(?:high\s+school|ged\b|h\.?s\.?\s|associate|bachelor|master|ph\.?\s?d|doctor|b\.\s?s|m\.\s?s|bs\b|ms\b|ba\b|degree))/i;
+
 // Where the last match of `re` in `s` starts, or -1.
 function lastMatch(re, s) {
   const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
@@ -313,14 +328,22 @@ function mainRequirement(t, mentions) {
     const before = clauseBefore(t, m.index, prevEnd);
     const after = clauseAfter(t, m, nextStart);
     const lead = t.slice(Math.max(prevEnd, m.index - 160), m.index);
+    // This number's own words after it, up to an "or" that opens the next
+    // path ("… 5 years of relevant experience OR Associate's degree and …").
+    const own = after.split(NEXT_PATH)[0];
     // The degree these years go with. A bachelor's named in the clause is that
-    // path ("Bachelor's degree AND 4+ years"), unless the years replace it
-    // ("Bachelor's degree, OR 3+ years", Visa) or go with a lower credential
-    // named after it ("… OR Associate's degree and 2 years").
+    // path ("Bachelor's degree AND 4+ years"), and so is one named right after
+    // them ("3+ years … with MSc/BSc"), unless the years replace it ("Bachelor's
+    // degree, OR 3+ years", Visa) or go with a lower credential named after it
+    // ("… OR Associate's degree and 2 years").
+    const bachelorAfter = BACHELOR_AFTER.test(own);
+    const advancedAfter = !bachelorAfter && ADVANCED_AFTER.test(own);
     const bachelorAt = lastMatch(BACHELOR, before);
-    const degreeOr = (bachelorAt >= 0 || ADVANCED.test(before)) && /\bor\s*$/i.test(before);
+    const degreeOr = !bachelorAfter && !advancedAfter && (bachelorAt >= 0 || ADVANCED.test(before)) && /\bor\s*$/i.test(before);
     const lowerPath = lastMatch(LOWER_DEGREE, before) > bachelorAt;
-    const bachelor = bachelorAt >= 0 && !degreeOr && !lowerPath;
+    // "without a bachelor's degree, 5+ years": the degree named is the one not held.
+    const leadNoDegree = NO_DEGREE_LEAD.test(before);
+    const bachelor = !leadNoDegree && (bachelorAfter || (bachelorAt >= 0 && !degreeOr && !lowerPath));
     return {
       ...m,
       section: sectionAt(m.index),
@@ -328,8 +351,11 @@ function mainRequirement(t, mentions) {
       after,
       lead,
       bachelor,
-      advanced: (!bachelor && !degreeOr && !lowerPath && ADVANCED.test(before)) || ADVANCED_AFTER.test(after),
-      noDegree: degreeOr || lowerPath || NO_DEGREE.test(before + after),
+      advanced: !bachelor && !leadNoDegree && (advancedAfter || (!degreeOr && !lowerPath && ADVANCED.test(before))),
+      // "in lieu of a degree" belongs to the years it follows: SpaceX's "… OR
+      // 2+ years of professional experience building software in lieu of a
+      // degree 1+ years of experience in full stack development" asks 1.
+      noDegree: degreeOr || lowerPath || NO_DEGREE.test(own) || leadNoDegree,
       preferred: PREFERRED_AFTER.test(after) || PREFERRED_BEFORE.test(before),
     };
   });
@@ -340,9 +366,10 @@ function mainRequirement(t, mentions) {
   const degreeNamed = BACHELOR.test(t);
 
   // The years one list of mentions asks: the highest of its main path, or null
-  // when every number in it belongs to an alternative path.
+  // when every number in it belongs to an alternative path (`degreeOnly` when
+  // those are all paths without a bachelor's).
   const mainOf = (pool) => {
-    if (!pool.length) return null;
+    if (!pool.length) return { years: null, degreeOnly: false };
     // Alternative paths. A higher degree's shorter path is one when it is
     // offered beside another ("or …", or a bachelor's path in the same
     // posting); alone, it is the requirement (Peloton: "Master's degree … and
@@ -359,14 +386,14 @@ function mainRequirement(t, mentions) {
     const main = pool.filter((m) => !advancedPath(m) && !noDegreePath(m));
     if (main.length) {
       const strong = main.filter((m) => m.strong);
-      return Math.max(...(strong.length ? strong : main).map((m) => m.n));
+      return { years: Math.max(...(strong.length ? strong : main).map((m) => m.n)), degreeOnly: false };
     }
     // Every number is a degree path. Higher degrees only ("Master's and 4
     // years, or PhD and 2"): the lowest degree's path is the main one, and it
-    // asks the most years. Only paths without a bachelor's: a degree-holder is
-    // asked for no years.
+    // asks the most years.
     const degreePaths = pool.filter((m) => m.advanced);
-    return degreePaths.length ? Math.max(...degreePaths.map((m) => m.n)) : null;
+    if (degreePaths.length) return { years: Math.max(...degreePaths.map((m) => m.n)), degreeOnly: false };
+    return { years: null, degreeOnly: true };
   };
 
   // Required sections when the posting has them, else everything outside its
@@ -378,9 +405,14 @@ function mainRequirement(t, mentions) {
   let pool = asked(read.filter((m) => m.section === 'req'));
   if (!pool.length) pool = asked(read.filter((m) => m.section !== 'pref'));
   const required = mainOf(pool);
-  if (required != null) return required;
+  if (required.years != null) return required.years;
   const counted = new Set(pool);
-  return mainOf(read.filter((m) => !counted.has(m)));
+  const preferred = mainOf(read.filter((m) => !counted.has(m)));
+  if (preferred.years != null) return preferred.years;
+  // Only the paths without a bachelor's state years (SpaceX: "Bachelor's degree
+  // … OR 2+ years of professional software development experience in lieu of a
+  // degree"): a degree-holder is asked for none.
+  return required.degreeOnly || preferred.degreeOnly ? 0 : null;
 }
 
 // Every stated requirement, summarised:

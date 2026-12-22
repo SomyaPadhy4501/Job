@@ -59,6 +59,15 @@ function applyTag(job, tag) {
 }
 
 const OUTAGE = /HTTP (?:404|408|429|5\d\d)|fetch failed|timeout|aborted|ECONN|ENOTFOUND|EAI_AGAIN/i;
+
+// Section labels a collector added to text it already sent: amazon.js began
+// labelling its qualification fields ("Basic Qualifications: …") on
+// 2026-12-21. A stored text that differs from the new one only by these
+// labels is the same posting, so its tags are reused instead of asking the
+// model again for every Amazon row.
+const ADDED_LABELS = /\b(?:Basic|Preferred) Qualifications:\s*/g;
+const unlabelled = (s) => s.replace(ADDED_LABELS, ' ').replace(/\s+/g, ' ').trim();
+const sameText = (stored, fresh) => stored === fresh || unlabelled(stored) === unlabelled(fresh);
 const MISCONFIGURED = /HTTP (?:400|401|403)/;
 
 /**
@@ -84,7 +93,7 @@ async function tagJobs(jobs, { lookup, options, limit, deadline, infer, onError,
   const todo = [];
   for (const job of jobs) {
     const s = stored.get(job.apply_url);
-    if (s && s.job_title === job.job_title && (!job.description || (s.description || '') === job.description)) {
+    if (s && s.job_title === job.job_title && (!job.description || sameText(s.description || '', job.description))) {
       job.role_type = s.role_type;
       job.sponsorship = s.sponsorship;
       job.restriction = s.restriction;

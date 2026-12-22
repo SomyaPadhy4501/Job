@@ -194,8 +194,12 @@ test("a path without a bachelor's never sets the bar, even beside a bachelor's t
   assert.strictEqual(req("Qualifications Basic Qualifications: Bachelor's degree, OR 3+ years of relevant work experience. Preferred Qualifications: Bachelor's degree in Computer Science, Information Technology, Engineering, or a related field (recent graduates welcome), or equivalent practical experience. 1–2 years of experience in software development, automation, IT support engineering, or a related technical field; internships, co-ops, and"), 1);
   // pae "Software Engineer 2": read as 9, the GED path.
   assert.strictEqual(req("Minimum Education: Master's degree in Computer Science, Software Engineering, Information Systems, or related field and two (2) years of relevant experience OR Bachelor's degree in the same fields and five (5) years of relevant experience OR Associate's degree (or 18 semester hours of military coursework/training in a computer-related field) and seven (7) years of relevant experience OR High school diploma/GED and nine (9) years of relevant experience"), 5);
-  // Shaped like pae's "Software Engineer 1": only the longer paths state years.
-  assert.strictEqual(req("Minimum Education: Bachelor's degree in Computer Science OR Associate's degree and two (2) years of relevant experience OR High school diploma/GED and four (4) years of relevant experience"), null);
+  // Shaped like pae's "Software Engineer 1": only the longer paths state years,
+  // so a degree-holder is asked for none.
+  assert.strictEqual(req("Minimum Education: Bachelor's degree in Computer Science OR Associate's degree and two (2) years of relevant experience OR High school diploma/GED and four (4) years of relevant experience"), 0);
+  // Wayfair "Machine Learning Scientist II": the years go with the degree named after them.
+  assert.strictEqual(req('We Are a Match Because You Have: * Minimum 0-1 years of experience with PhD, or 3+ years of industry experience with MSc/BaSc in STEM -- engineering, computer science'), 3);
+  assert.strictEqual(req('Minimum 0-1 years of experience with PhD, or 3+ years of industry experience with MSc/BSc in STEM.'), 3, 'a BSc path is the main one, not an alternative');
   // An "or" that offers no degree path: Intuitive "Staff Software Engineer" asks 8.
   assert.strictEqual(req("Required Education and Training: Solid quantitative background in Computer Science, Engineering, Physics, Math, or 8–10+ years of hands-on experience in a technically demanding role. Minimum a bachelor's or master's degree in computer science."), 8);
 });
@@ -212,6 +216,26 @@ test('preferred years decide when the required lines ask none, and a requirement
   assert.strictEqual(req(`${spacex}. 5+ years of experience with Go.`), 3, 'a preferred 5 does not replace the basic 3');
   // Amazon's "do not meet all of the preferred qualifications" is prose, not a heading.
   assert.strictEqual(req('Even if you do not meet all of the preferred qualifications and skills listed in the job below, we encourage candidates to apply. - 1+ years of non-internship professional software development experience - Experience programming with at least one software programming language. Preferred Qualifications: - 3+ years of full software development life cycle experience'), 1);
+});
+
+test('a degree offered instead of years asks a graduate for none, and "in lieu" stays with its own number', () => {
+  const req = (text) => experienceProfile(text)?.required ?? null;
+  // SpaceX "Full Stack Software Engineer (Build Reliability)": read as 5 (the
+  // preferred line) once "in lieu of a degree" bled into the next bullet's 1 year.
+  assert.strictEqual(req("BASIC QUALIFICATIONS: Bachelor's degree in computer science, engineering, math, or scientific discipline; OR 2+ years of professional experience building software in lieu of a degree 1+ years of experience in full stack development PREFERRED SKILLS AND EXPERIENCE: 5+ years of experience in web applications development Experience as an architect"), 1);
+  // The Swift Group "Full Stack Software Engineer": a degree, or 5 years in place of one.
+  assert.strictEqual(req('Experience troubleshooting existing code to resolve application bugs and address technical debt Bachelor’s Degree or 5+ years of relevant experience in lieu of a degree US citizenship and an active TS/SCI with Polygraph security clearance required Desired Experience: Experience with Kafka'), 0);
+  // First Citizens "Software Engineer Consultant-Appian": the bachelor's path asks 8; 12 is the diploma path.
+  assert.strictEqual(req("Participate in enterprise roadmap planning, technology strategy, estimation, vendor engagements, and executive technical discussions. Bachelor's Degree and 8 years of experience in Software Application Development and Maintenance OR High School Diploma or GED and 12 years of experience in Software Application Development and Maintenance Preferred qualifications : Certification - Appian Certified Lead Developer"), 8);
+  // Benefits and program text ask nothing: Abridge, PolyAI, ION's rotation program.
+  assert.strictEqual(req('Sabbatical Leave : Paid Sabbatical Leave after 5 years of employment. Compensation and Equity : Competitive compensation and equity grants for full time employees.'), null);
+  assert.strictEqual(req('🌎 Sabbatical Program: 5-week paid sabbatical available after 5 years of employment At PolyAI, we take great pride in our values'), null);
+  assert.strictEqual(req('The program provides an opportunity for outstanding university graduates to start a career in a dynamic and fast-paced global FinTech firm. Analysts will spend the first 3 years of their career in 3 unique, 12-month rotations gaining experience across the product lifecycle.'), null);
+  // A no-degree phrase that opens the years' path, after an "or" or at the
+  // start of their line; the bachelor's it names is the one not held.
+  assert.strictEqual(req("Minimum Qualifications: Bachelor's degree and 1+ year of experience; or, without a bachelor's degree, 5+ years of experience in software engineering."), 1);
+  assert.strictEqual(req("Requirements: Bachelor's degree in Computer Science and 2+ years of software development experience. Without a degree: 6+ years of software development experience."), 2);
+  assert.strictEqual(req("Basic Qualifications: - Bachelor's degree in CS - In lieu of a degree, 4+ years of professional software development experience"), 0);
 });
 
 test('title words: seniority beats a trailing "I"; "Associate" counts only before the role', () => {

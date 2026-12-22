@@ -18,6 +18,7 @@ const eightfold = require('../src/collectors/eightfold');
 const sr = require('../src/collectors/smartrecruiters');
 const workday = require('../src/collectors/workday');
 const apple = require('../src/collectors/apple');
+const amazon = require('../src/collectors/amazon');
 const { normalizeJob } = require('../src/services/normalize');
 
 // ─── Getro ────────────────────────────────────────────────────────────────────
@@ -701,4 +702,53 @@ test('getro: Georgia the state stays when nothing beside it is a country abroad'
     getro.countriesOf([{ name: 'Atlanta, GA, USA', area_type: 'locality' }, { name: 'Spain', area_type: 'country' }]),
     ['US', 'Spain']
   );
+});
+
+// amazon.jobs search.json, trimmed: Robotics Software Engineer #10612129
+// (2026-11-23). The basic list asks 2 years; the preferred list opens with
+// Amazon's stock "3+ years of full software development life cycle".
+const AMAZON_JOB = {
+  id_icims: '10612129',
+  title: 'Robotics Software Engineer, Data Center Robotics',
+  normalized_location: 'Seattle, Washington, USA',
+  job_path: '/en/jobs/10612129/robotics-software-engineer-data-center-robotics',
+  description:
+    'AWS Infrastructure Services owns the design, planning, delivery, and operation of all AWS global infrastructure.<br/><br/>' +
+    '*Mentorship and Career Growth* We’re continuously raising our performance bar as we strive to become Earth’s Best Employer.',
+  basic_qualifications:
+    '- 2+ years of non-internship design or architecture (design patterns, reliability and scaling) of new and existing systems experience<br/>' +
+    '- 1+ years of software development engineer or related occupational experience<br/>' +
+    '- 1+ years of designing and developing large-scale, multi-tiered, multi-threaded, embedded or distributed software applications, tools, systems, and services using: C#, C++, Java, or Perl experience<br/>' +
+    "- Bachelor's degree or foreign equivalent in Computer Science, Engineering, Mathematics, or a related field<br/>" +
+    '- Knowledge of Python and/or C++ programming',
+  preferred_qualifications:
+    '- 3+ years of full software development life cycle, including coding standards, code reviews, source control management, build processes, testing, and operations experience<br/>' +
+    "- Bachelor's degree in robotics, mechanical/mechatronics engineering, systems engineering or related field<br/>" +
+    '- 1+ years of robotics system components and controls, or 2+ years of robotics system components and controls experience<br/>' +
+    '- 1+ years experience with ROS 2',
+};
+
+test('amazon: labelled qualification fields put the level on the basic list', () => {
+  const row = amazon.mapJob(AMAZON_JOB, 'Amazon');
+  assert.strictEqual(row.external_id, '10612129');
+  assert.strictEqual(row.apply_url, 'https://www.amazon.jobs/en/jobs/10612129/robotics-software-engineer-data-center-robotics');
+  assert.match(row.description, /Basic Qualifications: - 2\+ years of non-internship/);
+  assert.match(row.description, /Preferred Qualifications: - 3\+ years of full software/);
+
+  const job = normalizeJob(row, US_ONLY);
+  assert.strictEqual(job.yoe_min, 2);
+  assert.deepStrictEqual([job.is_entry_level, job.is_mid_level, job.is_senior], [0, 1, 0]);
+
+  // The old mapping joined the fields unlabelled: the preferred 3+ read as
+  // the bar and the role went to senior.
+  const unlabelled = [AMAZON_JOB.description, AMAZON_JOB.basic_qualifications, AMAZON_JOB.preferred_qualifications].join('\n');
+  const old = normalizeJob({ ...row, description: unlabelled }, US_ONLY);
+  assert.deepStrictEqual([old.yoe_min, old.is_senior], [3, 1]);
+});
+
+test('amazon: a missing qualification field adds no empty label', () => {
+  const row = amazon.mapJob({ ...AMAZON_JOB, preferred_qualifications: null }, 'Amazon');
+  assert.match(row.description, /Basic Qualifications:/);
+  assert.doesNotMatch(row.description, /Preferred Qualifications/);
+  assert.strictEqual(amazon.buildDescription({ description: 'Only text.' }), 'Only text.');
 });

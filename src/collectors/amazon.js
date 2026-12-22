@@ -32,6 +32,38 @@ async function fetchQuery(q) {
   return rows;
 }
 
+// The posting text plus its two qualification fields. Each field gets its
+// own label: the level reader takes its years from the basic list, and joined
+// unlabelled a preferred "3+ years" read as the bar (2026-12-21). The AI
+// tagger treats a stored text that lacks only these labels as unchanged
+// (src/services/ai-tagger.js).
+function buildDescription(j) {
+  return [
+    j.description,
+    j.basic_qualifications && `Basic Qualifications: ${j.basic_qualifications}`,
+    j.preferred_qualifications && `Preferred Qualifications: ${j.preferred_qualifications}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function mapJob(j, displayName) {
+  const id = j.id_icims || j.id;
+  return {
+    source: 'amazon',
+    external_id: String(id),
+    company_name: displayName || 'Amazon',
+    job_title: j.title || '',
+    location:
+      j.normalized_location ||
+      j.location ||
+      [j.city, j.state, j.country].filter(Boolean).join(', '),
+    apply_url: j.job_path ? `https://www.amazon.jobs${j.job_path}` : '',
+    description: buildDescription(j),
+    date_posted: j.posted_date || null,
+  };
+}
+
 async function fetchCompany({ displayName }) {
   const all = [];
   for (const q of QUERIES) {
@@ -49,26 +81,9 @@ async function fetchCompany({ displayName }) {
     const id = j.id_icims || j.id;
     if (!id || seen.has(id)) continue;
     seen.add(id);
-
-    const description = [j.description, j.basic_qualifications, j.preferred_qualifications]
-      .filter(Boolean)
-      .join('\n');
-
-    out.push({
-      source: 'amazon',
-      external_id: String(id),
-      company_name: displayName || 'Amazon',
-      job_title: j.title || '',
-      location:
-        j.normalized_location ||
-        j.location ||
-        [j.city, j.state, j.country].filter(Boolean).join(', '),
-      apply_url: j.job_path ? `https://www.amazon.jobs${j.job_path}` : '',
-      description,
-      date_posted: j.posted_date || null,
-    });
+    out.push(mapJob(j, displayName));
   }
   return out;
 }
 
-module.exports = { fetchCompany, source: 'amazon' };
+module.exports = { fetchCompany, mapJob, buildDescription, source: 'amazon' };
