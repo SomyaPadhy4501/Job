@@ -23,8 +23,10 @@ const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat
 const GEMINI_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'];
 const FREE_RPM = 15;
 // Postings per request (AI_TAG_BATCH). The free tier's daily quota counts
-// requests, so a batch of N reads N times as many postings a day
-// (AI_TAGGING.md, "Batching"). Another endpoint gets one posting a request
+// requests (500 a day per model, measured 2026-12-22), so a batch of N reads
+// N times as many postings a day: 6 a request measured 7/7 on the labeled
+// postings and no sponsorship change on 30 real ones (AI_TAGGING.md,
+// "Batching"). Another endpoint gets one posting a request
 // unless AI_TAG_BATCH says otherwise.
 const GEMINI_BATCH = 6;
 const batchOf = (raw, fallback) => (Number(raw) >= 1 ? Math.min(10, Math.floor(Number(raw))) : fallback);
