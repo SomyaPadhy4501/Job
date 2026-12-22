@@ -83,3 +83,6 @@ Each collect logs `tags.review` with `reused`, `requested`, `tagged`, `failed`,
 
 `backfill-derived` and `reclassify` keep AI sponsorship while `AI_TAGGING=true`.
 `/admin/ingest` (Playwright scraper, extension sharing) still uses rule tags.
+`collect-source` tags like `collect` (since 2026-12-22; before, an on-demand run
+saved rule tags over the stored AI ones). `workday` and `workday-wide` don't tag:
+Workday rows keep rule tags.

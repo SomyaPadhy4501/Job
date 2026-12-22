@@ -19,7 +19,10 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45 (2026-12-22, was 30): fetching stops after FETCH_MINUTES (15), AI
+    # tagging after AI_TAG_MINUTES (15 unless the variable says otherwise),
+    # then the rows are saved; a run killed before the save keeps nothing.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -44,3 +47,14 @@ jobs:
           ENTRY_LEVEL_MODE:     'permissive'
           RETENTION_DAYS:       '45'
           VISIBLE_DAYS:         '30'
+          # AI tagging, as in collect.yml (src/services/ai-tagger.js). Without
+          # it this run saved rule tags over the AI ones stored for every
+          # posting it fetched again, and later collects reused those as
+          # current. Unchanged postings reuse their stored tags (no model call);
+          # new or edited ones are sent to MINA within the limits below.
+          AI_TAGGING:           ${{ vars.AI_TAGGING }}
+          MINA_BASE_URL:        ${{ vars.MINA_BASE_URL }}
+          MINA_MODEL:           ${{ vars.MINA_MODEL }}
+          MINA_API_KEY:         ${{ secrets.MINA_API_KEY }}
+          AI_TAG_LIMIT:         ${{ vars.AI_TAG_LIMIT }}
+          AI_TAG_MINUTES:       ${{ vars.AI_TAG_MINUTES }}
