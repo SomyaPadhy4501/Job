@@ -41,6 +41,7 @@ Services, rules and DB (`src/services`, `src/db`, `src/scripts`)
 | `closed-jobs.test.js` | Closed-job planning (`closed.js`) with stubbed store/collectors via `require.cache` | |
 | `collect-robustness.test.js` | `collectAll` failing quietly (awaited run id, etc.) | stubs via `require.cache` |
 | `upsert-description.test.js` | SQLite `upsertJob` keeps stored description on empty re-fetch | throwaway SQLite |
+| `retention.test.js` | `pastRetention`; SQLite prune past the window (undated rows by the role's first sighting) and a still-listed undated role not stored again | throwaway SQLite |
 | `prune-rejected.test.js` | `prune-rejected` judging stored rows with structured countries | |
 | `ai-tags.test.js` | AI tag validation/classify and its one correction, `tagStored` (verdicts keyed to text, no-answer marker, outage/quota/budget leave rows unread), `modelOptions` (Gemini default, generic endpoint), the model pool against a fake fetch (per-minute/per-day 429, 404, 503, stall) | uses `tag-examples.json` |
 | `ai-tag-store.test.js` | SQLite `upsertJob` keeps an AI verdict on the same text (also an empty re-fetch) and clears `ai_tag_key` on an edit; `saveTags` drops a stale write; `unreadForTags` offers only visible US rows with text, entry/mid first | throwaway SQLite; pg.js has the same SQL |

@@ -20,7 +20,7 @@ GitHub Actions), so the tagging moved to the site.
    (`.github/scripts/ai-tag.sh`, up to 40 calls).
 3. Each call (`src/services/ai-tagger.js` `tagStored`, 45 s budget) reads US
    postings the model hasn't read yet: entry and mid-level first, then newest,
-   first seen within the board's 30 days, hidden ones left out (a refusal or
+   first seen within the board's 7 days, hidden ones left out (a refusal or
    clearance the rules read stands whatever the model says). Four requests at
    a time over the paced pool: about 17 postings a call (measured).
 4. For each, the model (`src/services/ai-tags.js`) returns role, specialty,

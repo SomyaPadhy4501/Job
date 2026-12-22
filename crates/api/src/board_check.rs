@@ -42,7 +42,7 @@ const LOOK_AT: i64 = 40;
 const WAIT: u64 = 40;
 const DEFAULT_PER_DAY: i64 = 300;
 /// The board's window (src/config.js `visibleDays`).
-const DEFAULT_VISIBLE_DAYS: i64 = 30;
+const DEFAULT_VISIBLE_DAYS: i64 = 7;
 /// Models besides the first, when `GROQ_CHECK_MODELS` isn't set: they take
 /// strict JSON schemas on Groq, and each has its own free quota. GPT-OSS 120B
 /// is reserved for resume tailoring (`groq::TAILOR_MODEL`), so it's never here.

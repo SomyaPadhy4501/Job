@@ -77,7 +77,7 @@ Keep claim exclusivity, human approval, resume accuracy, private data boundaries
 | R-C5 | **Roles:** SWE/SDE, MLE, AI/Research, DS, DE, DevOps/SRE/Platform, Security, Mobile. `FILTER_SOFTWARE` drops `OTHER`. |
 | R-C6 | **Sponsorship:** source `sponsorship_override` wins; US rule classifier (deterministic, NO-evidence beats YES) + H-1B lookup; DE has its own classifier. Optional AI tags after collect (`ai-tag.yml` -> Node `POST /admin/ai-tag`, Gemini Flash-Lite, key in Vercel; verdict kept while `ai_tag_key` matches the text; RULE fallback; AI_TAGGING.md). Board AI-check (R-J8) may hide rows the rules can't settle — only with a quoted excerpt. |
 | R-C7 | **Restriction:** `deriveRestriction()` hides visa-ineligible rows by default (`?restriction=all` shows); excluded employers (Netflix, xAI, Capgemini) via `EXCLUDED_EMPLOYER` — add to list, don't delete rows. Rule changes ⇒ run `backfill-derived` (R-H4). |
-| R-C8 | **Window: 30 days shown, 45 kept** (`VISIBLE_DAYS`/`RETENTION_DAYS`; Vercel `RETENTION_DAYS=45`). |
+| R-C8 | **Window: 7 days shown, 7 kept** (owner's call 2026-12-22, Neon space; was 30/45). `VISIBLE_DAYS`/`RETENTION_DAYS` in the collect workflows and Vercel (`RETENTION_DAYS=7`), Rust `alerts::VISIBLE_DAYS`. Undated rows age from the role's first sighting (`listed_since`) and aren't stored again past it. |
 | R-C9 | **Newest first:** `ORDER BY COALESCE(date_posted, first_seen_at) DESC, first_seen_at DESC, id DESC`. |
 | R-C10 | **Don't add unasked features.** Ask before expanding surface (server-gating `/jobs`, publishing Google consent, CASA — R-E9). |
 
