@@ -9,7 +9,9 @@
 # reload themselves within a minute. Older copies need one browser restart:
 # the script offers to do it (your tabs reopen). Set JOB_BOARD_RESTART=1 to
 # restart without asking, or 0 to never restart. JOB_BOARD_SITE picks another
-# job board (local testing).
+# job board (local testing). Then, if this computer has the apply agent and
+# the board has a newer one, it updates the agent too (update-agent.sh, with
+# the agent's own keys).
 set -euo pipefail
 SITE="${JOB_BOARD_SITE:-https://job-two-xi.vercel.app}"
 case "$SITE" in
@@ -18,6 +20,12 @@ case "$SITE" in
 esac
 ID='deleknoaeibijjmfngfobapnpbekhcel'
 NAME='Job Board Capture'
+
+# The apply agent, if this computer has one, is updated too (update-agent.sh:
+# only when the board has a newer version).
+update_agent() {
+  curl -fsSL "${SITE}/update-agent.sh" | bash || echo "Apply agent: not updated."
+}
 
 roots=(
   "$HOME/Library/Application Support/Google/Chrome"
@@ -59,6 +67,7 @@ done
 if [ ${#found[@]} -eq 0 ]; then
   echo "Couldn't find the extension in Chrome, Edge or Brave."
   echo "Install it once from $SITE/autofill (Load unpacked), then run this again."
+  update_agent
   exit 0
 fi
 
@@ -84,6 +93,7 @@ for entry in "${found[@]}"; do
   fi
 done
 if [ ${#kept[@]} -eq 0 ]; then
+  update_agent
   exit 0
 fi
 found=("${kept[@]}")
@@ -180,3 +190,4 @@ else
   echo "The extension reloads itself within a minute. Nothing else to do."
   echo "(If the extension still shows the old version after that, restart your browser once.)"
 fi
+update_agent

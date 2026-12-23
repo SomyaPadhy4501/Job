@@ -8,6 +8,8 @@
 # reload themselves within a minute. Older copies need one browser restart:
 # the script offers to do it (your tabs reopen). Set JOB_BOARD_RESTART=1 to
 # restart without asking, or 0 to never restart.
+# Then, if this computer has the apply agent and the board has a newer one,
+# it updates the agent too (update-agent.ps1, with the agent's own keys).
 # Nothing else is changed, and nothing is sent anywhere.
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +17,13 @@ $ProgressPreference = 'SilentlyContinue'
 $site = if ($env:JOB_BOARD_SITE) { $env:JOB_BOARD_SITE } else { 'https://job-two-xi.vercel.app' }
 $id = 'deleknoaeibijjmfngfobapnpbekhcel'
 $name = 'Job Board Capture'
+
+# The apply agent, if this computer has one, is updated too (update-agent.ps1:
+# only when the board has a newer version).
+function Update-JobBoardAgent {
+  try { Invoke-RestMethod "$site/update-agent.ps1" -UseBasicParsing | Invoke-Expression }
+  catch { Write-Host "Apply agent: not updated ($($_.Exception.Message))." }
+}
 
 $roots = if ($env:JOB_BOARD_PROFILES) { @($env:JOB_BOARD_PROFILES) } else { @(
   "$env:LOCALAPPDATA\Google\Chrome\User Data",
@@ -52,6 +61,7 @@ $found = $found | Sort-Object Path -Unique
 if (-not $found) {
   Write-Host "Couldn't find the extension in Chrome, Edge or Brave." -ForegroundColor Yellow
   Write-Host "Install it once from $site/autofill (Load unpacked), then run this again."
+  Update-JobBoardAgent
   return
 }
 
@@ -152,7 +162,7 @@ foreach ($target in $found) {
     $kept += $target
   }
 }
-if ($kept.Count -eq 0) { return }
+if ($kept.Count -eq 0) { Update-JobBoardAgent; return }
 $found = $kept
 
 $tmp = Join-Path $env:TEMP ('job-board-extension-' + [guid]::NewGuid())
@@ -189,3 +199,4 @@ try {
 } finally {
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
+Update-JobBoardAgent

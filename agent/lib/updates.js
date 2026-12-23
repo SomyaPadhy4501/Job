@@ -1,17 +1,23 @@
 // Is a newer apply agent out? Every deploy of the board publishes
 // /downloads/agent.json ({ version, sha256, ... }, web/scripts/pack-extension.mjs).
-// Once a day, with nothing to do, the runner looks. `autoUpdate` (config):
-//   "notify" (default): says so once per version, here and in Telegram.
-//   "install": runs the board's installer again with this agent's keys and
-//     settings, the same one the Auto-apply page hands out. The installer
-//     stops this runner, updates the agent and the extension beside it
-//     (checking each download's sha256 first) and starts the new one. A
-//     runner in a git checkout is never reinstalled: `git pull` updates it.
+// Whenever the runner has nothing to do, at most every CHECK_EVERY_MS, it
+// looks (a static file: no database is woken). So a deploy reaches a running
+// agent at its next idle look. `autoUpdate` (config):
+//   "install" (default): runs the board's installer again with this agent's
+//     keys and settings, the same one the Auto-apply page hands out. The
+//     installer stops this runner, updates the agent and the extension
+//     beside it (checking each download's sha256 first) and starts the new
+//     one. A runner in a git checkout is never reinstalled: `git pull`
+//     updates it.
+//   "notify": says so once per version, here and in Telegram.
 //   "off": never looks.
+// The extension's updater (web/public/update-extension.*) also updates the
+// agent at once, through web/public/update-agent.*.
 // Pure helpers and the command (test/agent-updates.test.mjs); run.js does the
 // looking.
 
 export const DAY_MS = 24 * 60 * 60_000;
+export const CHECK_EVERY_MS = 15 * 60_000;
 export const MODES = ['notify', 'install', 'off'];
 
 // Is version `a` newer than `b`? ("1.10.0" > "1.9.3")
@@ -25,8 +31,8 @@ export function newer(a, b) {
   return false;
 }
 
-// Due once a day (state: update.json in the agent's home).
-export function updateDue(state, now, everyMs = DAY_MS) {
+// Due every 15 minutes (state: update.json in the agent's home).
+export function updateDue(state, now, everyMs = CHECK_EVERY_MS) {
   const at = Date.parse(state?.checkedAt ?? '');
   return !Number.isFinite(at) || now - at >= everyMs;
 }

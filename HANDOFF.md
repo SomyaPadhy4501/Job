@@ -2,6 +2,13 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-22 (apply agent 1.10.1: updates soon after a deploy; the extension's update command updates the agent too) — no migration
+- Why: the user's PC kept running agent 1.9.9 after 1.10.0 was deployed (it looked for updates once a day, the last look just before the deploy), so a queued job got the old folder message ("isn't in your tailored resumes folder").
+- `agent/lib/updates.js`: `CHECK_EVERY_MS` 15 min replaces the daily wait (`updateDue`); `autoUpdate: "install"` stays the default, so an idle runner installs a deployed version at its next idle look (about hourly at the shared slots). `/downloads/agent.json` is a static file: no database wake.
+- New `web/public/update-agent.ps1` / `.sh`: find the installed agent (the running runner's folder, else Downloads/job-board-agent), compare with `/downloads/agent.json`, and when older run the agent's own board's `install-agent.*` with the keys already in `config.json` (no pairing). `update-extension.*` and `install-extension.*` run it at their end, so the extension's terminal update also updates the agent.
+- Verified: `node --test test/agent-*.test.mjs`; both update scripts against a fake local board (newer: runs the installer with the right folder, site, keys and accounts, and restores the session's environment; same version; no keys; no agent: silent); PowerShell parser 0 errors; `bash -n` on the four `.sh`. Not run on macOS or Linux, and not against the live board (that needs this deployed).
+- An agent older than 1.10.1 still waits for its daily look, or for the extension's update command once this is deployed.
+
 ### Done 2026-12-22 (extension 1.33.1: no In progress card in the side panel) — no migration
 - Why: the user didn't want the side panel's "In progress" card after pressing Auto-apply or Tailor & auto-apply.
 - `extension/popup-tailor.js`: once either button sends the job, its note is only an **Open Queue** link (`/queue`, or `/queue?tab=working` for a tailoring run), kept while the panel shows the same job; errors still show as text. The card, its styles (`popup.html`) and the worker's `autofill:bgTailorDismiss` are gone. The worker still records `bgTailors` for the "Tailored resume ready" notification.

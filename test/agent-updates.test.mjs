@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DAY_MS, installerCommand, newer, updateDue, updateMessage, updatePlan } from '../agent/lib/updates.js';
+import { CHECK_EVERY_MS, installerCommand, newer, updateDue, updateMessage, updatePlan } from '../agent/lib/updates.js';
 
 test('versions compare part by part', () => {
   assert.equal(newer('1.8.0', '1.7.1'), true);
@@ -15,11 +15,13 @@ test('versions compare part by part', () => {
   assert.equal(newer(undefined, '1.0.0'), false);
 });
 
-test('it looks once a day', () => {
+test('it looks every 15 minutes, so a deploy reaches an idle agent soon (not a day later)', () => {
   const now = Date.parse('2026-12-21T12:00:00Z');
+  assert.equal(CHECK_EVERY_MS, 15 * 60_000);
   assert.equal(updateDue({}, now), true, 'never looked');
-  assert.equal(updateDue({ checkedAt: '2026-12-21T01:00:00Z' }, now), false);
-  assert.equal(updateDue({ checkedAt: new Date(now - DAY_MS).toISOString() }, now), true);
+  assert.equal(updateDue({ checkedAt: '2026-12-21T11:50:00Z' }, now), false, '10 minutes ago');
+  assert.equal(updateDue({ checkedAt: new Date(now - CHECK_EVERY_MS).toISOString() }, now), true);
+  assert.equal(updateDue({ checkedAt: '2026-12-21T01:00:00Z' }, now), true, 'hours ago: the old daily wait is gone');
   assert.equal(updateDue({ checkedAt: 'garbage' }, now), true);
 });
 

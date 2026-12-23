@@ -168,9 +168,9 @@ if (!config.agentToken) {
   process.exit(NOTHING_TO_RUN);
 }
 
-// Once a day, with nothing to do: is a newer agent on the board?
-// (lib/updates.js; update.json in HOME remembers when it looked and which
-// version it told you about.)
+// With nothing to do, every 15 minutes at most: is a newer agent on the
+// board? By default it installs it at once (lib/updates.js; update.json in
+// HOME remembers when it looked and which version it told you about).
 const UPDATE_STATE = join(HOME, 'update.json');
 async function lookForUpdate() {
   const mode = config.autoUpdate || 'install';

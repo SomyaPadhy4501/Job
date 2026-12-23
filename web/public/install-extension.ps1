@@ -10,6 +10,8 @@
 # the folder in place. It leaves board.json there, naming the board, so the
 # extension connects to the board it came from. JOB_BOARD_DIR picks another folder, JOB_BOARD_BROWSER
 # (chrome, edge, brave) another browser, JOB_BOARD_SITE another job board.
+# Then, if this computer has the apply agent and the board has a newer one,
+# it updates the agent too (update-agent.ps1, with the agent's own keys).
 # Nothing else is changed, and nothing is sent anywhere.
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +19,13 @@ $ProgressPreference = 'SilentlyContinue'
 $site = if ($env:JOB_BOARD_SITE) { $env:JOB_BOARD_SITE } else { 'https://job-two-xi.vercel.app' }
 $dir = if ($env:JOB_BOARD_DIR) { $env:JOB_BOARD_DIR } else { Join-Path (Join-Path $HOME 'Downloads') 'job-board-extension' }
 $name = 'Job Board Capture'
+
+# The apply agent, if this computer has one, is updated too (update-agent.ps1:
+# only when the board has a newer version).
+function Update-JobBoardAgent {
+  try { Invoke-RestMethod "$site/update-agent.ps1" -UseBasicParsing | Invoke-Expression }
+  catch { Write-Host "Apply agent: not updated ($($_.Exception.Message))." }
+}
 
 if ($site -notmatch '^(https://|http://localhost:|http://127\.0\.0\.1:)') {
   Write-Host 'JOB_BOARD_SITE must start with https:// (or be localhost).'; return
@@ -67,6 +76,7 @@ $version = (Get-Content (Join-Path $dir 'manifest.json') -Raw -Encoding UTF8 | C
 
 if ($loaded) {
   Write-Host "Updated to $version. It reloads itself within a minute."
+  Update-JobBoardAgent
   return
 }
 
@@ -88,3 +98,4 @@ try { Start-Process $apps[$browser][0] $page } catch { Write-Host "Open $page in
 
 # The next steps are on the board's Autofill page, under the command.
 Write-Host "Done: $dir"
+Update-JobBoardAgent

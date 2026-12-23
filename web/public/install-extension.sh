@@ -13,6 +13,8 @@
 # if a browser already loads that folder, it's updated in place.
 # JOB_BOARD_DIR picks another folder, JOB_BOARD_BROWSER (chrome, brave, edge,
 # chromium, arc) another browser, JOB_BOARD_SITE another job board.
+# Then, if this computer has the apply agent and the board has a newer one,
+# it updates the agent too (update-agent.sh, with the agent's own keys).
 # Nothing else is changed, and nothing is sent anywhere.
 # Keep this file ASCII and write ${VAR}: macOS runs it with bash 3.2.
 set -euo pipefail
@@ -20,6 +22,12 @@ SITE="${JOB_BOARD_SITE:-https://job-two-xi.vercel.app}"
 DIR="${JOB_BOARD_DIR:-$HOME/Downloads/job-board-extension}"
 NAME='Job Board Capture'
 OS="$(uname -s)"
+
+# The apply agent, if this computer has one, is updated too (update-agent.sh:
+# only when the board has a newer version).
+update_agent() {
+  curl -fsSL "${SITE}/update-agent.sh" | bash || echo "Apply agent: not updated."
+}
 
 case "$SITE" in
   https://* | http://localhost:* | http://127.0.0.1:*) ;;
@@ -88,6 +96,7 @@ printf '{ "portal": "%s" }\n' "$SITE" > "$DIR/board.json"
 
 if $loaded; then
   echo "Updated to ${version}. It reloads itself within a minute."
+  update_agent
   exit 0
 fi
 
@@ -144,3 +153,4 @@ fi
 $opened || echo "Open ${page} in your browser."
 # The next steps are on the board's Autofill page, under the command.
 echo "Done: ${DIR}"
+update_agent
