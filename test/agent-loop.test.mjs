@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUDGET, Progress, drifted, keepLabels, pickBox, repairable, sameAnswer } from '../agent/lib/loop.js';
+import { BUDGET, Progress, drifted, keepLabels, pickBox, repairable, sameAnswer, isSubmitRequest, submitPlan, nextSubmitAction } from '../agent/lib/loop.js';
 
 test('the page format of the same answer is not a change', () => {
   assert.ok(sameAnswer('2025550100', '(202) 555-0100'));
@@ -138,4 +138,27 @@ test('the browser loop reads boxes back as the extension does, and looks at open
   // A pasted link (no job on the board) asks for no match.
   const pipe = readFileSync(new URL('../agent/lib/pipeline.js', import.meta.url), 'utf8');
   assert.match(pipe, /item\.jobId != null && item\.jobId !== ''\) match = await portal\.match/);
+});
+
+test('POST-gated Submit loop: detects real submit requests, plans press order, never retries after a POST (R-A6)', () => {
+  const pageUrl = 'https://verizon.wd12.myworkdayjobs.com/en-US/verizon-careers/job/R-1/apply';
+  assert.equal(isSubmitRequest({ method: 'POST', url: 'https://verizon.wd12.myworkdayjobs.com/wday/cxs/verizon/submit', pageUrl }), true);
+  assert.equal(isSubmitRequest({ method: 'PUT', url: 'https://api.greenhouse.io/v1/applications', pageUrl: 'https://boards.greenhouse.io/acme/jobs/1' }), true);
+  assert.equal(isSubmitRequest({ method: 'GET', url: 'https://verizon.wd12.myworkdayjobs.com/wday/cxs/verizon/submit', pageUrl }), false);
+  assert.equal(isSubmitRequest({ method: 'POST', url: 'https://www.google-analytics.com/g/collect', pageUrl }), false);
+  assert.equal(isSubmitRequest({ method: 'POST', url: 'https://verizon.wd12.myworkdayjobs.com/api/telemetry/events', pageUrl }), false);
+  assert.equal(isSubmitRequest({ method: 'POST', url: 'https://other.example/submit', pageUrl }), false);
+
+  assert.deepEqual(submitPlan({ covered: false }), ['click', 'script', 'mouse']);
+  assert.deepEqual(submitPlan({ covered: true, coverTransparent: true, hasClickFilter: true }), ['mouse', 'script']);
+  assert.deepEqual(submitPlan({ covered: true, coverTransparent: true, hasClickFilter: false }), ['script', 'mouse']);
+  assert.deepEqual(submitPlan({ covered: true, coverTransparent: false }), []);
+
+  assert.equal(nextSubmitAction({ confirmed: true, postsSent: 1, stillHasSubmit: true, attemptsLeft: 1 }), 'confirmed');
+  assert.equal(nextSubmitAction({ captcha: true, stillHasSubmit: true, attemptsLeft: 1 }), 'captcha');
+  assert.equal(nextSubmitAction({ errors: ['Required'], stillHasSubmit: true, attemptsLeft: 1 }), 'error');
+  assert.equal(nextSubmitAction({ postsSent: 1, stillHasSubmit: true, attemptsLeft: 2 }), 'wait_or_unclear', 'never retry once a POST fired');
+  assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: true, attemptsLeft: 1 }), 'retry', 'proven not sent: safe to try next method');
+  assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: false, attemptsLeft: 1 }), 'unclear', 'button vanished: do not retry');
+  assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: true, attemptsLeft: 0 }), 'unclear');
 });

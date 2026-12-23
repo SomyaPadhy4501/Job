@@ -135,3 +135,49 @@ export class Progress {
     return { pages: this.visits.size, actions: this.total, repairs: this.repairs.map((r) => r.kind), ms: this.now() - this.started };
   }
 }
+
+// ─── POST-gated Submit loop (R-A6: never double-submit) ───────────────────
+
+const NOISE_HOST = /(?:google-analytics|googletagmanager|doubleclick|googlesyndication|segment|amplitude|mixpanel|sentry|datadoghq|bugsnag|hotjar|clarity\.ms|facebook\.com|connect\.facebook|linkedin\.com|px\.ads|bing\.com|tiktok|pinterest|twitter\.com|onetrust|cookielaw|recaptcha|hcaptcha|turnstile|arkoselabs|perimeterx|datadome|newrelic|nr-data)/i;
+const NOISE_PATH = /(?:^|\/)(?:analytics|telemetry|metrics|beacon|track(?:er|ing)?|events?|log(?:s|ging)?|ping|heartbeat|rum|csp-report|consent|cookies?|feature-?flags?)(?:\/|$|\?)/i;
+
+// Whether a request could be the application submission itself. Defaults to
+// true for unknown same-site POST/PUT requests so R-A6 never retries blindly.
+export function isSubmitRequest({ method, url, pageUrl }) {
+  if (!/^(POST|PUT)$/i.test(String(method || ''))) return false;
+  let u;
+  let p;
+  try {
+    u = new URL(String(url || ''));
+    p = new URL(String(pageUrl || ''));
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/i.test(u.protocol)) return false;
+  if (NOISE_HOST.test(u.hostname)) return false;
+  // Require the same host or shared base domain (e.g. api.greenhouse.io vs boards.greenhouse.io).
+  const baseOf = (h) => h.toLowerCase().split('.').slice(-2).join('.');
+  const sameSite = u.hostname.toLowerCase() === p.hostname.toLowerCase() || baseOf(u.hostname) === baseOf(p.hostname);
+  if (!sameSite) return false;
+  if (NOISE_PATH.test(u.pathname)) return false;
+  return true;
+}
+
+// Which press methods to try at most once each (never through an opaque cover).
+export function submitPlan({ covered = false, hasClickFilter = false, coverTransparent = true } = {}) {
+  if (!covered) return ['click', 'script', 'mouse'];
+  if (!coverTransparent) return [];
+  if (hasClickFilter) return ['mouse', 'script'];
+  return ['script', 'mouse'];
+}
+
+// Pure decision after waiting for a Submit attempt. Any application POST/PUT
+// that fired immediately blocks further retries (R-A6).
+export function nextSubmitAction({ confirmed = false, captcha = false, errors = [], postsSent = 0, stillHasSubmit = false, attemptsLeft = 0 } = {}) {
+  if (confirmed) return 'confirmed';
+  if (captcha) return 'captcha';
+  if (errors?.length > 0) return 'error';
+  if (postsSent > 0) return 'wait_or_unclear';
+  if (stillHasSubmit && attemptsLeft > 0) return 'retry';
+  return 'unclear';
+}
