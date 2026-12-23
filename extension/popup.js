@@ -95,9 +95,61 @@ async function autofill(type, params) {
   return response.data;
 }
 let resumes = [];
+let localTailored = [];
 // Several refreshes can overlap (a resume changed while the panel opened):
 // only the newest one draws the list.
 let shown = 0;
+function fillResumeSelect(picker, portalResumes, localList, selectedId) {
+  picker.replaceChildren();
+  if (!portalResumes.length && !localList.length) {
+    picker.add(new Option('No resumes yet: add one on the job board', ''));
+    return;
+  }
+  if (localList.length) {
+    const group = document.createElement('optgroup');
+    group.label = 'Tailored on this computer';
+    for (const t of localList) {
+      const label = [t.company, t.title].filter(Boolean).join(' — ') || t.fileName;
+      group.append(new Option('Tailored: ' + label, t.id));
+    }
+    picker.append(group);
+  }
+  const group = localList.length ? document.createElement('optgroup') : null;
+  if (group) group.label = 'Your resumes';
+  for (const resume of portalResumes) {
+    const opt = new Option((resume.title || resume.fileName) + (resume.isDefault ? ' (default)' : ''), resume.id);
+    if (group) group.append(opt);
+    else picker.add(opt);
+  }
+  if (group) picker.append(group);
+  const allIds = [...localList.map((t) => t.id), ...portalResumes.map((r) => r.id)];
+  if (selectedId && allIds.includes(selectedId)) picker.value = selectedId;
+  const sel = picker.options?.[picker.selectedIndex];
+  picker.title = sel ? sel.text : '';
+}
+globalThis.jobBoardFillResumeSelect = fillResumeSelect;
+globalThis.jobBoardOpenTailor = async ({ jobId = null, resumeId = '', apply = false } = {}) => {
+  const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
+  const base = (portalUrl || defaults.portalUrl).replace(/\/+$/, '');
+  const u = new URL('/resumes/latex', base);
+  const portalId = resumeId && !resumeId.startsWith('local:') ? resumeId : '';
+  if (jobId) {
+    u.searchParams.set('tailor', String(jobId));
+    if (portalId) u.searchParams.set('from', portalId);
+    if (apply) u.searchParams.set('apply', '1');
+  } else if (portalId) {
+    u.searchParams.set('id', portalId);
+  }
+  if (chrome.windows?.create) {
+    await chrome.windows.create({ url: u.href, type: 'popup', width: 1120, height: 820 });
+  } else {
+    await chrome.tabs.create({ url: u.href });
+  }
+};
+async function loadLocalTailored() {
+  const r = await chrome.runtime.sendMessage({ type: 'tailoredLocal:forPage' }).catch(() => null);
+  return r?.ok && Array.isArray(r.items) ? r.items : [];
+}
 async function showConnection() {
   const mine = ++shown;
   const picker = $('defaultResume');
@@ -108,7 +160,7 @@ async function showConnection() {
   } catch (err) {
     if (mine !== shown) return;
     picker.replaceChildren();
-    picker.disabled = $('previewResume').disabled = true;
+    picker.disabled = $('previewResume').disabled = $('tailorResumeBtn').disabled = true;
     $('ready').hidden = true;
     $('autoApplyAgentLine').hidden = true;
     document.dispatchEvent(new CustomEvent('connection-shown', { detail: null }));
@@ -134,23 +186,27 @@ async function showConnection() {
   $('ready').hidden = false;
   $('account').textContent = data.user.email;
   $('autoApplyAgentLine').hidden = !data.agent?.connected;
-  document.dispatchEvent(new CustomEvent('connection-shown', { detail: data }));
   resumes = data.resumes;
+  localTailored = await loadLocalTailored();
+  if (mine !== shown) return;
   let { autofillDefault } = await chrome.storage.local.get('autofillDefault');
   if (mine !== shown) return;
-  picker.replaceChildren();
-  // The resume you picked here was deleted on the board: the account's
-  // default (a new upload becomes it when none is left) takes its place.
-  if (autofillDefault && !resumes.some((r) => r.id === autofillDefault)) {
+  const validDefault =
+    autofillDefault && (resumes.some((r) => r.id === autofillDefault) || localTailored.some((t) => t.id === autofillDefault));
+  if (autofillDefault && !validDefault) {
     autofillDefault = '';
     chrome.storage.local.remove('autofillDefault').catch(() => {});
   }
-  if (!resumes.length) picker.add(new Option('No resumes yet: add one on the job board', ''));
-  for (const resume of resumes)
-    picker.add(new Option((resume.title || resume.fileName) + (resume.isDefault ? ' (default)' : ''), resume.id));
-  const chosen = resumes.find((r) => r.id === autofillDefault) || resumes.find((r) => r.isDefault) || resumes[0];
-  picker.value = chosen?.id || '';
-  picker.disabled = $('previewResume').disabled = !resumes.length;
+  const chosen =
+    (autofillDefault && (resumes.find((r) => r.id === autofillDefault) || localTailored.find((t) => t.id === autofillDefault))) ||
+    resumes.find((r) => r.isDefault) ||
+    resumes[0] ||
+    localTailored[0];
+  fillResumeSelect(picker, resumes, localTailored, chosen?.id || '');
+  const hasAny = resumes.length > 0 || localTailored.length > 0;
+  picker.disabled = $('previewResume').disabled = !hasAny;
+  $('tailorResumeBtn').disabled = false;
+  document.dispatchEvent(new CustomEvent('connection-shown', { detail: { ...data, localTailored } }));
   showReach();
 }
 async function configure(token) {
@@ -194,10 +250,10 @@ $('connectBoard').onclick = async () => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'connection:changed') showConnection().then(showMoreJobs);
 });
-// A resume added, renamed, replaced or deleted on the board (the worker's
-// fingerprint of your resume list changed): the list here updates at once.
+// A resume added, renamed, replaced or deleted on the board (or a tailored
+// resume saved locally): the lists here update at once.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.resumesRevision && !$('ready').hidden) showConnection();
+  if (area === 'local' && (changes.resumesRevision || changes.tailoredRevision) && !$('ready').hidden) showConnection();
 });
 // Coming back to the side panel: the worker rechecks the board's list if
 // its copy is older than 30 s.
@@ -206,12 +262,19 @@ document.addEventListener('visibilitychange', () => {
 });
 // The account's default resume is stored as '' so changing it on the site still applies.
 $('defaultResume').onchange = () => {
-  const r = resumes.find((x) => x.id === $('defaultResume').value);
-  chrome.storage.local.set({ autofillDefault: r && !r.isDefault ? r.id : '' });
+  const val = $('defaultResume').value;
+  const sel = $('defaultResume').options?.[$('defaultResume').selectedIndex];
+  $('defaultResume').title = sel ? sel.text : '';
+  const r = resumes.find((x) => x.id === val);
+  chrome.storage.local.set({ autofillDefault: r ? (r.isDefault ? '' : r.id) : val });
 };
 $('previewResume').onclick = () => {
   const id = $('defaultResume').value;
-  if (id) chrome.runtime.sendMessage({ type: 'autofill:previewResume', id }).catch(() => {});
+  if (id) chrome.runtime.sendMessage({ type: 'autofill:previewResume', id, newWindow: true }).catch(() => {});
+};
+$('tailorResumeBtn').onclick = () => {
+  const id = $('defaultResume').value;
+  globalThis.jobBoardOpenTailor({ jobId: globalThis.jobBoardMatchedJobId || null, resumeId: id, apply: false }).catch(() => {});
 };
 $('retryPortal').onclick = () => {
   $('portalErrorText').textContent = 'Trying again…';

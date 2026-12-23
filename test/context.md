@@ -81,7 +81,7 @@ Extension (`extension/`)
 | `extension-saved-workauth.test.js` | Saved answer fills empty work-authorization fields | |
 | `extension-worked-at.test.js` | "Worked at" handling in `autofill-fields.js` | |
 | `extension-schedule.test.js` | `schedule.js` once-per-day run rule | |
-| `extension-popup-platform.test.js` | `popup-tailor.js`: Mac vs PC/Linux bridge card (never shows `zsh bridge/install.sh` on PC) and `#autoApplyBtn` visibility for connected apply agent vs ready ATS vs blocked sites | vm |
+| `extension-popup-platform.test.js` | `popup-tailor.js`: uncluttered job card (no local Mac bridge UI), Auto-apply resume picker (portal + local tailored), new-window Preview, Tailor button, and visibility for connected apply agent vs ready ATS vs blocked sites | vm |
 | `extension-tailored-local.test.mjs` | `tailored-local.js` in a vm with stub IndexedDB; PDFs only | uses `fake-idb.mjs` |
 | `extension-autofill-live.cjs` | Opt-in Playwright smoke test of the unchanged extension on local fake forms | Only runs with `--live` (guard at end of file); fake profile only, remote requests blocked (R-A4). |
 

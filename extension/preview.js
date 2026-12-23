@@ -12,6 +12,25 @@
     return r.data;
   };
   try {
+    if (id.startsWith('local:')) {
+      const r = await chrome.runtime.sendMessage({ type: 'tailoredLocal:file', id });
+      if (!r?.ok) throw new Error(r?.error || 'That tailored resume isn’t saved in this browser.');
+      const name = r.name || 'Tailored resume.pdf';
+      document.title = name;
+      $('title').textContent = name;
+      $('file').textContent = 'Tailored resume (on this computer)';
+      const bytes = Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const download = $('download');
+      download.href = url;
+      download.download = name;
+      download.hidden = false;
+      const frame = document.createElement('iframe');
+      frame.title = name;
+      frame.src = url;
+      $('main').replaceChildren(frame);
+      return;
+    }
     const account = await ask('getProfile');
     const resume = account.resumes.find((r) => r.id === id);
     if (!resume) throw new Error('That resume isn’t in your account any more.');

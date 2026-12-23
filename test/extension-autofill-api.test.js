@@ -1162,3 +1162,25 @@ test('autofill:queueJob reports a plain error when the board does not have POST 
   assert.equal(r.ok, false);
   assert.match(r.error, /updated job board/i);
 });
+
+test('autofill:queueJob forwards resumeTailored: true without sending any PDF', async () => {
+  let received;
+  const api = load({
+    routes: {
+      'GET /api/autofill/resumes': json({ resumes: contractProfile.resumes }),
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/queue': (init) => {
+        received = JSON.parse(init.body);
+        return json({ item: { id: 'q-2' }, added: true, mode: 'agent' }, 201)();
+      },
+    },
+  });
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  const profile = await api.send({ type: 'autofill:getProfile' });
+  const r = await api.send(
+    { type: 'autofill:queueJob', binding: profile.data.binding, url: 'https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/1', resumeTailored: true },
+    FROM_POPUP
+  );
+  assert.equal(r.ok, true);
+  assert.equal(received.resumeTailored, true);
+});

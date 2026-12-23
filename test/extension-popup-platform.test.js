@@ -1,8 +1,8 @@
 'use strict';
-// Side-panel platform detection and Auto-apply button rules
-// (extension/popup-tailor.js): Mac sees the Mac bridge command; PC/Linux
-// never see "Mac" or `zsh bridge/install.sh` and get the board link instead.
-// Users who connected auto-apply see the Auto-apply option on eligible jobs.
+// Uncluttered side-panel job card (extension/popup.html + popup-tailor.js):
+// no local Mac-bridge tailoring UI; Auto-apply shows a resume picker (portal
+// + device-only tailored resumes), new-window Preview, Tailor link to the
+// board's LaTeX editor, and the Auto-apply button when connected.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,41 +10,53 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const extDir = path.join(__dirname, '..', 'extension');
+const popupHtml = fs.readFileSync(path.join(extDir, 'popup.html'), 'utf8');
 const pagesSrc = fs.readFileSync(path.join(extDir, 'application-pages.js'), 'utf8');
 const flowsSrc = fs.readFileSync(path.join(extDir, 'apply-flows.js'), 'utf8');
 const tailorSrc = fs.readFileSync(path.join(extDir, 'popup-tailor.js'), 'utf8');
 
 function makeElement(id) {
   const attrs = {};
-  return {
+  const el = {
     id,
-    hidden: id === 'bridgeMissing' || id === 'bridgeBoardTailor' || id === 'autoApplyBtn' || id === 'autoApplyNote',
+    hidden: ['autoApplyBox', 'matchBox', 'matchNote'].includes(id),
     disabled: false,
     textContent: '',
     value: '',
     className: '',
-    open: false,
+    options: [],
     onclick: null,
-    listeners: {},
+    onchange: null,
     setAttribute: (k, v) => (attrs[k] = v),
     getAttribute: (k) => attrs[k],
-    addEventListener(type, fn) {
-      (this.listeners[type] ||= []).push(fn);
+    add(opt) {
+      this.options.push(opt);
+      if (!this.value) this.value = opt.value;
     },
-    replaceChildren() {},
-    append() {},
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n.options) for (const o of n.options) this.add(o);
+        else this.add(n);
+      }
+    },
+    replaceChildren() {
+      this.options = [];
+      this.value = '';
+    },
   };
+  return el;
 }
 
-function loadPanel({ platform = 'Win32', bridgeReply = { ok: false, code: 'missing', error: 'missing' }, autoApply = true } = {}) {
+function loadPanel({ autoApply = true, matchReply = null } = {}) {
   const els = new Map();
   const getEl = (id) => {
     if (!els.has(id)) els.set(id, makeElement(id));
     return els.get(id);
   };
   const docListeners = {};
-  const openedTabs = [];
-  const runtimeCalls = [];
+  const sentMessages = [];
+  const queueCalls = [];
+  const tailorOpens = [];
   const storageLocal = { autoApply, portalUrl: 'https://portal.example' };
   const context = vm.createContext({
     console,
@@ -53,13 +65,9 @@ function loadPanel({ platform = 'Win32', bridgeReply = { ok: false, code: 'missi
     Set,
     Map,
     Promise,
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-    navigator: {
-      platform,
-      userAgent: platform,
-      userAgentData: { platform: /Mac/i.test(platform) ? 'macOS' : /Win/i.test(platform) ? 'Windows' : 'Linux' },
-      clipboard: { writeText: async () => {} },
+    Option: function Option(text, value) {
+      this.text = text;
+      this.value = value;
     },
     document: {
       hidden: false,
@@ -69,33 +77,36 @@ function loadPanel({ platform = 'Win32', bridgeReply = { ok: false, code: 'missi
         (docListeners[type] ||= []).push(fn);
       },
     },
-    CustomEvent: class CustomEvent {
-      constructor(type, init = {}) {
-        this.type = type;
-        this.detail = init.detail;
-      }
+    jobBoardFillResumeSelect(picker, portals, locals, selectedId) {
+      picker.replaceChildren();
+      for (const t of locals) picker.add({ text: 'Tailored: ' + t.company, value: t.id });
+      for (const r of portals) picker.add({ text: r.title, value: r.id });
+      if (selectedId) picker.value = selectedId;
     },
+    jobBoardOpenTailor: async (opts) => tailorOpens.push(opts),
     autofill: async (type, params) => {
-      runtimeCalls.push({ type, params });
-      if (type === 'queueJob') return { item: { id: 'q-1' }, added: true, mode: params.url.includes('greenhouse.io') ? 'extension' : 'agent' };
+      if (type === 'getProfile') return { binding: 'b-1' };
+      if (type === 'match') return matchReply;
+      if (type === 'bgTailorStart') {
+        storageLocal.bgTailors = [{ id: 'bg-1', queueId: '', jobId: params.jobId, company: params.company, title: params.title, status: 'working' }];
+        queueCalls.push({ bgTailor: true, ...params });
+        return { id: 'bg-1', inBackgroundTab: false };
+      }
+      if (type === 'queueJob') {
+        queueCalls.push(params);
+        return { item: { id: 'q-1' }, added: true, mode: params.url.includes('greenhouse.io') ? 'extension' : 'agent' };
+      }
       return null;
     },
     chrome: {
       storage: {
         local: { get: async (d) => ({ ...(typeof d === 'object' ? d : {}), ...storageLocal }) },
-        session: { get: async () => ({}), set: async () => {}, remove: async () => {} },
         onChanged: { addListener: () => {} },
       },
-      tabs: {
-        create: async (opts) => openedTabs.push(opts),
-        sendMessage: async () => null,
-      },
+      tabs: { sendMessage: async () => null },
       runtime: {
         sendMessage: async (msg) => {
-          runtimeCalls.push(msg);
-          if (msg.type === 'tailor:ping') return bridgeReply;
-          if (msg.type === 'tailor:recent') return { ok: true, applications: [] };
-          if (msg.type === 'tailor:active') return { ok: true, state: null };
+          sentMessages.push(msg);
           return { ok: true };
         },
       },
@@ -109,69 +120,84 @@ function loadPanel({ platform = 'Win32', bridgeReply = { ok: false, code: 'missi
     for (const fn of docListeners[type] || []) await fn({ type, detail });
     await new Promise((r) => setImmediate(r));
   };
-  return { els, getEl, dispatch, openedTabs, runtimeCalls };
+  return { getEl, dispatch, sentMessages, queueCalls, tailorOpens };
 }
 
-test('on Windows (PC), missing bridge shows PC copy with board tailor link and hides zsh bridge/install.sh', async () => {
-  const p = loadPanel({ platform: 'Win32' });
-  await p.dispatch('page-shown', {
-    tabId: 1,
-    posting: { url: 'https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1', title: 'SWE', company: 'Acme', tabId: 1 },
-  });
-  assert.equal(p.getEl('bridgeMissing').hidden, false);
-  assert.equal(p.getEl('bridgeCmdRow').hidden, true);
-  assert.equal(p.getEl('bridgeBoardTailor').hidden, false);
-  assert.equal(p.getEl('tailorBtn').hidden, true);
-  assert.match(p.getEl('bridgeText').textContent, /this PC/i);
-  assert.doesNotMatch(p.getEl('bridgeText').textContent, /this Mac/i);
-  await p.getEl('bridgeBoardTailor').onclick();
-  assert.deepEqual(JSON.parse(JSON.stringify(p.openedTabs)), [{ url: 'https://portal.example/resumes/latex' }]);
+test('side panel has no cluttered local Mac-bridge tailoring UI', () => {
+  for (const gone of ['bridgeMissing', 'zsh bridge/install.sh', 'tailorBtn', 'tailorRun', 'tailorResult', 'appsCard', 'jdBox'])
+    assert.ok(!popupHtml.includes(gone), `expected ${gone} to be removed from popup.html`);
+  assert.ok(popupHtml.includes('id="tailorResumeBtn"'), 'Tailor button belongs next to the Resume section');
+  assert.ok(popupHtml.includes('id="autoApplyResume"'), 'Auto-apply should include a resume selector');
+  assert.ok(popupHtml.includes('id="autoApplyPreview"'), 'Auto-apply should include a preview button');
+  assert.ok(popupHtml.includes('id="autoApplyTailor"'), 'Auto-apply should include a tailor button');
 });
 
-test('on Mac, missing bridge shows Mac copy and zsh bridge/install.sh command', async () => {
-  const p = loadPanel({ platform: 'MacIntel' });
-  await p.dispatch('page-shown', {
-    tabId: 1,
-    posting: { url: 'https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1', title: 'SWE', company: 'Acme', tabId: 1 },
+test('auto-apply shows resume picker (local tailored preferred), new-window preview, tailor link, and routes by host', async () => {
+  const p = loadPanel({
+    matchReply: {
+      job: { id: 42, titleOnly: false },
+      pick: { resumeId: 'r-1', confidence: 'clear' },
+      resumes: [{ id: 'r-1', title: 'Backend', score: 88, label: 'strong' }],
+    },
   });
-  assert.equal(p.getEl('bridgeMissing').hidden, false);
-  assert.equal(p.getEl('bridgeCmdRow').hidden, false);
-  assert.equal(p.getEl('bridgeBoardTailor').hidden, true);
-  assert.equal(p.getEl('tailorBtn').hidden, false);
-  assert.equal(p.getEl('tailorBtn').disabled, true);
-  assert.equal(p.getEl('bridgeCmd').textContent, 'zsh bridge/install.sh');
-  assert.match(p.getEl('bridgeText').textContent, /this Mac/i);
-});
-
-test('auto-apply button shows for connected apply agent on Workday, and for ready ATS without an agent', async () => {
-  const p = loadPanel({ platform: 'Win32' });
+  const profile = {
+    user: { email: 'a@b.c' },
+    resumes: [{ id: 'r-1', title: 'Backend', fileName: 'b.pdf', isDefault: true }],
+    localTailored: [{ id: 'local:acme', companyKey: 'acme', company: 'Acme', title: 'SWE', fileName: 'Acme.pdf' }],
+    agent: { connected: false },
+  };
   const wdJob = { url: 'https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1', title: 'SWE', company: 'Acme', tabId: 1 };
-  // Connected, but no apply agent: hidden on Workday.
-  await p.dispatch('connection-shown', { user: { email: 'a@b.c' }, resumes: [], agent: { connected: false } });
-  await p.dispatch('page-shown', { tabId: 1, posting: wdJob });
-  assert.equal(p.getEl('autoApplyBtn').hidden, true);
 
-  // Connected apply agent: visible on Workday and queues for the agent.
-  await p.dispatch('connection-shown', { user: { email: 'a@b.c' }, resumes: [], agent: { connected: true } });
-  assert.equal(p.getEl('autoApplyBtn').hidden, false);
+  // Without apply agent: hidden on Workday.
+  await p.dispatch('connection-shown', profile);
+  await p.dispatch('page-shown', { tabId: 1, posting: wdJob });
+  assert.equal(p.getEl('autoApplyBox').hidden, true);
+
+  // With apply agent connected: visible on Workday, local tailored resume preselected.
+  await p.dispatch('connection-shown', { ...profile, agent: { connected: true } });
+  assert.equal(p.getEl('autoApplyBox').hidden, false);
+  assert.equal(p.getEl('autoApplyResume').value, 'local:acme');
   assert.match(p.getEl('autoApplyNote').textContent, /apply agent/i);
+
+  // Preview opens in a new window.
+  p.getEl('autoApplyPreview').onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.sentMessages.at(-1))), {
+    type: 'autofill:previewResume',
+    id: 'local:acme',
+    newWindow: true,
+  });
+
+  // Tailor & auto-apply starts background tailoring and shows it in progress.
+  await p.getEl('autoApplyTailor').onclick();
+  assert.equal(p.queueCalls.at(-1).bgTailor, true);
+  assert.equal(p.queueCalls.at(-1).jobId, 42);
+  assert.equal(p.queueCalls.at(-1).resumeId, ''); // local:acme is already tailored, baseId stays empty
+  assert.equal(p.getEl('tailorProgress').hidden, false);
+  assert.match(p.getEl('autoApplyNote').textContent, /background/i);
+
+  // Auto-apply with local tailored resume sends resumeTailored: true (never the PDF).
   await p.getEl('autoApplyBtn').onclick();
+  assert.equal(p.queueCalls.at(-1).resumeTailored, true);
+  assert.equal(p.queueCalls.at(-1).resumeId, undefined);
   assert.match(p.getEl('autoApplyNote').textContent, /Queued for your apply agent/i);
 
-  // Without apply agent, still visible on Greenhouse (ready ATS).
-  await p.dispatch('connection-shown', { user: { email: 'a@b.c' }, resumes: [], agent: { connected: false } });
+  // Without apply agent, still visible on Greenhouse (ready ATS) with portal resume.
+  await p.dispatch('connection-shown', { ...profile, localTailored: [], agent: { connected: false } });
   await p.dispatch('page-shown', {
     tabId: 2,
-    posting: { url: 'https://job-boards.greenhouse.io/acme/jobs/123', title: 'SWE', company: 'Acme', tabId: 2 },
+    posting: { url: 'https://job-boards.greenhouse.io/other/jobs/123', title: 'SWE', company: 'Other', tabId: 2 },
   });
-  assert.equal(p.getEl('autoApplyBtn').hidden, false);
-  assert.match(p.getEl('autoApplyNote').textContent, /this browser/i);
+  assert.equal(p.getEl('autoApplyBox').hidden, false);
+  assert.equal(p.getEl('autoApplyResume').value, 'r-1');
+  await p.getEl('autoApplyBtn').onclick();
+  assert.equal(p.queueCalls.at(-1).resumeId, 'r-1');
+  assert.match(p.getEl('autoApplyNote').textContent, /auto-apply in this browser/i);
 
   // Never visible on LinkedIn.
-  await p.dispatch('connection-shown', { user: { email: 'a@b.c' }, resumes: [], agent: { connected: true } });
+  await p.dispatch('connection-shown', { ...profile, agent: { connected: true } });
   await p.dispatch('page-shown', {
     tabId: 3,
     posting: { url: 'https://www.linkedin.com/jobs/view/123', title: 'SWE', company: 'Acme', sensitive: true, tabId: 3 },
   });
-  assert.equal(p.getEl('autoApplyBtn').hidden, true);
+  assert.equal(p.getEl('autoApplyBox').hidden, true);
 });

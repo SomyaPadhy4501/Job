@@ -84,9 +84,13 @@
     const had = await run('readonly', (s) => s.get(e.companyKey));
     if (!had && count >= MAX_ITEMS) throw new Error(`The extension keeps at most ${MAX_ITEMS} tailored resumes.`);
     await run('readwrite', (s) => s.put({ ...e, pdf: pdf.slice().buffer }));
+    await chrome.storage?.local?.set?.({ tailoredRevision: Date.now() + ':' + e.companyKey }).catch?.(() => {});
     return e;
   }
-  const remove = (key) => run('readwrite', (s) => s.delete(String(key || '')));
+  const remove = async (key) => {
+    await run('readwrite', (s) => s.delete(String(key || '')));
+    await chrome.storage?.local?.set?.({ tailoredRevision: String(Date.now()) }).catch?.(() => {});
+  };
   async function list() {
     const rows = (await run('readonly', (s) => s.getAll())) || [];
     return rows.map(({ pdf, ...e }) => ({ ...e, id: 'local:' + e.companyKey, size: pdf?.byteLength || 0 }));
@@ -113,9 +117,13 @@
     const local = (url.hostname === 'localhost' || url.hostname === '127.0.0.1') && url.protocol === 'http:';
     return url.origin === board || local;
   }
-  // Autofill's content script on an https page.
+  // Autofill's content script on an https page, or the extension's own side panel / preview page.
   function fromAutofill(sender) {
-    if (sender.id !== chrome.runtime.id || !sender.tab || !sender.url) return false;
+    if (sender.id !== chrome.runtime.id || !sender.url) return false;
+    const popup = chrome.runtime.getURL?.('popup.html');
+    const preview = chrome.runtime.getURL?.('preview.html');
+    if (sender.url === popup || (preview && String(sender.url).startsWith(preview))) return true;
+    if (!sender.tab) return false;
     try {
       return new URL(sender.url).protocol === 'https:';
     } catch {

@@ -85,6 +85,27 @@
       } catch {}
       return;
     }
+    // Background tailoring started/finished on the board (BgTailorFrames.jsx):
+    // relay status to the worker so the extension's In progress card updates.
+    if (type === 'job-board:bg-tailor-started' || type === 'job-board:bg-tailor-done') {
+      try {
+        if (chrome.runtime?.id) {
+          chrome.runtime
+            .sendMessage({
+              type: type === 'job-board:bg-tailor-started' ? 'autofill:bgTailorStarted' : 'autofill:bgTailorDone',
+              rid: String(e.data.rid || '').slice(0, 64),
+              jobId: Number(e.data.jobId) || 0,
+              queueId: String(e.data.queueId || '').slice(0, 64),
+              company: String(e.data.company || '').slice(0, 120),
+              title: String(e.data.title || '').slice(0, 200),
+              status: String(e.data.status || '').slice(0, 20),
+              message: String(e.data.message || '').slice(0, 200),
+            })
+            .catch(() => {});
+        }
+      } catch {}
+      return;
+    }
     // Auto-apply (autoapply.js): the board's Queue page says there's work (a
     // job queued, or one you approved). Only a nudge: it carries nothing, and
     // the worker asks the board itself what to do.
@@ -102,5 +123,22 @@
         .sendMessage(type === 'job-board:auto-apply' ? { type: 'autoapply:wake', ...(fresh ? { fresh } : {}) } : { type: 'autoapply:open', id })
         .catch(() => {});
     } catch {}
+  });
+  chrome.runtime?.onMessage?.addListener((msg, _sender, reply) => {
+    if (msg?.type !== 'board:bgTailorStart') return;
+    window.postMessage(
+      {
+        type: 'job-board:bg-tailor-start',
+        rid: String(msg.rid || '').slice(0, 64),
+        jobId: Number(msg.jobId) || 0,
+        resumeId: String(msg.resumeId || '').slice(0, 128),
+        mode: msg.mode === 'aggressive' ? 'aggressive' : 'honest',
+        url: String(msg.url || '').slice(0, 2000),
+        title: String(msg.title || '').slice(0, 200),
+        company: String(msg.company || '').slice(0, 120),
+      },
+      location.origin
+    );
+    reply?.({ ok: true });
   });
 })();

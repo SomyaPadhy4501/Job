@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { api } from '../account.js';
+import { tailorHref, tailorNote } from '../apply-choice.js';
 import { navigate } from '../router.jsx';
 import { toast } from './Toasts.jsx';
 
@@ -40,9 +42,76 @@ export default function BgTailorFrames() {
   }, []);
 
   useEffect(() => {
+    async function beginFromExtension({ rid = '', jobId, resumeId = '', mode = 'honest', url = '', title = '', company = '' }) {
+      const id = Number(jobId);
+      if (!Number.isInteger(id) || id <= 0) return;
+      const m = mode === 'aggressive' ? 'aggressive' : 'honest';
+      try {
+        const added = await api('/api/me/queue', {
+          method: 'POST',
+          body: {
+            jobId: id,
+            ...(url ? { url } : {}),
+            ...(title ? { title } : {}),
+            ...(company ? { company } : {}),
+            resumeId: resumeId || '',
+            resumeTailored: true,
+          },
+        });
+        const queueId = added?.item?.id || added?.id;
+        if (!queueId) return;
+        await api(`/api/me/queue/${queueId}`, {
+          method: 'PATCH',
+          body: { status: 'needs_you', note: tailorNote('working', '', { jobId: id, from: resumeId || '', mode: m }) },
+        });
+        qc.invalidateQueries({ queryKey: ['queue'] });
+        const comp = company || added?.item?.company || 'this company';
+        const jobTitle = title || added?.item?.title || '';
+        startBgTailor({
+          queueId,
+          company: comp,
+          title: jobTitle,
+          url: tailorHref({ jobId: id, resumeId: resumeId || '', mode: m, bg: true, queueId }),
+        });
+        window.postMessage(
+          { type: 'job-board:bg-tailor-started', rid: String(rid || ''), jobId: id, queueId: String(queueId), company: comp, title: jobTitle },
+          window.location.origin
+        );
+        toast({
+          msg: `Tailoring resume for ${comp} in the background. It’s in In progress on your Queue page.`,
+          action: 'Open queue',
+          onAction: () => navigate('/queue?tab=working'),
+        });
+      } catch (err) {
+        window.postMessage(
+          { type: 'job-board:bg-tailor-done', rid: String(rid || ''), jobId: id, queueId: '', status: 'review', message: err.message || '' },
+          window.location.origin
+        );
+        toast({ msg: err.message || 'Could not start background tailoring.', kind: 'error' });
+      }
+    }
+
+    // Fallback when the extension opened a background tab with ?bgTailorJob=...
+    const params = new URLSearchParams(window.location.search);
+    const qJob = params.get('bgTailorJob');
+    if (qJob && /^\d{1,10}$/.test(qJob)) {
+      const from = params.get('from') || '';
+      const mode = params.get('mode') === 'aggressive' ? 'aggressive' : 'honest';
+      params.delete('bgTailorJob');
+      params.delete('from');
+      params.delete('mode');
+      const qs = params.toString();
+      window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash);
+      beginFromExtension({ jobId: qJob, resumeId: from, mode });
+    }
+
     function onMessage(e) {
       if (e.origin !== window.location.origin) return;
       const d = e.data;
+      if (d?.type === 'job-board:bg-tailor-start' && d.jobId) {
+        beginFromExtension(d);
+        return;
+      }
       if (!d || d.type !== 'job-board:bg-tailor-done' || !d.queueId) return;
       const id = String(d.queueId);
       const entry = frames.find((f) => f.queueId === id);

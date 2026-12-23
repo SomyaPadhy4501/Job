@@ -190,8 +190,53 @@
     const isPopup = sender.url === popup || String(sender.url || '').startsWith(previewPage);
     if (!sender.url) throw new Error('Unsupported site.');
     const url = new URL(sender.url);
+    // One-click connect / resume sync / background tailor status from the board's top frame.
     if (msg.type === 'autofill:boardStatus' || msg.type === 'autofill:boardConnect') return boardConnect(msg, sender, url);
     if (msg.type === 'autofill:resumesChanged') return resumesChanged(sender, url);
+    if (msg.type === 'autofill:bgTailorStarted' || msg.type === 'autofill:bgTailorDone') {
+      if (!sender.tab || sender.frameId !== 0) throw new Error('Unsupported site.');
+      const { portalUrl: boardUrl } = await chrome.storage.local.get({ portalUrl: MAIN_BOARD });
+      const local = url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+      if (url.origin !== origin(boardUrl) && !local) return {};
+      const { bgTailors = [] } = await chrome.storage.local.get({ bgTailors: [] });
+      const list = Array.isArray(bgTailors) ? [...bgTailors] : [];
+      const rid = String(msg.rid || '');
+      const queueId = String(msg.queueId || '');
+      const jobId = Number(msg.jobId) || 0;
+      const idx = list.findIndex(
+        (x) => (queueId && x.queueId === queueId) || (rid && x.rid === rid) || (jobId && x.jobId === jobId && x.status === 'working')
+      );
+      if (msg.type === 'autofill:bgTailorStarted') {
+        if (idx >= 0) list[idx] = { ...list[idx], queueId, status: 'working', updatedAt: Date.now() };
+        else
+          list.unshift({
+            id: rid || queueId || crypto.randomUUID(),
+            rid,
+            queueId,
+            jobId,
+            company: String(msg.company || '').slice(0, 120),
+            title: String(msg.title || '').slice(0, 200),
+            status: 'working',
+            updatedAt: Date.now(),
+          });
+      } else {
+        const status = msg.status === 'ready' ? 'ready' : 'review';
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], status, message: String(msg.message || '').slice(0, 200), updatedAt: Date.now() };
+        }
+        chrome.notifications?.create?.('bgtailor:' + (queueId || rid || Date.now()), {
+          type: 'basic',
+          iconUrl: 'icons/icon128.png',
+          title: status === 'ready' ? 'Tailored resume ready' : 'Tailoring paused',
+          message:
+            (msg.company || (idx >= 0 ? list[idx].company : 'Your job')) +
+            (status === 'ready' ? ': ready to preview and approve on the Queue page.' : ': review it under Needs you on the Queue page.'),
+          priority: 1,
+        });
+      }
+      await chrome.storage.local.set({ bgTailors: list.slice(0, 8) });
+      return { ok: true };
+    }
     // Autofill runs on every https page (1.22.0); its script shows itself
     // only on what looks like an application, and fills only on your click.
     // Plain http and anything outside a tab may not ask.
@@ -214,14 +259,21 @@
       await chrome.storage.session.remove(CACHE);
       return {};
     }
-    // "Preview" beside a resume in the panel: opens the file in a new tab,
-    // next to the application. The tab fetches it itself (preview.js).
+    // "Preview" beside a resume in the panel: opens the file in a new window
+    // (or new tab when newWindow isn't requested). The page fetches it itself
+    // (preview.js); portal tokens never reach the page.
     if (msg.type === 'autofill:previewResume') {
-      if (typeof msg.id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(msg.id)) throw new Error('Invalid resume.');
-      await chrome.tabs.create({
-        url: previewPage + '#' + encodeURIComponent(msg.id),
-        ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}),
-      });
+      const okId = typeof msg.id === 'string' && (/^[a-z0-9_-]{1,128}$/i.test(msg.id) || /^local:[\p{L}\p{N}]{1,120}$/u.test(msg.id));
+      if (!okId) throw new Error('Invalid resume.');
+      const url = previewPage + '#' + encodeURIComponent(msg.id);
+      if (msg.newWindow && chrome.windows?.create) {
+        await chrome.windows.create({ url, type: 'popup', width: 920, height: 820 });
+      } else {
+        await chrome.tabs.create({
+          url,
+          ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}),
+        });
+      }
       return {};
     }
     let workdayAsk = null;
@@ -725,6 +777,7 @@
       if (!jobUrl || JobApplicationPages.jobPage(jobUrl).sensitive)
         throw new Error('Auto-apply doesn’t run on this site. Use the employer’s own application link.');
       const resumeId = typeof msg.resumeId === 'string' && /^[a-z0-9_-]{1,128}$/i.test(msg.resumeId) ? msg.resumeId : undefined;
+      const resumeTailored = msg.resumeTailored === true;
       const res = await request(
         'queue',
         {
@@ -735,6 +788,7 @@
             title: text(msg.title, 200),
             company: text(msg.company, 120),
             ...(resumeId ? { resumeId } : {}),
+            ...(resumeTailored ? { resumeTailored: true } : {}),
           }),
         },
         false,
@@ -747,6 +801,48 @@
       const data = await res.json();
       if (data?.mode === 'extension') globalThis.agentAutoApplyWake?.().catch?.(() => {});
       return data;
+    }
+    if (msg.type === 'autofill:bgTailorDismiss') {
+      if (!isPopup) throw new Error('Use the extension side panel.');
+      const { bgTailors = [] } = await chrome.storage.local.get({ bgTailors: [] });
+      const id = String(msg.id || '');
+      const next = (Array.isArray(bgTailors) ? bgTailors : []).filter((x) => x.id !== id && x.queueId !== id);
+      await chrome.storage.local.set({ bgTailors: next });
+      return { ok: true };
+    }
+    if (msg.type === 'autofill:bgTailorStart') {
+      if (!isPopup) throw new Error('Use the extension side panel to tailor jobs.');
+      const jobId = Number(msg.jobId) || 0;
+      if (!Number.isInteger(jobId) || jobId <= 0) throw new Error('This job isn’t matched to the board yet. Use Tailor in the Resume section.');
+      const resumeId = typeof msg.resumeId === 'string' && /^[a-z0-9_-]{1,128}$/i.test(msg.resumeId) ? msg.resumeId : '';
+      const mode = msg.mode === 'aggressive' ? 'aggressive' : 'honest';
+      const company = String(msg.company || '').trim().slice(0, 120);
+      const title = String(msg.title || '').trim().slice(0, 200);
+      const jobUrl = /^https:\/\//.test(msg.url || '') ? String(msg.url).slice(0, 2000) : '';
+      const rid = crypto.randomUUID();
+      const { bgTailors = [] } = await chrome.storage.local.get({ bgTailors: [] });
+      const entry = { id: rid, rid, queueId: '', jobId, company, title, resumeId, status: 'working', startedAt: Date.now(), updatedAt: Date.now() };
+      const kept = (Array.isArray(bgTailors) ? bgTailors : []).filter((x) => x.jobId !== jobId || x.status !== 'working');
+      await chrome.storage.local.set({ bgTailors: [entry, ...kept].slice(0, 8) });
+      const base = origin(portalUrl);
+      const payload = { type: 'board:bgTailorStart', rid, jobId, resumeId, mode, url: jobUrl, title, company };
+      let sent = false;
+      const tabs = await chrome.tabs?.query?.({ url: [base + '/*'] }).catch(() => []) || [];
+      for (const tab of tabs) {
+        const ack = await chrome.tabs.sendMessage(tab.id, payload, { frameId: 0 }).catch(() => null);
+        if (ack?.ok) {
+          sent = true;
+          break;
+        }
+      }
+      if (!sent) {
+        const u = new URL('/queue', base);
+        u.searchParams.set('bgTailorJob', String(jobId));
+        if (resumeId) u.searchParams.set('from', resumeId);
+        u.searchParams.set('mode', mode);
+        await chrome.tabs.create({ url: u.href, active: false });
+      }
+      return { id: rid, inBackgroundTab: !sent };
     }
     throw new Error('Unknown autofill request.');
   }
