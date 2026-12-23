@@ -491,16 +491,25 @@ export class Browser {
         const el = document.elementFromPoint(x, y);
         if (!el || el === btn || btn.contains(el)) return { transparent: true, id: '' };
         const bg = getComputedStyle(el).backgroundColor || '';
+        const isClickFilter = el.getAttribute('data-automation-id') === 'click_filter';
         const transparent =
-          el.getAttribute('data-automation-id') === 'click_filter' ||
+          isClickFilter ||
           getComputedStyle(el).opacity === '0' ||
           bg === 'transparent' ||
           /rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)/.test(bg);
-        return { transparent, id: el.getAttribute('data-automation-id') || el.tagName.toLowerCase() };
+        return { transparent, isClickFilter, id: el.getAttribute('data-automation-id') || el.tagName.toLowerCase() };
       }, { x: cx, y: cy });
       if (!cover.transparent) return { pressed: false, confirmed: false, why: 'Something is covering the Submit button.' };
-      await page.mouse.click(cx, cy);
-      log('submit pressed mouse (overlay)', cover.id || 'div', before);
+      if (cover.isClickFilter) {
+        await page.mouse.click(cx, cy);
+        log('submit pressed mouse (click_filter)', before);
+      } else {
+        // On Verizon-style Workday pages a plain transparent <div> sits over
+        // pageFooterNextButton and swallows mouse clicks; script b.click() is
+        // what fires the button's own handler (matching how Next works).
+        await target.evaluate((b) => b.click());
+        log('submit pressed script (overlay)', cover.id || 'div', before);
+      }
     }
     // Up to 30 s for a confirmation: new text, a new address, or the form gone.
     let until = Date.now() + 30_000;
@@ -526,17 +535,26 @@ export class Browser {
         const text = await frame.evaluate(() => document.body?.innerText?.slice(0, 6000) || '').catch(() => '');
         if (CONFIRMED.test(text)) return { pressed: true, confirmed: true, how: 'confirmation text', url: page.url() };
       }
-      if (page.url() !== before && /thank|confirm|success|submitted/i.test(page.url()))
+      if (page.url() !== before && /thank|confirm|success|submitted|jobTasks\/completed|completed\/application/i.test(page.url()))
         return { pressed: true, confirmed: true, how: 'confirmation page', url: page.url() };
     }
     const errors = await page
       .locator('[aria-invalid=true], .error:visible, [role=alert]:visible')
       .allInnerTexts()
       .catch(() => []);
+    const stillHasSubmit = (await target.count().catch(() => 0)) > 0 && (await target.isVisible().catch(() => false));
+    try {
+      await page.screenshot({ path: join(HOME, `submit-${this.key || 'page'}.png`) });
+    } catch {}
+    log('submit unconfirmed', page.url(), 'stillHasSubmit=' + stillHasSubmit, errors.slice(0, 3).join(' | '));
     return {
       pressed: true,
       confirmed: false,
-      why: errors.length ? 'The form showed errors: ' + errors.join(' | ').slice(0, 300) : 'No confirmation seen within 30 s.',
+      why: errors.length
+        ? 'The form showed errors: ' + errors.join(' | ').slice(0, 300)
+        : stillHasSubmit
+          ? 'The Submit button is still on the page and no confirmation appeared within 30 s.'
+          : 'No confirmation seen within 30 s.',
     };
   }
 
