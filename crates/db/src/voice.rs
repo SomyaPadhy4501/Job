@@ -147,6 +147,39 @@ pub async fn agent_last_seen(
     .await?)
 }
 
+/// The version the user's apply agent last reported (`X-Agent-Version`), kept
+/// in `usage_counters` so no migration is needed.
+pub async fn agent_version(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT period FROM usage_counters
+         WHERE subject = $1 AND bucket = 'agent_version'
+         ORDER BY count DESC LIMIT 1",
+    )
+    .bind(format!("user:{user_id}"))
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Records the apply agent's reported version with the current Unix timestamp.
+pub async fn record_agent_version(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    version: &str,
+    seen_unix: i64,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO usage_counters (subject, bucket, period, count)
+         VALUES ($1, 'agent_version', $2, $3)
+         ON CONFLICT (subject, bucket, period) DO UPDATE SET count = EXCLUDED.count",
+    )
+    .bind(format!("user:{user_id}"))
+    .bind(version)
+    .bind(seen_unix)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Whether the user has an active apply-agent token (even before its first poll).
 pub async fn agent_connected(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar(

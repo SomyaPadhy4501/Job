@@ -13,15 +13,43 @@ const MARGIN_MS = 10 * MINUTE;
 // Seen this recently: it may be working, so no "next check" is promised.
 const RECENT_MS = 6 * MINUTE;
 
-// { state: never | recent | on | off, seenAt?, nextAt? }
+// { state: never | recent | on | off, seenAt?, nextAt?, version? }
 export function agentStatus(agent, now = Date.now()) {
   const seenAt = Date.parse(agent?.seenAt ?? '');
   if (!Number.isFinite(seenAt)) return { state: 'never' };
+  const version = typeof agent?.version === 'string' && agent.version ? agent.version : null;
   const slotMs = Math.max(1, Number(agent.slotMinutes) || 60) * MINUTE;
-  if (now - seenAt > slotMs + MARGIN_MS) return { state: 'off', seenAt };
-  if (now - seenAt < RECENT_MS) return { state: 'recent', seenAt };
+  if (now - seenAt > slotMs + MARGIN_MS) return { state: 'off', seenAt, ...(version ? { version } : {}) };
+  if (now - seenAt < RECENT_MS) return { state: 'recent', seenAt, ...(version ? { version } : {}) };
   const nextAt = Date.parse(agent.nextPollAt ?? '');
-  return { state: 'on', seenAt, nextAt: Number.isFinite(nextAt) && nextAt > now ? nextAt : null };
+  return {
+    state: 'on',
+    seenAt,
+    nextAt: Number.isFinite(nextAt) && nextAt > now ? nextAt : null,
+    ...(version ? { version } : {}),
+  };
+}
+
+function older(a, b) {
+  const x = String(a).split('.').map(Number);
+  const y = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const p = x[i] || 0;
+    const q = y[i] || 0;
+    if (p !== q) return p < q;
+  }
+  return false;
+}
+
+function versionNote(have, latest) {
+  if (!have && !latest) return '';
+  if (have && latest) {
+    return older(have, latest)
+      ? ` Running v${have} · latest v${latest} (updates automatically).`
+      : ` Running v${have} (up to date).`;
+  }
+  if (have) return ` Running v${have}.`;
+  return ` Latest v${latest}.`;
 }
 
 const clockOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -29,15 +57,16 @@ const dayOf = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short
 const sameDayOf = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 
 // The line for a status ('' when no agent was ever connected).
-export function agentLine(status, { now = Date.now(), clock = clockOf, day = dayOf, sameDay = sameDayOf } = {}) {
+export function agentLine(status, { now = Date.now(), clock = clockOf, day = dayOf, sameDay = sameDayOf, latest = null } = {}) {
+  const ver = versionNote(status.version, latest);
   switch (status.state) {
     case 'recent':
-      return 'Apply agent: on, checked a moment ago.';
+      return `Apply agent: on, checked a moment ago.${ver}`;
     case 'on':
-      return `Apply agent: on, last checked ${clock(status.seenAt)}.${status.nextAt ? ` Next check about ${clock(status.nextAt)}.` : ''}`;
+      return `Apply agent: on, last checked ${clock(status.seenAt)}.${status.nextAt ? ` Next check about ${clock(status.nextAt)}.` : ''}${ver}`;
     case 'off': {
       const when = sameDay(status.seenAt, now) ? clock(status.seenAt) : `${day(status.seenAt)}, ${clock(status.seenAt)}`;
-      return `Apply agent: not seen since ${when}. Its jobs wait until it’s back.`;
+      return `Apply agent: not seen since ${when}. Its jobs wait until it’s back.${ver}`;
     }
     default:
       return '';

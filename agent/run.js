@@ -65,7 +65,7 @@ function otherRunner() {
 }
 
 const config = loadConfig();
-const portal = new Portal(config);
+const portal = new Portal(config, { version: VERSION });
 const browser = new Browser(config, 'watch');
 const once = process.argv.includes('--once');
 // --window <minutes>: stop when nothing is on the move, or after that long.

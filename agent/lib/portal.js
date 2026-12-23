@@ -12,11 +12,12 @@ const TIMEOUT_MS = 30_000;
 const itemPath = (itemId) => '/api/agent/queue/' + encodeURIComponent(itemId);
 
 export class Portal {
-  constructor(config, { fetchImpl = globalThis.fetch, now = Date.now, sleep } = {}) {
+  constructor(config, { fetchImpl = globalThis.fetch, now = Date.now, sleep, version = '' } = {}) {
     this.config = config;
     this.fetch = fetchImpl;
     this.now = now;
     this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.version = String(version || '');
     this.cache = new Map();
     this.last = -Infinity; // the first request goes at once
     this.chain = Promise.resolve();
@@ -51,6 +52,7 @@ export class Portal {
           Accept: 'application/json',
           ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(auth ? { Authorization: 'Bearer ' + this.config.agentToken } : {}),
+          ...(auth && this.version ? { 'X-Agent-Version': this.version } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
         redirect: 'error',
