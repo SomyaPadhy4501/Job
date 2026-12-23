@@ -2,8 +2,9 @@ name: ai-tag
 
 # AI role and sponsorship tags after every collect (AI_TAGGING.md): the live
 # site's POST /admin/ai-tag has Gemini read the postings it hasn't read yet,
-# about 20 a call, 30+ s apart (.github/scripts/ai-tag.sh). The Gemini key is
-# in Vercel's env, never here (AGENTS #4); this needs only CRON_SECRET.
+# several to a request, calls 30+ s apart (.github/scripts/ai-tag.sh). The
+# Gemini key is in Vercel's env, never here (AGENTS #4); this needs only
+# CRON_SECRET.
 # Off unless the repository variable AI_TAGGING is 'true'.
 on:
   workflow_run:

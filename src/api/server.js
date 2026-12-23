@@ -68,8 +68,9 @@ function cronAllowed(req) {
 
 // One call's time budget, inside the function's maxDuration (vercel.json, 60 s).
 const AI_TAG_SECONDS = Math.min(50, Math.max(5, Number(process.env.AI_TAG_CALL_SECONDS) || 45));
-// Postings read from the DB per call: more than one call can answer.
-const AI_TAG_ROWS = 60;
+// Postings read from the DB per call: more than one call can answer (batched
+// requests, AI_TAG_BATCH, read several postings each).
+const AI_TAG_ROWS = 200;
 // Seconds the caller waits before the next call (R-G7: >= 30 s).
 const AI_TAG_WAIT = 30;
 
