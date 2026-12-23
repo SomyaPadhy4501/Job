@@ -112,7 +112,7 @@
   // if nothing came. True once it was opened.
   async function awaitVerification(scope) {
     report('verifying', { message: 'Waiting for the verification email (opened from Gmail)…' });
-    globalThis.__jobVerifyAgain?.();
+    globalThis.__jobVerifyAgain?.(true);
     let resent = false;
     for (const until = Date.now() + 400_000; Date.now() < until; await sleep(1000)) {
       const v = globalThis.__jobVerify;
@@ -131,7 +131,7 @@
         resent = true;
         again.click();
         await sleep(3000);
-        globalThis.__jobVerifyAgain?.();
+        globalThis.__jobVerifyAgain?.(true);
       }
     }
     return false;

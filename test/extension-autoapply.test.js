@@ -792,3 +792,38 @@ test('only a single required continuation box with the privacy acknowledgement i
     { question: 'By checking this box I consent to optional marketing.' }])
     assert.equal(F.agreementAnswer({ ...box, ...change }), '');
 });
+
+// The panel's resume list is a radio list, not a <select>: 1.33.0 called
+// `picker.options` on it, and every agent fill stopped at once with "Something
+// on this page got in the way" (TypeError: picker.options is not iterable).
+// This runs the real list and ensureOption from autofill.js.
+test('the resume list is not a <select>: a resume the agent names is picked (added once), never a crash', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
+  const start = src.indexOf('  const picker = (() => {');
+  const end = src.indexOf('})();', start) + '})();'.length;
+  const ensure = src.slice(src.indexOf('  function ensureOption('), src.indexOf('  const tailoredFor ='));
+  assert.ok(start > 0 && end > start && ensure.includes('ensureOption'), 'found the list and ensureOption');
+  const { document } = parseHTML('<html><body></body></html>');
+  const element = (tag, value) => {
+    const node = document.createElement(tag);
+    if (value) node.textContent = value;
+    return node;
+  };
+  function Option(text, value) {
+    this.text = text;
+    this.value = value;
+  }
+  const context = vm.createContext({ document, element, Option, tailoredFor: () => null, send: async () => ({}) });
+  vm.runInContext(src.slice(start, end) + ensure + '\nglobalThis.picker = picker; globalThis.ensureOption = ensureOption;', context);
+  const { picker, ensureOption } = context;
+  picker.add(new Option('Backend', 'r-1'));
+  assert.equal(picker.has('r-1'), true);
+  ensureOption('r-1', 'Tailored resume');
+  assert.equal(picker.value, 'r-1', 'a listed resume is picked');
+  const uuid = '0b6f0e5e-6a0e-4f6e-9a1e-2f1d3c4b5a69';
+  ensureOption(uuid, 'Tailored resume');
+  ensureOption(uuid, 'Tailored resume');
+  assert.equal(picker.value, uuid, 'the agent’s tailored pick, not listed yet, is added and picked');
+  assert.equal(picker.box.querySelectorAll('.resume-row').length, 2, 'added once');
+  assert.ok(!/picker\.(?:options|querySelector|selectedIndex)\b/.test(src), 'nothing uses <select> calls on the list');
+});

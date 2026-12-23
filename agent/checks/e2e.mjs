@@ -375,6 +375,12 @@ const fakePortal = {
     return { id, status };
   },
   notify: async () => ({ sent: false }),
+  // Tailored resumes on the board (agent 1.10.0): none here, so each case
+  // attaches the match's pick as it is.
+  tailoredList: async () => ({ tailored: [] }),
+  tailoredFile: async () => {
+    throw Object.assign(new Error('404: none'), { status: 404 });
+  },
   putSummary: async (id, summary) => {
     summaries.set(id, summary);
     const status = summary.missing?.length ? 'needs_you' : 'prepared';
@@ -735,13 +741,16 @@ try {
   const r13a = await run(item('i13', ack), { accounts: true });
   assert.equal(r13a.outcome, 'needs_you', JSON.stringify(r13a));
   const askedAck = r13a.questions?.find((q) => /acknowledge/.test(q.label));
-  assert.ok(askedAck && askedAck.label.length === 500, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
+  // The question's first 500 characters, plus where it was asked (agent 1.9.4).
+  assert.ok(askedAck && askedAck.label.replace(/ \[where: [^\]]*\]$/, '').length === 500, 'the acknowledgement is asked: ' + JSON.stringify(r13a.questions));
   const doc13 = await browser.current().evaluate(() => performance.timeOrigin);
   const before13 = events.filter((e) => e === 'signed-in').length;
   const repeat = await run(item('i13', ack), { accounts: true });
   assert.equal(repeat.outcome, 'needs_you');
   assert.equal(repeat.pages, 2);
-  profile.answers.push({ question: askedAck.label, answer: 'Pat Example' });
+  // Saved under the question itself, without the [where: ...] tag, as the
+  // Queue page saves it.
+  profile.answers.push({ question: askedAck.label.replace(/ \[where: [^\]]*\]$/, ''), answer: 'Pat Example' });
   const r13 = await run(item('i13', ack), { accounts: true });
   assert.equal(r13.outcome, 'awaiting_approval', JSON.stringify(r13));
   assert.equal(await browser.current().evaluate(() => performance.timeOrigin), doc13, 'same document');

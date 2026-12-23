@@ -225,7 +225,11 @@
     } else set(boxes[0], code);
   }
 
-  function look() {
+  // `force`: a sign-in helper or the application knows the site just sent a
+  // verification email (an account was made, or the site said so), so the
+  // link is looked for even when the page's own words don't say it here
+  // (Workday's sign-in panel right after Create Account often doesn't).
+  function look(force = false) {
     if (polling || stopped || !jobPage()) return;
     const boxes = codeBoxes();
     if (boxes.length && boxes.every((b) => !b.value)) {
@@ -254,13 +258,15 @@
       );
       return;
     }
-    if (window !== window.top || linkTried) return;
-    // Workday's own sign-in panel says "verify your account"; elsewhere the
-    // page itself does, after a sign-up, with no form left to fill.
-    const panel = workday ? document.querySelector('[data-automation-id="signInContent"]') : document.body;
-    const text = (panel?.innerText || '').slice(0, 20000);
-    if (!visible(panel) || greenhouse || !(workday ? VERIFY : VERIFY_ACCOUNT).test(text)) return;
-    if (!workday && document.querySelector('input[type="password"]')) return;
+    if (window !== window.top || linkTried || greenhouse) return;
+    if (!force) {
+      // Workday's own sign-in panel says "verify your account"; elsewhere the
+      // page itself does, after a sign-up, with no form left to fill.
+      const panel = workday ? document.querySelector('[data-automation-id="signInContent"]') : document.body;
+      const text = (panel?.innerText || '').slice(0, 20000);
+      if (!visible(panel) || !(workday ? VERIFY : VERIFY_ACCOUNT).test(text)) return;
+      if (!workday && document.querySelector('input[type="password"]')) return;
+    }
     linkTried = true;
     poll(
       async () => (await ask('openVerifyLink', { company: company() })).opened,
@@ -275,12 +281,13 @@
       '__jobVerify'
     );
   }
-  // Auto-apply asks again (after "Resend verification", say).
-  globalThis.__jobVerifyAgain = () => {
+  // Auto-apply asks again (after "Resend verification", say). The sign-in
+  // helpers and the application pass `force` (see look).
+  globalThis.__jobVerifyAgain = (force = false) => {
     if (polling) return;
     linkTried = false;
     stopped = false;
-    look();
+    look(force);
   };
 
   let pending = 0;

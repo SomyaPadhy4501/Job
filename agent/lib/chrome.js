@@ -194,6 +194,13 @@ export class Browser {
       this.tabs.clear();
       releaseLock();
     });
+    // The extension's own script errors (autofill.js logs them on the page as
+    // "[Job autofill] ..."): kept in agent.log, so a fill that stops with
+    // "Something on this page got in the way" says what actually broke.
+    this.context.on('console', (msg) => {
+      const text = msg.text();
+      if (text.startsWith('[Job autofill]')) log('extension error', text.slice(0, 800));
+    });
     log('browser started', c.browser);
     return this.context;
   }

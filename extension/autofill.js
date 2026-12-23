@@ -189,6 +189,11 @@
         rows.length = 0;
         box.replaceChildren();
       },
+      // Whether the list has a row for this resume id. (It isn't a <select>:
+      // no `options`, no `querySelector`.)
+      has(id) {
+        return rows.some((r) => r.id === id);
+      },
       // Takes out the rows of these resume ids (a list redrawn after a
       // resume changed on the board); the other rows stay where they are.
       drop(ids) {
@@ -268,7 +273,7 @@
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const unlisted = (id) => UUID.test(String(id || ''));
   function ensureOption(id, label) {
-    if (![...picker.options].some((o) => o.value === id)) picker.add(new Option(label, id));
+    if (!picker.has(id)) picker.add(new Option(label, id));
     picker.value = id;
   }
   const tailoredFor = (value) => (String(value).startsWith(TAILORED) ? tailored[Number(value.slice(TAILORED.length))] : null);
@@ -2292,7 +2297,7 @@
     // `picked` as { company }: a queue item that asks for its company's tailored resume.
     if (picked && typeof picked === 'object') {
       const id = await companyTailored(picked.company || jobCompany());
-      if (picker.querySelector(`option[value="${id}"]`)) picker.value = id;
+      if (picker.has(id)) picker.value = id;
       return (autoResume = id);
     }
     let resumeId = picked;
@@ -2583,6 +2588,9 @@
           // then the application starts over, signed in.
           status.textContent = 'Waiting for the verification email (opened from Gmail)…';
           await sendAccount();
+          // Look in Gmail now, whatever words this page uses for it
+          // (autofill-codes.js only starts by itself on its own wording).
+          globalThis.__jobVerifyAgain?.(true);
           await waitFor(() => ['opened', 'unavailable', 'none'].includes(globalThis.__jobVerify?.state), 240000, 1000);
           const v = globalThis.__jobVerify?.state;
           if (v !== 'opened')

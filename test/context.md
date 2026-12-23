@@ -72,7 +72,7 @@ Extension (`extension/`)
 | `extension-autofill-fields.test.js` | Field matching/answer rules (`autofill-fields.js`) | |
 | `extension-workday-disclosures.test.js` | Workday disclosure menus: waited for, choices kept for the queue, exact saved answers retried, protected-veteran answer alone not military history | |
 | `extension-autofill-api.test.js` | Worker `autofill-api.js` against stub chrome/IndexedDB/fetch: portal paths, bearer auth, null handling, resume-list sync (board nudge, 30 s recheck) | vm |
-| `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run, a hidden search box takes no focus unless "in front" is on | R-A1, R-A3, R-I5 |
+| `extension-autoapply.test.js` | `autoapply.js`: application address, summary, single Submit, CAPTCHA/error detection, worker run, a hidden search box takes no focus unless "in front" is on; the resume list is a radio list, not a <select> (`ensureOption`/`has`, the 1.33.0 fill crash) | R-A1, R-A3, R-I5 |
 | `extension-apply-flows.test.js` | `apply-flows.js` site rules vs live-markup fixtures; blocked sites | reads `blocked-sites.json` (R-B1) |
 | `extension-account-signin.test.js` | `autofill-account.js` sign-in outcomes on non-Workday sites | vm; its `Date` and timers run 50x fast, timers unref'd |
 | `extension-capture-guard.test.js` | `hook.js` never captures on application pages (keeps copy of rules in step with `application-pages.js`) | |
@@ -83,6 +83,7 @@ Extension (`extension/`)
 | `extension-schedule.test.js` | `schedule.js` once-per-day run rule | |
 | `extension-popup-platform.test.js` | `popup-tailor.js`: uncluttered job card (no local Mac bridge UI), Auto-apply resume picker (portal + local tailored), new-window Preview, Tailor button, and visibility for connected apply agent vs ready ATS vs blocked sites | vm |
 | `extension-tailored-local.test.mjs` | `extension/tailored-local.js` in a vm with a stub `chrome`: the PDF check, the server list and file the fill reads, the `local:<companyKey>` and resume-UUID picks; no storage | stub `chrome` |
+| `extension-verify-link.test.js` | `extension/autofill-codes.js` in a vm (linkedom, stub `chrome`): asked with `force`, the verify link is searched though the page never says "verify"; without it, only on the page's own words; a stale state becomes "looking" at once; Greenhouse opens no links | linkedom |
 | `extension-autofill-live.cjs` | Opt-in Playwright smoke test of the unchanged extension on local fake forms | Only runs with `--live` (guard at end of file); fake profile only, remote requests blocked (R-A4). |
 
 Agent (`agent/lib/`)
