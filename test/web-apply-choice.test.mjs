@@ -113,7 +113,7 @@ test('the request limits match the server’s', () => {
 
 test('the Queue page names the resume: the tailored one, a resume, a deleted one, or the best match', () => {
   const resumes = [R('r1', { title: 'Backend' })];
-  assert.match(resumeLabel({ resumeTailored: true, resumeId: 'r1', company: 'Acme' }, resumes), /tailored one for Acme .*your computer/);
+  assert.match(resumeLabel({ resumeTailored: true, resumeId: 'r1', company: 'Acme' }, resumes), /tailored one for Acme$/);
   assert.equal(resumeLabel({ resumeId: 'r1' }, resumes), 'Backend');
   assert.equal(resumeLabel({ resumeId: 'gone' }, resumes), 'a resume you deleted');
   assert.equal(resumeLabel({ resumeId: null }, resumes), 'best match for the job');
@@ -122,18 +122,18 @@ test('the Queue page names the resume: the tailored one, a resume, a deleted one
 test('the list: the company’s tailored resume first, then every resume, the best match first', () => {
   const resumes = [R('a', { title: 'Old' }), R('b', { title: 'ML', hasSource: true }), R('c', { title: 'Word', mimeType: 'application/msword', fileName: 'c.doc' })];
   const match = { resumes: [{ id: 'b', score: 81 }, { id: 'a', score: 40 }] };
-  const plain = resumeOptions({ resumes, match, local: null });
+  const plain = resumeOptions({ resumes, match, tailored: null });
   assert.deepEqual(plain.map((o) => [o.id, o.kind, o.score, o.rank]), [
     ['b', 'latex', 81, 0],
     ['a', 'pdf', 40, 1],
     ['c', 'other', null, 1e6],
   ]);
-  const local = { companyKey: 'acme', title: 'Acme - SWE - 2026-12-21 1400', where: 'folder' };
-  const withLocal = resumeOptions({ resumes, match, local });
-  assert.equal(withLocal[0].id, 'local');
-  assert.equal(withLocal[0].kind, 'tailored');
-  assert.equal(withLocal[0].entry, local);
-  assert.equal(withLocal.length, 4);
+  const tailored = { companyKey: 'acme', resumeId: 't1', title: 'Acme - SWE - 2026-12-21 1400' };
+  const withTailored = resumeOptions({ resumes, match, tailored });
+  assert.equal(withTailored[0].id, 'tailored');
+  assert.equal(withTailored[0].kind, 'tailored');
+  assert.equal(withTailored[0].entry, tailored);
+  assert.equal(withTailored.length, 4);
 });
 
 test('what can be tailored: not a Word file, and not when the company already has one (one per company)', () => {

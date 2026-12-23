@@ -97,10 +97,9 @@ export default function Privacy() {
           words before approving one for Auto-apply. Never your name or contact details. Aggressive also reads the company's public GitHub organization and the public repositories of people who
           list themselves as its members, to see which technologies it uses; only how often each technology appears is
           kept, never a person's name or account. The tailored resume is compiled in your browser and, when you save it,
-          kept only on your computer: in a folder you pick (or your browser's own storage), with a copy in the Job Board
-          extension so Autofill can attach it. This site's server never stores it; when you approve one for Auto-apply, it
-          keeps only that the job uses your tailored resume. Tailored resumes saved on the server
-          before this change can be moved to your computer, which deletes them from the server, on the Resumes page.
+          saved to your account on this site's server, like your other resumes: the PDF in its file storage, and the LaTeX
+          source encrypted. The company, title, roles, mode and job ids are stored in clear, as the queue entries are. You keep one per company (up to 50), and it's used for every role there. Autofill and the apply
+          agent fetch it from the server when they fill an application you approved.
         </li>
         <li>
           <strong>Siri &amp; voice (Groq).</strong> Only when you talk to the board through the Siri shortcut or the

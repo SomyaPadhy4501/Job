@@ -173,7 +173,7 @@
     const base = { id: run.id, entry: run.entry, page: run.page || 0, company: run.company || '', accounts: autoApplyAccounts !== false, account: run.account || null };
     return run.task === 'submit'
       ? { ...base, type: 'autoapply:submit', summary: run.summary }
-      : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', sections: run.sections || [], steps: run.steps || [] };
+      : { ...base, type: 'autoapply:fill', answers: run.answers || [], resumeId: run.resumeId || '', ...(run.resumeTailored === true ? { resumeTailored: true } : {}), sections: run.sections || [], steps: run.steps || [] };
   }
   // Sends the run to the window's page once its script answers (a minute
   // at most); again on every new page the run moves to.
@@ -253,7 +253,14 @@
       ...(item.task === 'submit'
         ? // A submit keeps its approved job, for one more try.
           { summary: item.summary, item: { ...item, summary: undefined } }
-        : { answers: item.answers || [], resumeId: item.resumeId || '', sections: [], steps: [] }),
+        : {
+            answers: item.answers || [],
+            // A tailored queue item attaches the company's own copy (autofill.js), never the base resume.
+            resumeId: item.resumeTailored === true ? '' : item.resumeId || '',
+            ...(item.resumeTailored === true ? { resumeTailored: true } : {}),
+            sections: [],
+            steps: [],
+          }),
     };
     await save(run);
     if (!(await hand(run))) await finish(run, 'needs_you', 'The application page didn’t load. Press Retry to try again.');
@@ -384,7 +391,13 @@
       windowId: sender.tab.windowId,
       index: sender.tab.index + 1,
     });
-    const msg = { type: 'autoapply:prefill', id, answers: got.item.answers || [], resumeId: got.item.resumeId || '' };
+    const msg = {
+      type: 'autoapply:prefill',
+      id,
+      answers: got.item.answers || [],
+      resumeId: got.item.resumeTailored === true ? '' : got.item.resumeId || '',
+      ...(got.item.resumeTailored === true ? { resumeTailored: true, company: got.item.company || '' } : {}),
+    };
     for (let i = 0; i < 40; i++) {
       await pause(1500);
       const r = await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }).catch(() => null);

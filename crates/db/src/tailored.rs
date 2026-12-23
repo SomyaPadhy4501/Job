@@ -79,6 +79,18 @@ pub async fn ids(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<Vec<Uuid>> {
     )
 }
 
+/// Removes a tailored resume's row, not the resume itself: a save that
+/// replaces it deletes that resume once the new one is stored. False when
+/// the user has no such row.
+pub async fn delete(db: impl PgExecutor<'_>, user_id: Uuid, resume_id: Uuid) -> Result<bool> {
+    let done = sqlx::query("DELETE FROM tailored_resumes WHERE user_id = $1 AND resume_id = $2")
+        .bind(user_id)
+        .bind(resume_id)
+        .execute(db)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 pub struct NewTailored<'a> {
     pub resume_id: Uuid,
     pub user_id: Uuid,

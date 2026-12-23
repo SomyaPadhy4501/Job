@@ -91,13 +91,22 @@ pub async fn cleanup(State(state): State<AppState>, headers: HeaderMap) -> ApiRe
 /// `GET /api/admin/usage`: counts only, no personal data. Owner only
 /// (see `roles`).
 pub async fn usage(State(state): State<AppState>, _owner: Owner) -> ApiResult<Json<Value>> {
-    let usage = db::usage(state.pool()?).await?;
+    let pool = state.pool()?;
+    let usage = db::usage(pool).await?;
+    // Each bucket against its own budget: new files go to the fallback one
+    // once the main one's is used up.
+    let (main_bytes, fallback_bytes) =
+        db::resume_bytes_by_store(pool, accounts::storage::FALLBACK_PREFIX).await?;
     let c = &state.config;
     Ok(Json(json!({
         "usage": usage,
         "storage": state.storage.driver(),
+        "fallbackStorage": state.storage.fallback_driver(),
         "signupsOpen": c.signups_open,
         "maxUsers": c.max_users,
+        "storageBytes": main_bytes,
         "maxStorageBytes": c.max_storage_bytes,
+        "fallbackBytes": fallback_bytes,
+        "maxFallbackBytes": c.max_fallback_bytes,
     })))
 }

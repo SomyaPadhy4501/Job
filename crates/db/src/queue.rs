@@ -37,7 +37,7 @@ pub struct QueueRow {
     /// `resume_tailored`, the resume the tailored one was made from.
     pub resume_id: Option<Uuid>,
     /// The user approved the company's tailored resume for this job
-    /// (migration 029). The resume itself is only on their device (R-J6).
+    /// (migration 029). The resume itself is stored with their resumes (R-J6).
     pub resume_tailored: bool,
     /// The apply agent (`pc`) while its claim on the item lasts (migration
     /// 021), i.e. while it's filling it.
@@ -502,7 +502,7 @@ pub async fn update_summary(
 }
 
 /// The resume picked for the application (`None`: the best match), and
-/// whether it is the company's tailored resume on the user's device (then
+/// whether it is the company's tailored resume (then
 /// `resume_id` is the one it was made from). The caller checks the resume is
 /// one of the user's.
 pub async fn set_resume(

@@ -7,7 +7,7 @@ Library code for the apply agent: config, the paced board API client, the browse
 ## How it fits
 - `pipeline.js` is the core: `applyItem` uses `portal.js` (server), `chrome.js` (browser), `tailor.js`, `lessons.js`, `rules.js`, `config.js`.
 - `chrome.js` calls extension worker functions in `extension/agent-bridge.js` via Playwright `serviceWorker.evaluate`.
-- `portal.js` calls `/api/agent/*` (queue, claim, status, summary, assist, notify, jobs, match) and public `/jobs`.
+- `portal.js` calls `/api/agent/*` (queue, claim, status, summary, assist, notify, jobs, match, tailored list and file) and public `/jobs`.
 - Tests: `test/agent-assist.test.mjs`, `agent-lessons`, `agent-loop`, `agent-navigation`, `agent-poll`, `agent-rules`, `agent-service`, `agent-tailor`, `agent-updates`; browser behaviour by `../checks/e2e.mjs`.
 
 ## Files
@@ -23,9 +23,9 @@ Library code for the apply agent: config, the paced board API client, the browse
 | lessons.js | Per-host memory (`lessons.json`): failed sign-ins (not kept when no password was refused: board trouble, the extension's 10-minute brake, a verify-your-email step: `noLockout`), posting-first links, last problem; parses `[form: signin=self]` tags from item notes | `hostOf, parseReply, Lessons, heldNote, boardTrouble` | Prevents repeating wrong passwords (account lockouts); a stop caused by the board (timeout/unreachable/key off, site silent) is not held (`boardTrouble`) |
 | navigation.js | Visual navigation: which visible controls may become clicks (entry, step, dismiss), live recheck, route keys | `actionFor, routeKey, controls, clickControl` | Model output never becomes a selector, URL or Submit |
 | pipeline.js | One queue item start to finish; stores `results.json` | `loadResults, applyItem, line` | R-A1: submit only a separate approved run; statuses per R-A5 |
-| portal.js | Board/agent API client, one request per 30 s, 5 min read cache, 30 s timeout | `class Portal` (`searchJobs, getJob, queue, addToQueue, setStatus, assist, putSummary, claim, notify, match`) | R-G7; bearer token never logged |
+| portal.js | Board/agent API client, one request per 30 s, 5 min read cache (`fresh` skips it), 30 s timeout | `class Portal` (`searchJobs, getJob, queue, addToQueue, setStatus, assist, putSummary, claim, notify, match, tailoredList, tailoredFile`) | R-G7; bearer token never logged; `tailoredFile` returns the PDF as bytes, capped at 10 MB |
 | rules.js | Pure helpers, no browser or network | `looksLikeCaptcha, securityCheck, applicationUrl, atsOf, APPLY_TEXT, applyControl, aggregator, identityProvider, botWall` | Tested in agent-rules, agent-navigation |
-| tailor.js | Finds the company's tailored resume in `tailoredFolder`, hands it to the extension, optionally has the board make one in the agent browser; the resume picked on the board's Auto-apply step comes first (`boardChoice`: a resume as it is, or the approved tailored one, which must be in the folder, else `missing` and the pipeline stops as Needs you) | `folderOf, companyKey, safeFileName, boardChoice, findFor, readFolder, writeToFolder, pageOptions, tailoredFor, withTailored` | R-J6, R-J5 (truth check refusals are respected); default folder Documents/Tailored resumes |
+| tailor.js | The company's tailored resume from the board: listed (`portal.tailoredList`), its PDF downloaded once and kept in `HOME/tailored-cache` (`pdfFor`, `portal.tailoredFile`); optionally the board's tailoring page makes one in the agent browser, which saves it on the board, and the agent reads it back; the resume picked on the board's Auto-apply step comes first (`boardChoice`: a resume as it is, or the approved tailored one, which must be on the board and downloadable, else `missing` and the pipeline stops as Needs you) | `companyKey, boardChoice, findFor, pdfFor, pageOptions, tailoredFor, withTailored` | R-J6, R-J5 (truth check refusals are respected); the picked tailored resume goes to the fill as its id (`resumeId`), and the extension fetches the PDF itself |
 
 ## Subfolders
 none

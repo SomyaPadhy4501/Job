@@ -75,7 +75,7 @@ What a user should know about Oracle:
 |---|---|---|
 | D1 | A filler in each user's own cloud (R-J4), on users' own VMs (R-D2) | Yes: the same agent with R-A1 intact. The board runs no server for it, and each VM belongs to its user. |
 | D2 | A card for Oracle's identity check (R-D1) | Allow it for users who choose Oracle, since nothing is charged. Azure for Students stays the no-card route. |
-| D3 | Tailored resumes on the user's VM (R-J6) | Treat the user's own VM as their device; otherwise it runs with `tailor: "off"`. |
+| D3 | Tailored resumes on the user's VM (R-J6) | Settled 2026-12-22: tailored resumes are stored on the server, so a VM needs no copy of its own. Its agent lists and downloads them like the PC agent does. |
 | D4 | Approval | Unchanged (R-A1): each summary on the Queue page, from the phone. Never in Telegram (R-A9). |
 | D5 | Sign-ins with nobody watching | `accounts` on (saved job-site login, Gmail codes). The rest stops at Needs you, saying why; a remote window only if needed (step 6). |
 

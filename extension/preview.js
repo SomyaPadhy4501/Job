@@ -13,12 +13,14 @@
   };
   try {
     if (id.startsWith('local:')) {
-      const r = await chrome.runtime.sendMessage({ type: 'tailoredLocal:file', id });
-      if (!r?.ok) throw new Error(r?.error || 'That tailored resume isn’t saved in this browser.');
-      const name = r.name || 'Tailored resume.pdf';
+      const account = await ask('getProfile');
+      const listed = (await ask('tailored', { binding: account.binding })).tailored.find((t) => t.id === id);
+      if (!listed) throw new Error('That tailored resume isn’t on the job board any more.');
+      const r = await ask('tailoredFile', { companyKey: listed.companyKey, binding: account.binding });
+      const name = listed.fileName || 'Tailored resume.pdf';
       document.title = name;
       $('title').textContent = name;
-      $('file').textContent = 'Tailored resume (on this computer)';
+      $('file').textContent = 'Tailored resume (on the job board)';
       const bytes = Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
       const download = $('download');

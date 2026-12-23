@@ -120,19 +120,19 @@ only. Its text is read only when you press Tailor or Read from page. It goes
 only to the bridge on this Mac, never to the job board or the matcher.
 Autofill doesn't run there.
 
-## Tailored resumes kept on this computer (1.30.0)
+## Tailored resumes on the job board (1.33.0)
 
-Resumes tailored on the board (Tailor resume) are kept on your computer, never
-on the job board's server: in a folder you pick, else the board's own browser
-storage. The board page hands this extension a copy of each PDF
-(`tailored-local.js`, IndexedDB in this browser profile) through
-`board-version.js`, which only runs on the board's own address. Autofill lists
-them as "Tailored for Company · on this computer" and picks the one for the
-page's company; the apply agent hands over its copy from its folder
-(`agentPutTailored`) and fills with `local:<company key>`. The board's Resumes
-page keeps these copies in step (adds new ones, removes deleted ones). Only the
-board's top frame may add, delete or list them; Autofill's script may list them
-and read one PDF by its id, as it reads your resumes from the board.
+Resumes tailored on the board (Tailor resume) are kept on the job board's
+server, one per company. Nothing is copied to this computer and the board page
+no longer hands a copy to the extension. The worker reads them with your
+autofill connection: the list (`autofill:tailored`, from
+`/api/autofill/tailored`) and one PDF by company key (`autofill:tailoredFile`,
+from `/api/autofill/tailored/{companyKey}/file`). Autofill lists them as
+"Tailored for Company · on the job board" and picks the one for the page's
+company. Auto-apply attaches the company's own copy to a tailored queue item;
+when there is none, the item stops as Needs you and another resume is never
+put in its place. Ids are `local:<company key>`, as before. Preview opens the
+same PDF.
 
 ## Fill an application
 

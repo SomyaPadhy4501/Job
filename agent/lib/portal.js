@@ -9,6 +9,7 @@ import { log } from './config.js';
 
 const CACHE_MS = 5 * 60_000;
 const TIMEOUT_MS = 30_000;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const itemPath = (itemId) => '/api/agent/queue/' + encodeURIComponent(itemId);
 
 export class Portal {
@@ -38,10 +39,12 @@ export class Portal {
     return run;
   }
 
-  async request(path, { method = 'GET', body, auth = false, cache = false } = {}) {
+  // binary: the response is a file, returned as a Buffer (never parsed).
+  // fresh: skips the read cache (the new value is still cached).
+  async request(path, { method = 'GET', body, auth = false, cache = false, fresh = false, binary = false } = {}) {
     const url = this.config.portalUrl + path;
     const key = method + ' ' + url;
-    const hit = cache && this.cache.get(key);
+    const hit = cache && !fresh && this.cache.get(key);
     if (hit && this.now() - hit.at < CACHE_MS) return hit.data;
     if (auth && !this.config.agentToken)
       throw new Error('No agent token. Create one on the Queue page of the job board and put it in config.json as agentToken.');
@@ -58,6 +61,17 @@ export class Portal {
         redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
+      if (binary) {
+        const bytes = Buffer.from(await res.arrayBuffer());
+        log(method, path, res.status, bytes.length);
+        if (!res.ok) {
+          const err = new Error(`${res.status}: ${bytes.toString('utf8', 0, 200) || res.statusText}`);
+          err.status = res.status;
+          throw err;
+        }
+        if (bytes.length > MAX_FILE_BYTES) throw new Error('the file is over 10 MB');
+        return bytes;
+      }
       const text = await res.text();
       let json = null;
       try {
@@ -133,5 +147,15 @@ export class Portal {
   }
   match(jobId) {
     return this.request('/api/agent/jobs/' + encodeURIComponent(jobId) + '/match', { auth: true, cache: true });
+  }
+  // The company's tailored resumes on the board ({ tailored: Entry[] }, one per
+  // company). `fresh` skips the read cache, e.g. right after the board's page
+  // saved one.
+  tailoredList({ fresh = false } = {}) {
+    return this.request('/api/agent/tailored', { auth: true, cache: true, fresh });
+  }
+  // One tailored resume's PDF as bytes (404 when the company has none).
+  tailoredFile(companyKey) {
+    return this.request('/api/agent/tailored/' + encodeURIComponent(companyKey) + '/file', { auth: true, binary: true });
   }
 }

@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const pages = require('../extension/application-pages');
 
 const source = fs.readFileSync(path.join(__dirname, '../extension/autofill-api.js'), 'utf8');
+const tailoredSource = fs.readFileSync(path.join(__dirname, '../extension/tailored-local.js'), 'utf8');
 const POPUP = 'chrome-extension://ext/popup.html';
 const ATS_TAB = { id: 'ext', url: 'https://jobs.lever.co/acme/1234/apply', tab: { id: 1 } };
 const FROM_POPUP = { id: 'ext', url: POPUP };
@@ -114,6 +115,7 @@ function load({ portalUrl = 'https://portal.example', routes = {}, granted = [],
     ...(wake ? { agentAutoApplyWake: wake } : {}),
   };
   sandbox.globalThis = sandbox;
+  vm.runInNewContext(tailoredSource, sandbox);
   vm.runInNewContext(source, sandbox);
   // Replies are JSON-serialized, as chrome.runtime messaging does.
   const send = (msg, sender = ATS_TAB) =>
@@ -124,6 +126,76 @@ function load({ portalUrl = 'https://portal.example', routes = {}, granted = [],
 }
 const json = (body, status = 200) => () =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+test('tailored resumes come from the job board: the list, and one PDF by its company key, with bearer auth', async () => {
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'GET /api/autofill/tailored': json({
+        tailored: [
+          { companyKey: 'acme', company: 'Acme', title: 'SWE', fileName: 'Acme - SWE.pdf', roles: ['SWE'], mode: 'honest', savedAt: '2026-12-10T14:30:00.000Z', resumeId: 'r-9' },
+          { companyKey: '../x', company: 'Bad', title: 'x', fileName: 'x.pdf', roles: [], mode: 'honest', savedAt: '' },
+        ],
+      }),
+      'GET /api/autofill/tailored/acme/file': () => new Response(Buffer.from('%PDF-1.5 tailored'), { headers: { 'Content-Type': 'application/pdf' } }),
+      'GET /api/autofill/tailored/caf%C3%A9/file': () => new Response(Buffer.from('%PDF-1.5 cafe'), { headers: { 'Content-Type': 'application/pdf' } }),
+    },
+  });
+  assert.equal((await api.send({ type: 'autofill:configure', token: 'tok-1' }, FROM_POPUP)).ok, true);
+  const { binding } = (await api.send({ type: 'autofill:getProfile' })).data;
+  const list = await api.send({ type: 'autofill:tailored', binding }, FROM_POPUP);
+  assert.equal(list.ok, true, list.error);
+  assert.deepEqual(
+    list.data.tailored.map((t) => t.id),
+    ['local:acme'],
+    'an entry with a bad company key is left out'
+  );
+  const file = await api.send({ type: 'autofill:tailoredFile', companyKey: 'acme', binding }, FROM_POPUP);
+  assert.equal(file.ok, true, file.error);
+  assert.equal(file.data.mimeType, 'application/pdf');
+  assert.equal(Buffer.from(file.data.base64, 'base64').toString(), '%PDF-1.5 tailored');
+  const accented = await api.send({ type: 'autofill:tailoredFile', companyKey: 'café', binding }, ATS_TAB);
+  assert.equal(accented.ok, true, accented.error);
+  const tailoredCalls = api.calls.filter((c) => new URL(c.url).pathname.startsWith('/api/autofill/tailored'));
+  assert.deepEqual(
+    tailoredCalls.map((c) => new URL(c.url).pathname),
+    ['/api/autofill/tailored', '/api/autofill/tailored/acme/file', '/api/autofill/tailored/caf%C3%A9/file']
+  );
+  for (const c of tailoredCalls) assert.equal(c.init.headers.Authorization, 'Bearer tok-1');
+});
+
+test('a portal without the list has none; a missing or non-PDF file, a bad key, a stale binding and a foreign page are refused', async () => {
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'GET /api/autofill/tailored/html/file': () => new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+    },
+  });
+  await api.send({ type: 'autofill:configure', token: 'tok-1' }, FROM_POPUP);
+  const { binding } = (await api.send({ type: 'autofill:getProfile' })).data;
+  assert.deepEqual((await api.send({ type: 'autofill:tailored', binding })).data, { tailored: [] });
+  assert.match((await api.send({ type: 'autofill:tailoredFile', companyKey: 'nobody', binding })).error, /isn’t on the job board any more/);
+  assert.match((await api.send({ type: 'autofill:tailoredFile', companyKey: 'html', binding })).error, /isn’t a PDF/);
+  assert.match((await api.send({ type: 'autofill:tailoredFile', companyKey: '../x', binding })).error, /Invalid tailored resume/);
+  assert.match((await api.send({ type: 'autofill:tailored', binding: 'stale' })).error, /Reopen Autofill/);
+  assert.match((await api.send({ type: 'autofill:tailoredFile', companyKey: 'acme', binding: 'stale' })).error, /Reopen Autofill/);
+  const elsewhere = { id: 'ext', url: 'http://jobs.example/apply', tab: { id: 3 } };
+  assert.match((await api.send({ type: 'autofill:tailored', binding }, elsewhere)).error, /Unsupported site/);
+});
+
+test('a tailored queue item attaches its company’s copy or stops; the base resume is never put in its place', () => {
+  const autofillSrc = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
+  const autoapplySrc = fs.readFileSync(path.join(__dirname, '../extension/autoapply.js'), 'utf8');
+  assert.match(autofillSrc, /task\.resumeTailored === true \? \{ company: task\.company \|\| jobCompany\(\) \}/);
+  assert.match(autofillSrc, /msg\.resumeTailored === true \? \{ company: autoCompany \}/);
+  assert.match(autofillSrc, /if \(!t\) throw new Error\(TAILORED_GONE\)/);
+  assert.match(autofillSrc, /localFile\(resume, data\.binding\)/);
+  // The agent's fill picks a tailored resume by its own id: accepted without the list, read by its id.
+  assert.match(autofillSrc, /!unlisted\(opts\.resumeId\)/);
+  assert.match(autofillSrc, /unlisted\(pickedId\) \? \{ id: pickedId/);
+  assert.match(autoapplySrc, /resumeId: item\.resumeTailored === true \? '' : item\.resumeId \|\| ''/);
+  assert.match(autoapplySrc, /\.\.\.\(run\.resumeTailored === true \? \{ resumeTailored: true \} : \{\}\)/);
+});
 
 test('profile, resume file, ranking and answers use the /api/autofill contract with bearer auth', async () => {
   let posted;

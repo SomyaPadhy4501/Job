@@ -1,112 +1,73 @@
-// The extension's copy of tailored resumes kept on this computer
-// (extension/tailored-local.js), run in a VM with a stub chrome and IndexedDB:
-// who may add, read and list them, and that only PDFs go in.
+// The extension's tailored-resume module (extension/tailored-local.js): what the
+// job board's list becomes for the panels, which ids it uses, and which PDFs may
+// be attached. The worker's reads (autofill:tailored, autofill:tailoredFile) are
+// tested in extension-autofill-api.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
-import { fakeIndexedDB } from './fake-idb.mjs';
+import { createRequire } from 'node:module';
 
-const source = readFileSync(new URL('../extension/tailored-local.js', import.meta.url), 'utf8');
+const require = createRequire(import.meta.url);
+const T = require('../extension/tailored-local.js');
 
-function load({ portalUrl = 'https://board.example' } = {}) {
-  let listener;
-  const context = {
-    indexedDB: fakeIndexedDB(),
-    URL,
-    atob,
-    btoa,
-    console,
-    chrome: {
-      runtime: { id: 'ext', onMessage: { addListener: (fn) => (listener = fn) } },
-      storage: { local: { get: async () => ({ portalUrl }) } },
-    },
-  };
-  context.globalThis = context;
-  vm.runInNewContext(source, context);
-  const send = (msg, sender) =>
-    new Promise((resolve) => {
-      const async = listener(msg, sender, resolve);
-      if (async !== true) resolve(undefined);
-    });
-  return { send, context };
-}
+const PDF = Buffer.from('%PDF-1.5 tailored');
+const ENTRY = {
+  companyKey: 'acme',
+  company: 'Acme',
+  title: 'Acme - SWE - 2026-12-10 1430',
+  fileName: 'Acme - SWE - 2026-12-10 1430.pdf',
+  roles: ['SWE'],
+  mode: 'aggressive',
+  savedAt: '2026-12-10T14:30:00.000Z',
+  size: 18,
+  resumeId: '7f0e5c1a-2b3d-4e5f-8a9b-0c1d2e3f4a5b',
+  jobIds: [5],
+  baseResumeId: null,
+};
 
-const BOARD = { id: 'ext', url: 'https://board.example/resumes', tab: { id: 1 }, frameId: 0 };
-const EMPLOYER = { id: 'ext', url: 'https://jobs.lever.co/acme/1/apply', tab: { id: 2 }, frameId: 0 };
-const PDF = Buffer.from('%PDF-1.5 tailored').toString('base64');
-const ENTRY = { companyKey: 'acme', company: 'Acme', title: 'Acme - SWE - 2026-12-10 1430', fileName: 'Acme - SWE - 2026-12-10 1430.pdf', roles: ['SWE'], mode: 'aggressive', savedAt: '2026-12-10T14:30:00.000Z' };
-
-test('the board page adds one, Autofill lists it and reads its PDF, the board deletes it', async () => {
-  const { send } = load();
-  const put = await send({ type: 'tailoredLocal:put', entry: ENTRY, base64: PDF }, BOARD);
-  assert.equal(put.ok, true, put.error);
-  assert.deepEqual(JSON.parse(JSON.stringify((await send({ type: 'tailoredLocal:list' }, BOARD)).items)), [{ companyKey: 'acme', savedAt: ENTRY.savedAt }]);
-  const page = await send({ type: 'tailoredLocal:forPage' }, EMPLOYER);
-  assert.equal(page.items.length, 1);
-  assert.equal(page.items[0].id, 'local:acme');
-  assert.equal(page.items[0].company, 'Acme');
-  assert.equal(page.items[0].pdf, undefined, 'the list carries no file');
-  const file = await send({ type: 'tailoredLocal:file', id: 'local:acme' }, EMPLOYER);
-  assert.equal(file.ok, true);
-  assert.equal(file.name, ENTRY.fileName);
-  assert.equal(Buffer.from(file.base64, 'base64').toString(), '%PDF-1.5 tailored');
-  assert.equal((await send({ type: 'tailoredLocal:delete', companyKey: 'acme' }, BOARD)).ok, true);
-  assert.equal((await send({ type: 'tailoredLocal:forPage' }, EMPLOYER)).items.length, 0);
-  assert.match((await send({ type: 'tailoredLocal:file', id: 'local:acme' }, EMPLOYER)).error, /isn’t in the extension any more/);
+test('a listed tailored resume becomes a panel item under its local id', () => {
+  assert.equal(T.idFor('acme'), 'local:acme');
+  assert.deepEqual(T.clean(ENTRY), {
+    id: 'local:acme',
+    companyKey: 'acme',
+    company: 'Acme',
+    title: 'Acme - SWE - 2026-12-10 1430',
+    fileName: 'Acme - SWE - 2026-12-10 1430.pdf',
+    roles: ['SWE'],
+    mode: 'aggressive',
+    savedAt: '2026-12-10T14:30:00.000Z',
+  });
+  assert.deepEqual(
+    T.list({ tailored: [ENTRY] }).map((i) => i.id),
+    ['local:acme']
+  );
 });
 
-test('only the board’s own top frame may add, delete or list them', async () => {
-  const { send } = load();
-  const refused = [
-    EMPLOYER,
-    { ...BOARD, frameId: 3 },
-    { ...BOARD, url: 'https://board.example.evil.test/resumes' },
-    { ...BOARD, id: 'another-extension' },
-    { ...BOARD, tab: undefined },
-    { ...BOARD, url: 'https://localhost/resumes' },
-  ];
-  for (const sender of refused) {
-    for (const msg of [{ type: 'tailoredLocal:put', entry: ENTRY, base64: PDF }, { type: 'tailoredLocal:delete', companyKey: 'acme' }, { type: 'tailoredLocal:list' }]) {
-      const r = await send(msg, sender);
-      assert.equal(r.ok, false, `${msg.type} from ${sender.url} frame ${sender.frameId}`);
-      assert.match(r.error, /Unsupported sender/);
-    }
+test('an entry without a usable company key is left out of the list', () => {
+  for (const companyKey of ['', '../x', 'a b', undefined, 42]) {
+    assert.equal(T.clean({ ...ENTRY, companyKey }), null, String(companyKey));
   }
-  // The board running on this computer (development) may.
-  assert.equal((await send({ type: 'tailoredLocal:list' }, { ...BOARD, url: 'http://localhost:5173/resumes' })).ok, true);
+  assert.equal(T.clean(null), null);
+  assert.deepEqual(
+    T.list({ tailored: [{ ...ENTRY, companyKey: '../x' }, ENTRY] }).map((i) => i.id),
+    ['local:acme']
+  );
+  assert.deepEqual(T.list(null), []);
+  assert.deepEqual(T.list({ tailored: 'nope' }), []);
 });
 
-test('Autofill reads them only on https pages, and only from this extension', async () => {
-  const { send } = load();
-  await send({ type: 'tailoredLocal:put', entry: ENTRY, base64: PDF }, BOARD);
-  for (const sender of [{ ...EMPLOYER, url: 'http://jobs.example/apply' }, { ...EMPLOYER, id: 'other' }, { ...EMPLOYER, tab: undefined }]) {
-    assert.equal((await send({ type: 'tailoredLocal:file', id: 'local:acme' }, sender)).ok, false);
-    assert.equal((await send({ type: 'tailoredLocal:forPage' }, sender)).ok, false);
-  }
-  assert.equal((await send({ type: 'tailoredLocal:file', id: 'acme' }, EMPLOYER)).ok, false);
-});
-
-test('only PDFs with a company go in, cleaned', async () => {
-  const { send } = load();
-  const html = Buffer.from('<html>not a pdf</html>').toString('base64');
-  assert.match((await send({ type: 'tailoredLocal:put', entry: ENTRY, base64: html }, BOARD)).error, /isn’t a PDF/);
-  assert.match((await send({ type: 'tailoredLocal:put', entry: { ...ENTRY, companyKey: '../x' }, base64: PDF }, BOARD)).error, /no company/);
-  const odd = { ...ENTRY, fileName: '../../etc/passwd', mode: 'bold', title: 'A\nB' };
-  assert.equal((await send({ type: 'tailoredLocal:put', entry: odd, base64: PDF }, BOARD)).ok, true);
-  const [item] = (await send({ type: 'tailoredLocal:forPage' }, EMPLOYER)).items;
+test('file names end in .pdf with no folders; modes and text are cleaned', () => {
+  const item = T.clean({ ...ENTRY, fileName: '../../etc/passwd', mode: 'bold', title: 'A\nB', roles: [' SWE ', '', 'x'.repeat(200)] });
   assert.equal(item.fileName, '.. .. etc passwd.pdf');
   assert.equal(item.mode, 'honest');
   assert.equal(item.title, 'A B');
-  // Messages that aren't ours are left for the other listeners.
-  assert.equal(await send({ type: 'autofill:getProfile' }, EMPLOYER), undefined);
+  assert.equal(item.roles[0], 'SWE');
+  assert.equal(item.roles[1].length, 120);
+  assert.equal(T.clean({ ...ENTRY, fileName: undefined }).fileName, 'Tailored resume.pdf');
 });
 
-test('the apply agent hands over its copy through the worker', async () => {
-  const { send, context } = load();
-  const r = await context.agentPutTailored({ entry: ENTRY, base64: PDF });
-  assert.deepEqual({ ...r }, { ok: true, id: 'local:acme' });
-  assert.equal((await send({ type: 'tailoredLocal:forPage' }, EMPLOYER)).items[0].id, 'local:acme');
-  const bad = await context.agentPutTailored({ entry: ENTRY, base64: '' });
-  assert.equal(bad.ok, false);
+test('only a real PDF of a sane size is attached', () => {
+  assert.equal(T.checkPdf(PDF).length, PDF.length);
+  assert.throws(() => T.checkPdf(Buffer.from('<html>not a pdf</html>')), /isn’t a PDF/);
+  assert.throws(() => T.checkPdf(Buffer.alloc(0)), /empty or over 5 MB/);
+  assert.throws(() => T.checkPdf(Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(T.MAX_BYTES)])), /over 5 MB/);
 });

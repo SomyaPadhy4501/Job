@@ -2,9 +2,9 @@
 // the end of tailoring in components/TailorPanel.jsx): which resume an
 // application attaches, picked before anything is filled. One of the user's
 // resumes as it is, or the tailored resume they approved for the company,
-// which stays on this computer (R-J6): the queue keeps only that choice
-// (`resumeTailored`, migrations/029), and the fillers attach their own copy
-// (the extension's `local:<company key>`, the apply agent's folder).
+// which is stored on the server (R-J6): the queue keeps only that choice
+// (`resumeTailored`, migrations/029), and the server hands the company's
+// copy to each filler.
 // Pure: no React, no DOM, no network, so test/web-apply-choice.test.mjs can
 // import it.
 
@@ -66,7 +66,7 @@ const MODES = ['honest', 'aggressive'];
 /** Where the picked resume is tailored for the job: the LaTeX page (a full
  * page load: only that path's CSP lets the compiler run), which starts at
  * once and ends with Approve / Request changes (`apply=1`). With `bg`, it
- * tailors in the background, saves on this computer and marks the queue item
+ * tailors in the background, saves it and marks the queue item
  * (`queueId`) ready under Needs you. With `review`, it opens an already-saved
  * tailored resume for this company so you can approve, edit or request changes. */
 export function tailorHref({ jobId, resumeId, mode, bg = false, queueId = '', go = true, review = false }) {
@@ -132,25 +132,26 @@ export function addRequest(list, text) {
 
 /** How the Queue page names an item's resume. */
 export function resumeLabel(item, resumes) {
-  if (item?.resumeTailored) return `the tailored one for ${item.company || 'this company'} (kept on your computer)`;
+  if (item?.resumeTailored) return `the tailored one for ${item.company || 'this company'}`;
   const id = item?.resumeId || '';
   const r = (resumes || []).find((x) => x.id === id);
   return r ? r.title || r.fileName : id ? 'a resume you deleted' : 'best match for the job';
 }
 
 /**
- * The step's list: the company's tailored resume first (when this computer
- * has one: `local`, a tailored-local entry), then every resume, the job's
- * best match first (`match`: the board's /match answer). Each option
+ * The step's list: the company's tailored resume first (`tailored`: its
+ * entry from GET /api/me/tailored, when the company has one), then every
+ * resume, the job's best match first (`match`: the board's /match answer).
+ * The caller passes only resumes that aren't tailored ones. Each option
  * { id, title, kind: 'tailored'|'latex'|'pdf'|'other', score, rank, entry?,
- * resume? }; the tailored one's id is 'local'.
+ * resume? }; the tailored one's id is 'tailored'.
  */
-export function resumeOptions({ resumes, match, local }) {
+export function resumeOptions({ resumes, match, tailored }) {
   const rank = new Map((match?.resumes || []).map((r, i) => [r.id, { i, score: r.score ?? null }]));
   const list = (resumes || [])
     .map((r) => ({ id: r.id, title: r.title || r.fileName, kind: resumeKind(r), score: rank.get(r.id)?.score ?? null, rank: rank.get(r.id)?.i ?? 1e6, resume: r }))
     .sort((a, b) => a.rank - b.rank);
-  return local ? [{ id: 'local', title: local.title, kind: 'tailored', score: null, rank: -1, entry: local }, ...list] : list;
+  return tailored ? [{ id: 'tailored', title: tailored.title, kind: 'tailored', score: null, rank: -1, entry: tailored }, ...list] : list;
 }
 
 /**

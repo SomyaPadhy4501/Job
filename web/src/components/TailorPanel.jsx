@@ -1,21 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { api } from '../account.js';
+import { api, apiBlob } from '../account.js';
 import { fetchJob } from '../api.js';
 import { addRequest, choosable, MAX_REQUEST_CHARS, tailorHref, tailorNote } from '../apply-choice.js';
-import {
-  chooseFolder,
-  download,
-  extensionInstalled,
-  extensionPut,
-  folderStore,
-  folderSupported,
-  listAll,
-  localId,
-  locate,
-  makeEntry,
-  storeFor,
-} from '../tailored-local.js';
+import { findTailored, tailoredFilePath, tailoredForm, tailoredIds, tailoredMeta, tailoredSourcePath } from '../tailored.js';
 import ModePicker, { InfoTip } from './ModePicker.jsx';
 import ResumeOptions from './ResumeOptions.jsx';
 import { useQueueWithResume } from './AutoApply.jsx';
@@ -57,27 +45,25 @@ import {
 //    then the least relevant bullets dropped.
 // 5. The keyword score before and after.
 // It saves to "Tailored resumes" only when the check passes and the PDF is
-// compiled. Tailored resumes are kept on this computer only
-// (tailored-local.js): the folder you picked, else this browser's storage and
-// a download; the extension gets a copy for Autofill. The server never
-// stores them.
+// compiled: to the server, one per company (tailored.js). Autofill and the
+// apply agent read the company's copy from there.
 //
 // ?mode=honest|aggressive&go=1 (the board's "Tailor resume" button): asks
 // which resume as soon as the page is ready; you pick, it tailors with the
 // last format and fit choice (shown in the panel); you review and save.
 //
 // &apply=1&from=<resume> (the board's Auto-apply step, ApplyFlow.jsx): tailors
-// that resume at once, then asks you to Approve it (saved on this computer,
+// that resume at once, then asks you to Approve it (saved,
 // then the job is queued for auto-apply or the apply agent with it:
 // apply-choice.js) or to Request changes (your words go with the next run,
 // `feedback`; the truth check still decides what's kept, R-J5), until you
 // approve or cancel. Nothing is saved or queued before Approve.
 //
-// ?auto=honest|aggressive (the apply agent): runs by itself, saves, and
-// reports on <html data-tailor-state>. &template=<format>|own and &fit=1|0
-// override the last choice. The saved resume is also left on
-// window.__jobTailored ({ entry, pdf: base64 }) for the agent, which writes
-// it into its folder (agent/lib/tailor.js).
+// ?auto=honest|aggressive (the apply agent): runs by itself, saves (or reuses
+// the company's), and reports on <html data-tailor-state> ("saved" or
+// "reused"), its id on <html data-tailor-resume>. &template=<format>|own and
+// &fit=1|0 override the last choice. The agent reads the copy from the server
+// (agent/lib/tailor.js).
 
 const report = (state, extra = {}) => {
   const el = document.documentElement;
@@ -88,19 +74,9 @@ const report = (state, extra = {}) => {
 
 const modeOk = (m) => (m === 'honest' || m === 'aggressive' ? m : null);
 
-function toBase64(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
 // Units as the tailor route takes them: the text is the unit's LaTeX.
 const forAi = (us) => us.map((u) => ({ id: u.id, kind: u.kind, section: u.section, text: u.latex }));
 
-const WHERE = {
-  folder: (name) => `your “${name}” folder on this computer`,
-  browser: () => 'this browser’s storage on this computer',
-};
 const OWN = { key: 'own', label: 'My own LaTeX', tip: 'Your layout as it is; only bullet and skills text change.' };
 const TEMPLATES = [...FORMATS, OWN];
 const TEMPLATE_LABEL = Object.fromEntries(TEMPLATES.map((t) => [t.key, t.key === 'own' ? 'your own LaTeX' : t.label]));
@@ -171,7 +147,8 @@ export default function TailorPanel({
   const [base, setBase] = useState({ status: 'none' });
   // Pressing Tailor asks which resume first.
   const [choosing, setChoosing] = useState(false);
-  // Existing local tailored entry when reviewing/editing it (review=1).
+  // The company's stored tailored resume when reviewing/editing it (review=1):
+  // the next save replaces it.
   const replacing = useRef(null);
   // The Auto-apply step (`apply`): your change requests so far, the box to
   // type one, and Approve's progress { status: 'idle'|'working'|'done'|'error' }.
@@ -191,61 +168,41 @@ export default function TailorPanel({
     let cancelled = false;
     (async () => {
       try {
-        const [match, list, onServer, queue, place] = await Promise.all([
+        const [match, list, tailored, queue] = await Promise.all([
           api(`/api/me/jobs/${jobId}/match`),
           api('/api/me/resumes'),
-          // Tailored resumes saved on the server before they moved to this
-          // computer (Resumes page: Move to this computer). Best effort.
+          // The user's stored tailored resumes, one per company. Best effort.
           api('/api/me/tailored').then((r) => r.tailored || [], () => []),
           api('/api/me/queue').catch(() => ({ items: [] })),
-          locate(),
         ]);
-        const local = await listAll(place.stores);
         const job = {
           id: Number(jobId),
           company: match.job?.company || '',
           title: match.job?.title || '',
           keywords: match.job?.keywords || [],
         };
-        // Every resume but the tailored ones still on the server, the job's
-        // best match first.
+        // Every resume but the tailored ones, the job's best match first.
         const rank = new Map((match.resumes || []).map((r, i) => [r.id, { i, score: r.score }]));
+        const tailoredOnes = tailoredIds(tailored);
         const resumes = list.resumes
-          .filter((r) => !onServer.some((t) => t.resumeId === r.id))
+          .filter((r) => !tailoredOnes.has(r.id))
           .map((r) => ({ ...r, kind: resumeKind(r), score: rank.get(r.id)?.score ?? null, rank: rank.get(r.id)?.i ?? 1e6 }))
           .sort((a, b) => a.rank - b.rank);
         const usable = resumes.filter((r) => r.kind !== 'other');
-        // Reuse looks at this computer's first, then any left on the server.
-        let plan = tailorPlan({ job, queue: queue.items || [], tailored: local, mode: askedMode });
-        if (plan.action !== 'reuse') {
-          const old = tailorPlan({ job, queue: queue.items || [], tailored: onServer, mode: askedMode });
-          if (old.action === 'reuse') plan = { ...old, onServer: true };
-        }
+        let plan = tailorPlan({ job, queue: queue.items || [], tailored, mode: askedMode });
         if (cancelled) return;
-        if (plan.action === 'reuse' && !(review && !plan.onServer && usable.length)) {
+        if (plan.action === 'reuse' && !(review && usable.length)) {
           const existing = plan.existing;
-          const title = plan.onServer ? list.resumes.find((r) => r.id === existing.resumeId)?.title : existing.title;
-          setSetup({ status: 'reuse', job, plan, title, stores: place.stores, folder: place.folder, queue: queue.items || [] });
-          if (auto) {
-            if (plan.onServer) report('error', { message: `${job.company}’s tailored resume is still on the server: move it to this computer on the Resumes page.` });
-            else {
-              try {
-                const bytes = new Uint8Array(await (await storeFor(place.stores, existing).read(existing)).arrayBuffer());
-                const { source: _source, where: _where, ...entry } = existing;
-                window.__jobTailored = { entry, pdf: toBase64(bytes) };
-                report('reused', { resumeId: localId(existing), message: existing.title });
-              } catch (err) {
-                report('error', { message: err.message });
-              }
-            }
-          }
+          setSetup({ status: 'reuse', job, plan, title: existing.title, queue: queue.items || [] });
+          // The board has it: the agent reads its id from here.
+          if (auto) report('reused', { resumeId: existing.resumeId, message: existing.title });
           return;
         }
-        const existingLocal = plan.action === 'reuse' && !plan.onServer ? plan.existing : null;
-        if (existingLocal) {
-          replacing.current = existingLocal;
+        const existing = plan.action === 'reuse' ? plan.existing : null;
+        if (existing) {
+          replacing.current = existing;
           // `reuse` plans omit `roles`/`mode`/`forced`; build the full create plan for review/re-tailor.
-          plan = tailorPlan({ job, queue: queue.items || [], tailored: [], mode: existingLocal.mode || askedMode });
+          plan = tailorPlan({ job, queue: queue.items || [], tailored: [], mode: existing.mode || askedMode });
         }
         if (!usable.length) {
           setSetup({ status: 'nobase', job, others: resumes });
@@ -253,15 +210,15 @@ export default function TailorPanel({
           return;
         }
         setSetup({ status: 'ready', job, plan, resumes: usable, others: resumes.filter((r) => r.kind === 'other'), queue: queue.items || [] });
-        setMode(existingLocal?.mode || plan.mode);
+        setMode(existing?.mode || plan.mode);
         // Shown in the editor straight away: the one asked for, else the one
         // the saved tailored resume was made from, else the best match.
         const first =
           usable.find((r) => r.id === fromId) ||
-          (existingLocal && usable.find((r) => r.id === existingLocal.baseResumeId)) ||
+          (existing && usable.find((r) => r.id === existing.baseResumeId)) ||
           (auto && usable.find((r) => r.kind === 'latex')) ||
           usable[0];
-        if (existingLocal?.source) loadReview(first, existingLocal, place.stores);
+        if (existing) loadReview(first, existing);
         else loadBase(first);
       } catch (err) {
         if (cancelled) return;
@@ -282,7 +239,7 @@ export default function TailorPanel({
   // Loads the original base resume alongside an already-saved tailored copy
   // so Request changes re-tailors from the original, and the preview/editor
   // show the tailored copy with green diffs right away.
-  async function loadReview(resume, existing, stores) {
+  async function loadReview(resume, existing) {
     loadingFor.current = resume.id;
     setBase({ status: 'loading', resume });
     setRun({ status: 'idle' });
@@ -291,16 +248,17 @@ export default function TailorPanel({
     onPhase?.('idle');
     onLive?.({ base: null, note: '' });
     try {
-      const [got, ev] = await Promise.all([
+      const [got, ev, kept] = await Promise.all([
         resumeLatex(resume),
         api('/api/me/tailor/evidence').catch(() => ({ skills: [], resumes: [], answers: [] })),
+        api(tailoredSourcePath(existing)).then((r) => r.source || ''),
       ]);
       if (loadingFor.current !== resume.id) return;
       const ownEvidence = {
         skills: ev.skills || [],
         texts: [...(ev.resumes || []).filter((r) => r.id !== resume.id).map((r) => r.text), ...(ev.answers || [])],
       };
-      const tmpl = TEMPLATE_LABEL[existing.template] ? existing.template : choice.template;
+      const tmpl = choice.template;
       let baseForDiff = got.source;
       if (tmpl && tmpl !== 'own') {
         const j = toFormat(got.source, tmpl);
@@ -308,7 +266,7 @@ export default function TailorPanel({
       }
       setBase({ status: 'ready', resume, ...got });
       onBase(resume, baseForDiff);
-      onLive?.({ base: baseForDiff, text: existing.source, note: 'Reviewing your tailored resume — changes are highlighted in green', since: null });
+      onLive?.({ base: baseForDiff, text: kept, note: 'Reviewing your tailored resume — changes are highlighted in green', since: null });
       onPhase?.('done');
       setRun({
         status: 'done',
@@ -323,7 +281,6 @@ export default function TailorPanel({
         fit: null,
         template: tmpl || 'jake',
         existing,
-        stores,
       });
     } catch (err) {
       if (loadingFor.current !== resume.id) return;
@@ -664,9 +621,7 @@ export default function TailorPanel({
   }
 
   const upToDate = pdf && compiledFor === source;
-  // Saves on this computer only: the folder you picked (picked now, on the
-  // first save, where the browser can), else this browser's storage plus a
-  // download. Then a copy to the extension for Autofill.
+  // Saves to the server, one per company (tailored.js).
   async function saveTailored() {
     if (!checked?.ok || !upToDate || save.status === 'saving' || save.status === 'saved') return;
     setSave({ status: 'saving' });
@@ -678,60 +633,44 @@ export default function TailorPanel({
     }
   }
 
-  // The save itself: { status: 'saved', entry, where, extension }, or throws.
+  // The save itself: { status: 'saved', entry, reused }, or throws. Reviewing
+  // the company's draft (review=1) names the stored one as replaced: the
+  // server deletes it only once the new one is stored, so a failed save
+  // keeps it.
   async function keepTailored() {
     const { job, plan } = setup;
     const role = plan.roles.length > 1 ? `${plan.roles[0]} + ${plan.roles.length - 1} more` : plan.roles[0] || job.title;
-    const bytes = new Uint8Array(pdf);
-    const entry = makeEntry({
+    const meta = tailoredMeta({
       company: job.company,
       title: tailoredName(job.company, role, new Date()),
       roles: plan.roles,
       mode: run.mode,
       jobIds: [job.id],
       baseResumeId: base.resume.id,
-      template: run.template,
-      source,
+      replaces: replacing.current?.resumeId || '',
     });
-    // The button was the click a folder permission needs; the agent's run
-    // and background tailoring have none, so they never pop a picker/download.
-    const unattended = !!(auto || bg);
-    let place = await locate({ ask: !unattended });
-    let store = place.stores.find((s) => s.where === 'folder');
-    // Picked once, on the first save (a folder picked before and since
-    // refused stays refused: this browser's storage instead).
-    if (!store && !unattended && folderSupported() && !place.folder) {
-      const dir = await chooseFolder();
-      if (dir) {
-        store = folderStore(dir);
-        place = await locate();
-      }
+    let entry;
+    try {
+      const form = tailoredForm({ pdf, source, meta });
+      entry = (await api('/api/me/tailored', { method: 'POST', form })).tailored;
+    } catch (err) {
+      // Another tab (or an earlier save) left one for this company: reuse it.
+      const taken = err.status === 409 ? findTailored(await api('/api/me/tailored').then((r) => r.tailored || [], () => []), job.company) : null;
+      if (!taken) throw err;
+      qc.invalidateQueries({ queryKey: ['tailored'] });
+      if (auto) report('reused', { resumeId: taken.resumeId, message: taken.title });
+      return { status: 'saved', entry: taken, reused: true };
     }
-    // One per company, here too: another tab may have saved one meanwhile.
-    // When reviewing/editing the company's draft (review=1), replace it.
-    const taken = (await listAll(place.stores)).find((t) => t.companyKey === entry.companyKey);
-    if (taken) {
-      if (!replacing.current)
-        throw new Error(`${job.company} already has a tailored resume on this computer (“${taken.title}”). Delete it on the Resumes page to make a new one.`);
-      await storeFor(place.stores, taken).remove(taken);
-    }
-    store = store || place.stores.find((s) => s.where === 'browser');
-    const saved = await store.write(entry, bytes);
-    replacing.current = saved;
-    if (saved.where === 'browser' && !unattended) download(bytes, entry.fileName);
-    const ext = extensionInstalled() ? await extensionPut(entry, bytes) : { ok: false, error: 'not_installed' };
-    qc.invalidateQueries({ queryKey: ['tailored-local'] });
-    if (auto) {
-      window.__jobTailored = { entry, pdf: toBase64(bytes) };
-      report('saved', { resumeId: localId(entry), message: entry.title });
-    }
-    return { status: 'saved', entry: saved, where: WHERE[saved.where](store.name), extension: ext.ok ? 'ok' : ext.error };
+    replacing.current = entry;
+    qc.invalidateQueries({ queryKey: ['tailored'] });
+    if (auto) report('saved', { resumeId: entry.resumeId, message: entry.title });
+    return { status: 'saved', entry, reused: false };
   }
 
-  // The Auto-apply step's Approve: saved on this computer (as Save does),
-  // then the job is queued with it: for auto-apply on a system it's ready for,
-  // else the apply agent. The server keeps only that a tailored resume was
-  // chosen (R-J6). The filled application still waits for your approval.
+  // The Auto-apply step's Approve: saved (as Save does), then the job is
+  // queued with it: for auto-apply on a system it's ready for, else the apply
+  // agent. The queue keeps only that a tailored resume was chosen (R-J6). The
+  // filled application still waits for your approval.
   async function approve() {
     if (!checked?.ok || !upToDate || approval.status === 'working') return;
     setApproval({ status: 'working' });
@@ -770,9 +709,9 @@ export default function TailorPanel({
   }
 
   async function openExisting() {
-    const { plan, stores } = setup;
+    const { plan } = setup;
     try {
-      const blob = await storeFor(stores, plan.existing).read(plan.existing);
+      const blob = await apiBlob(tailoredFilePath(plan.existing));
       window.open(URL.createObjectURL(blob), '_blank', 'noopener');
     } catch (err) {
       setSetup((s) => ({ ...s, openError: err.message }));
@@ -828,10 +767,8 @@ export default function TailorPanel({
     if (!bg || !queueId || bgSent.current) return;
     if (setup.status === 'error') finishBg('review', setup.message || '');
     else if (setup.status === 'nobase') finishBg('review', 'No resume to tailor from: upload one as a PDF, or make one in the LaTeX editor.');
-    else if (setup.status === 'reuse') {
-      if (setup.plan?.onServer) finishBg('review', `${setup.job?.company || 'This company'}’s tailored resume is still on the server: move it to this computer on the Resumes page.`);
-      else finishBg('ready', '');
-    } else if (base.status === 'error') finishBg('review', base.message || '');
+    else if (setup.status === 'reuse') finishBg('ready', '');
+    else if (base.status === 'error') finishBg('review', base.message || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bg, queueId, setup.status, base.status]);
 
@@ -910,24 +847,16 @@ export default function TailorPanel({
           “{title || plan.existing.company}” is used for every role there ({plan.existing.roles.join(', ')}), so
           each application gets the same resume. To make a new one, delete it on the Resumes page first.
         </p>
-        {plan.onServer && (
-          <p className="notice small">
-            It’s still saved on the server from before tailored resumes moved to your computer. Move it on the Resumes page
-            (Move to this computer).
-          </p>
-        )}
         {openError && <p className="error small">{openError}</p>}
         {applyStep && <p className="small">Back on the job, its Auto-apply step offers it: pick it there to apply with it.</p>}
         <div className="row-actions">
-          {!plan.onServer && <button className="btn btn-small" onClick={openExisting}>Open it</button>}
-          {!plan.onServer && (
-            <a
-              className="btn btn-small btn-primary"
-              href={tailorHref({ jobId: job.id, resumeId: plan.existing.baseResumeId || fromId || '', mode: plan.existing.mode, go: false, queueId, review: true })}
-            >
-              Review or request changes
-            </a>
-          )}
+          <button className="btn btn-small" onClick={openExisting}>Open it</button>
+          <a
+            className="btn btn-small btn-primary"
+            href={tailorHref({ jobId: job.id, resumeId: plan.existing.baseResumeId || fromId || '', mode: plan.existing.mode, go: false, queueId, review: true })}
+          >
+            Review or request changes
+          </a>
           {applyStep && <a className="btn btn-small" href={`/?job=${job.id}`}>Back to the job</a>}
           <a className="btn btn-small btn-ghost" href="/resumes">Resumes</a>
         </div>
@@ -1042,7 +971,7 @@ export default function TailorPanel({
       {applyStep && approval.status === 'bg_ready' && (
         <div className="success" role="status">
           <p>
-            Saved on this computer as “{save.entry?.title}” and waiting under <strong>Needs you</strong> on your Queue page. Open it
+            Saved as “{save.entry?.title}” and waiting under <strong>Needs you</strong> on your Queue page. Open it
             there (or approve right below) to review and continue to apply.
           </p>
           <div className="row-actions">
@@ -1126,18 +1055,6 @@ export default function TailorPanel({
             application to {job.company} with “{save.entry.title}”. It comes back to the Queue page for your approval before
             anything is sent.
           </p>
-          {approval.auto && save.extension !== 'ok' && (
-            <p className="small">
-              The extension in this browser didn’t take a copy ({save.extension === 'not_installed' ? 'it isn’t installed' : 'update it to 1.30.0 or later'}),
-              so auto-apply can’t attach it yet: it stops and asks.
-            </p>
-          )}
-          {!approval.auto && save.entry.where === 'browser' && (
-            <p className="small">
-              It’s kept in this browser only, and the apply agent reads tailored resumes from a folder: choose that folder on the
-              Resumes page, or the agent stops and asks.
-            </p>
-          )}
           <div className="row-actions">
             <a className="btn btn-small btn-primary" href="/queue">
               Open the queue
@@ -1180,7 +1097,7 @@ export default function TailorPanel({
           <summary className="small muted">Details &amp; privacy</summary>
           <div className="tailor-details-body small muted">
             <p>{WORK_NEVER_CHANGES}</p>
-            <p>Saved only on this computer (your picked folder or browser storage). The server keeps no copy.</p>
+            <p>Saved to your Tailored resumes on the server, encrypted like your other resumes. One per company.</p>
             <p>
               Sent to the tailoring model: the job, its keywords, your role titles at {job.company}, your bullets and skills
               {mode === 'aggressive' ? ', and skill names from your profile, other resumes and saved answers' : ''}.
@@ -1206,15 +1123,9 @@ export default function TailorPanel({
       {save.status === 'saved' && !applyStep && (
         <div className="success">
           <p>
-            Saved as “{save.entry.title}” in {save.where} (not on the server). It’s used for every role at {job.company}; see{' '}
-            <a href="/resumes">Tailored resumes</a>.
+            {save.reused ? 'Already saved' : 'Saved'} as “{save.entry.title}” in Tailored resumes. It’s used for every role at{' '}
+            {job.company}; see <a href="/resumes">Tailored resumes</a>.
           </p>
-          {save.entry.where === 'browser' && <p className="small">A copy was downloaded too. Pick a folder on the Resumes page to keep them as files.</p>}
-          {save.extension === 'ok' && <p className="small">The extension has a copy, so Autofill can attach it.</p>}
-          {save.extension === 'not_installed' && <p className="small muted">Install the Job Board extension so Autofill can attach it.</p>}
-          {save.extension && save.extension !== 'ok' && save.extension !== 'not_installed' && (
-            <p className="small muted">The extension didn’t take a copy (update it to 1.30.0 or later), so Autofill can’t attach it yet.</p>
-          )}
         </div>
       )}
       {/* Last, so the steps sit right above the LaTeX the changes land in. */}

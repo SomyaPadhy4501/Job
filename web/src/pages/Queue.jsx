@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import { parseTailorTag, tailorHref } from '../apply-choice.js';
-import { companyKey } from '../latex/tailor.js';
-import { extensionInstalled, extensionPut, listAll, locate, storeFor } from '../tailored-local.js';
-import { LocalResumePreview } from '../components/ResumePreview.jsx';
+import { findTailored } from '../tailored.js';
+import { TailoredPreview } from '../components/ResumePreview.jsx';
 import NeedsForm, { formFor, noteText } from '../components/NeedsForm.jsx';
 import RequireAuth from '../components/RequireAuth.jsx';
 import { webHref } from '../safe-url.js';
@@ -678,24 +677,19 @@ function Item({ item, state }) {
 }
 
 // Shown when a job parked under "Needs you" is waiting for you to preview
-// and approve its background-tailored resume (kept on this computer only,
-// R-J6). Opening the job expands this right inside the card.
+// and approve its background-tailored resume (stored on the server, R-J6).
+// Opening the job expands this right inside the card.
 function TailoredApproval({ item, tailor, onDone }) {
   const qc = useQueryClient();
   const queueWith = useQueueWithResume();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const localQ = useQuery({
-    queryKey: ['tailored-local'],
-    queryFn: async () => {
-      const place = await locate();
-      return { place, items: await listAll(place.stores) };
-    },
+  const tailoredQ = usePrivateQuery(['tailored'], '/api/me/tailored', {
+    retry: false,
     staleTime: 10_000,
     refetchInterval: tailor.state === 'working' ? 4000 : false,
   });
-  const key = companyKey(item.company);
-  const entry = (key && localQ.data?.items.find((e) => e.companyKey === key)) || null;
+  const entry = findTailored(tailoredQ.data?.tailored, item.company);
   const isAutoHost = autoApplySupported(item.applyUrl);
   const jobId = tailor.jobId || item.jobId;
   const editHref = jobId
@@ -707,13 +701,6 @@ function TailoredApproval({ item, tailor, onDone }) {
     setError('');
     setBusy(true);
     try {
-      if (tailored && entry && extensionInstalled()) {
-        const store = storeFor(localQ.data.place.stores, entry);
-        const bytes = new Uint8Array(await (await store.read(entry)).arrayBuffer());
-        const put = await extensionPut(entry, bytes);
-        if (!put.ok && isAutoHost)
-          throw new Error('The extension didn’t take the tailored resume (update it to 1.30.0 or later), so auto-apply couldn’t attach it.');
-      }
       await queueWith.mutateAsync({
         job: { id: jobId, applyUrl: item.applyUrl, title: item.title, company: item.company },
         item,
@@ -744,13 +731,13 @@ function TailoredApproval({ item, tailor, onDone }) {
       {entry ? (
         <div className="apply-flow-preview">
           <p className="small muted">
-            <strong>{entry.title}</strong> · kept on this computer ({entry.where === 'folder' ? 'folder' : 'this browser'})
+            <strong>{entry.title}</strong> · saved in Tailored resumes
           </p>
-          <LocalResumePreview entry={entry} read={() => storeFor(localQ.data.place.stores, entry).read(entry)} />
+          <TailoredPreview entry={entry} />
         </div>
-      ) : tailor.state === 'ready' && !localQ.isLoading ? (
+      ) : tailor.state === 'ready' && !tailoredQ.isLoading ? (
         <p className="warn small">
-          The tailored PDF isn’t saved in this browser or folder. Open it in the LaTeX editor to save it again, or apply with your original resume.
+          The tailored resume isn’t saved for {item.company}. Open it in the LaTeX editor to save it again, or apply with your original resume.
         </p>
       ) : null}
       {error && <p className="error small">{error}</p>}

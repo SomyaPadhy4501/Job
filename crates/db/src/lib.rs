@@ -500,6 +500,23 @@ pub async fn total_resume_bytes(db: impl PgExecutor<'_>) -> Result<i64> {
     )
 }
 
+/// Resume bytes across every user, split by bucket: `(main, fallback)`,
+/// where a fallback file's object key starts with `fallback_prefix`. Each
+/// bucket has its own budget.
+pub async fn resume_bytes_by_store(
+    db: impl PgExecutor<'_>,
+    fallback_prefix: &str,
+) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT COALESCE(SUM(size_bytes) FILTER (WHERE NOT starts_with(object_key, $1)), 0)::BIGINT,
+                COALESCE(SUM(size_bytes) FILTER (WHERE starts_with(object_key, $1)), 0)::BIGINT
+         FROM resumes",
+    )
+    .bind(fallback_prefix)
+    .fetch_one(db)
+    .await?)
+}
+
 pub struct NewResume<'a> {
     pub user_id: Uuid,
     pub title: &'a str,

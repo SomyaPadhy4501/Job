@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense } from 'react';
 import { apiBlob, usePrivateQuery } from '../account.js';
 
 // A resume shown as it is: one of your resumes (its own file, PDF or Word),
-// or a tailored resume kept on this computer (tailored-local.js). Used by the
-// Resumes page and the board's Auto-apply step (ApplyFlow.jsx). The viewers
-// load only when a preview is shown, so the board stays small.
+// or a tailored resume (stored on the server, so it's a resume row too: see
+// tailored.js). Used by the Resumes page, the Queue and the board's Auto-apply
+// step (ApplyFlow.jsx). The viewers load only when a preview is shown, so the
+// board stays small.
 const PdfViewer = lazy(() => import('./PdfViewer.jsx'));
 const DocxViewer = lazy(() => import('./DocxViewer.jsx'));
 
@@ -28,35 +29,7 @@ export function ResumePreview({ resume }) {
   );
 }
 
-// `read()`: the tailored PDF as a Blob, from wherever it's kept.
-export function LocalResumePreview({ entry, read }) {
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let cancelled = false;
-    setData(null);
-    setError('');
-    read().then(
-      (b) => !cancelled && setData(b),
-      (err) => !cancelled && setError(err.message || 'It couldn’t be read from this computer.')
-    );
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entry.companyKey, entry.savedAt]);
-  return (
-    <div className="resume-preview">
-      {error && <p className="error">{error}</p>}
-      {!data && !error ? (
-        <div className="skeleton skeleton-row" />
-      ) : (
-        data && (
-          <Suspense fallback={<div className="skeleton skeleton-row" />}>
-            <PdfViewer data={data} label={`Preview of ${entry.title}`} />
-          </Suspense>
-        )
-      )}
-    </div>
-  );
+// A tailored resume's entry (GET /api/me/tailored) shown as its PDF.
+export function TailoredPreview({ entry }) {
+  return <ResumePreview resume={{ id: entry.resumeId, title: entry.title, mimeType: 'application/pdf', updatedAt: entry.savedAt, sizeBytes: entry.size }} />;
 }

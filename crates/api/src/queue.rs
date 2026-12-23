@@ -367,7 +367,7 @@ fn item_json(state: &AppState, user_id: Uuid, row: &QueueRow) -> ApiResult<Value
         "forAutoApply": for_auto_apply(row),
         "autoSystem": auto_apply_system(&row.apply_url),
         "resumeId": row.resume_id,
-        // The company's tailored resume, kept on the user's device (R-J6):
+        // The company's tailored resume, stored with the user's resumes (R-J6):
         // `resumeId` is then the one it was made from.
         "resumeTailored": row.resume_tailored,
         "hasSummary": row.summary_sha.is_some(),
@@ -710,7 +710,7 @@ async fn add_link(state: &AppState, user_id: Uuid, body: &AddBody) -> ApiResult<
 
 /// The resume an application attaches, as the user picked it: one of their
 /// resumes as it is (`resume`; none: the best match for the job), or the
-/// company's tailored resume, which lives only on their device (R-J6), so
+/// company's tailored resume, which is stored with their resumes (R-J6), so
 /// only that choice is kept here (`resume`: the one it was made from).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pick {
@@ -760,9 +760,10 @@ fn check_pick(row: &QueueRow, pick: Option<Pick>) -> ApiResult<()> {
 }
 
 /// The resume the extension attaches, as it names them: one of the user's
-/// resumes (null: the best match), or the company's tailored resume in its
-/// own storage, `local:<company key>` (web/src/tailored-local.js,
-/// extension/tailored-local.js). Without it there the fill stops and asks.
+/// resumes (null: the best match), or the company's tailored resume as
+/// `local:<company key>`: the extension fetches it from
+/// `/api/autofill/tailored/{key}/file` (extension/tailored-local.js). Without
+/// it there the fill stops and asks.
 pub fn resume_for_extension(row: &QueueRow) -> Value {
     let key = crate::tailor::company_key(&row.company);
     if row.resume_tailored && !key.is_empty() {
@@ -1005,8 +1006,8 @@ pub struct AutoBody {
     /// The resume to attach ("" for the best match; absent: as it was).
     #[serde(default)]
     resume_id: Option<String>,
-    /// The company's tailored resume on the user's device instead
-    /// (`resumeId`: the one it was made from).
+    /// The company's tailored resume instead (`resumeId`: the one it was
+    /// made from).
     #[serde(default)]
     resume_tailored: bool,
 }
@@ -2046,10 +2047,7 @@ impl FromRequestParts<AppState> for AgentUser {
             .map(str::trim)
             .filter(|v| is_semver(v))
         {
-            let stored = db::voice::agent_version(pool, user.id)
-                .await
-                .ok()
-                .flatten();
+            let stored = db::voice::agent_version(pool, user.id).await.ok().flatten();
             if stored.as_deref() != Some(ver) {
                 let now_unix = OffsetDateTime::now_utc().unix_timestamp();
                 db::voice::record_agent_version(pool, user.id, ver, now_unix)

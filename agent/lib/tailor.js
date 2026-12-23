@@ -1,51 +1,43 @@
-// The company's tailored resume for an application (web/src/latex/tailor.js,
-// web/src/tailored-local.js). Tailored resumes are kept on this computer
-// only, never on the board's server: in the folder `tailoredFolder` in
-// config.json (default Documents/Tailored resumes in your home folder), the
-// one you pick on the board's Resumes page. Each is a PDF and a
-// ".tailored.json" record beside it (company, roles, mode).
+// The company's tailored resume for an application (web/src/latex/tailor.js).
+// Tailored resumes are kept on the job board's server, one per company: the
+// agent lists them at /api/agent/tailored and downloads a PDF from
+// /api/agent/tailored/<companyKey>/file. The PDF it has read is kept under
+// HOME/tailored-cache (one file per company and save), so a retry doesn't
+// wait for the paced board again.
 //
 // One per company: when the company has one, every role there is filled with
 // it. Without one, and with "tailor": "honest" or "aggressive" in
 // config.json, the agent makes one in its own browser on the board's LaTeX
 // editor page (?tailor=<job>&auto=<mode>): the page asks the server's AI,
-// runs the truth check, undoes anything it flags and compiles the PDF; the
-// agent takes the PDF from that page and writes it into the folder. Several
-// roles at the company make it Honest. Nothing is kept that the check
-// refused.
+// runs the truth check, undoes anything it flags, compiles the PDF and saves
+// it on the board itself; the agent then reads it back from the list. Several
+// roles at the company make it Honest. Nothing is kept that the check refused.
 //
 // "tailor": "off" never uses a tailored resume: every application gets the
 // match's pick as it is. "ask": a company without one stops once, before the
 // fill, as Needs you with a link to tailor it on the board; the next try
-// uses the tailored resume if you made one (in the same folder), else the
-// pick as it is.
-//
-// Before the fill, the PDF is handed to the extension in the agent's browser
-// (agentPutTailored in extension/tailored-local.js), which attaches it as
-// "local:<company key>".
+// uses the tailored resume if you made one, else the pick as it is.
 //
 // What the user picked on the board's Auto-apply step comes first, whatever
 // "tailor" says (the queue item's `resumeId` and `resumeTailored`, see
-// boardChoice): one of their resumes as it is (nothing tailored, nothing
-// from the folder), or the tailored resume they approved for the company,
-// which must then be in the folder: without it the job stops as Needs you
-// instead of going out with another resume.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs';
-import { homedir } from 'node:os';
+// boardChoice): one of their resumes as it is (nothing tailored), or the
+// tailored resume they approved for the company, which must then be on the
+// board and downloadable: without it the job stops as Needs you instead of
+// going out with another resume.
+//
+// The picked tailored resume goes to the fill as its id (`resumeId`, the
+// entry's resumeId); the extension in the agent's browser fetches the PDF
+// itself.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, log } from './config.js';
 
-/** The folder tailored resumes are kept in (config.json `tailoredFolder`). */
-export function folderOf(config = {}) {
-  const f = String(config.tailoredFolder || '').trim();
-  if (!f) return join(homedir(), 'Documents', 'Tailored resumes');
-  return f.startsWith('~') ? join(homedir(), f.slice(1)) : f;
-}
-const SIDECAR = '.tailored.json';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE_TIMEOUT_MS = 4 * 60_000;
 const MODES = ['honest', 'aggressive'];
 const ASKED_FILE = join(HOME, 'tailor-asked.json');
+const CACHE_DIR = join(HOME, 'tailored-cache');
 
 // Queue items already asked about ("tailor": "ask"), so the next try goes on.
 function readAsked() {
@@ -79,24 +71,12 @@ export function companyKey(name) {
   return ws.join('');
 }
 
-/** A file name Windows and macOS both accept. */
-export function safeFileName(name) {
-  const s = String(name ?? '')
-    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[. ]+$/, '')
-    .slice(0, 150);
-  if (!s) return 'Tailored resume.pdf';
-  return /\.pdf$/i.test(s) ? s : `${s}.pdf`;
-}
-
 /**
  * What the user picked for this application on the board's Auto-apply step
  * (web/src/components/ApplyFlow.jsx; queue item `resumeTailored`,
  * `resumeId`): { tailored: true } for the company's tailored resume they
  * approved, { tailored: false, resumeId } for one of their resumes as it is,
- * or null when nothing was picked (the match's pick, or the folder's
+ * or null when nothing was picked (the match's pick, or the company's
  * tailored resume as "tailor" says).
  */
 export function boardChoice(item) {
@@ -111,66 +91,38 @@ export function findFor(list, company) {
   return (key && (list || []).find((t) => (t.companyKey || companyKey(t.company)) === key)) || null;
 }
 
-/**
- * The tailored resumes in `dir`: every "<name>.tailored.json" whose PDF is
- * there too, newest first, one per company. Each { company, companyKey,
- * title, fileName, roles, mode, savedAt, file }.
- */
-export function readFolder(dir) {
-  let names;
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const name of names) {
-    if (!name.endsWith(SIDECAR)) continue;
-    try {
-      const v = JSON.parse(readFileSync(join(dir, name), 'utf8'));
-      if (v?.kind !== 'tailored-resume' || typeof v.company !== 'string' || typeof v.fileName !== 'string') continue;
-      if (!/\.pdf$/i.test(v.fileName) || /[/\\]/.test(v.fileName)) continue;
-      const key = companyKey(v.company);
-      const file = join(dir, v.fileName);
-      if (!key || !existsSync(file)) continue;
-      out.push({
-        company: v.company,
-        companyKey: key,
-        title: String(v.title || v.fileName.replace(/\.pdf$/i, '')),
-        fileName: v.fileName,
-        roles: Array.isArray(v.roles) ? v.roles.map(String) : [],
-        mode: MODES.includes(v.mode) ? v.mode : 'honest',
-        savedAt: String(v.savedAt || ''),
-        file,
-      });
-    } catch {
-      // A half-written or hand-edited record: left alone.
-    }
-  }
-  out.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-  const seen = new Set();
-  return out.filter((t) => !seen.has(t.companyKey) && seen.add(t.companyKey));
-}
-
+const isPdf = (bytes) => bytes.length >= 5 && bytes.subarray(0, 5).toString('latin1') === '%PDF-';
 const writeAtomic = (file, data) => {
   writeFileSync(file + '.part', data);
   renameSync(file + '.part', file);
 };
 
-/** Writes the page's tailored resume ({ entry, pdf: base64 }) into `dir`, as
- * the board page does: the PDF, then its record. Returns the folder entry. */
-export function writeToFolder(dir, made) {
-  const e = made?.entry || {};
-  const bytes = Buffer.from(String(made?.pdf || ''), 'base64');
-  if (bytes.length < 5 || bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('the page gave no PDF');
-  const key = companyKey(e.company);
+/**
+ * The local file of a tailored resume's PDF ({ companyKey, savedAt, resumeId }
+ * from the board's list): the cached copy when it is this save, else downloaded
+ * from the board and cached. The cache holds one save per company; an older
+ * save is removed. Throws when the board has no PDF or the download fails.
+ */
+export async function pdfFor(portal, t) {
+  const key = String(t.companyKey || companyKey(t.company));
   if (!key) throw new Error('the tailored resume has no company');
-  const fileName = safeFileName(e.fileName || e.title || `${e.company} - tailored`);
-  mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, fileName), bytes);
-  const record = { format: 1, kind: 'tailored-resume', ...e, company: e.company, companyKey: key, fileName, savedAt: e.savedAt || new Date().toISOString() };
-  writeAtomic(join(dir, fileName.replace(/\.pdf$/i, SIDECAR)), JSON.stringify(record, null, 2));
-  return readFolder(dir).find((t) => t.companyKey === key) || null;
+  const prefix = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  const stamp = String(t.savedAt || t.resumeId || 'v').replace(/[^0-9A-Za-z]/g, '').slice(0, 40) || 'v';
+  const name = `${prefix}-${stamp}.pdf`;
+  const file = join(CACHE_DIR, name);
+  if (existsSync(file) && isPdf(readFileSync(file))) return file;
+  const bytes = await portal.tailoredFile(key);
+  if (!isPdf(bytes)) throw new Error('the board sent no PDF');
+  mkdirSync(CACHE_DIR, { recursive: true });
+  writeAtomic(file, bytes);
+  for (const old of readdirSync(CACHE_DIR)) if (old.startsWith(prefix + '-') && old !== name) rmSync(join(CACHE_DIR, old), { force: true });
+  return file;
+}
+
+// The company's tailored resumes as the board lists them (one per company).
+async function listOf(portal, { fresh = false } = {}) {
+  const r = await portal.tailoredList({ fresh });
+  return Array.isArray(r?.tailored) ? r.tailored : [];
 }
 
 /** The page's template and fit options from config.json: "tailorTemplate":
@@ -183,7 +135,8 @@ export function pageOptions(config = {}) {
 }
 
 // Opens the board's tailoring page in the agent's browser and waits for its
-// verdict on <html data-tailor-state>.
+// verdict on <html data-tailor-state>. "saved" or "reused" means the board
+// has it (with its id in data-tailor-resume).
 async function makeOnPage({ config, browser, item, mode }) {
   const ctx = await browser.start();
   const page = await ctx.newPage();
@@ -195,7 +148,7 @@ async function makeOnPage({ config, browser, item, mode }) {
         () => {
           const d = document.documentElement.dataset;
           if (['saved', 'reused', 'refused', 'error'].includes(d.tailorState))
-            return { state: d.tailorState, resumeId: d.tailorResume || '', message: d.tailorMessage || '', made: window.__jobTailored || null };
+            return { state: d.tailorState, resumeId: d.tailorResume || '', message: d.tailorMessage || '' };
           // The board isn't signed in in this browser.
           if (/sign in/i.test(document.body?.innerText || '') && !document.querySelector('.tailor-panel'))
             return { state: 'signed_out', resumeId: '', message: '' };
@@ -205,7 +158,7 @@ async function makeOnPage({ config, browser, item, mode }) {
         { timeout: PAGE_TIMEOUT_MS, polling: 1000 }
       )
       .catch(() => null);
-    return handle ? await handle.jsonValue() : { state: 'timeout', resumeId: '', message: '', made: null };
+    return handle ? await handle.jsonValue() : { state: 'timeout', resumeId: '', message: '' };
   } finally {
     await page.close().catch(() => {});
   }
@@ -220,28 +173,35 @@ const NOTES = {
 
 /**
  * The resume to attach for `item` ({ jobId, company, title }):
- * { resumeId: "local:<company key>", title, file, made, note } for the
- * company's tailored resume, or { resumeId: '', note } when there is none
- * (the match's pick is used). `choice` (boardChoice(item) unless given):
- * one of the user's resumes as it is gives { resumeId: '', chosen: <id> };
- * the tailored one they approved, when it can't be attached, gives
- * { resumeId: '', missing: true, note } (stop and ask, never another
- * resume). Never throws: any problem is a note and the pick.
+ * { resumeId, title, file, made, note } for the company's tailored resume on
+ * the board (`resumeId` is its id; `file` the local PDF), or { resumeId: '',
+ * note } when there is none (the match's pick is used). `choice`
+ * (boardChoice(item) unless given): one of the user's resumes as it is gives
+ * { resumeId: '', chosen: <id> }; the tailored one they approved, when it
+ * isn't on the board or can't be downloaded, gives { resumeId: '', missing:
+ * true, note } (stop and ask, never another resume). Otherwise a problem is a
+ * note and the pick.
  */
-export async function tailoredFor({ config, browser, item, choice = boardChoice(item) }) {
+export async function tailoredFor({ config, portal, browser, item, choice = boardChoice(item) }) {
   if (choice && !choice.tailored) return { resumeId: '', chosen: choice.resumeId, note: '' };
   const approved = !!choice?.tailored;
   const mode = String(config.tailor || '').toLowerCase();
   if (mode === 'off' && !approved) return { resumeId: '', note: '' };
-  const dir = folderOf(config);
-  let t = findFor(readFolder(dir), item.company);
-  let made = false;
   const company = item.company || 'this company';
+  let t;
+  try {
+    t = findFor(await listOf(portal), item.company);
+  } catch (err) {
+    log('tailored list failed', item.id, err.message);
+    if (approved)
+      return { resumeId: '', missing: true, note: `Couldn’t reach your tailored resumes on the job board (${err.message}), and you approved one for ${company}. Nothing was filled: fix that, then press Try again.` };
+    return { resumeId: '', note: `Couldn’t reach your tailored resumes on the job board (${err.message}): used your resume as it is.` };
+  }
   if (!t && approved) {
     return {
       resumeId: '',
       missing: true,
-      note: `You approved a tailored resume for ${company}, but it isn’t in your tailored resumes folder (${dir}). On the board, pick that folder on the Resumes page so tailored resumes are saved there (or move the PDF and its .tailored.json there), then press Try again; or press Auto-apply on the job again and choose another resume.`,
+      note: `You approved a tailored resume for ${company}, but it isn’t on the job board. Save it there, then press Try again; or press Auto-apply on the job again and choose another resume.`,
     };
   }
   if (!t && mode === 'ask' && item.jobId) {
@@ -252,38 +212,40 @@ export async function tailoredFor({ config, browser, item, choice = boardChoice(
       return {
         resumeId: '',
         ask: true,
-        note: `Tailor your resume for ${item.company || 'this company'}? Pick Honest or Aggressive here: ${url} and save it into your tailored resumes folder (${dir}), then press Try again. Try again without one applies with your resume as it is.`,
+        note: `Tailor your resume for ${company}? Pick Honest or Aggressive here: ${url} and save it on the job board, then press Try again. Try again without one applies with your resume as it is.`,
       };
     }
-    return { resumeId: '', note: `No tailored resume for ${item.company || 'this company'} in ${dir}: used your resume as it is.` };
+    return { resumeId: '', note: `No tailored resume for ${company} on the job board: used your resume as it is.` };
   }
+  let made = false;
   if (!t && MODES.includes(mode) && item.jobId) {
     const r = await makeOnPage({ config, browser, item, mode }).catch((err) => ({ state: 'error', message: err.message }));
     log('tailor page', item.id, r.state);
     if (r.state !== 'saved' && r.state !== 'reused') return { resumeId: '', note: (NOTES[r.state] || NOTES.error)(r) };
+    // The page saved it on the board: read it back (the list isn't cached).
     try {
-      t = writeToFolder(dir, r.made);
+      const list = await listOf(portal, { fresh: true });
+      t = list.find((x) => r.resumeId && x.resumeId === r.resumeId) || findFor(list, item.company);
     } catch (err) {
-      return { resumeId: '', note: `Not tailored: it couldn’t be kept in ${dir} (${err.message}).` };
+      log('tailored list failed', item.id, err.message);
+      return { resumeId: '', note: `Not tailored: the job board didn’t show the new resume (${err.message}).` };
     }
+    if (!t) return { resumeId: '', note: `Not tailored: the job board doesn’t show a tailored resume for ${company} after the page saved it.` };
     made = r.state === 'saved';
   }
   if (!t) return { resumeId: '', note: '' };
-  // The extension in the agent's browser attaches it.
+  let file;
   try {
-    const put = await browser.putTailored({
-      entry: { companyKey: t.companyKey, company: t.company, title: t.title, fileName: t.fileName, roles: t.roles, mode: t.mode, savedAt: t.savedAt },
-      base64: readFileSync(t.file).toString('base64'),
-    });
-    if (!put?.ok) throw new Error(put?.error || 'the extension didn’t take it (update it to 1.30.0 or later)');
+    if (!t.resumeId) throw new Error('the board gave it no id');
+    file = await pdfFor(portal, t);
   } catch (err) {
-    log('tailored to extension failed', err.message);
+    log('tailored file failed', item.id, err.message);
     if (approved)
-      return { resumeId: '', missing: true, note: `${t.company}’s tailored resume, which you approved, couldn’t be attached (${err.message}). Nothing was filled: fix that, then press Try again.` };
-    return { resumeId: '', note: `${t.company}’s tailored resume couldn’t be attached (${err.message}): used your resume as it is.` };
+      return { resumeId: '', missing: true, note: `${t.company}’s tailored resume, which you approved, couldn’t be downloaded from the job board (${err.message}). Nothing was filled: fix that, then press Try again.` };
+    return { resumeId: '', note: `${t.company}’s tailored resume couldn’t be downloaded (${err.message}): used your resume as it is.` };
   }
   const how = made ? 'Tailored a resume for' : 'Used the tailored resume for';
-  return { resumeId: `local:${t.companyKey}`, title: t.title, file: t.file, made, note: `${how} ${t.company}: “${t.title}”.` };
+  return { resumeId: t.resumeId, title: t.title || t.fileName || '', file, made, note: `${how} ${t.company}: “${t.title || t.fileName || company}”.` };
 }
 
 /** The match with the resume that's attached as its pick (the tailored

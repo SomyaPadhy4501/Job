@@ -132,9 +132,9 @@ export function useStartAutoApply() {
 // TailorPanel.jsx): queues the job with the resume you picked, for
 // auto-apply in this browser on a system it's ready for (R-J1), else for the
 // apply agent. `job`: { id, applyUrl, title, company }; `item`: its queue item, if any;
-// `tailored`: the company's tailored resume on this computer (`resumeId`: the
-// one it was made from). Only the choice goes to the server, never the
-// tailored resume (R-J6). Resolves to { auto, item }.
+// `tailored`: the company's tailored resume (`resumeId`: the one it was made
+// from). Only the choice goes to the server; the tailored resume is stored
+// there too (R-J6). Resolves to { auto, item }.
 export function useQueueWithResume() {
   const qc = useQueryClient();
   return useMutation({

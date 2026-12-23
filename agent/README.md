@@ -14,7 +14,7 @@ The agent runs without a window by default (`headless`), so it never takes over 
 
 For each job it:
 
-1. Gets the server's resume match, and the company's tailored resume from your tailored resumes folder if there is one (with `tailor` set, it makes one first and keeps it there; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)). The resume you picked with the board's Auto-apply button comes first (1.9.2 or later): one of your resumes as it is, or the tailored one you approved, which must be in that folder; without it the job stops as Needs you instead of going out with another resume.
+1. Gets the server's resume match, and the company's tailored resume from the board if there is one (with `tailor` set, it makes one first and the board keeps it; see [docs/resume-tailoring.md](../docs/resume-tailoring.md)). The resume you picked with the board's Auto-apply button comes first (1.9.2 or later): one of your resumes as it is, or the tailored one you approved, which must be on the board; without it the job stops as Needs you instead of going out with another resume.
 2. Opens the application itself, not just the posting, in a Chromium window of its own with the Job Board extension.
 3. Gets through any sign-in. With `accounts` on, the extension uses the job-site login saved on the board to sign in or create the account, and fills emailed codes from Gmail.
 4. Fills every page with the extension (AI drafts for open questions), up to the page with Submit, which it never presses then.
@@ -38,7 +38,7 @@ It runs on Windows, macOS and Linux with Node 20+. It's separate from `bridge/`,
 
 Most people should follow the board's **Auto-apply** page (`/auto-apply`). It has the download, and a copy-paste settings command with your keys filled in.
 
-1. **Connect the agent:** one button on the Auto-apply page makes its two keys: `agentToken` (reaches only `/api/agent/*`: your queue, matches, statuses and Telegram notices; it can't read your profile, answers or resume files) and `extensionToken` (an autofill key for the extension in the agent's own browser, which the agent connects by itself, 1.6.0+). Pressing it again makes new keys and turns the old ones off. Tailored resumes aren't on the server at all: the agent reads them from your tailored resumes folder (`tailoredFolder`, below).
+1. **Connect the agent:** one button on the Auto-apply page makes its two keys: `agentToken` (reaches only `/api/agent/*`: your queue, matches, statuses, Telegram notices and your tailored resumes; it can't read your profile, answers or uploaded resumes) and `extensionToken` (an autofill key for the extension in the agent's own browser, which the agent connects by itself, 1.6.0+). Pressing it again makes new keys and turns the old ones off. Tailored resumes are kept on the board: the agent downloads the one for a company when it needs it, and keeps a copy in `~/.jobboard-agent/tailored-cache`.
 2. **Config:** `%USERPROFILE%\.jobboard-agent\config.json` (on macOS or Linux, `~/.jobboard-agent/config.json`). See `config.example.json`.
 3. **Install:** `npm install`, then `npm run setup` to download the agent's Chromium.
 4. **Start:** `npm run watch`. It works in the background with no window (`headless`).
@@ -74,7 +74,6 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 | `autoUpdate` | `"install"` | Once a day it checks the board for a newer agent. `"install"` (default): runs the board's installer again with your keys and settings, which checks each download's checksum, updates the agent and its extension copy, and restarts it (never over a git checkout). `"notify"`: says so once, here and in Telegram. `"off"`: never checks. |
 | `idleCloseMs` | 600000 | When it closes an idle browser. It never closes one that has a filled form waiting in a tab, or auto-apply jobs under way. |
 | `maxPerPass` | 10 | The most items in one pass. |
-| `tailoredFolder` | `""` | Where your tailored resumes are kept on this computer: a PDF and a `.tailored.json` record for each. `""`: `Documents/Tailored resumes` in your home folder. Pick the same folder on the board's Resumes page. |
 | `tailor` | `""` | `honest` or `aggressive`: a company with no tailored resume gets one before the fill. The agent opens the board's tailoring page in its window (sign in to the board there once); the page saves only what passes the truth check. `""`: use tailored resumes that exist, never make one. |
 
 ## How it reaches the form (`lib/chrome.js`, `lib/rules.js`)
@@ -149,7 +148,7 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | `lib/rules.js` | Direct application links and the CAPTCHA words. Pure, tested in `test/agent-rules.test.mjs`. |
 | `lib/portal.js` | The board and agent API client, paced and cached. |
 | `lib/lessons.js` | What it learned per site (`lessons.json`), and your form answers read from the item's note. Tested in `test/agent-lessons.test.mjs`. |
-| `lib/tailor.js` | The company's tailored resume: find it in the folder, hand it to the extension, or have the board make one and keep it in the folder; the resume picked on the board's Auto-apply step first (`boardChoice`). Tested in `test/agent-tailor.test.mjs`. |
+| `lib/tailor.js` | The company's tailored resume: list it on the board and download it once (kept in `tailored-cache`), or have the board make one; the resume picked on the board's Auto-apply step first (`boardChoice`). Tested in `test/agent-tailor.test.mjs`. |
 | `lib/config.js` | Config file and environment overrides. |
 | `startup.js` | `startup:on` / `startup:off` (Windows Startup folder, macOS LaunchAgent, Linux systemd user service). |
 | `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`. Real Chromium and the extension, on fake pages, with a temporary home. |

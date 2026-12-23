@@ -555,6 +555,24 @@
       return { ...data, binding: auth.binding };
     }
     if (msg.binding !== auth.binding) throw new Error('Reopen Autofill to refresh your connection.');
+    // Tailored resumes you kept on the job board (docs/resume-tailoring.md): the
+    // list for the panels and Auto-apply, and one PDF by its company key. A
+    // portal without the route has none (tailored-local.js cleans both).
+    if (msg.type === 'autofill:tailored') {
+      const res = await request('tailored', undefined, true);
+      return { tailored: TailoredLocal.list(res ? await res.json() : null) };
+    }
+    if (msg.type === 'autofill:tailoredFile') {
+      const companyKey = typeof msg.companyKey === 'string' ? msg.companyKey : '';
+      if (!TailoredLocal.KEY.test(companyKey)) throw new Error('Invalid tailored resume.');
+      const res = await request('tailored/' + encodeURIComponent(companyKey) + '/file', undefined, true);
+      // Listed, but no file on the board for it.
+      if (!res) throw new Error('That tailored resume isn’t on the job board any more. Tailor it again on the Resumes page.');
+      const bytes = TailoredLocal.checkPdf(new Uint8Array(await res.arrayBuffer()));
+      let raw = '';
+      for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return { base64: btoa(raw), mimeType: 'application/pdf' };
+    }
     // Optional server-side ranking. A portal without the route answers 404 and
     // the content script ranks by tags itself.
     if (msg.type === 'autofill:rankResumes') {

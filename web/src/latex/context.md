@@ -5,10 +5,10 @@
 Everything LaTeX and resume-tailoring that runs in the browser: the pinned in-browser pdfLaTeX compiler (Siglum), the generators/converters for resume source (profile -> LaTeX, PDF -> LaTeX, Jake's template and the other formats), the "units" model of what the AI may change, the truth check that refuses invented claims, and the fit-to-one-page loop. Except `engine.js`, every module is plain JS with no React or DOM so `node --test` can import it.
 
 ## How it fits
-- Callers: `pages/LatexEditor.jsx` (engine, `pageCount`, `fromProfile`, `TEMPLATE`, diff `changedSpans` for the editor's marks, formats `FORMAT_KEYS`), `components/TailorPanel.jsx` (tailor, fit, formats, diff), `../resume-latex.js` (fromPdf), `TailorEngine.jsx` (formats), `pages/AutoApply.jsx` (`MODES`), `components/ModePicker.jsx` (`MODES`), `tailored-local.js` (`companyKey`), `components/JobDetail.jsx`/others via `MODES`.
+- Callers: `pages/LatexEditor.jsx` (engine, `pageCount`, `fromProfile`, `TEMPLATE`, diff `changedSpans` for the editor's marks, formats `FORMAT_KEYS`), `components/TailorPanel.jsx` (tailor, fit, formats, diff), `../resume-latex.js` (fromPdf), `TailorEngine.jsx` (formats), `pages/AutoApply.jsx` (`MODES`), `components/ModePicker.jsx` (`MODES`), `tailored.js` (`companyKey`), `components/JobDetail.jsx`/others via `MODES`.
 - The AI rewrite itself is server-side (`POST /api/me/tailor`, `/api/me/tailor/evidence`; Rust `crates/api/src/tailor.rs`, reserved model). This folder only builds the request units, applies the reply (`apply`), then re-checks (`check`). CODEX says the agent re-checks too; in code, `agent/lib/tailor.js` mainly drives the LaTeX page and takes its PDF (the agent's own re-check is unverified).
 - Compilation never sends the resume anywhere: only the engine and TeX bundles come from `https://packages.siglum.org`. Worker script is served from `/siglum/worker-<ver>.js` (vite copies it; own CSP in `vercel.json`).
-- Tests importing these files: `test/tailor-engine.test.mjs`, `test/tailor-live.test.mjs`, `test/tailor-formats.test.mjs`, `test/latex-from-pdf.test.mjs`, `test/resume-tailor.test.mjs`, `test/latex-from-profile.test.mjs`, `test/agent-tailor.test.mjs`, `test/tailored-local.test.mjs`.
+- Tests importing these files: `test/tailor-engine.test.mjs`, `test/tailor-live.test.mjs`, `test/tailor-formats.test.mjs`, `test/latex-from-pdf.test.mjs`, `test/resume-tailor.test.mjs`, `test/latex-from-profile.test.mjs`, `test/agent-tailor.test.mjs`, `test/web-tailored.test.mjs`.
 
 ## Files
 | File | What it does | Key exports / entry points | Notes |
@@ -28,13 +28,13 @@ none
 
 ## Rules & gotchas
 - R-J5 (never invent): AI edits bullet and skills text only; employers, dates, numbers, headings never change; one tailored resume per company; missing keywords are listed, never added. Do not weaken `check` to make a test or a job pass; the server also checks (`crates/api/src/tailor.rs`) and CODEX says the agent does; keep them consistent.
-- R-J6: tailored output is stored on the user's device only (`../tailored-local.js`); nothing here posts a tailored resume to the server.
+- R-J6: a saved tailored resume is stored on the server like the other resumes (`POST /api/me/tailored`, from `../components/TailorPanel.jsx`; `../tailored.js` is the pure helper). Nothing in this folder sends a resume anywhere.
 - R-E7: never loosen the compiler's integrity check; to upgrade Siglum update the npm package, `RELEASE`, the two hashes (from that release's `runtime.json`), `ENGINE_VERSION`, and the worker path in `vercel.json`.
 - Keep `tailor.js`, `fit.js`, `jake.js`, `formats.js`, `diff.js`, `fromPdf.js`, `fromProfile.js` free of React/DOM imports (tests load them in Node). `jake.js` and `tailor.js` import each other's helpers (`plain`/`units`); avoid new cycles.
 - Only one compile runs at a time (shared queue); do not create a second compiler instance.
 
 ## Change safely
-- Tests: `node --test test/tailor-engine.test.mjs test/tailor-live.test.mjs test/tailor-formats.test.mjs test/latex-from-pdf.test.mjs test/resume-tailor.test.mjs test/latex-from-profile.test.mjs test/tailored-local.test.mjs test/agent-tailor.test.mjs` from the repo root. Bug fix = failing test first (R-K3).
+- Tests: `node --test test/tailor-engine.test.mjs test/tailor-live.test.mjs test/tailor-formats.test.mjs test/latex-from-pdf.test.mjs test/resume-tailor.test.mjs test/latex-from-profile.test.mjs test/web-tailored.test.mjs test/agent-tailor.test.mjs` from the repo root. Bug fix = failing test first (R-K3).
 - Browser check: `cd web && npm run dev`, open `/resumes/latex` (full page load) and run a tailor on a job.
 - Change in `check`/`units`: also check `agent/lib/tailor.js` (drives this page) and `crates/api/src/tailor.rs` prompts/validation; mention in HANDOFF (R-G8).
 

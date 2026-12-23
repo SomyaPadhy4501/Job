@@ -15,7 +15,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 |---|---|---|
 | `/api/auth/{config,google,dev-login,me,logout,logout-all}` | public / session | `auth.rs` |
 | `/api/me/resumes*` (upload, file, reparse, history, latex, source) | session+CSRF | `resumes.rs` |
-| `/api/me/tailor`, `/tailor/evidence`, `/me/tailored` | session | `tailor.rs`, `stack_scout.rs` |
+| `/api/me/tailor`, `/tailor/evidence`, `GET`/`POST /me/tailored` | session | `tailor.rs`, `stack_scout.rs` |
 | `/api/me/profile`, `/profile/import/{id}` | session | `profile.rs` |
 | `/api/me/answers*` | session | `answers.rs` |
 | `/api/me/tokens*`, `/me/export`, `DELETE /me` | session (+recent sign-in) | `account.rs` |
@@ -28,9 +28,9 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/me/workday-login` | session | `workday_login.rs` |
 | `/api/me/story` | session | `story.rs` |
 | `/api/me/connectors*`, `/api/connectors/gmail/callback`, `/api/autofill/gmail*` | session / bearer `autofill` | `connectors.rs` |
-| `/api/autofill/{profile,resumes,resumes/{id}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
+| `/api/autofill/{profile,resumes,resumes/{id}/file,tailored,tailored/{key}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
 | `/api/capture/jobs` | bearer `autofill` (opt-in sharing) | `capture.rs` |
-| `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
+| `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist,tailored,tailored/{key}/file}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
 | `/api/agent/pair`, `/api/agent/pair/claim` (no key yet), `/api/me/agent-pair` | per-IP limits / installer secret / session+CSRF+recent | `pairing.rs` |
 | `/api/telegram/webhook` | Telegram secret header | `telegram.rs` (+`chat.rs`, `notify.rs`) |
 | `/api/cron/{alerts,embed,board-check,cleanup}`, `/api/admin/usage` | cron secret / owner | `alerts.rs`, `semantic.rs`, `board_check.rs`, `housekeeping.rs` (`roles.rs` for `Owner`) |
@@ -41,7 +41,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 ## Files
 | File | What it does | Key exports / entry points | Notes |
 |---|---|---|---|
-| `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env`. `agent_poll_slot_minutes` (`AGENT_POLL_SLOT_MINUTES`, default 60, held to 1..1440) sets the apply agents' shared slots |
+| `lib.rs` | `Config` (+`from_env`, defaults), `AppState`/`Inner`, `router`, health, `MAX_JSON_BODY` | `Config`, `AppState::{new,from_env,from_env_with,with_gmail,pool,keyring}`, `router` | Add every route here; adding env => `Config::from_env`. `max_storage_bytes` (`R2_MAX_BYTES`) and `max_fallback_bytes` (`FALLBACK_MAX_BYTES`) are the two buckets' budgets; health shows `fallbackStorage`. `agent_poll_slot_minutes` (`AGENT_POLL_SLOT_MINUTES`, default 60, held to 1..1440) sets the apply agents' shared slots |
 | `error.rs` | `ApiError` -> JSON `{error, code}` with status; tags the response with `telemetry::ErrorCode` | `ApiError`, `ApiResult` | Messages never carry user data/SQL |
 | `telemetry.rs` | OpenTelemetry: `tracing` subscriber (stderr + OTLP logs with file:line), a server span per request (`trace_request` middleware, honours `traceparent`, answers `x-trace-id`), `http.server.request.duration`, one `http.server_error` log per 5xx, panic hook + `CatchPanicLayer` handler, flush-before-answer on Vercel, browser error intake | `init`, `trace_request`, `panic_response`, `browser`, `ErrorCode`, `TRACE_HEADER`, `MAX_BROWSER_BODY` | Exports only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (the owner's error page in `errors.rs` needs nothing); `x-trace-id` is always sent (random id when not exporting); route templates only, never bodies/ids/IPs (R-A8). Sends through workspace reqwest 0.12 (no aws-lc). Dashboard field names: `observability/grafana/context.md` |
 | `errors.rs` | The owner's error page with nothing to set up: `CaptureLayer` (tracing layer, installed by `telemetry::init`) copies a request's ERROR events (file:line, panic location) into a task-local buffer (`capturing`, run by `trace_request`); `rows_for_request` turns a 5xx + events into rows; `store` writes them to `error_log` (best effort, 1 s timeout, `Config::error_rows_per_minute` per instance); `scrub` blanks URL paths, e-mails, token-like runs; `route_shape` turns ids into `{id}`; `list` = `GET /api/admin/errors?days&group&trace` | `CaptureLayer`, `capturing`, `rows_for_request`, `store`, `scrub`, `route_shape`, `list`, `KEEP_DAYS 30`, `KEEP_ROWS 50000` | Works with OTel off. Only events inside a request are kept (not spawned tasks). Never store a user id/IP/body (R-A8); the store failure logs at `warn`, never `error` (would capture itself) |
@@ -49,7 +49,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `roles.rs` | Roles, deny by default | `Role`, `Owner` extractor (Google `sub` in `OWNER_SUBS`) | Tokens never grant Owner |
 | `auth.rs` | Google sign-in, sessions, rate limits | `Signed`, `session_layer`, `rate_limit`, `config`, `google_sign_in`, `dev_login`, `clear_cookies`, `SESSION_DAYS 30`, `ABSOLUTE_DAYS 90`, `REAUTH_MINUTES 10` | Cookie `__Host-jb_sid` when secure |
 | `account.rs` | Extension tokens, export, account deletion | `list_tokens`, `create_token`, `revoke_token`, `export`, `delete_account` | Need recent sign-in; export includes each feature's `export_json` |
-| `resumes.rs` | Upload/list/review/retag/default/delete/download/reparse, LaTeX source+save, history | `upload`, `parse_and_store`, `file_response`, `put_history`, `MAX_SOURCE_BYTES` | Quotas under user-row lock; type by bytes |
+| `resumes.rs` | Upload/list/review/retag/default/delete/download/reparse, LaTeX source+save, history; which bucket a new file goes to | `upload`, `parse_and_store`, `file_response`, `put_history`, `MAX_SOURCE_BYTES`, `new_object_key` (main bucket while `R2_MAX_BYTES` has room, then the fallback one under `fallback/`, else 503), `bucket_for` (pure) | Quotas under user-row lock; type by bytes. Every upload site (upload, LaTeX save, `tailor::save`) takes its key from `new_object_key` |
 | `profile.rs` | Encrypted profile with optimistic versioning (409) | `load`, `show`, `save`, `import`, `import_parsed` | `sources` records user vs resume |
 | `answers.rs` | Answer bank | `all`, `upsert` (saves + adds to the answer index), `store` (saves only; batch callers index after), `list`, `save`, `remove` (also leaves the index) | Used by Telegram/queue to save answers |
 | `answer_index.rs` | Keeps the Pinecone answer index in step and searches it | `added`, `removed`, `forget_user`, `nearest`, `indexable` | Best-effort only; fingerprint in `usage_counters` (`user:<id>`/`answer_index`/`v1`) triggers a rebuild on drift; global cap `Config::answer_index_ops_per_day` (R-D2 exception) |
@@ -77,10 +77,10 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `form_schema.rs` | `GET /api/autofill/form-schema` from Greenhouse/Ashby public APIs | `form_schema`, `parse_target`, `greenhouse_fields`, `ashby_fields` | Only two fixed public APIs fetched |
 | `links.rs` | Pasted job links on Queue: clean, name via Greenhouse/Lever/Ashby | `clean_link`, `posting_api`, `names_for` | Nothing about the user sent out |
 | `story.rs` | `/api/me/story` | `load`, `for_drafts`, `show`, `save`, `remove`, `export_json` | |
-| `tailor.rs` | Resume tailoring (Honest/Aggressive) | `Mode`, `tailor`, `evidence`, `list`, `mode_for`, `company_key`, `tailored_ids`, `clean_feedback`, caps `TAILORS_PER_DAY 20`, `MAX_FEEDBACK 5`/`MAX_FEEDBACK_CHARS 500` (the user's change requests, `feedback`, sent as `requests`) | Uses `groq::TAILOR_MODEL` then Gemini; tailored resume stays on device (R-J5/J6) |
+| `tailor.rs` | Resume tailoring (Honest/Aggressive) and the stored tailored resumes | `Mode`, `tailor`, `evidence`, `save`, `list`, `autofill_list`, `autofill_file`, `agent_list`, `agent_file`, `SaveMeta`, `mode_for`, `company_key`, `tailored_ids`, `clean_feedback`, caps `TAILORS_PER_DAY 20`, `SAVES_PER_DAY 20`, `MAX_TAILORED 50`, `MAX_FEEDBACK 5`/`MAX_FEEDBACK_CHARS 500` (the user's change requests, `feedback`, sent as `requests`) | Uses `groq::TAILOR_MODEL` then Gemini. `save` stores the checked PDF and LaTeX as a resume row plus a `tailored_resumes` row, one per company (R-J6); the AI's answer is never kept. Tailored ids are excluded from matching and evidence |
 | `stack_scout.rs` | Company tech stack from public GitHub for Aggressive mode | `Stack`, `scout`, `same_company`, `ranked` | Time-budgeted; `GITHUB_TOKEN` optional |
 | `workday_login.rs` | Workday email+password (encrypted) | `show`, `save`, `remove`, `for_extension`, `check_password`, `export_json` | R-E10: handed only to the site's own form |
-| `housekeeping.rs` | Daily cleanup, object deletion, owner usage | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores/error log, object deletions, expired agent pairings |
+| `housekeeping.rs` | Daily cleanup, object deletion, owner usage (each bucket's bytes and budget) | `cleanup`, `delete_objects`, `usage` | Cleans sessions, 30-day summaries/scores/error log, object deletions, expired agent pairings |
 
 ## Subfolders
 - `bin/` -> `bin/context.md` (`dev.rs` local server)

@@ -118,7 +118,7 @@ export default function BgTailorFrames() {
       if (!entry) return;
       stopBgTailor(id);
       qc.invalidateQueries({ queryKey: ['queue'] });
-      qc.invalidateQueries({ queryKey: ['tailored-local'] });
+      qc.invalidateQueries({ queryKey: ['tailored'] });
       if (d.status === 'ready') {
         toast({
           msg: `Tailored resume for ${entry.company} is ready to review.`,

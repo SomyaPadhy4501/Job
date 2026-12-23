@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, useAccount, usePrivateQuery } from '../account.js';
 import { navigate, Link } from '../router.jsx';
-import { companyKey } from '../latex/tailor.js';
-import { extensionInstalled, extensionPut, listAll, locate, storeFor } from '../tailored-local.js';
 import { choosable, resumeOptions, tailorBlocked, tailorHref, tailorNote } from '../apply-choice.js';
+import { findTailored, tailoredIds } from '../tailored.js';
+import { useInstalledExtension } from '../extension.js';
 import { autoApplySupported, useQueueWithResume } from './AutoApply.jsx';
 import ModePicker, { TAILOR_OPTIONS, useTailorMode } from './ModePicker.jsx';
 import ResumeOptions from './ResumeOptions.jsx';
-import { LocalResumePreview, ResumePreview } from './ResumePreview.jsx';
+import { ResumePreview, TailoredPreview } from './ResumePreview.jsx';
 import { startBgTailor } from './BgTailorFrames.jsx';
 import { toast } from './Toasts.jsx';
 
@@ -21,22 +21,16 @@ import { toast } from './Toasts.jsx';
 // auto-apply in this browser on a system it's ready for, else for the apply
 // agent (R-J1), carrying the resume (apply-choice.js). The filled
 // application still waits for your approval on the Queue page before
-// anything is sent (R-A1). A tailored resume never leaves this computer
+// anything is sent (R-A1). A tailored resume is stored on the server like
+// the others; the queue keeps only the choice, and each filler fetches it
 // (R-J6).
 
 const KINDS = { latex: 'LaTeX', pdf: 'PDF', other: 'Word', tailored: 'Tailored' };
 
-// The tailored resumes on this computer, as the Resumes page reads them (the
-// same query, so saving or deleting one there shows here).
-function useLocalTailored() {
-  return useQuery({
-    queryKey: ['tailored-local'],
-    queryFn: async () => {
-      const place = await locate();
-      return { place, items: await listAll(place.stores) };
-    },
-    staleTime: 60_000,
-  });
+// The user's tailored resumes (GET /api/me/tailored): the same query the
+// Resumes page reads, so saving or deleting one there shows here.
+function useTailored() {
+  return usePrivateQuery(['tailored'], '/api/me/tailored', { retry: false });
 }
 
 export default function ApplyFlow({ job, item, onClose }) {
@@ -53,7 +47,8 @@ export default function ApplyFlow({ job, item, onClose }) {
     retry: false,
   });
   const qc = useQueryClient();
-  const localQ = useLocalTailored();
+  const tailoredQ = useTailored();
+  const extension = useInstalledExtension();
   const queue = useQueueWithResume();
   const [mode, setMode] = useTailorMode();
   const [pickedId, setPickedId] = useState(null);
@@ -61,14 +56,16 @@ export default function ApplyFlow({ job, item, onClose }) {
   const [error, setError] = useState('');
   const auto = autoApplySupported(job.apply_url);
   const company = job.company_name;
-  const key = companyKey(company);
-  const local = (key && localQ.data?.items.find((e) => e.companyKey === key)) || null;
-  const options = resumeOptions({ resumes, match: match.data, local });
+  // The company's tailored resume leads the list; the rest of the resumes
+  // (never another company's tailored one) follow, the best match first.
+  const tailored = findTailored(tailoredQ.data?.tailored, company);
+  const plain = resumes.filter((r) => !tailoredIds(tailoredQ.data?.tailored).has(r.id));
+  const options = resumeOptions({ resumes: plain, match: match.data, tailored });
   const picked = options.find((o) => o.id === pickedId) || options[0] || null;
   const can = choosable(item, auto);
-  const blockedWhy = tailorBlocked(picked, { hasTailored: !!local, company });
+  const blockedWhy = tailorBlocked(picked, { hasTailored: !!tailored, company });
   const who = auto ? 'Auto-apply in this browser' : 'The apply agent on your computer';
-  const loading = resumesQ.isLoading || localQ.isLoading;
+  const loading = resumesQ.isLoading || tailoredQ.isLoading;
 
   useEffect(() => {
     const onKey = (e) => {
@@ -82,20 +79,15 @@ export default function ApplyFlow({ job, item, onClose }) {
     if (!picked || queue.isPending) return;
     setError('');
     try {
-      const tailored = picked.kind === 'tailored';
-      if (tailored && extensionInstalled()) {
-        // The extension here attaches its own copy (`local:<company>`).
-        const store = storeFor(localQ.data.place.stores, picked.entry);
-        const bytes = new Uint8Array(await (await store.read(picked.entry)).arrayBuffer());
-        const put = await extensionPut(picked.entry, bytes);
-        if (!put.ok && auto) throw new Error('The extension didn’t take the tailored resume (update it to 1.30.0 or later), so auto-apply couldn’t attach it.');
-      }
-      const base = tailored ? (resumes.some((r) => r.id === picked.entry.baseResumeId) ? picked.entry.baseResumeId : '') : picked.id;
+      // A tailored pick queues as `tailored`: the server attaches the
+      // company's stored copy, the filler fetches it there (R-J6).
+      const tailoredPick = picked.kind === 'tailored';
+      const base = tailoredPick ? (resumes.some((r) => r.id === picked.entry.baseResumeId) ? picked.entry.baseResumeId : '') : picked.id;
       await queue.mutateAsync({
         job: { id: job.id, applyUrl: job.apply_url, title: job.job_title, company: job.company_name },
         item,
         resumeId: base,
-        tailored,
+        tailored: tailoredPick,
       });
       toast({
         msg: `${who} fills it with “${picked.title}”. Approve it on the Queue page before it’s sent.`,
@@ -201,26 +193,21 @@ export default function ApplyFlow({ job, item, onClose }) {
               <div className="apply-flow-side">
                 <ResumeOptions
                   name={`apply-resume-${job.id}`}
-                  resumes={options.map((o) => (o.kind === 'tailored' ? { ...o, note: 'on this computer' } : o))}
+                  resumes={options.map((o) => (o.kind === 'tailored' ? { ...o, note: 'for this company' } : o))}
                   value={picked?.id}
                   onPick={(o) => setPickedId(o.id)}
                   kinds={KINDS}
                 />
-                {picked?.kind === 'tailored' && auto && !extensionInstalled() && (
+                {picked?.kind === 'tailored' && auto && !extension && (
                   <p className="warn small">
                     Extension isn’t installed in this browser. <Link to="/autofill">Set up Autofill</Link> first.
-                  </p>
-                )}
-                {picked?.kind === 'tailored' && !auto && picked.entry.where !== 'folder' && (
-                  <p className="warn small">
-                    Kept in browser only — pick a folder on <Link to="/resumes">Resumes</Link> for the apply agent.
                   </p>
                 )}
                 {picked?.kind !== 'tailored' && blockedWhy && <p className="muted small">{blockedWhy}</p>}
               </div>
               <div className="apply-flow-preview">
                 {picked?.kind === 'tailored' ? (
-                  <LocalResumePreview entry={picked.entry} read={() => storeFor(localQ.data.place.stores, picked.entry).read(picked.entry)} />
+                  <TailoredPreview entry={picked.entry} />
                 ) : (
                   picked && <ResumePreview resume={picked.resume} />
                 )}

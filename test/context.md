@@ -57,7 +57,7 @@ API and web config
 | `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |
 | `web-apply-choice.test.mjs` | `web/src/apply-choice.js`: the board's Auto-apply step (what each resume is, when an item can still take a resume, the queue requests carrying the pick for auto-apply or the agent, the full-load tailor link with `apply=1`, change requests and their limits equal to `crates/api/src/tailor.rs`, the Queue page's resume name, the list order with the company's tailored resume first, what can be tailored) | pure |
 | `web-agent-status.test.mjs` | `web/src/agent-status.js`: the Queue/Auto-apply apply-agent line (never connected, checked a moment ago, last/next check, not seen since after a slot and a margin) | formatters injected, any time zone |
-| `tailored-local.test.mjs` | `web/src/tailored-local.js` (picked folder, browser store, agent-readable files) | uses `fake-idb.mjs` |
+| `web-tailored.test.mjs` | `web/src/tailored.js`: the PDF check, the save's meta, the list and file mapping for the Resumes page and the Queue (server copies, R-J6) | none |
 | `latex-from-profile.test.mjs` | `web/src/latex/fromProfile.js` | |
 | `latex-from-pdf.test.mjs` | `web/src/latex/fromPdf.js` on synthetic PDF layouts: a Jake's-style resume (links, two-row entries, bold words, hyphen joins, project, skills) and a word-processor one (wrapped headings, bullets without characters, wrapped skills, footers); nothing dropped | |
 | `resume-tailor.test.mjs` | Tailor engine (`web/src/latex/tailor.js`) truth-check, restore, naming | R-J5 |
@@ -82,7 +82,7 @@ Extension (`extension/`)
 | `extension-worked-at.test.js` | "Worked at" handling in `autofill-fields.js` | |
 | `extension-schedule.test.js` | `schedule.js` once-per-day run rule | |
 | `extension-popup-platform.test.js` | `popup-tailor.js`: uncluttered job card (no local Mac bridge UI), Auto-apply resume picker (portal + local tailored), new-window Preview, Tailor button, and visibility for connected apply agent vs ready ATS vs blocked sites | vm |
-| `extension-tailored-local.test.mjs` | `tailored-local.js` in a vm with stub IndexedDB; PDFs only | uses `fake-idb.mjs` |
+| `extension-tailored-local.test.mjs` | `extension/tailored-local.js` in a vm with a stub `chrome`: the PDF check, the server list and file the fill reads, the `local:<companyKey>` and resume-UUID picks; no storage | stub `chrome` |
 | `extension-autofill-live.cjs` | Opt-in Playwright smoke test of the unchanged extension on local fake forms | Only runs with `--live` (guard at end of file); fake profile only, remote requests blocked (R-A4). |
 
 Agent (`agent/lib/`)
@@ -101,7 +101,6 @@ Agent (`agent/lib/`)
 Fixtures / helpers (no tests)
 | File | What it is | Notes |
 |---|---|---|
-| `fake-idb.mjs` | In-memory IndexedDB + File System Access folder fakes | used by `tailored-local.test.mjs`, `extension-tailored-local.test.mjs` |
 | `tag-examples.json` | Labeled postings (company, title, url, location, description, `expected` role/specialty/reason/quote) | used by `ai-tags.test.js` and `npm run tags:check` (`src/scripts/preview-tags.js`) |
 
 ## Subfolders
@@ -109,7 +108,7 @@ none
 
 ## Rules & gotchas
 - R-K3: `node:test` + `assert/strict`, fake `chrome`/`fetch`, never real Google/job sites; test names state behaviour. R-H1: every fix gets a regression case; R-H2: fixtures are not live proof; R-A4: never submit a real application.
-- `node --test` with no args also picks up every `.js/.cjs/.mjs` inside `test/` (so `fake-idb.mjs` and `extension-autofill-live.cjs` are loaded; both are inert without tests/`--live`). Do not add top-level side effects to helpers.
+- `node --test` with no args also picks up every `.js/.cjs/.mjs` inside `test/` (so `extension-autofill-live.cjs` is loaded; it is inert without `--live`). Do not add top-level side effects to helpers.
 - Speed: the whole suite should stay well under a minute. A test that waits on real timers (an adapter's search budget, a sign-in wait) speeds the clock up instead of shortening the code's waits; scale every timer alike so their order holds.
 - Shared-state traps: `src/collectors/http.js` keeps rate-limit state (call `resetRateLimits()`) and `NODE_HTTP_PLATFORMS` (tests faking `fetch` `.clear()` it); several tests stub modules by writing `require.cache`, so require order matters.
 - `agent-*` tests set HOME to a temp dir before import; the agent reads HOME at import time.

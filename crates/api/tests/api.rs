@@ -49,6 +49,19 @@ fn app_built(
     tweak: impl FnOnce(&mut Config),
     wrap: impl FnOnce(AppState) -> AppState,
 ) -> Option<TestApp> {
+    app_full(tweak, wrap, None)
+}
+
+/// `app_with`, with `storage` instead of one temporary folder.
+fn app_stored(tweak: impl FnOnce(&mut Config), storage: Storage) -> Option<TestApp> {
+    app_full(tweak, |s| s, Some(storage))
+}
+
+fn app_full(
+    tweak: impl FnOnce(&mut Config),
+    wrap: impl FnOnce(AppState) -> AppState,
+    storage: Option<Storage>,
+) -> Option<TestApp> {
     let Ok(url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is unset; skipping API tests");
         return None;
@@ -73,7 +86,7 @@ fn app_built(
     let state = AppState::new(
         Some(pool.clone()),
         keys,
-        Storage::Fs(FsStore::new(dir)),
+        storage.unwrap_or_else(|| Storage::Fs(FsStore::new(dir))),
         test_verifier(),
         config,
     );
@@ -4723,6 +4736,104 @@ async fn the_agent_reads_the_match_with_the_job_and_resume_text() {
         agent.get("/api/agent/jobs/2000000000/match").await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+// ---------------------------------------------------------------------------
+// A fallback bucket (another account) for when the main one is full
+
+#[tokio::test]
+async fn a_full_main_bucket_sends_new_files_to_the_fallback_one() {
+    let base = std::env::temp_dir().join(unique("jobboard-split"));
+    let (main_dir, fallback_dir) = (base.join("main"), base.join("fallback"));
+    let split = || {
+        Storage::split(
+            Storage::Fs(FsStore::new(&main_dir)),
+            Storage::Fs(FsStore::new(&fallback_dir)),
+        )
+    };
+    let key_of = |pool: sqlx::PgPool, id: String| async move {
+        sqlx::query_scalar::<_, String>("SELECT object_key FROM resumes WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+
+    // Room in the main bucket: the file goes there.
+    let Some(app) = app_stored(|_| {}, split()) else {
+        return;
+    };
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let id = upload_id(&mut b, "main.docx", RESUME, "Main").await;
+    let key = key_of(app.pool.clone(), id).await;
+    assert!(key.starts_with("resumes/"), "{key}");
+    assert!(main_dir.join(&key).exists() && !fallback_dir.join(&key).exists());
+
+    // The main bucket's budget used up: new files go to the fallback one,
+    // under its key prefix, and are read and deleted there.
+    let Some(app) = app_stored(
+        |c| {
+            c.max_storage_bytes = 0;
+            c.max_fallback_bytes = i64::MAX / 4;
+        },
+        split(),
+    ) else {
+        return;
+    };
+    let mut b = Browser::new(&app);
+    b.sign_in().await;
+    let file = docx_resume(RESUME);
+    let res = b.upload("fallback.docx", &file, "Fallback", "").await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let id = res.json()["resume"]["id"].as_str().unwrap().to_owned();
+    let key = key_of(app.pool.clone(), id.clone()).await;
+    assert!(key.starts_with("fallback/resumes/"), "{key}");
+    assert!(fallback_dir.join(&key).exists() && !main_dir.join(&key).exists());
+    let got = b.get(&format!("/api/me/resumes/{id}/file")).await;
+    assert_eq!(got.status, StatusCode::OK);
+    assert_eq!(got.body, file);
+    let res = b
+        .send(
+            Method::DELETE,
+            &format!("/api/me/resumes/{id}"),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert!(!fallback_dir.join(&key).exists());
+
+    // Both full, or no fallback bucket: uploads pause.
+    for app in [
+        app_stored(
+            |c| {
+                c.max_storage_bytes = 0;
+                c.max_fallback_bytes = 0;
+            },
+            split(),
+        ),
+        app_with(|c| c.max_storage_bytes = 0),
+    ] {
+        let app = app.unwrap();
+        let mut b = Browser::new(&app);
+        b.sign_in().await;
+        let res = b
+            .upload("full.docx", &docx_resume(RESUME), "Full", "")
+            .await;
+        assert_eq!(
+            res.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            String::from_utf8_lossy(&res.body)
+        );
+    }
+    let _ = std::fs::remove_dir_all(base);
 }
 
 async fn upload_id(b: &mut Browser<'_>, name: &str, lines: &[&str], title: &str) -> String {

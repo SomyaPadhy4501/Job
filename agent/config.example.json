@@ -6,7 +6,6 @@
   "accounts": false,
   "drafts": true,
   "tailor": "",
-  "tailoredFolder": "",
   "watchIntervalMs": 120000,
   "quietHours": "",
   "autoUpdate": "install",

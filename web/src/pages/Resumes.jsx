@@ -1,24 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, apiBlob, formatBytes, formatDate, usePrivateQuery } from '../account.js';
-import {
-  chooseFolder,
-  extensionInstalled,
-  extensionPut,
-  extensionRemove,
-  folderSupported,
-  forgetFolder,
-  listAll,
-  locate,
-  makeEntry,
-  storeFor,
-  syncExtension,
-} from '../tailored-local.js';
+import { useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { api, formatBytes, formatDate, usePrivateQuery } from '../account.js';
+import { tailoredDeletePath, tailoredFilePath, tailoredIds } from '../tailored.js';
 import RequireAuth from '../components/RequireAuth.jsx';
-import { LocalResumePreview, ResumePreview } from '../components/ResumePreview.jsx';
+import { ResumePreview, TailoredPreview } from '../components/ResumePreview.jsx';
 import { Link } from '../router.jsx';
 
 const KEY = ['resumes'];
+const TAILORED = ['tailored'];
 
 const PARSE_LABEL = {
   parsed: 'Read',
@@ -50,15 +39,16 @@ function ResumesPage() {
 // Upload card and resume list without the page heading (Welcome embeds it).
 export function ResumesBody() {
   const { data, isLoading, error } = usePrivateQuery(KEY, '/api/me/resumes');
-  // Tailored resumes still on the server from before they moved to this
-  // computer (best effort: a server without the table answers 503).
-  const tailoredQ = usePrivateQuery(['tailored'], '/api/me/tailored', { retry: false });
+  // Tailored resumes are resume rows too: they're listed in their own section,
+  // so the plain list leaves them out (best effort: a server without the
+  // table answers 503, and the section is then left out).
+  const tailoredQ = usePrivateQuery(TAILORED, '/api/me/tailored', { retry: false });
   if (isLoading) return <div className="card"><div className="skeleton skeleton-row" /></div>;
   if (error) return <div className="card error">{error.message}</div>;
   const { limits, storage } = data;
-  const tailoredBy = new Map((tailoredQ.data?.tailored || []).map((t) => [t.resumeId, t]));
-  const resumes = data.resumes.filter((r) => !tailoredBy.has(r.id));
-  const tailored = data.resumes.filter((r) => tailoredBy.has(r.id));
+  const tailored = tailoredQ.data?.tailored || [];
+  const ids = tailoredIds(tailored);
+  const resumes = data.resumes.filter((r) => !ids.has(r.id));
   const full = resumes.length >= limits.maxResumes;
   return (
     <>
@@ -88,144 +78,34 @@ export function ResumesBody() {
       <p className="muted small">
         {resumes.length} of {limits.maxResumes} resumes
       </p>
-      <LocalTailored onServer={tailored.map((r) => ({ resume: r, tailored: tailoredBy.get(r.id) }))} />
+      {!tailoredQ.error && <TailoredSection tailored={tailored} max={tailoredQ.data?.max} loading={tailoredQ.isLoading} />}
     </>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Tailored resumes: on this computer only (tailored-local.js). The folder
-// you picked, else this browser's storage. The extension is kept in step so
-// Autofill can attach them. `onServer`: ones saved on the server before they
-// moved here, each { resume, tailored }, offered a one-click move.
+// Tailored resumes: one per company, stored on the server like the others
+// (tailored.js). Made from a job on the board (Tailor a resume) and reused
+// for every role at that company.
 
-const LOCAL_KEY = ['tailored-local'];
 const MODE_LABEL = { honest: 'Honest', aggressive: 'Aggressive' };
 
-function useLocalTailored() {
-  return useQuery({
-    queryKey: LOCAL_KEY,
-    queryFn: async () => {
-      const place = await locate();
-      return { place, items: await listAll(place.stores) };
-    },
-    staleTime: 30_000,
-  });
-}
-
-function LocalTailored({ onServer }) {
-  const qc = useQueryClient();
-  const { data, isLoading, error } = useLocalTailored();
-  const [note, setNote] = useState(null);
-  const [synced, setSynced] = useState(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: LOCAL_KEY });
-
-  // The extension's copies follow what's here. Only when every place is
-  // readable: a folder waiting for permission would look empty.
-  const place = data?.place;
-  const readable = place && (!place.folder || place.folder.access === 'granted');
-  const itemsKey = (data?.items || []).map((e) => `${e.companyKey}@${e.savedAt}`).join('|');
-  useEffect(() => {
-    if (!readable || !extensionInstalled()) return;
-    let cancelled = false;
-    syncExtension(data.items, (e) => storeFor(place.stores, e).read(e)).then((r) => !cancelled && setSynced(r));
-    return () => {
-      cancelled = true;
-    };
-    // Once per change in what's here.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readable, itemsKey]);
-
-  // Picks the folder; whatever was kept in this browser moves into it.
-  const pick = useMutation({
-    mutationFn: async () => {
-      const before = await locate();
-      const inBrowser = await before.stores.find((s) => s.where === 'browser').list();
-      const dir = await chooseFolder();
-      if (!dir) return null;
-      const after = await locate();
-      const folder = after.stores.find((s) => s.where === 'folder');
-      const browser = after.stores.find((s) => s.where === 'browser');
-      const there = new Set((await folder.list()).map((e) => e.companyKey));
-      let moved = 0;
-      for (const e of inBrowser) {
-        if (there.has(e.companyKey)) continue;
-        const bytes = new Uint8Array(await (await browser.read(e)).arrayBuffer());
-        await folder.write(e, bytes);
-        await browser.remove(e);
-        moved++;
-      }
-      return { name: dir.name, moved };
-    },
-    onSuccess: (r) => {
-      if (r) setNote(`Tailored resumes now go to your “${r.name}” folder.${r.moved ? ` ${r.moved} moved there from this browser.` : ''}`);
-      refresh();
-    },
-  });
-  const allow = useMutation({
-    mutationFn: () => locate({ ask: true }),
-    onSuccess: refresh,
-  });
-  const stopUsing = useMutation({
-    mutationFn: forgetFolder,
-    onSuccess: () => {
-      setNote('The folder is no longer used; its files stay where they are. New tailored resumes are kept in this browser until you pick a folder again.');
-      refresh();
-    },
-  });
-
-  if (isLoading) return null;
-  if (error) return <div className="card error">{error.message}</div>;
-  const { items } = data;
-  const folder = place.folder;
-  const actionError = pick.error || allow.error || stopUsing.error;
+function TailoredSection({ tailored, max, loading }) {
   return (
     <section className="tailored-collection">
       <h3>Tailored resumes</h3>
       <p className="muted small">
-        One per company, reused for every role there. Make one from a job on the board (Tailor a resume). They’re kept on this
-        computer only, never on the server.
+        One per company, reused for every role there. Make one from a job on the board (Tailor a resume).
+        {max ? ` Up to ${max}.` : ''}
       </p>
-      <div className="card tailored-where small">
-        {folder?.access === 'granted' ? (
-          <p>
-            Kept in your <strong>“{folder.name}”</strong> folder on this computer: a PDF and a small .tailored.json file for each.{' '}
-            <button className="link-button" onClick={() => pick.mutate()} disabled={pick.isPending}>Change folder</button>
-            {' · '}
-            <button className="link-button" onClick={() => stopUsing.mutate()} disabled={stopUsing.isPending}>Stop using it</button>
-          </p>
-        ) : folder?.access === 'prompt' ? (
-          <p>
-            This browser needs your OK to open your “{folder.name}” folder again.{' '}
-            <button className="btn btn-small" onClick={() => allow.mutate()} disabled={allow.isPending}>Allow access</button>
-          </p>
-        ) : folderSupported() ? (
-          <p>
-            {folder ? `Access to your “${folder.name}” folder was refused, so they’re` : 'They’re'} kept in this browser’s storage
-            {' '}(clearing site data removes them).{' '}
-            <button className="btn btn-small" onClick={() => pick.mutate()} disabled={pick.isPending}>Choose a folder</button>
-            <span className="muted"> To let the apply agent use them, pick the folder set as tailoredFolder in its config.json (Documents/Tailored resumes unless you changed it).</span>
-          </p>
-        ) : (
-          <p>
-            This browser can’t save into a folder, so they’re kept in its own storage, and each one is downloaded when you save it.
-            Chrome or Edge can keep them in a folder the apply agent reads.
-          </p>
-        )}
-        {synced?.ok && extensionInstalled() && <p className="muted">The extension has a copy of each, for Autofill.</p>}
-        {synced && !synced.ok && synced.error === 'no_answer' && (
-          <p className="muted">Update the extension to 1.30.0 or later so Autofill can attach these.</p>
-        )}
-        {actionError && <p className="error">{actionError.message}</p>}
-        {note && <p className="success">{note}</p>}
-      </div>
-      {onServer.length > 0 && <MoveFromServer onServer={onServer} place={place} local={items} onMoved={refresh} />}
-      {items.length === 0 ? (
-        <div className="card muted">No tailored resumes on this computer yet.</div>
+      {loading ? (
+        <div className="skeleton skeleton-row" />
+      ) : tailored.length === 0 ? (
+        <div className="card muted">No tailored resumes yet.</div>
       ) : (
         <div className="resume-list">
-          {items.map((e) => (
-            <LocalTailoredCard key={e.companyKey} entry={e} store={storeFor(place.stores, e)} onDeleted={refresh} />
+          {tailored.map((e) => (
+            <TailoredCard key={e.resumeId} entry={e} />
           ))}
         </div>
       )}
@@ -233,36 +113,15 @@ function LocalTailored({ onServer }) {
   );
 }
 
-function LocalTailoredCard({ entry, store, onDeleted }) {
-  const [problem, setProblem] = useState('');
+function TailoredCard({ entry }) {
+  const qc = useQueryClient();
   const [preview, setPreview] = useState(false);
-  async function blob() {
-    try {
-      return await store.read(entry);
-    } catch (err) {
-      setProblem(err.message);
-      return null;
-    }
-  }
-  async function open() {
-    const b = await blob();
-    if (b) window.open(URL.createObjectURL(b), '_blank', 'noopener');
-  }
-  async function save() {
-    const b = await blob();
-    if (!b) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(b);
-    a.download = entry.fileName;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-  }
   const remove = useMutation({
-    mutationFn: async () => {
-      await store.remove(entry);
-      await extensionRemove(entry.companyKey);
+    mutationFn: () => api(tailoredDeletePath(entry), { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: TAILORED });
+      qc.invalidateQueries({ queryKey: KEY });
     },
-    onSuccess: onDeleted,
   });
   return (
     <div className="card resume-card">
@@ -272,111 +131,27 @@ function LocalTailoredCard({ entry, store, onDeleted }) {
           {entry.company} · {entry.roles.join(', ') || 'one role'} · {MODE_LABEL[entry.mode]}
         </span>
         <span className="muted small">
-          {entry.fileName} · {entry.savedAt ? formatDate(entry.savedAt) : ''} · {entry.where === 'folder' ? 'in your folder' : 'in this browser'}
+          {entry.fileName} · {entry.savedAt ? formatDate(entry.savedAt) : ''} · {formatBytes(entry.size)}
         </span>
       </div>
-      {(problem || remove.error) && <p className="error">{problem || remove.error.message}</p>}
+      {remove.error && <p className="error">{remove.error.message}</p>}
       <div className="row-actions">
         <button className="btn btn-small btn-ghost" onClick={() => setPreview((p) => !p)} aria-expanded={preview}>
           {preview ? 'Hide preview' : 'Preview'}
         </button>
-        <button className="btn btn-small btn-ghost" onClick={open}>Open</button>
-        <button className="btn btn-small btn-ghost" onClick={save}>Download</button>
+        <a className="btn btn-small btn-ghost" href={tailoredFilePath(entry)}>Download</a>
         <button
           className="btn btn-small btn-danger"
           disabled={remove.isPending}
           onClick={() =>
-            window.confirm(`Delete “${entry.title}” from this computer? ${entry.where === 'folder' ? 'Its files are removed from your folder.' : 'It’s removed from this browser.'} There’s no other copy.`) &&
+            window.confirm(`Delete “${entry.title}”? The file is removed for good. ${entry.company} can get a new tailored resume after that.`) &&
             remove.mutate()
           }
         >
           Delete
         </button>
       </div>
-      {preview && <LocalResumePreview entry={entry} read={blob} />}
-    </div>
-  );
-}
-
-// Tailored resumes saved on the server before they moved to this computer:
-// each is copied here (the PDF, its LaTeX and its details), handed to the
-// extension, then deleted from the server. Only on your click.
-function MoveFromServer({ onServer, place, local, onMoved }) {
-  const qc = useQueryClient();
-  const [result, setResult] = useState(null);
-  const store = place.stores.find((s) => s.where === 'folder') || place.stores.find((s) => s.where === 'browser');
-  const move = useMutation({
-    mutationFn: async () => {
-      const here = new Set(local.map((e) => e.companyKey));
-      const moved = [];
-      const kept = [];
-      for (const { resume, tailored } of onServer) {
-        const entry = makeEntry({
-          company: tailored.company,
-          title: resume.title,
-          roles: tailored.roles,
-          mode: tailored.mode,
-          jobIds: tailored.jobIds,
-          baseResumeId: tailored.baseResumeId || '',
-          source: await api(`/api/me/resumes/${resume.id}/source`).then((r) => r.source || '', () => ''),
-          when: new Date(tailored.createdAt || resume.createdAt),
-        });
-        if (here.has(entry.companyKey)) {
-          kept.push(resume.title);
-          continue;
-        }
-        const bytes = new Uint8Array(await (await apiBlob(`/api/me/resumes/${resume.id}/file`)).arrayBuffer());
-        await store.write(entry, bytes);
-        if (extensionInstalled()) await extensionPut(entry, bytes);
-        // Only once the copy here is written.
-        await api(`/api/me/resumes/${resume.id}`, { method: 'DELETE' });
-        here.add(entry.companyKey);
-        moved.push(resume.title);
-      }
-      return { moved, kept };
-    },
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: KEY });
-      qc.invalidateQueries({ queryKey: ['tailored'] });
-      onMoved();
-    },
-    onSuccess: setResult,
-  });
-  const one = onServer.length === 1;
-  return (
-    <div className="card notice small">
-      <p>
-        {one ? 'One tailored resume is' : `${onServer.length} tailored resumes are`} still saved on the server, from
-        before they moved to your computer: {onServer.map((o) => o.resume.title).join(', ')}.
-      </p>
-      <p>
-        <button
-          className="btn btn-small"
-          disabled={move.isPending}
-          onClick={() =>
-            window.confirm(
-              `Copy ${one ? 'it' : 'them'} to ${store.where === 'folder' ? `your “${store.name}” folder` : 'this browser’s storage'}, then delete ${one ? 'it' : 'them'} from the server?`
-            ) && move.mutate()
-          }
-        >
-          {move.isPending ? 'Moving…' : 'Move to this computer'}
-        </button>
-      </p>
-      {move.error && <p className="error">{move.error.message} Anything moved before this stays moved; the rest is still on the server.</p>}
-      {result?.kept.length > 0 && (
-        <p>
-          Left on the server, because this computer already has one for the same company: {result.kept.join(', ')}. Delete one of
-          the two to keep the other.
-        </p>
-      )}
-      <details>
-        <summary>The ones on the server</summary>
-        <div className="resume-list">
-          {onServer.map(({ resume, tailored }) => (
-            <ResumeCard key={resume.id} resume={resume} tailored={tailored} />
-          ))}
-        </div>
-      </details>
+      {preview && <TailoredPreview entry={entry} />}
     </div>
   );
 }
@@ -476,7 +251,7 @@ function UploadCard({ limits, full }) {
   );
 }
 
-function ResumeCard({ resume, tailored = null }) {
+function ResumeCard({ resume }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(resume.title);
@@ -494,10 +269,7 @@ function ResumeCard({ resume, tailored = null }) {
   });
   const remove = useMutation({
     mutationFn: () => api(`/api/me/resumes/${resume.id}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      done();
-      if (tailored) qc.invalidateQueries({ queryKey: ['tailored'] });
-    },
+    onSuccess: done,
   });
   const error = save.error || remove.error;
 
@@ -510,11 +282,6 @@ function ResumeCard({ resume, tailored = null }) {
           <h3>
             {resume.title} {resume.isDefault && <span className="pill pill-entry">Default</span>}
           </h3>
-        )}
-        {tailored && (
-          <span className="small">
-            {tailored.company} · {tailored.roles.join(', ')} · {tailored.mode === 'aggressive' ? 'Aggressive' : 'Honest'}
-          </span>
         )}
         <span className="muted small">
           {resume.fileName} · {formatDate(resume.createdAt)}
@@ -535,7 +302,7 @@ function ResumeCard({ resume, tailored = null }) {
         ) : (
           <>
             <button className="btn btn-small btn-ghost" onClick={() => setEditing(true)}>Rename</button>
-            {!resume.isDefault && !tailored && (
+            {!resume.isDefault && (
               <button className="btn btn-small btn-ghost" disabled={save.isPending} onClick={() => save.mutate({ isDefault: true })}>
                 Make default
               </button>
@@ -544,14 +311,13 @@ function ResumeCard({ resume, tailored = null }) {
               {preview ? 'Hide preview' : 'Preview'}
             </button>
             <a className="btn btn-small btn-ghost" href={`/api/me/resumes/${resume.id}/file`}>Download</a>
-            {/* A tailored resume changes only through the truth check: tailor again instead. */}
-            {resume.hasSource && !tailored && (
+            {resume.hasSource && (
               <a className="btn btn-small btn-ghost" href={`/resumes/latex?id=${resume.id}`}>Edit LaTeX</a>
             )}
             <button className="btn btn-small btn-ghost" onClick={() => setReview((r) => !r)} aria-expanded={review}>
               {review ? 'Hide details' : 'Review details'}
             </button>
-            {!tailored && resume.parseStatus === 'parsed' && (
+            {resume.parseStatus === 'parsed' && (
               <button className="btn btn-small btn-ghost" onClick={() => setFits((f) => !f)} aria-expanded={fits}>
                 {fits ? 'Hide jobs' : 'Jobs that fit'}
               </button>

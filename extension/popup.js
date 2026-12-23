@@ -107,7 +107,7 @@ function fillResumeSelect(picker, portalResumes, localList, selectedId) {
   }
   if (localList.length) {
     const group = document.createElement('optgroup');
-    group.label = 'Tailored on this computer';
+    group.label = 'Tailored on the job board';
     for (const t of localList) {
       const label = [t.company, t.title].filter(Boolean).join(' — ') || t.fileName;
       group.append(new Option('Tailored: ' + label, t.id));
@@ -146,9 +146,10 @@ globalThis.jobBoardOpenTailor = async ({ jobId = null, resumeId = '', apply = fa
     await chrome.tabs.create({ url: u.href });
   }
 };
-async function loadLocalTailored() {
-  const r = await chrome.runtime.sendMessage({ type: 'tailoredLocal:forPage' }).catch(() => null);
-  return r?.ok && Array.isArray(r.items) ? r.items : [];
+// Your tailored resumes on the job board (one per company), read with this connection.
+async function loadLocalTailored(binding) {
+  const r = await autofill('tailored', { binding }).catch(() => null);
+  return Array.isArray(r?.tailored) ? r.tailored : [];
 }
 async function showConnection() {
   const mine = ++shown;
@@ -187,7 +188,7 @@ async function showConnection() {
   $('account').textContent = data.user.email;
   $('autoApplyAgentLine').hidden = !data.agent?.connected;
   resumes = data.resumes;
-  localTailored = await loadLocalTailored();
+  localTailored = await loadLocalTailored(data.binding);
   if (mine !== shown) return;
   let { autofillDefault } = await chrome.storage.local.get('autofillDefault');
   if (mine !== shown) return;
@@ -250,10 +251,11 @@ $('connectBoard').onclick = async () => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'connection:changed') showConnection().then(showMoreJobs);
 });
-// A resume added, renamed, replaced or deleted on the board (or a tailored
-// resume saved locally): the lists here update at once.
+// A resume added, renamed, replaced or deleted on the board: the lists here
+// update at once. (A tailored resume saved on the board is listed the next
+// time this panel opens.)
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && (changes.resumesRevision || changes.tailoredRevision) && !$('ready').hidden) showConnection();
+  if (area === 'local' && changes.resumesRevision && !$('ready').hidden) showConnection();
 });
 // Coming back to the side panel: the worker rechecks the board's list if
 // its copy is older than 30 s.

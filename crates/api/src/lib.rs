@@ -24,8 +24,9 @@
 //!   `POST /api/me/agent-pair`.
 //! - `/api/me/tailor`, `/api/me/tailored`: resume tailoring (`tailor.rs`,
 //!   docs/resume-tailoring.md): Honest or Aggressive rewrites of bullet and
-//!   skills text. The tailored resume is kept on the user's computer, never
-//!   here.
+//!   skills text, and the checked tailored resume saved to storage (one per
+//!   company). `/api/autofill/tailored` and `/api/agent/tailored` give the
+//!   extension and the apply agent the same list and files.
 //! - `/api/voice` (bearer token, scope `voice`) and `/api/me/voice`
 //!   (cookie): talking to the board, from Siri or the board's own box
 //!   (`voice.rs`, read by `speech.rs`): list jobs, queue them by time window
@@ -139,8 +140,13 @@ pub struct Config {
     /// Saves from the LaTeX editor that replace a resume's file, per user per day.
     pub replaces_per_day: i64,
     pub uploads_per_month_global: i64,
-    /// Total resume bytes across all users before uploads are refused.
+    /// Total resume bytes across all users in the main bucket
+    /// (`R2_MAX_BYTES`). Past it, new files go to the fallback bucket when
+    /// there is one, else uploads are refused.
     pub max_storage_bytes: i64,
+    /// The same budget for the fallback bucket (`FALLBACK_MAX_BYTES`,
+    /// `STORAGE_FALLBACK_DRIVER`): another account's own free allowance.
+    pub max_fallback_bytes: i64,
     /// Active tokens per user, every kind together (extension, agent, voice,
     /// Alexa): one for each browser, device and runner someone sets up.
     pub max_tokens: i64,
@@ -204,6 +210,7 @@ impl Default for Config {
             replaces_per_day: 50,
             uploads_per_month_global: 3000,
             max_storage_bytes: 9 * 1024 * 1024 * 1024,
+            max_fallback_bytes: 9 * 1024 * 1024 * 1024,
             max_tokens: 25,
             signins_per_ip_per_day: 40,
             sharing_open: true,
@@ -283,6 +290,7 @@ impl Config {
             replaces_per_day: env_int("REPLACES_PER_DAY", d.replaces_per_day),
             uploads_per_month_global: env_int("UPLOADS_PER_MONTH", d.uploads_per_month_global),
             max_storage_bytes: env_int("R2_MAX_BYTES", d.max_storage_bytes),
+            max_fallback_bytes: env_int("FALLBACK_MAX_BYTES", d.max_fallback_bytes),
             max_tokens: env_int("MAX_TOKENS", d.max_tokens).max(1),
             signins_per_ip_per_day: env_int("SIGNINS_PER_IP_PER_DAY", d.signins_per_ip_per_day),
             sharing_open: std::env::var("SHARING_OPEN")
@@ -491,12 +499,16 @@ pub fn router(state: AppState) -> Router {
             "/api/me/resumes/{id}/source",
             get(resumes::get_source).put(resumes::put_source),
         )
-        // Resume tailoring (tailor.rs): the AI's rewrite and the evidence for
-        // the page's check. Tailored resumes are kept on the user's computer;
-        // /api/me/tailored only lists ones saved here before that, to move.
+        // Resume tailoring (tailor.rs): the AI's rewrite, the evidence for the
+        // page's check, and the stored tailored resumes (one per company).
         .route("/api/me/tailor", post(tailor::tailor))
         .route("/api/me/tailor/evidence", get(tailor::evidence))
-        .route("/api/me/tailored", get(tailor::list))
+        .route(
+            "/api/me/tailored",
+            get(tailor::list)
+                .post(tailor::save)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
+        )
         .route("/api/me/profile", get(profile::show).put(profile::save))
         .route("/api/me/profile/import/{resume_id}", post(profile::import))
         .route("/api/me/answers", get(answers::list).put(answers::save))
@@ -598,6 +610,11 @@ pub fn router(state: AppState) -> Router {
             "/api/autofill/resumes/{id}/file",
             get(autofill::resume_file),
         )
+        .route("/api/autofill/tailored", get(tailor::autofill_list))
+        .route(
+            "/api/autofill/tailored/{key}/file",
+            get(tailor::autofill_file),
+        )
         .route("/api/autofill/answers", post(autofill::save_answers))
         .route("/api/autofill/draft", post(drafts::draft))
         .route(
@@ -647,6 +664,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/agent/queue/{id}/summary", put(queue::agent_summary))
         .route("/api/agent/notify", post(queue::agent_notify))
+        .route("/api/agent/tailored", get(tailor::agent_list))
+        .route("/api/agent/tailored/{key}/file", get(tailor::agent_file))
         // The agent installer pairing: no key yet, its own secret (pairing.rs).
         .route("/api/agent/pair", post(pairing::start))
         .route("/api/agent/pair/claim", post(pairing::claim))
@@ -714,6 +733,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
         "readOnly": state.config.read_only,
         "encryption": state.keys.is_ok(),
         "storage": state.storage.driver(),
+        "fallbackStorage": state.storage.fallback_driver(),
         "googleSignIn": state.google.client_id().is_some(),
         "gmailConnector": state.gmail.is_some(),
         "draftAnswers": !providers.is_empty(),

@@ -118,7 +118,8 @@ export function tellExtensionResumes() {
   window.postMessage({ type: 'job-board:resumes' }, window.location.origin);
 }
 
-const RESUME_WRITE = /^\/api\/me\/resumes(\/|$|\?)/;
+// A tailored save or delete changes the extension's list too (/api/me/tailored).
+const RESUME_WRITE = /^\/api\/me\/(resumes|tailored)(\/|$|\?)/;
 const resumesSig = (list) =>
   (Array.isArray(list) ? list : [])
     .map((r) => [r.id, r.title, r.isDefault ? 1 : 0, r.fileSha256, r.updatedAt].join('|'))

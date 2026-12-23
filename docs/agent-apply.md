@@ -164,8 +164,8 @@ the approval of the filled application (R-A1 below).
 
 The pick rides on the queue item: `resume_id` (migration 023) is the resume
 as it is (null: the best match), and `resume_tailored` (migration 029) says
-the user approved the company's tailored resume, which lives only on their
-device (R-J6); `resume_id` is then the one it was made from. Set by
+the user approved the company's tailored resume, stored with their resumes
+(R-J6); `resume_id` is then the one it was made from. Set by
 `POST /api/me/queue {jobId, auto?, resumeId, resumeTailored}` (for the agent's
 jobs too, while nothing is filled: `queued` and not claimed, `needs_you` or
 `skipped`; else 409) and `POST /api/me/queue/{id}/auto {resumeId,
@@ -175,15 +175,15 @@ agent's queue reads show `resumeId` and `resumeTailored`.
 - **Extension auto-apply**: `POST /api/autofill/autoapply/next` and
   `GET /api/autofill/autoapply/{id}` hand it `resumeId:
   "local:<company key>"` for a tailored pick (`queue::resume_for_extension`,
-  `company_key` as in `web/src/latex/tailor.js`): its own copy, which the
-  board page gave it when the user approved (`extension/tailored-local.js`).
-  Without that copy the fill stops as `needs_you` ("The resume you picked is
-  no longer…"), never another resume.
+  `company_key` as in `web/src/latex/tailor.js`): the extension fetches that
+  company's stored copy (`GET /api/autofill/tailored/{key}/file`,
+  `extension/tailored-local.js`). Without that copy the fill stops as
+  `needs_you` ("The resume you picked is no longer…"), never another resume.
 - **Apply agent**: `agent/lib/tailor.js` `boardChoice()` reads the item. A
   resume as it is is attached as it is, whatever `"tailor"` says; a tailored
-  pick needs the company's tailored resume in `tailoredFolder` (the board saves
-  it there when that folder is picked on the Resumes page); without it, or
-  when its extension won't take it, the job stops as `needs_you` saying so.
+  pick needs the company's tailored resume on the server (`GET
+  /api/agent/tailored`, its PDF downloaded once into `tailored-cache`); without
+  it, or when its PDF can't be downloaded, the job stops as `needs_you` saying so.
 
 Every change, and every agent call (including refused ones and plain
 reads), is a row in `apply_events`: who (`you`, `telegram`, `extension`,

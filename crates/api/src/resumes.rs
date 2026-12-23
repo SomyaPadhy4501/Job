@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use accounts::crypto::Field;
 use accounts::parser::{PARSER_VERSION, ParsedResume, extract_text, parse_resume};
+use accounts::storage::{FALLBACK_PREFIX, is_fallback_key};
 use accounts::tags::{SUGGESTED_TAGS, normalize_tags, normalize_title, split_tag_field};
 use accounts::token::{hex, sha256};
 use accounts::upload::{
@@ -77,6 +78,62 @@ pub(crate) fn multipart_error(e: axum::extract::multipart::MultipartError) -> Ap
     } else {
         ApiError::bad("Couldn't read the upload. Try again.")
     }
+}
+
+/// Which bucket a new file of `size` bytes goes to, from the bytes each
+/// holds now (`used`: main, fallback): `Some(false)` the main one while its
+/// budget has room, `Some(true)` the fallback one (when there is one,
+/// `max_fallback`) while its own has room, `None` when neither has. `freed`:
+/// a file this one takes the place of (in the fallback bucket?, its bytes),
+/// counted out of its own bucket.
+pub(crate) fn bucket_for(
+    used: (i64, i64),
+    size: i64,
+    freed: Option<(bool, i64)>,
+    max_main: i64,
+    max_fallback: Option<i64>,
+) -> Option<bool> {
+    let (mut main, mut fallback) = used;
+    match freed {
+        Some((true, bytes)) => fallback -= bytes,
+        Some((false, bytes)) => main -= bytes,
+        None => {}
+    }
+    if main + size <= max_main {
+        Some(false)
+    } else {
+        max_fallback
+            .filter(|max| fallback + size <= *max)
+            .map(|_| true)
+    }
+}
+
+/// The object key of a new file of `size` bytes, in the bucket
+/// [`bucket_for`] picks (`resumes/<user>/<uuid>`, under
+/// `storage::FALLBACK_PREFIX` in the fallback one), or `None` when both are
+/// full and uploads pause. Read inside the caller's quota transaction.
+/// `replacing`: the key and size of a file this one takes the place of.
+pub(crate) async fn new_object_key(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    size: i64,
+    replacing: Option<(&str, i64)>,
+) -> ApiResult<Option<String>> {
+    let used = db::resume_bytes_by_store(conn, FALLBACK_PREFIX).await?;
+    let c = &state.config;
+    let fallback = state.storage.has_fallback().then_some(c.max_fallback_bytes);
+    let freed = replacing.map(|(key, bytes)| (is_fallback_key(key), bytes));
+    let name = format!("resumes/{user_id}/{}", Uuid::new_v4());
+    Ok(
+        bucket_for(used, size, freed, c.max_storage_bytes, fallback).map(|in_fallback| {
+            if in_fallback {
+                format!("{FALLBACK_PREFIX}{name}")
+            } else {
+                name
+            }
+        }),
+    )
 }
 
 /// The parsed details, decrypted.
@@ -229,7 +286,6 @@ pub async fn upload(
     let sha = sha256(&bytes);
     let size = bytes.len() as i64;
     let user_id = signed.user.id;
-    let object_key = format!("resumes/{user_id}/{}", Uuid::new_v4());
     let c = &state.config;
     let tailored = crate::tailor::tailored_ids(&state, user_id).await.len() as i64;
 
@@ -260,14 +316,19 @@ pub async fn upload(
             c.uploads_per_day
         )));
     }
-    if db::get_counter(&mut *tx, "global", "upload", &this_month()).await?
+    // The main bucket while it has room, then the fallback one.
+    let object_key = if db::get_counter(&mut *tx, "global", "upload", &this_month()).await?
         >= c.uploads_per_month_global
-        || db::total_resume_bytes(&mut *tx).await? + size > c.max_storage_bytes
     {
+        None
+    } else {
+        new_object_key(&state, &mut tx, user_id, size, None).await?
+    };
+    let Some(object_key) = object_key else {
         return Err(ApiError::Unavailable(
             "Uploads are paused for now. Try again later.".into(),
         ));
-    }
+    };
     db::bump_counter(&mut *tx, &subject, "upload", &today(), 1).await?;
     db::bump_counter(&mut *tx, "global", "upload", &this_month(), 1).await?;
     let has_default = db::list_resumes(&mut *tx, user_id)
@@ -608,15 +669,14 @@ pub async fn save_latex(
             c.replaces_per_day
         )));
     }
-    if db::total_resume_bytes(&mut *tx).await? - i64::from(resume.size_bytes) + size
-        > c.max_storage_bytes
-    {
+    // The file it replaces frees its bytes in its own bucket.
+    let replacing = Some((resume.object_key.as_str(), i64::from(resume.size_bytes)));
+    let Some(new_key) = new_object_key(&state, &mut tx, user_id, size, replacing).await? else {
         return Err(ApiError::Unavailable(
             "Saving is paused for now. Try again later.".into(),
         ));
-    }
+    };
     db::bump_counter(&mut *tx, &subject, "replace", &today(), 1).await?;
-    let new_key = format!("resumes/{user_id}/{}", Uuid::new_v4());
     // If anything below fails, the daily cleanup deletes the new object.
     db::reserve_object(&mut *tx, &new_key).await?;
     tx.commit().await.map_err(db::DbError::from)?;
@@ -725,11 +785,41 @@ pub async fn put_source(
 
 #[cfg(test)]
 mod tests {
-    use super::sentence;
+    use super::{bucket_for, sentence};
 
     #[test]
     fn sentences() {
         assert_eq!(sentence("the file is empty"), "The file is empty.");
         assert_eq!(sentence("done."), "Done.");
+    }
+
+    #[test]
+    fn new_files_go_to_the_main_bucket_then_the_fallback_one() {
+        const MB: i64 = 1024 * 1024;
+        let max = 9 * MB;
+        // Room in the main bucket, up to exactly full.
+        assert_eq!(bucket_for((MB, 0), MB, None, max, Some(max)), Some(false));
+        assert_eq!(bucket_for((8 * MB, 0), MB, None, max, None), Some(false));
+        // One byte over: the fallback bucket, when there is one.
+        assert_eq!(
+            bucket_for((8 * MB + 1, 0), MB, None, max, Some(max)),
+            Some(true)
+        );
+        assert_eq!(bucket_for((8 * MB + 1, 0), MB, None, max, None), None);
+        // Both full: uploads pause.
+        assert_eq!(bucket_for((max, max), MB, None, max, Some(max)), None);
+        // A replaced file frees its bytes in its own bucket only.
+        assert_eq!(
+            bucket_for((max, 0), MB, Some((false, MB)), max, None),
+            Some(false)
+        );
+        assert_eq!(
+            bucket_for((max, max), MB, Some((true, MB)), max, Some(max)),
+            Some(true)
+        );
+        assert_eq!(
+            bucket_for((max, max), MB, Some((false, MB)), max, Some(max)),
+            Some(false)
+        );
     }
 }
