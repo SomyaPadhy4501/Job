@@ -18,7 +18,7 @@
   // submitted: a confirmation page then marks it Applied in your tracker.
   const SENT = (tabId) => 'tailorSent:' + tabId;
   const MESSAGES = {
-    signed_out: 'Claude Code is signed out on this Mac: run claude in Terminal, then /login.',
+    signed_out: 'Claude Code is signed out on this computer: run claude in Terminal, then /login.',
     busy: 'Another tailoring run is still going.',
     no_description: 'The job description is missing or too short to tailor from.',
     not_servable: 'This application isn’t ready to send: its checks didn’t pass.',
@@ -131,7 +131,7 @@
         const r = await native({ type: 'ping' });
         if (!r.ok) return r;
         const problems = [
-          !r.claude && 'Claude Code wasn’t found on this Mac.',
+          !r.claude && 'Claude Code wasn’t found on this computer.',
           !r.resumesFound && 'The Resumes for Job folder wasn’t found.',
           !r.skillFound && 'The tailor-resume skill wasn’t found.',
         ].filter(Boolean);

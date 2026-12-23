@@ -172,6 +172,9 @@
         <div class="row"><button id="jdRead">Read from page</button><button id="jdSelection">Use selected text</button></div>
       </details>
 
+      <button id="autoApplyBtn" class="primary" hidden>Auto-apply</button>
+      <p class="muted" id="autoApplyNote" hidden style="margin-top:6px"></p>
+
       <button id="tailorBtn" class="primary" disabled>Tailor resume</button>
       <p class="muted" id="tailorNote" style="margin-top:6px"></p>
 
@@ -193,8 +196,9 @@
       </div>
 
       <div id="bridgeMissing" class="update" hidden>
-        <p class="muted">Tailoring runs Claude Code on this Mac. Install its bridge once, from the folder of your Job repo:</p>
-        <div class="cmd"><code id="bridgeCmd">zsh bridge/install.sh</code><button id="bridgeCopy">Copy</button></div>
+        <p class="muted" id="bridgeText"></p>
+        <div class="cmd" id="bridgeCmdRow"><code id="bridgeCmd"></code><button id="bridgeCopy">Copy</button></div>
+        <button id="bridgeBoardTailor" class="link" hidden style="margin-top:6px">Tailor on the job board instead</button>
         <p class="muted" id="bridgeProblem"></p>
       </div>
     </section>
@@ -250,6 +254,7 @@
           <p class="muted" style="margin-top:8px">The best match for each job is picked first; this one breaks ties.</p>
         </section>
 
+        <p class="connected" id="autoApplyAgentLine" hidden>Auto-apply agent connected · <button class="link" id="openQueue">Open Queue</button></p>
         <p class="connected"><span id="account"></span>·<button class="link" id="disconnect">Disconnect</button></p>
       </div>
     </div>
@@ -309,6 +314,7 @@
     </a>
   </footer>
   <script src="application-pages.js"></script>
+  <script src="apply-flows.js"></script>
   <script src="popup.js"></script>
   <script src="popup-tailor.js"></script>
 </body>

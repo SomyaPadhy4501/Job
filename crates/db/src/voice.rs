@@ -147,6 +147,20 @@ pub async fn agent_last_seen(
     .await?)
 }
 
+/// Whether the user has an active apply-agent token (even before its first poll).
+pub async fn agent_connected(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT 1 FROM api_tokens
+           WHERE user_id = $1 AND 'agent' = ANY (scopes) AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > now())
+         )",
+    )
+    .bind(user_id)
+    .fetch_one(db)
+    .await?)
+}
+
 /// How many of the user's queue items are in each status.
 pub async fn queue_counts(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<Vec<(String, i64)>> {
     Ok(sqlx::query_as(

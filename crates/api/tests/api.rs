@@ -7342,6 +7342,77 @@ async fn add_to_queue_is_enough_for_auto_apply_on_a_ready_system() {
 }
 
 #[tokio::test]
+async fn autofill_profile_reports_agent_connection_and_extension_queue_routes_by_host() {
+    let Some(app) = app() else { return };
+    let (mut web, mut ext) = auto_user(&app).await;
+    let gh_job = insert_greenhouse_job(&app.pool, &unique("Acme")).await;
+    let gh_url: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(gh_job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let wd_url = format!("https://{}.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1", unique("acme"));
+
+    // No agent token yet: profile reports agent.connected = false.
+    let prof = ext.get("/api/autofill/profile").await;
+    assert_eq!(prof.status, StatusCode::OK);
+    assert_eq!(prof.json()["agent"]["connected"], false);
+
+    // Blocked sites are always refused.
+    let blocked = ext
+        .json(
+            Method::POST,
+            "/api/autofill/queue",
+            json!({ "url": "https://www.linkedin.com/jobs/view/123", "title": "SWE", "company": "Acme" }),
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::BAD_REQUEST);
+
+    // Non-ready site without a connected agent is refused.
+    let no_agent = ext
+        .json(
+            Method::POST,
+            "/api/autofill/queue",
+            json!({ "url": wd_url, "title": "SWE", "company": "Acme" }),
+        )
+        .await;
+    assert_eq!(no_agent.status, StatusCode::BAD_REQUEST);
+
+    // Ready ATS host queues for extension auto-apply even without an agent.
+    let gh = ext
+        .json(
+            Method::POST,
+            "/api/autofill/queue",
+            json!({ "url": gh_url, "title": "SWE", "company": "Acme" }),
+        )
+        .await;
+    assert_eq!(gh.status, StatusCode::CREATED);
+    assert_eq!(gh.json()["mode"], "extension");
+    assert_eq!(gh.json()["item"]["autoApply"], true);
+
+    // Creating an agent token makes agent.connected = true and lets non-ready sites queue for it.
+    let tok = web
+        .json(Method::POST, "/api/me/agent-tokens", json!({ "label": "PC agent" }))
+        .await;
+    assert_eq!(tok.status, StatusCode::CREATED);
+
+    let prof2 = ext.get("/api/autofill/profile").await;
+    assert_eq!(prof2.status, StatusCode::OK);
+    assert_eq!(prof2.json()["agent"]["connected"], true);
+
+    let wd = ext
+        .json(
+            Method::POST,
+            "/api/autofill/queue",
+            json!({ "url": wd_url, "title": "SWE", "company": "Acme" }),
+        )
+        .await;
+    assert_eq!(wd.status, StatusCode::CREATED);
+    assert_eq!(wd.json()["mode"], "agent");
+    assert_eq!(wd.json()["item"]["autoApply"], false);
+}
+
+#[tokio::test]
 async fn the_agent_hears_how_many_auto_apply_jobs_wait_but_never_which() {
     let Some(app) = app_with(|c| c.auto_apply_per_day = 1) else {
         return;

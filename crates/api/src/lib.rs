@@ -606,7 +606,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/autofill/form-schema", get(form_schema::form_schema))
         .route("/api/capture/jobs", post(capture::share))
-        .route("/api/autofill/queue", get(queue::for_extension))
+        .route(
+            "/api/autofill/queue",
+            get(queue::for_extension).post(queue::add_extension),
+        )
         .route("/api/autofill/autoapply/next", post(queue::auto_next))
         .route(
             "/api/autofill/queue/{id}/approved",

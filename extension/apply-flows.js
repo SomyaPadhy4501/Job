@@ -33,6 +33,24 @@
     const h = hostOf(url);
     return !h || BLOCKED.some((d) => within(h, d));
   };
+  // Ready application systems extension auto-apply owns (must match
+  // AUTO_APPLY_READY in crates/api/src/queue.rs and READY in web/src/components/AutoApply.jsx).
+  const READY = [
+    'greenhouse.io',
+    'lever.co',
+    'ashbyhq.com',
+    'gem.com',
+    'workable.com',
+    'rippling.com',
+    'rippling-ats.com',
+    'pinpointhq.com',
+    'recruitee.com',
+    'bamboohr.com',
+  ];
+  const ready = (url) => {
+    const h = hostOf(url);
+    return !!h && !BLOCKED.some((d) => within(h, d)) && READY.some((d) => within(h, d));
+  };
 
   // A step button, in the words sites use. Anything that could send the
   // application, leave it, or sign you in elsewhere is never a step.
@@ -343,10 +361,12 @@
 
   const api = {
     BLOCKED,
+    READY,
     NEXT,
     SUBMIT,
     NEVER,
     blocked,
+    ready,
     system,
     label,
     entryUrl,

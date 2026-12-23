@@ -715,6 +715,39 @@
       await chrome.storage.session.remove(CACHE);
       return { saved: result.saved };
     }
+    // Side-panel "Auto-apply" button: queues the open job for extension
+    // auto-apply (ready ATS hosts) or the user's connected apply agent.
+    // Never submits: always fills and waits for approval on the Queue page.
+    if (msg.type === 'autofill:queueJob') {
+      if (!isPopup) throw new Error('Use the extension side panel to queue jobs.');
+      const text = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+      const jobUrl = /^https:\/\//.test(msg.url || '') ? String(msg.url).slice(0, 2000) : '';
+      if (!jobUrl || JobApplicationPages.jobPage(jobUrl).sensitive)
+        throw new Error('Auto-apply doesn’t run on this site. Use the employer’s own application link.');
+      const resumeId = typeof msg.resumeId === 'string' && /^[a-z0-9_-]{1,128}$/i.test(msg.resumeId) ? msg.resumeId : undefined;
+      const res = await request(
+        'queue',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: jobUrl,
+            title: text(msg.title, 200),
+            company: text(msg.company, 120),
+            ...(resumeId ? { resumeId } : {}),
+          }),
+        },
+        false,
+        true
+      ).catch((err) => {
+        if (/HTTP 40[45]/.test(err.message))
+          throw new Error('Auto-apply from the extension needs the updated job board. Queue it on the job board for now.');
+        throw err;
+      });
+      const data = await res.json();
+      if (data?.mode === 'extension') globalThis.agentAutoApplyWake?.().catch?.(() => {});
+      return data;
+    }
     throw new Error('Unknown autofill request.');
   }
   // "Share job listings I browse": rows the capture script found on a careers

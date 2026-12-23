@@ -40,6 +40,12 @@ test('where each known system\'s application starts; blocked boards are never op
   assert.equal(A.known('https://careers.example.com/jobs/42'), false);
   assert.equal(A.account('https://icfcjb.fa.ocs.oraclecloud.com/x'), 'email');
   assert.equal(A.steps('https://jobs.lever.co/a/b'), false);
+  assert.equal(A.ready('https://job-boards.greenhouse.io/acme/jobs/123'), true);
+  assert.equal(A.ready('https://jobs.lever.co/zoox/abc'), true);
+  assert.equal(A.ready('https://jobs.ashbyhq.com/Clera/450a'), true);
+  assert.equal(A.ready('https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/X_R1'), false);
+  assert.equal(A.ready('https://www.linkedin.com/jobs/view/1'), false);
+  assert.equal(A.ready('http://jobs.lever.co/zoox/abc'), false);
 });
 
 const workdayStep = (n, of, title, button) =>

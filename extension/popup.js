@@ -1,6 +1,15 @@
 const $ = (id) => document.getElementById(id);
 const defaults = { enabled: true, portalUrl: 'https://job-two-xi.vercel.app', token: '', boards: [], autoOpen: true, autoEveryHours: 3, autoClose: true, allowSensitive: false, lastRunAt: '', log: [] };
 
+// This computer's system (same rule as web/src/extension.js osName()).
+function osName() {
+  const p = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+  if (/Mac/i.test(p)) return 'mac';
+  if (/Win/i.test(p)) return 'windows';
+  return 'linux';
+}
+globalThis.jobBoardOsName = osName;
+
 function logLine(e) {
   const when = new Date(e.at).toLocaleString();
   if (e.note) return `${when} · ${e.host} · ${e.found} boards opened`;
@@ -101,6 +110,8 @@ async function showConnection() {
     picker.replaceChildren();
     picker.disabled = $('previewResume').disabled = true;
     $('ready').hidden = true;
+    $('autoApplyAgentLine').hidden = true;
+    document.dispatchEvent(new CustomEvent('connection-shown', { detail: null }));
     // The portal couldn't be reached (offline, a deploy, HTTP 5xx): say so
     // and offer Retry, instead of asking you to connect again.
     if (!/^Not connected to the job board|^The job board turned this connection off|^Account changed|^Connection changed/.test(err.message)) {
@@ -122,6 +133,8 @@ async function showConnection() {
   $('portalError').hidden = true;
   $('ready').hidden = false;
   $('account').textContent = data.user.email;
+  $('autoApplyAgentLine').hidden = !data.agent?.connected;
+  document.dispatchEvent(new CustomEvent('connection-shown', { detail: data }));
   resumes = data.resumes;
   let { autofillDefault } = await chrome.storage.local.get('autofillDefault');
   if (mine !== shown) return;
@@ -161,6 +174,12 @@ $('connect').onclick = () => {
   if (token) configure(token);
 };
 $('disconnect').onclick = () => configure('');
+$('openQueue').onclick = async () => {
+  const { portalUrl } = await chrome.storage.local.get({ portalUrl: defaults.portalUrl });
+  try {
+    await chrome.tabs.create({ url: new URL('/queue', portalUrl).href });
+  } catch {}
+};
 // One-click connect: the board's Autofill page (signed in) makes a key and
 // hands it to the worker through board-version.js; the worker says when.
 $('connectBoard').onclick = async () => {
@@ -391,14 +410,20 @@ async function showUpdate() {
   const version = r?.version || updateAvailable?.version;
   if (!version) return;
   const portal = (updateAvailable?.portal || $('portalUrl').value || 'https://job-two-xi.vercel.app').replace(/\/+$/, '');
-  const mac = /Mac/i.test(navigator.platform);
+  const os = osName();
   $('updateVersion').textContent = version;
-  $('updateCmd').textContent = mac
-    ? `curl -fsSL ${portal}/update-extension.sh | bash`
-    : `irm ${portal}/update-extension.ps1 | iex`;
-  $('updateHow').textContent = mac
-    ? 'Copy this, paste it into Terminal and press Return:'
-    : 'Copy this, paste it into PowerShell (Start menu → type “PowerShell”) and press Enter:';
+  $('updateCmd').textContent =
+    os === 'windows'
+      ? `irm ${portal}/update-extension.ps1 | iex`
+      : os === 'mac'
+        ? `curl -fsSL ${portal}/update-extension.sh | bash`
+        : `curl -fsSL ${portal}/install-extension.sh | bash`;
+  $('updateHow').textContent =
+    os === 'windows'
+      ? 'Copy this, paste it into PowerShell (Start menu → type “PowerShell”) and press Enter:'
+      : os === 'mac'
+        ? 'Copy this, paste it into Terminal and press Return:'
+        : 'Copy this, paste it into Terminal and press Enter:';
   $('updateCard').hidden = false;
 }
 $('updateCopy').onclick = async () => {
