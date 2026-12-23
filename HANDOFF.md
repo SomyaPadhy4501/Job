@@ -2,6 +2,11 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-22 (extension 1.33.1: no In progress card in the side panel) — no migration
+- Why: the user didn't want the side panel's "In progress" card after pressing Auto-apply or Tailor & auto-apply.
+- `extension/popup-tailor.js`: once either button sends the job, its note is only an **Open Queue** link (`/queue`, or `/queue?tab=working` for a tailoring run), kept while the panel shows the same job; errors still show as text. The card, its styles (`popup.html`) and the worker's `autofill:bgTailorDismiss` are gone. The worker still records `bgTailors` for the "Tailored resume ready" notification.
+- Tests: `test/extension-popup-platform.test.js` checks there's no card, that the note is only the link, and where it opens.
+
 ### Done 2026-12-22 (a fallback bucket on another account for when the main one is full) — no migration
 - Why: the user plans a second S3-compatible bucket on a different account, so uploads keep working once the first one's free allowance is used up.
 - **How it works:** `accounts::storage::Storage::Split { main, fallback }`. New files go to the main bucket while its budget lasts (`R2_MAX_BYTES`, 9 GB default), then to the fallback one while its own lasts (`FALLBACK_MAX_BYTES`, 9 GB default), then uploads pause (503) as before. A fallback file's object key starts with `fallback/` (`resumes::new_object_key`, used by resume upload, the LaTeX editor's save and `tailor::save`), and the key is stored with the resume, so reads, downloads, deletes and account deletion reach the right bucket with no lookup. `db::resume_bytes_by_store` sums each bucket. Health shows `fallbackStorage`; owner usage shows `storageBytes`/`fallbackBytes` against each budget.

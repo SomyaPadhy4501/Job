@@ -820,14 +820,6 @@
       if (data?.mode === 'extension') globalThis.agentAutoApplyWake?.().catch?.(() => {});
       return data;
     }
-    if (msg.type === 'autofill:bgTailorDismiss') {
-      if (!isPopup) throw new Error('Use the extension side panel.');
-      const { bgTailors = [] } = await chrome.storage.local.get({ bgTailors: [] });
-      const id = String(msg.id || '');
-      const next = (Array.isArray(bgTailors) ? bgTailors : []).filter((x) => x.id !== id && x.queueId !== id);
-      await chrome.storage.local.set({ bgTailors: next });
-      return { ok: true };
-    }
     if (msg.type === 'autofill:bgTailorStart') {
       if (!isPopup) throw new Error('Use the extension side panel to tailor jobs.');
       const jobId = Number(msg.jobId) || 0;

@@ -1,8 +1,9 @@
 'use strict';
 // Uncluttered side-panel job card (extension/popup.html + popup-tailor.js):
 // no local Mac-bridge tailoring UI; Auto-apply shows a resume picker (portal
-// + device-only tailored resumes), new-window Preview, Tailor link to the
-// board's LaTeX editor, and the Auto-apply button when connected.
+// + tailored resumes), new-window Preview, Tailor link to the board's LaTeX
+// editor, and the Auto-apply button when connected. Once a job is sent, the
+// note is only an Open Queue link (no In progress card).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -35,7 +36,7 @@ function makeElement(id) {
     },
     append(...nodes) {
       for (const n of nodes) {
-        if (n.options) for (const o of n.options) this.add(o);
+        if (n.options?.length) for (const o of n.options) this.add(o);
         else this.add(n);
       }
     },
@@ -57,6 +58,7 @@ function loadPanel({ autoApply = true, matchReply = null } = {}) {
   const sentMessages = [];
   const queueCalls = [];
   const tailorOpens = [];
+  const tabsCreated = [];
   const storageLocal = { autoApply, portalUrl: 'https://portal.example' };
   const context = vm.createContext({
     console,
@@ -103,7 +105,13 @@ function loadPanel({ autoApply = true, matchReply = null } = {}) {
         local: { get: async (d) => ({ ...(typeof d === 'object' ? d : {}), ...storageLocal }) },
         onChanged: { addListener: () => {} },
       },
-      tabs: { sendMessage: async () => null },
+      tabs: {
+        sendMessage: async () => null,
+        create: async (o) => {
+          tabsCreated.push(o);
+          return {};
+        },
+      },
       runtime: {
         sendMessage: async (msg) => {
           sentMessages.push(msg);
@@ -120,7 +128,16 @@ function loadPanel({ autoApply = true, matchReply = null } = {}) {
     for (const fn of docListeners[type] || []) await fn({ type, detail });
     await new Promise((r) => setImmediate(r));
   };
-  return { getEl, dispatch, sentMessages, queueCalls, tailorOpens };
+  return { getEl, dispatch, sentMessages, queueCalls, tailorOpens, tabsCreated };
+}
+
+// The note's only content after a job is sent: the Open Queue link.
+function openQueueLink(p) {
+  const note = p.getEl('autoApplyNote');
+  assert.equal(note.textContent, '', 'no other text beside the link');
+  const link = note.options.at(-1);
+  assert.equal(link?.textContent, 'Open Queue');
+  return link;
 }
 
 test('side panel has no cluttered local Mac-bridge tailoring UI', () => {
@@ -167,19 +184,24 @@ test('auto-apply shows resume picker (local tailored preferred), new-window prev
     newWindow: true,
   });
 
-  // Tailor & auto-apply starts background tailoring and shows it in progress.
+  // Tailor & auto-apply starts background tailoring. The panel shows no In
+  // progress card: its note is only an Open Queue link (In progress tab).
   await p.getEl('autoApplyTailor').onclick();
   assert.equal(p.queueCalls.at(-1).bgTailor, true);
   assert.equal(p.queueCalls.at(-1).jobId, 42);
   assert.equal(p.queueCalls.at(-1).resumeId, ''); // local:acme is already tailored, baseId stays empty
-  assert.equal(p.getEl('tailorProgress').hidden, false);
-  assert.match(p.getEl('autoApplyNote').textContent, /background/i);
+  assert.ok(!popupHtml.includes('tailorProgress') && !popupHtml.includes('In progress'), 'no In progress card');
+  const openTailored = openQueueLink(p);
+  await openTailored.onclick();
+  assert.equal(p.tabsCreated.at(-1).url, 'https://portal.example/queue?tab=working');
 
-  // Auto-apply with local tailored resume sends resumeTailored: true (never the PDF).
+  // Auto-apply with local tailored resume sends resumeTailored: true (never the PDF),
+  // then the note is only Open Queue.
   await p.getEl('autoApplyBtn').onclick();
   assert.equal(p.queueCalls.at(-1).resumeTailored, true);
   assert.equal(p.queueCalls.at(-1).resumeId, undefined);
-  assert.match(p.getEl('autoApplyNote').textContent, /Queued for your apply agent/i);
+  await openQueueLink(p).onclick();
+  assert.equal(p.tabsCreated.at(-1).url, 'https://portal.example/queue');
 
   // Without apply agent, still visible on Greenhouse (ready ATS) with portal resume.
   await p.dispatch('connection-shown', { ...profile, localTailored: [], agent: { connected: false } });
@@ -191,7 +213,7 @@ test('auto-apply shows resume picker (local tailored preferred), new-window prev
   assert.equal(p.getEl('autoApplyResume').value, 'r-1');
   await p.getEl('autoApplyBtn').onclick();
   assert.equal(p.queueCalls.at(-1).resumeId, 'r-1');
-  assert.match(p.getEl('autoApplyNote').textContent, /auto-apply in this browser/i);
+  assert.equal(openQueueLink(p).textContent, 'Open Queue');
 
   // Never visible on LinkedIn.
   await p.dispatch('connection-shown', { ...profile, agent: { connected: true } });

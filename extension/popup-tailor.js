@@ -16,7 +16,26 @@
     matchPickId = '',
     connectedProfile = null,
     autoApplyEnabled = true,
-    queuedKey = '';
+    queuedKey = '',
+    // The job sent to the Queue from here (Auto-apply, or Tailor & auto-apply)
+    // and the Queue tab it went to: its note is only an Open Queue link.
+    sentKey = '',
+    sentTab = '';
+
+  // Once a job is on its way, the panel says nothing more: the Queue page
+  // shows its progress (no In progress card here).
+  function openQueue(note, tab) {
+    const link = document.createElement('button');
+    link.className = 'link';
+    link.textContent = 'Open Queue';
+    link.onclick = async () => {
+      const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+      const url = new URL('/queue' + (tab ? '?tab=' + tab : ''), portalUrl).href;
+      await chrome.tabs.create({ url }).catch(() => {});
+    };
+    note.textContent = '';
+    note.append(link);
+  }
 
   const sensitive = (j) => !!j && (j.sensitive || JobApplicationPages.jobPage(j.url || '').sensitive);
   const isBlocked = (j) =>
@@ -85,10 +104,11 @@
     if (queuedKey === jobKey) {
       btn.disabled = true;
       btn.textContent = 'Queued for auto-apply';
-      return;
+    } else {
+      btn.disabled = false;
+      btn.textContent = 'Auto-apply';
     }
-    btn.disabled = false;
-    btn.textContent = 'Auto-apply';
+    if (sentKey && sentKey === jobKey) return openQueue(note, sentTab);
     note.textContent = ready
       ? 'Fills in this browser and waits for your approval on the Queue page.'
       : 'Queues for your apply agent and waits for your approval on the Queue page.';
@@ -131,10 +151,11 @@
       return;
     }
     const btn = $('autoApplyTailor');
+    const mine = jobKey;
     btn.disabled = true;
-    note.textContent = 'Starting tailoring in the background…';
+    note.textContent = 'Starting…';
     try {
-      const r = await autofill('bgTailorStart', {
+      await autofill('bgTailorStart', {
         binding: connectedProfile.binding,
         jobId: matchedJobId,
         resumeId: baseId,
@@ -143,10 +164,11 @@
         company: extracted?.company || job.company,
         mode: 'honest',
       });
-      note.textContent = r?.inBackgroundTab
-        ? 'Tailoring started in a background tab. Progress shows below and on your Queue page.'
-        : 'Tailoring in the background. Progress shows below and on your Queue page.';
-      await renderProgress();
+      if (mine !== jobKey) return;
+      // It waits under In progress on the Queue page until it's ready.
+      sentKey = mine;
+      sentTab = 'working';
+      openQueue(note, sentTab);
     } catch (err) {
       note.textContent = err.message || 'Could not start background tailoring.';
     } finally {
@@ -154,65 +176,6 @@
     }
   };
 
-  // ─── Background tailoring progress card ─────────────────────────────
-  async function renderProgress() {
-    const card = $('tailorProgress');
-    const listEl = $('progressList');
-    if (!card || !listEl) return;
-    const { bgTailors = [], portalUrl = 'https://job-two-xi.vercel.app' } = await chrome.storage.local.get({
-      bgTailors: [],
-      portalUrl: 'https://job-two-xi.vercel.app',
-    });
-    const items = Array.isArray(bgTailors) ? bgTailors : [];
-    card.hidden = !items.length;
-    if (!items.length) return;
-    const rows = items.map((item) => {
-      const li = document.createElement('li');
-      li.className = 'progress-item ' + (item.status === 'ready' ? 'ready' : item.status === 'review' ? 'review' : '');
-      const dot = document.createElement('span');
-      dot.className = 'progress-dot ' + (item.status === 'ready' ? 'ok' : item.status === 'review' ? 'warn' : 'spin');
-      dot.textContent = item.status === 'ready' ? '✓' : item.status === 'review' ? '!' : '';
-      const body = document.createElement('div');
-      body.className = 'progress-body';
-      const title = document.createElement('b');
-      title.textContent = [item.company, item.title].filter(Boolean).join(' — ') || 'Tailoring resume';
-      const status = document.createElement('span');
-      status.className = 'muted';
-      status.textContent =
-        item.status === 'ready'
-          ? 'Ready to review and approve · '
-          : item.status === 'review'
-            ? (item.message ? 'Paused: ' + item.message + ' · ' : 'Paused for review · ')
-            : 'Tailoring in background… · ';
-      const link = document.createElement('button');
-      link.className = 'link';
-      link.textContent = 'Open Queue';
-      link.onclick = () => {
-        const tab = item.status === 'working' ? 'working' : 'needs';
-        chrome.tabs.create({ url: new URL('/queue?tab=' + tab, portalUrl).href }).catch(() => {});
-      };
-      body.append(title, status, link);
-      li.append(dot, body);
-      if (item.status !== 'working') {
-        const dismiss = document.createElement('button');
-        dismiss.className = 'progress-dismiss';
-        dismiss.textContent = '×';
-        dismiss.title = 'Dismiss';
-        dismiss.setAttribute('aria-label', 'Dismiss');
-        dismiss.onclick = async () => {
-          await autofill('bgTailorDismiss', { binding: connectedProfile?.binding, id: item.id || item.queueId }).catch(() => {});
-          renderProgress();
-        };
-        li.append(dismiss);
-      }
-      return li;
-    });
-    listEl.replaceChildren(...rows);
-  }
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.bgTailors) renderProgress();
-  });
-  renderProgress();
   $('autoApplyBtn').onclick = async () => {
     if (!job || !connectedProfile || isBlocked(job)) return;
     const btn = $('autoApplyBtn');
@@ -231,13 +194,10 @@
         ...(isTailored ? { resumeTailored: true } : picked ? { resumeId: picked } : {}),
       });
       if (mine !== jobKey) return;
-      queuedKey = mine;
+      queuedKey = sentKey = mine;
+      sentTab = '';
       btn.textContent = 'Queued for auto-apply';
-      const who = data?.mode === 'agent' ? 'your apply agent' : 'auto-apply in this browser';
-      note.textContent =
-        data?.added === false
-          ? 'Already in your Queue for ' + who + '. Approve it on the Queue page before it submits.'
-          : 'Queued for ' + who + '. Approve it on the Queue page before it submits.';
+      openQueue(note, sentTab);
     } catch (err) {
       if (mine !== jobKey) return;
       btn.disabled = false;

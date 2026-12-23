@@ -126,20 +126,6 @@
   .aa-buttons button { margin-top: 0; padding: 9px 10px; font-size: 12.5px; border-radius: 999px; white-space: nowrap; }
   button.secondary { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-fg); }
   button.secondary:hover:not(:disabled) { filter: brightness(.97); }
-  /* In-progress background tailoring card */
-  .progress-list { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 8px; }
-  .progress-item { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border-radius: 9px; background: var(--soft); border: 1px solid var(--line); }
-  .progress-item.ready { border-color: var(--ok); background: var(--ok-bg); }
-  .progress-item.review { border-color: var(--warn); background: var(--warn-bg); }
-  .progress-dot { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
-  .progress-dot.spin { border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: jb-spin .9s linear infinite; }
-  .progress-dot.ok { background: var(--ok); color: var(--accent-ink); }
-  .progress-dot.warn { background: var(--warn); color: var(--accent-ink); }
-  @keyframes jb-spin { to { transform: rotate(360deg); } }
-  .progress-body { flex: 1; min-width: 0; font-size: 12px; }
-  .progress-body b { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .progress-dismiss { flex: none; border: 0; background: none; color: var(--muted); padding: 0 4px; font-size: 15px; line-height: 1; border-radius: 4px; }
-  .progress-dismiss:hover { color: var(--fg); background: var(--line); }
 
   .connected { display: flex; align-items: center; gap: 6px; justify-content: center; color: var(--muted); font-size: 12px; }
   .connected #account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
@@ -210,11 +196,6 @@
         </div>
         <p class="muted" id="autoApplyNote" style="margin-top:8px"></p>
       </div>
-    </section>
-
-    <section class="card" id="tailorProgress" hidden aria-labelledby="progress-title">
-      <h2 id="progress-title">In progress</h2>
-      <ul class="progress-list" id="progressList"></ul>
     </section>
 
     <section class="card" id="portalError" hidden>
