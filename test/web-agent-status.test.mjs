@@ -51,3 +51,15 @@ test('a shorter slot on the server means an agent counts as gone sooner', () => 
   assert.equal(agentStatus({ ...seen, slotMinutes: 10 }, now).state, 'off');
   assert.equal(agentStatus({ ...seen, slotMinutes: 'x' }, now).state, 'on', 'unreadable: an hour');
 });
+
+test('version info shows running and latest versions when available', () => {
+  const recent = agentStatus({ seenAt: iso(now - 2 * MINUTE), slotMinutes: 60, version: '1.9.10' }, now);
+  assert.equal(agentLine(recent, { ...fmt, latest: '1.9.10' }), 'Apply agent: on, checked a moment ago. Running v1.9.10 (up to date).');
+  const old = agentStatus({ seenAt: iso(now - 2 * MINUTE), slotMinutes: 60, version: '1.9.9' }, now);
+  assert.equal(
+    agentLine(old, { ...fmt, latest: '1.9.10' }),
+    'Apply agent: on, checked a moment ago. Running v1.9.9 · latest v1.9.10 (updates automatically).'
+  );
+  const unknown = agentStatus({ seenAt: iso(now - 2 * MINUTE), slotMinutes: 60 }, now);
+  assert.equal(agentLine(unknown, { ...fmt, latest: '1.9.10' }), 'Apply agent: on, checked a moment ago. Latest v1.9.10.');
+});

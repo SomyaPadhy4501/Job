@@ -624,6 +624,7 @@ pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Js
     // the Queue page says so, so a job waiting for a stopped agent never
     // reads as one in progress.
     let seen = db::voice::agent_last_seen(pool, signed.user.id).await?;
+    let version = db::voice::agent_version(pool, signed.user.id).await?;
     let (next, _, slot) = poll_slots(&state, OffsetDateTime::now_utc());
     Ok(Json(json!({
         "items": items_json(&state, signed.user.id, &rows)?,
@@ -633,6 +634,7 @@ pub async fn list(State(state): State<AppState>, signed: Signed) -> ApiResult<Js
             "seenAt": seen.map(rfc),
             "nextPollAt": next,
             "slotMinutes": slot,
+            "version": version,
         },
     })))
 }
@@ -2036,8 +2038,36 @@ impl FromRequestParts<AppState> for AgentUser {
         {
             db::touch_token(pool, token_id).await.ok();
         }
+        // Record X-Agent-Version when present and different (zero migration).
+        if let Some(ver) = parts
+            .headers
+            .get("x-agent-version")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| is_semver(v))
+        {
+            let stored = db::voice::agent_version(pool, user.id)
+                .await
+                .ok()
+                .flatten();
+            if stored.as_deref() != Some(ver) {
+                let now_unix = OffsetDateTime::now_utc().unix_timestamp();
+                db::voice::record_agent_version(pool, user.id, ver, now_unix)
+                    .await
+                    .ok();
+            }
+        }
         Ok(AgentUser { user })
     }
+}
+
+fn is_semver(v: &str) -> bool {
+    let mut parts = v.split('.');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c), None)
+            if [a, b, c].iter().all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|x| x.is_ascii_digit()))
+    )
 }
 
 /// Jobs waiting for the agent: queued, prepared, or needing the user, and

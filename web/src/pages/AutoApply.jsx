@@ -5,7 +5,7 @@ import RequireAuth, { ReauthNotice } from '../components/RequireAuth.jsx';
 import ModePicker from '../components/ModePicker.jsx';
 import { MODES } from '../latex/tailor.js';
 import { Link } from '../router.jsx';
-import { agentInstallCommand, pasteInto, useInstalledExtension } from '../extension.js';
+import { agentInstallCommand, pasteInto, useInstalledExtension, useLatestAgent } from '../extension.js';
 import { agentLine, agentStatus } from '../agent-status.js';
 
 // Auto-apply, kept as short as the Autofill page. Greenhouse-type jobs are the
@@ -55,8 +55,9 @@ function AgentSetup({ agent }) {
   const [headless, setHeadless] = useState(true);
   const [tailor, setTailor] = useState('off');
   const command = agentInstallCommand({ accounts, tailor, headless });
+  const latest = useLatestAgent()?.version || null;
   const status = agentStatus(agent);
-  const line = agentLine(status);
+  const line = agentLine(status, { latest });
   return (
     <section className="card section">
       <h3>Every other site</h3>

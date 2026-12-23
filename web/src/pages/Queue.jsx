@@ -10,6 +10,7 @@ import RequireAuth from '../components/RequireAuth.jsx';
 import { webHref } from '../safe-url.js';
 import { Link } from '../router.jsx';
 import { agentLine, agentStatus } from '../agent-status.js';
+import { useLatestAgent } from '../extension.js';
 import {
   AUTO_ACTIVE,
   AUTO_APPLY_VERSION,
@@ -230,8 +231,9 @@ function QueuePage() {
 // whether the agent is on: a job waiting for a stopped agent never reads as
 // one in progress (src/agent-status.js).
 function AgentCard({ agent }) {
+  const latest = useLatestAgent()?.version || null;
   const status = agentStatus(agent);
-  const line = agentLine(status);
+  const line = agentLine(status, { latest });
   return (
     <section className="card section">
       <h3>The apply agent, for every other site</h3>

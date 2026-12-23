@@ -16,6 +16,16 @@ export function useLatestExtension() {
   }).data;
 }
 
+export function useLatestAgent() {
+  return useQuery({
+    queryKey: ['agent-build'],
+    queryFn: () =>
+      fetch('/downloads/agent.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)),
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+  }).data;
+}
+
 const installed = () => document.documentElement.dataset.jobBoardExtension || null;
 
 export function useInstalledExtension() {
