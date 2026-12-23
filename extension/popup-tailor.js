@@ -135,6 +135,7 @@
     note.textContent = 'Starting tailoring in the background…';
     try {
       const r = await autofill('bgTailorStart', {
+        binding: connectedProfile.binding,
         jobId: matchedJobId,
         resumeId: baseId,
         url: job.url,
@@ -199,7 +200,7 @@
         dismiss.title = 'Dismiss';
         dismiss.setAttribute('aria-label', 'Dismiss');
         dismiss.onclick = async () => {
-          await autofill('bgTailorDismiss', { id: item.id || item.queueId }).catch(() => {});
+          await autofill('bgTailorDismiss', { binding: connectedProfile?.binding, id: item.id || item.queueId }).catch(() => {});
           renderProgress();
         };
         li.append(dismiss);
@@ -223,6 +224,7 @@
     note.textContent = 'Adding to your Queue…';
     try {
       const data = await autofill('queueJob', {
+        binding: connectedProfile.binding,
         url: job.url,
         title: extracted?.title || job.title,
         company: extracted?.company || job.company,

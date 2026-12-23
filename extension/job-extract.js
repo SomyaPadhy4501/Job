@@ -440,7 +440,9 @@
     const P = root.JobApplicationPages;
     const page = P?.jobPage(href) || {};
     const ld = jsonLdPostings(doc)[0];
-    if (ld) return { posting: true, title: oneLine(ld.title), company: oneLine(ld.hiringOrganization?.name || ld.hiringOrganization) };
+    // hiringOrganization can be an object with no plain name; String() of it is "[object Object]".
+    const orgName = (org) => (typeof org === 'string' ? org : typeof org?.name === 'string' ? org.name : '');
+    if (ld) return { posting: true, title: oneLine(ld.title), company: oneLine(orgName(ld.hiringOrganization)) };
     const site = SITES[page.aggregator || page.system];
     if (site && !page.sensitive) {
       const d = siteDescription(doc, { ...site, all: false });
