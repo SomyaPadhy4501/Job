@@ -7351,7 +7351,10 @@ async fn autofill_profile_reports_agent_connection_and_extension_queue_routes_by
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    let wd_url = format!("https://{}.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1", unique("acme"));
+    let wd_url = format!(
+        "https://{}.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1",
+        unique("acme")
+    );
 
     // No agent token yet: profile reports agent.connected = false.
     let prof = ext.get("/api/autofill/profile").await;
@@ -7392,7 +7395,11 @@ async fn autofill_profile_reports_agent_connection_and_extension_queue_routes_by
 
     // Creating an agent token makes agent.connected = true and lets non-ready sites queue for it.
     let tok = web
-        .json(Method::POST, "/api/me/agent-tokens", json!({ "label": "PC agent" }))
+        .json(
+            Method::POST,
+            "/api/me/agent-tokens",
+            json!({ "label": "PC agent" }),
+        )
         .await;
     assert_eq!(tok.status, StatusCode::CREATED);
 
