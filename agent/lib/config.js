@@ -41,12 +41,10 @@ export const DEFAULTS = {
   // Google, Microsoft, LinkedIn) are never signed in to. The background
   // runner reads only this; in a Claude Code chat, Claude asks you first.
   accounts: false,
-  // The background runner (npm run watch, lib/poll.js). With nothing to do it
-  // looks at the queue at the board's shared times (`pollAfterSec`, hourly by
-  // default), so one wake of the board's free database serves every user's
-  // runner. false: every watchIntervalMs instead (a board without shared
-  // times does that anyway).
-  followBoardSlots: true,
+  // The background runner (npm run watch, lib/poll.js). false (default for
+  // now): look every watchIntervalMs (2 min). Set true later when sharing
+  // hourly slots on cloud deployments (`pollAfterSec`).
+  followBoardSlots: false,
   watchIntervalMs: 120_000,
   // How long the browser stays open with nothing to do.
   idleCloseMs: 10 * 60_000,
