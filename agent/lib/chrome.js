@@ -16,7 +16,7 @@ import { chromium } from 'playwright-core';
 import { log, HOME } from './config.js';
 import { looksLikeCaptcha, securityCheck, atsOf, applyControl, aggregator, identityProvider, botWall } from './rules.js';
 import { TRIES, worthAsking, stuckPage, stepText, usable, refusedBoxes } from './assist.js';
-import { Progress, drifted, repairable, keepLabels, sameAnswer } from './loop.js';
+import { Progress, drifted, repairable, keepLabels, sameAnswer, isSubmitRequest, submitPlan, nextSubmitAction } from './loop.js';
 
 // How long a filled page is given before its boxes are read back: a resume
 // parser or a script that rewrites answers does it in this time.
@@ -475,87 +475,171 @@ export class Browser {
     if (!target) return { pressed: false, confirmed: false, why: 'No submit button found.' };
     const before = page.url();
     await target.scrollIntoViewIfNeeded().catch(() => {});
-    try {
-      await target.click({ timeout: 10_000 });
-      log('submit pressed', before);
-    } catch (err) {
-      // Workday places a transparent click_filter div over pageFooterNextButton
-      // Submit; Playwright refuses to click the button under it. Only fall back
-      // to a real mouse press when click() never fired and the cover is transparent.
-      if (!/intercepts pointer events/i.test(String(err?.message || ''))) throw err;
-      const box = await target.boundingBox();
-      if (!box) return { pressed: false, confirmed: false, why: 'The Submit button isn’t visible.' };
-      const cx = box.x + box.width / 2;
-      const cy = box.y + box.height / 2;
-      const cover = await target.evaluate((btn, { x, y }) => {
-        const el = document.elementFromPoint(x, y);
-        if (!el || el === btn || btn.contains(el)) return { transparent: true, id: '' };
-        const bg = getComputedStyle(el).backgroundColor || '';
-        const isClickFilter = el.getAttribute('data-automation-id') === 'click_filter';
-        const transparent =
-          isClickFilter ||
-          getComputedStyle(el).opacity === '0' ||
-          bg === 'transparent' ||
-          /rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)/.test(bg);
-        return { transparent, isClickFilter, id: el.getAttribute('data-automation-id') || el.tagName.toLowerCase() };
-      }, { x: cx, y: cy });
-      if (!cover.transparent) return { pressed: false, confirmed: false, why: 'Something is covering the Submit button.' };
-      if (cover.isClickFilter) {
-        await page.mouse.click(cx, cy);
-        log('submit pressed mouse (click_filter)', before);
-      } else {
-        // On Verizon-style Workday pages a plain transparent <div> sits over
-        // pageFooterNextButton and swallows mouse clicks; script b.click() is
-        // what fires the button's own handler (matching how Next works).
-        await target.evaluate((b) => b.click());
-        log('submit pressed script (overlay)', cover.id || 'div', before);
-      }
-    }
-    // Up to 30 s for a confirmation: new text, a new address, or the form gone.
-    let until = Date.now() + 30_000;
-    let resubmitted = false;
-    while (Date.now() < until) {
-      await page.waitForTimeout(1500);
-      const check = await this.inspect().catch(() => null);
-      if (check?.captcha) return { pressed: true, confirmed: false, why: 'A CAPTCHA appeared after Submit: complete it yourself.' };
-      // A security code was emailed (Greenhouse): the extension fills it
-      // from Gmail; then the same Submit is pressed once more.
-      const g = await this.gate();
-      if (g.codes && !resubmitted) {
-        until = Math.max(until, Date.now() + 90_000);
-        if (g.codesFilled) {
-          resubmitted = true;
-          await page.waitForTimeout(500);
-          await target.click({ timeout: 10_000 }).catch(() => {});
-          log('submit pressed again with the emailed code', before);
-        }
-        continue;
-      }
+    // Watch POST/PUT requests to the employer's site while submitting: we only
+    // try another press method when ZERO application requests fired (R-A6).
+    let postsSent = 0;
+    let lastPostStatus = 0;
+    const onReq = (req) => {
+      if (isSubmitRequest({ method: req.method(), url: req.url(), pageUrl: before })) postsSent++;
+    };
+    const onRes = (res) => {
+      const req = res.request();
+      if (isSubmitRequest({ method: req.method(), url: req.url(), pageUrl: before })) lastPostStatus = res.status();
+    };
+    const doneUrl = /thank|confirm|success|submitted|jobTasks\/completed|completed\/application/i;
+    const checkPage = async () => {
+      const inspect = await this.inspect().catch(() => null);
+      if (inspect?.captcha) return { captcha: true };
       for (const frame of page.frames()) {
         const text = await frame.evaluate(() => document.body?.innerText?.slice(0, 6000) || '').catch(() => '');
-        if (CONFIRMED.test(text)) return { pressed: true, confirmed: true, how: 'confirmation text', url: page.url() };
+        if (CONFIRMED.test(text)) return { confirmed: true, how: 'confirmation text' };
       }
-      if (page.url() !== before && /thank|confirm|success|submitted|jobTasks\/completed|completed\/application/i.test(page.url()))
-        return { pressed: true, confirmed: true, how: 'confirmation page', url: page.url() };
-    }
-    const errors = await page
-      .locator('[aria-invalid=true], .error:visible, [role=alert]:visible')
-      .allInnerTexts()
-      .catch(() => []);
-    const stillHasSubmit = (await target.count().catch(() => 0)) > 0 && (await target.isVisible().catch(() => false));
-    try {
-      await page.screenshot({ path: join(HOME, `submit-${this.key || 'page'}.png`) });
-    } catch {}
-    log('submit unconfirmed', page.url(), 'stillHasSubmit=' + stillHasSubmit, errors.slice(0, 3).join(' | '));
-    return {
-      pressed: true,
-      confirmed: false,
-      why: errors.length
-        ? 'The form showed errors: ' + errors.join(' | ').slice(0, 300)
-        : stillHasSubmit
-          ? 'The Submit button is still on the page and no confirmation appeared within 30 s.'
-          : 'No confirmation seen within 30 s.',
+      if (page.url() !== before && doneUrl.test(page.url())) return { confirmed: true, how: 'confirmation page' };
+      return {};
     };
+    const readErrors = () =>
+      page
+        .locator('[aria-invalid=true], .error:visible, [role=alert]:visible')
+        .allInnerTexts()
+        .catch(() => []);
+    const isSubmitVisible = async () =>
+      (await target.count().catch(() => 0)) > 0 && (await target.isVisible().catch(() => false));
+    const pressBy = async (how) => {
+      if (how === 'click') return target.click({ timeout: 6000 });
+      if (how === 'script') return target.evaluate((b) => b.click());
+      const box = await target.boundingBox();
+      if (!box) throw new Error('The Submit button isn’t visible.');
+      return page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    const inspectCover = async () => {
+      const box = await target.boundingBox();
+      if (!box) return { covered: true, coverTransparent: false, hasClickFilter: false, id: 'hidden' };
+      return target.evaluate(
+        (btn, { x, y }) => {
+          const el = document.elementFromPoint(x, y);
+          if (!el || el === btn || btn.contains(el)) return { covered: false, coverTransparent: true, hasClickFilter: false, id: '' };
+          const bg = getComputedStyle(el).backgroundColor || '';
+          const hasClickFilter = el.getAttribute('data-automation-id') === 'click_filter';
+          const coverTransparent =
+            hasClickFilter ||
+            getComputedStyle(el).opacity === '0' ||
+            bg === 'transparent' ||
+            /rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)/.test(bg);
+          return { covered: true, coverTransparent, hasClickFilter, id: el.getAttribute('data-automation-id') || el.tagName.toLowerCase() };
+        },
+        { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      );
+    };
+
+    page.on('request', onReq);
+    page.on('response', onRes);
+    const tried = [];
+    let pressed = false;
+    let resubmitted = false;
+    try {
+      const cover = await inspectCover();
+      const methods = submitPlan(cover);
+      if (!methods.length) {
+        return { pressed: false, confirmed: false, why: 'Something is covering the Submit button.' };
+      }
+      for (let i = 0; i < methods.length; i++) {
+        const how = methods[i];
+        try {
+          await pressBy(how);
+          pressed = true;
+          tried.push(how);
+          log('submit pressed', how, cover.id || '', before);
+        } catch (err) {
+          const msg = String(err?.message || '');
+          // If another method remains (e.g. click hit a transparent overlay), continue immediately.
+          if (/intercepts pointer events/i.test(msg) && i + 1 < methods.length) {
+            log('submit press blocked, trying next', how, before);
+            continue;
+          }
+          if (!pressed && i + 1 >= methods.length) throw err;
+          log('submit press failed', how, msg.slice(0, 120));
+          continue;
+        }
+        // Wait up to 8 s (or 30 s on the final attempt / once a POST fires) for proof.
+        const isLast = i + 1 >= methods.length;
+        let until = Date.now() + (isLast ? 30_000 : 8_000);
+        let stretched = false;
+        let outcome = 'unclear';
+        let howConfirmed = '';
+        let errors = [];
+        while (Date.now() < until) {
+          await page.waitForTimeout(1500);
+          const state = await checkPage();
+          if (state.confirmed) {
+            outcome = 'confirmed';
+            howConfirmed = state.how;
+            break;
+          }
+          if (state.captcha) {
+            outcome = 'captcha';
+            break;
+          }
+          // A security code was emailed (Greenhouse): the extension fills it
+          // from Gmail; then the same Submit is pressed once more.
+          const g = await this.gate();
+          if (g.codes && !resubmitted) {
+            until = Math.max(until, Date.now() + 90_000);
+            if (g.codesFilled) {
+              resubmitted = true;
+              await page.waitForTimeout(500);
+              await pressBy(how).catch(() => {});
+              log('submit pressed again with the emailed code', before);
+            }
+            continue;
+          }
+          // Once an application POST fires, stretch the wait once so slow confirmations finish.
+          if (postsSent > 0 && !isLast && !stretched) {
+            stretched = true;
+            until = Math.max(until, Date.now() + 22_000);
+          }
+        }
+        if (outcome === 'confirmed') {
+          return { pressed: true, confirmed: true, how: howConfirmed, url: page.url() };
+        }
+        if (outcome === 'captcha') {
+          return { pressed: true, confirmed: false, why: 'A CAPTCHA appeared after Submit: complete it yourself.' };
+        }
+        errors = await readErrors();
+        const stillHasSubmit = await isSubmitVisible();
+        const decision = nextSubmitAction({
+          confirmed: false,
+          captcha: false,
+          errors,
+          postsSent,
+          stillHasSubmit,
+          attemptsLeft: methods.length - 1 - i,
+        });
+        log('submit check', `how=${how}`, `posts=${postsSent}`, `status=${lastPostStatus}`, `stillHasSubmit=${stillHasSubmit}`, `decision=${decision}`);
+        if (decision === 'error') {
+          return { pressed: true, confirmed: false, why: 'The form showed errors: ' + errors.join(' | ').slice(0, 300) };
+        }
+        if (decision === 'retry') continue;
+        // Either a POST already fired (R-A6: never retry!) or Submit disappeared/no attempts left.
+        try {
+          await page.screenshot({ path: join(HOME, `submit-${this.key || 'page'}.png`) });
+        } catch {}
+        log('submit unconfirmed', page.url(), `posts=${postsSent}`, `status=${lastPostStatus}`, `tried=${tried.join(',')}`, `stillHasSubmit=${stillHasSubmit}`);
+        return {
+          pressed: true,
+          confirmed: false,
+          why:
+            postsSent === 0 && stillHasSubmit
+              ? `Submit did not send any request to the employer’s site (no application POST fired after trying ${tried.join(', ')}). Nothing went through — safe to check the page and retry.`
+              : postsSent > 0
+                ? `Submit sent a request (HTTP ${lastPostStatus || 'pending'}), but no confirmation appeared within 30 s. Check your email or the employer’s site before retrying.`
+                : 'No confirmation seen within 30 s.',
+        };
+      }
+      return { pressed, confirmed: false, why: 'Could not press the Submit button.' };
+    } finally {
+      page.off('request', onReq);
+      page.off('response', onRes);
+    }
   }
 
   // ─── From the posting to the form, and through it ─────────────────────
