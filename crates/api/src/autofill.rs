@@ -10,6 +10,7 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use accounts::answers::{AnswerEntry, Scope};
@@ -59,8 +60,15 @@ impl FromRequestParts<AppState> for TokenUser {
 /// Everything the extension needs to fill a form.
 pub async fn profile(State(state): State<AppState>, who: TokenUser) -> ApiResult<Json<Value>> {
     let user_id = who.user.id;
+    let pool = state.pool()?;
     let stored = crate::profile::load(&state, user_id).await?;
-    let resumes = db::list_resumes(state.pool()?, user_id).await?;
+    let resumes = db::list_resumes(pool, user_id).await?;
+    let agent_connected = db::voice::agent_connected(pool, user_id).await?;
+    let agent_seen = if agent_connected {
+        db::voice::agent_last_seen(pool, user_id).await?
+    } else {
+        None
+    };
     let answers: Vec<Value> = crate::answers::all(&state, user_id)
         .await?
         .into_iter()
@@ -86,6 +94,10 @@ pub async fn profile(State(state): State<AppState>, who: TokenUser) -> ApiResult
         "profileVersion": stored.version,
         "resumes": resumes,
         "answers": answers,
+        "agent": {
+            "connected": agent_connected,
+            "seenAt": agent_seen.and_then(|t| t.format(&Rfc3339).ok()),
+        },
     })))
 }
 

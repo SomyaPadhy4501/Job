@@ -78,7 +78,7 @@ const contractProfile = {
   answers: [{ question: 'Why us?', answer: 'Because.' }],
 };
 
-function load({ portalUrl = 'https://portal.example', routes = {}, granted = [], gmail } = {}) {
+function load({ portalUrl = 'https://portal.example', routes = {}, granted = [], gmail, wake } = {}) {
   const calls = [];
   let listener;
   const local = area({ portalUrl });
@@ -111,6 +111,7 @@ function load({ portalUrl = 'https://portal.example', routes = {}, granted = [],
     btoa,
     JobApplicationPages: pages,
     AutofillGmail: gmail,
+    ...(wake ? { agentAutoApplyWake: wake } : {}),
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(source, sandbox);
@@ -1094,4 +1095,70 @@ test('only the connected board’s top frame may say resumes changed', async () 
     data: { changed: false },
   });
   assert.equal(api.calls.length, before);
+});
+
+test('autofill:queueJob is side-panel only, refuses sensitive sites, posts to /api/autofill/queue and wakes auto-apply', async () => {
+  let woke = 0;
+  const api = load({
+    wake: async () => {
+      woke++;
+    },
+    routes: {
+      'GET /api/autofill/resumes': json({ resumes: contractProfile.resumes }),
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/queue': (init) => {
+        const body = JSON.parse(init.body);
+        const mode = body.url.includes('greenhouse.io') ? 'extension' : 'agent';
+        return json({ item: { id: 'q-1' }, added: true, mode }, 201)();
+      },
+    },
+  });
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  const profile = await api.send({ type: 'autofill:getProfile' });
+  const binding = profile.data.binding;
+
+  // Content scripts may never queue jobs directly.
+  assert.match(
+    (await api.send({ type: 'autofill:queueJob', binding, url: 'https://job-boards.greenhouse.io/acme/jobs/1' }, ATS_TAB)).error,
+    /side panel/i
+  );
+  // LinkedIn / Indeed / Glassdoor refused.
+  assert.match(
+    (await api.send({ type: 'autofill:queueJob', binding, url: 'https://www.linkedin.com/jobs/view/1' }, FROM_POPUP)).error,
+    /doesn’t run on this site/i
+  );
+  // Ready ATS queues with mode=extension and wakes auto-apply.
+  const gh = await api.send(
+    { type: 'autofill:queueJob', binding, url: 'https://job-boards.greenhouse.io/acme/jobs/1', title: 'SWE', company: 'Acme', resumeId: 'r-1' },
+    FROM_POPUP
+  );
+  assert.equal(gh.ok, true);
+  assert.equal(gh.data.mode, 'extension');
+  assert.equal(woke, 1);
+  // Non-ready site with mode=agent does not wake extension auto-apply.
+  const wd = await api.send(
+    { type: 'autofill:queueJob', binding, url: 'https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/SWE_1', title: 'SWE', company: 'Acme' },
+    FROM_POPUP
+  );
+  assert.equal(wd.ok, true);
+  assert.equal(wd.data.mode, 'agent');
+  assert.equal(woke, 1);
+});
+
+test('autofill:queueJob reports a plain error when the board does not have POST /api/autofill/queue yet', async () => {
+  const api = load({
+    routes: {
+      'GET /api/autofill/resumes': json({ resumes: contractProfile.resumes }),
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/queue': json({}, 404),
+    },
+  });
+  await api.send({ type: 'autofill:boardConnect', token: KEY_A }, BOARD_TAB);
+  const profile = await api.send({ type: 'autofill:getProfile' });
+  const r = await api.send(
+    { type: 'autofill:queueJob', binding: profile.data.binding, url: 'https://job-boards.greenhouse.io/acme/jobs/1' },
+    FROM_POPUP
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.error, /updated job board/i);
 });

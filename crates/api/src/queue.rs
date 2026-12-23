@@ -881,14 +881,14 @@ fn auto_limit_message(max: i64) -> String {
 }
 
 /// Refuses when today's auto-apply starts are used up (owners aren't counted).
-async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
-    if Role::of(&state.config, &signed.user) == Role::Owner {
+async fn check_auto_limit_user(state: &AppState, user: &db::User) -> ApiResult<()> {
+    if Role::of(&state.config, user) == Role::Owner {
         return Ok(());
     }
     let max = state.config.auto_apply_per_day;
     let used = db::get_counter(
         state.pool()?,
-        &format!("user:{}", signed.user.id),
+        &format!("user:{}", user.id),
         "autoapply",
         &crate::http::today(),
     )
@@ -899,22 +899,27 @@ async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
     Ok(())
 }
 
+async fn check_auto_limit(state: &AppState, signed: &Signed) -> ApiResult<()> {
+    check_auto_limit_user(state, &signed.user).await
+}
+
 /// Starts auto-apply on an item, unless it's already under way or done.
 /// Counts against the daily limit only when it starts.
 /// `redraft`: drop the AI drafts kept from earlier fills, so the next fill
 /// asks the AI again; otherwise the last fill's drafts are kept for it.
 /// `resume`: a resume picked for it (see `picked_resume`).
-async fn start_auto(
+async fn start_auto_user(
     state: &AppState,
-    signed: &Signed,
+    user: &db::User,
     row: QueueRow,
     redraft: bool,
     resume: Option<Pick>,
+    actor: Actor,
 ) -> ApiResult<QueueRow> {
     let restartable = matches!(row.status.as_str(), "queued" | "needs_you" | "skipped")
         || (row.auto_apply && row.status == "prepared");
     let waiting = row.auto_apply && row.status == "queued";
-    let user_id = signed.user.id;
+    let user_id = user.id;
     let row = match resume {
         Some(pick) if restartable => {
             db::queue::set_resume(state.pool()?, user_id, row.id, pick.resume, pick.tailored)
@@ -925,7 +930,7 @@ async fn start_auto(
     if !restartable || waiting {
         return Ok(row);
     }
-    if Role::of(&state.config, &signed.user) != Role::Owner {
+    if Role::of(&state.config, user) != Role::Owner {
         let max = state.config.auto_apply_per_day;
         crate::auth::rate_limit(
             state,
@@ -945,13 +950,23 @@ async fn start_auto(
         state,
         user_id,
         row.id,
-        Actor::You,
+        actor,
         "auto",
         Some(&row.status),
         Some("queued"),
     )
     .await?;
     Ok(started)
+}
+
+async fn start_auto(
+    state: &AppState,
+    signed: &Signed,
+    row: QueueRow,
+    redraft: bool,
+    resume: Option<Pick>,
+) -> ApiResult<QueueRow> {
+    start_auto_user(state, &signed.user, row, redraft, resume, Actor::You).await
 }
 
 pub const MAX_ANSWERS: usize = 30;
@@ -1923,6 +1938,65 @@ pub async fn for_extension(
     let rows = db::queue::list_queue(state.pool()?, who.user.id, Some(&open), 50).await?;
     Ok(Json(
         json!({ "items": items_json(&state, who.user.id, &rows)? }),
+    ))
+}
+
+/// `POST /api/autofill/queue`: queue the job open in the extension side panel
+/// for auto-apply (never submits: always fills and waits for approval on the
+/// Queue page). Ready ATS hosts start extension auto-apply; every other
+/// non-blocked site requires a connected apply agent.
+pub async fn add_extension(
+    State(state): State<AppState>,
+    who: TokenUser,
+    JsonBody(body): JsonBody<AddBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let url = crate::links::clean_link(&body.url)?;
+    if let Some(host) = https_host(&url)
+        && AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&host, d))
+    {
+        return Err(ApiError::bad(AUTO_APPLY_REFUSED));
+    }
+    let job = find_job(&state, &url).await?;
+    let apply_url = job.as_ref().map_or(url.as_str(), |j| j.apply_url.as_str());
+    let mode = if auto_apply_supported(apply_url) {
+        "extension"
+    } else if db::voice::agent_connected(state.pool()?, who.user.id).await? {
+        "agent"
+    } else {
+        return Err(ApiError::bad(AUTO_APPLY_NOT_YET));
+    };
+    let resume = picked_resume(
+        &state,
+        who.user.id,
+        body.resume_id.as_deref(),
+        body.resume_tailored,
+    )
+    .await?;
+    if mode == "extension" {
+        check_auto_limit_user(&state, &who.user).await?;
+    }
+    let (row, added) = match &job {
+        Some(job) => add(&state, who.user.id, job, Actor::Extension).await?,
+        None => add_link(&state, who.user.id, &body).await?,
+    };
+    let row = if mode == "extension" {
+        check_pick(&row, resume)?;
+        start_auto_user(&state, &who.user, row, false, resume, Actor::Extension).await?
+    } else {
+        pick_for_agent(&state, who.user.id, row, resume).await?
+    };
+    let status = if added {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        Json(json!({
+            "item": item_json(&state, who.user.id, &row)?,
+            "added": added,
+            "mode": mode,
+        })),
     ))
 }
 

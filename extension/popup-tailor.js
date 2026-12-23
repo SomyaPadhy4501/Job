@@ -1,9 +1,10 @@
 'use strict';
 
 // The job card in the side panel: the open job, an instant match score from
-// your portal resumes, and "Tailor resume", which runs your tailor-resume
-// skill through Claude Code on this Mac (bridge/, via tailor.js) and shows
-// its progress, scores and files. Loaded after popup.js, whose page state it
+// your portal resumes, "Auto-apply" when connected to auto-apply, and "Tailor
+// resume", which runs your tailor-resume skill through Claude Code via the
+// Mac bridge (bridge/, via tailor.js) and points PC/Linux users to the job
+// board's LaTeX editor instead. Loaded after popup.js, whose page state it
 // follows ('page-shown' events).
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -28,7 +29,20 @@
     run = null, // {id, title, company}
     pollTimer = 0,
     shownResult = null,
-    force = false; // "Tailor again" for a job tailored before
+    force = false, // "Tailor again" for a job tailored before
+    connectedProfile = null,
+    autoApplyEnabled = true,
+    queuedKey = '';
+
+  const osName = () => {
+    if (typeof globalThis.jobBoardOsName === 'function') return globalThis.jobBoardOsName();
+    const p = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '';
+    if (/Mac/i.test(p)) return 'mac';
+    if (/Win/i.test(p)) return 'windows';
+    return 'linux';
+  };
+  const isBlocked = (j) => !j?.url || !/^https:\/\//.test(j.url) || sensitive(j) || (globalThis.ApplyFlows ? globalThis.ApplyFlows.blocked(j.url) : false);
+  const isReadyAts = (j) => !!j?.url && (globalThis.ApplyFlows ? globalThis.ApplyFlows.ready(j.url) : false);
 
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const sensitive = (j) => !!j && (j.sensitive || JobApplicationPages.jobPage(j.url || '').sensitive);
@@ -40,12 +54,78 @@
     return li;
   };
 
+  // ─── Auto-apply button (when connected) ─────────────────────────────
+  chrome.storage.local.get({ autoApply: true }).then((s) => {
+    autoApplyEnabled = s.autoApply !== false;
+    updateAutoApply();
+  });
+  document.addEventListener('connection-shown', (e) => {
+    connectedProfile = e.detail || null;
+    updateAutoApply();
+  });
+  function updateAutoApply() {
+    const btn = $('autoApplyBtn');
+    const note = $('autoApplyNote');
+    if (!btn || !note) return;
+    if (!job || !connectedProfile || isBlocked(job)) {
+      btn.hidden = note.hidden = true;
+      return;
+    }
+    const ready = isReadyAts(job);
+    const agentConnected = connectedProfile.agent?.connected === true;
+    const canShow = (ready && autoApplyEnabled) || agentConnected;
+    btn.hidden = note.hidden = !canShow;
+    if (!canShow) return;
+    if (queuedKey === jobKey) {
+      btn.disabled = true;
+      btn.textContent = 'Queued for auto-apply';
+      return;
+    }
+    btn.disabled = false;
+    btn.textContent = 'Auto-apply';
+    note.textContent = ready
+      ? 'Fills in this browser and waits for your approval on the Queue page.'
+      : 'Queues for your apply agent and waits for your approval on the Queue page.';
+  }
+  $('autoApplyBtn').onclick = async () => {
+    if (!job || !connectedProfile || isBlocked(job)) return;
+    const btn = $('autoApplyBtn');
+    const note = $('autoApplyNote');
+    const mine = jobKey;
+    btn.disabled = true;
+    note.textContent = 'Adding to your Queue…';
+    try {
+      const { autofillDefault } = await chrome.storage.local.get('autofillDefault');
+      const data = await autofill('queueJob', {
+        url: job.url,
+        title: extracted?.title || job.title,
+        company: extracted?.company || job.company,
+        resumeId: autofillDefault || undefined,
+      });
+      if (mine !== jobKey) return;
+      queuedKey = mine;
+      btn.textContent = 'Queued for auto-apply';
+      const who = data?.mode === 'agent' ? 'your apply agent' : 'auto-apply in this browser';
+      note.textContent = data?.added === false
+        ? 'Already in your Queue for ' + who + '. Approve it on the Queue page before it submits.'
+        : 'Queued for ' + who + '. Approve it on the Queue page before it submits.';
+    } catch (err) {
+      if (mine !== jobKey) return;
+      btn.disabled = false;
+      note.textContent = err.message || 'Could not queue this job.';
+    }
+  };
+
   // ─── Following the open page ─────────────────────────────────────────
   document.addEventListener('page-shown', (e) => onPage(e.detail));
   // A resume added, renamed or deleted on the board: the job's best-resume
   // score is worked out again with the new list.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.resumesRevision && job && !$('matchBox').hidden) score(jobKey);
+    if (area === 'local' && changes.autoApply) {
+      autoApplyEnabled = changes.autoApply.newValue !== false;
+      updateAutoApply();
+    }
   });
   async function onPage(p) {
     page = p;
@@ -63,6 +143,8 @@
     shownResult = null;
     force = false;
     $('tailorBtn').textContent = 'Tailor resume';
+    $('tailorBtn').hidden = false;
+    updateAutoApply();
     if (!job) return;
     $('tailorBtn').disabled = false;
     const mine = jobKey;
@@ -182,14 +264,48 @@
   }
 
   // ─── The bridge ─────────────────────────────────────────────────────
+  function renderBridgeMissing(r) {
+    const mac = osName() === 'mac';
+    const hasProblem = r.ok && (r.problems || []).length > 0;
+    const missing = !r.ok;
+    $('bridgeMissing').hidden = !missing && !hasProblem;
+    if (!missing && !hasProblem) {
+      $('tailorBtn').hidden = false;
+      $('bridgeProblem').textContent = '';
+      return;
+    }
+    if (mac) {
+      $('bridgeText').textContent = 'Tailoring runs Claude Code on this Mac. Install its bridge once, from the folder of your Job repo:';
+      $('bridgeCmd').textContent = 'zsh bridge/install.sh';
+      $('bridgeCmdRow').hidden = false;
+      $('bridgeBoardTailor').hidden = true;
+      $('bridgeProblem').textContent = hasProblem ? r.problems.join(' ') : r.code === 'missing' ? '' : r.error || '';
+      $('tailorBtn').hidden = false;
+    } else {
+      const label = osName() === 'windows' ? 'this PC' : 'Linux';
+      $('bridgeText').textContent =
+        'The local Claude Code tailoring bridge is Mac-only for now. On ' +
+        label +
+        ', tailor your resume on the job board instead (your tailored PDF stays on this computer).';
+      $('bridgeCmdRow').hidden = true;
+      $('bridgeBoardTailor').hidden = false;
+      $('bridgeProblem').textContent = hasProblem ? r.problems.join(' ') : r.code === 'missing' ? '' : r.error || '';
+      $('tailorBtn').hidden = missing && r.code === 'missing';
+    }
+  }
   async function checkBridge() {
     if (bridge?.ok) return bridge;
     bridge = await call('tailor:ping');
-    $('bridgeMissing').hidden = !!bridge.ok && !(bridge.problems || []).length;
-    $('bridgeProblem').textContent = bridge.ok ? (bridge.problems || []).join(' ') : bridge.code === 'missing' ? '' : bridge.error || '';
+    renderBridgeMissing(bridge);
     if (!bridge.ok) $('tailorBtn').disabled = true;
     return bridge;
   }
+  $('bridgeBoardTailor').onclick = async () => {
+    const { portalUrl } = await chrome.storage.local.get({ portalUrl: 'https://job-two-xi.vercel.app' });
+    try {
+      await chrome.tabs.create({ url: new URL('/resumes/latex', portalUrl).href });
+    } catch {}
+  };
   $('bridgeCopy').onclick = async () => {
     await navigator.clipboard.writeText($('bridgeCmd').textContent);
     $('bridgeCopy').textContent = 'Copied';
@@ -230,7 +346,12 @@
     $('tailorBtn').disabled = true;
     $('tailorNote').textContent = 'Reading the job…';
     try {
-      if ((await checkBridge()).ok !== true) throw new Error(bridge.error || 'The tailoring bridge isn’t installed.');
+      if ((await checkBridge()).ok !== true)
+        throw new Error(
+          osName() === 'mac'
+            ? bridge.error || 'The tailoring bridge isn’t installed.'
+            : 'The local tailoring bridge is Mac-only for now. Tailor on the job board instead.'
+        );
       if ($('jdText').value.length < MIN_DESCRIPTION) await readJob({ api: true });
       if ($('jdText').value.length < MIN_DESCRIPTION) {
         $('jdBox').open = true;
