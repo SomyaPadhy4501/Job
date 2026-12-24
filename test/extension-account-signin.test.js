@@ -193,3 +193,32 @@ test('locked, and the new account is refused (same email): it stops with both of
   assert.equal(toSignIn, 0, 'no second try at the locked sign-in');
   assert.equal(document.querySelector('input[name="first_name"]').value, 'Pat');
 });
+
+test('an unverified account: a new email is asked for early, once, and the login is put back before signing in again', async () => {
+  const site = { verified: false, resent: 0, tries: [] };
+  const { document, sandbox } = page(SIGN_IN.replace('<div role="alert" hidden></div>', '<div role="alert" hidden></div><button type="button" id="resend">Resend verification email</button>'), {
+    onPress: (doc, b) => {
+      if (b.id === 'resend') return void site.resent++;
+      const pw = doc.querySelector('[name="password"]');
+      site.tries.push(pw.value);
+      if (site.verified) return void pw.setAttribute('hidden', '');
+      pw.value = '';
+      answers('Please verify your account before you sign in.')(doc);
+    },
+  });
+  // Gmail: nothing until the new email is asked for (the first is too old).
+  sandbox.__jobVerifyAgain = () => { sandbox.__jobVerify = { state: 'looking' }; }; // (forgets a link already opened)
+  const inbox = setInterval(() => {
+    if (!site.resent || site.verified) return;
+    site.verified = true;
+    sandbox.__jobVerify = { state: 'opened' };
+  }, 20);
+  try {
+    await settled(sandbox, (s) => s.state === 'signed-in');
+  } finally {
+    clearInterval(inbox);
+  }
+  assert.equal(site.resent, 1);
+  assert.deepEqual(site.tries, ['pw-123456', 'pw-123456'], 'never pressed with an emptied password box');
+  assert.equal(document.querySelector('[name="password"]').value, 'pw-123456');
+});

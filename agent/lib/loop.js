@@ -61,8 +61,10 @@ export function drifted(fields = [], dom = {}) {
 }
 
 // After Next didn't move: the fields the page marked wrong that the fill had
-// an answer for, so typing that answer again may be all it takes. Matched by
-// label, then only when exactly one reported field has it.
+// an answer for, so typing that answer again may be all it takes (even when
+// the box shows it already: Workday can call a box empty that visibly holds
+// text it never noticed). Matched by label, then only when exactly one
+// reported field has it.
 export function repairable(fieldErrors = [], fields = []) {
   const out = [];
   for (const e of fieldErrors) {
@@ -73,6 +75,25 @@ export function repairable(fieldErrors = [], fields = []) {
     if (f?.id && clean(f.value) && !pickBox(f) && TEXTY.has(clean(f.type).toLowerCase()) && !out.includes(f)) out.push(f);
   }
   return out;
+}
+
+// Fields named by their labels (or ids) among the ones a fill reported, that
+// hold an answer in a box typed into: what is typed with real key presses
+// before Next is pressed, because this site didn't notice it before.
+export function typedOnes(named = [], fields = []) {
+  const ids = new Set(named.map((n) => n?.id).filter(Boolean));
+  const labels = new Set(named.map((n) => clean(typeof n === 'string' ? n : n?.label).toLowerCase()).filter(Boolean));
+  return fields.filter(
+    (f) => f?.id && clean(f.value) && !f.datePart && !pickBox(f) && TEXTY.has(clean(f.type).toLowerCase()) &&
+      (ids.has(f.id) || labels.has(clean(f.label).toLowerCase()))
+  );
+}
+
+// Whether two stops were about the same marked fields, so what didn't help
+// the first time isn't tried again.
+export function sameMarks(a = [], b = []) {
+  const key = (list) => [...new Set(list.map((f) => clean(f?.label).toLowerCase()).filter(Boolean))].sort().join('|');
+  return key(a) !== '' && key(a) === key(b);
 }
 
 // A page filled again (after a moment, after Next didn't move it, or after a

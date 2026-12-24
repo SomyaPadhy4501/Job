@@ -109,41 +109,52 @@
   }
   // Auto-apply: waits for the verification link to be opened from Gmail
   // (autofill-codes.js), pressing the page's "Resend verification" once
-  // if nothing came. True once it was opened.
+  // if nothing came within RESEND_AFTER_MS (the account's first email is
+  // too old to use on a later try). True once a link was opened.
+  const RESEND_AFTER_MS = 40_000;
   async function awaitVerification(scope) {
     report('verifying', { message: 'Waiting for the verification email (opened from Gmail)…' });
     globalThis.__jobVerifyAgain?.(true);
     let resent = false;
-    for (const until = Date.now() + 400_000; Date.now() < until; await sleep(1000)) {
+    const started = Date.now();
+    for (const until = started + 400_000; Date.now() < until; await sleep(1000)) {
       const v = globalThis.__jobVerify;
       if (v?.state === 'opened') {
-        await sleep(9000); // the link's page, in a background tab, verifies the account
+        await sleep(6000); // the link's page has loaded (gmail.js): the site needs a moment to mark the account
         report('working', { verified: true });
         return true;
       }
       if (v?.state === 'unavailable') return false;
-      if (v?.state === 'none') {
-        if (resent) return false;
+      const none = v?.state === 'none';
+      if (none && resent) return false;
+      if (none || (!resent && Date.now() - started > RESEND_AFTER_MS)) {
         const again = [...(scope || document).querySelectorAll('a,button,[role="button"]')].find((b) =>
+          visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
           /resend|send (?:it |the email |a new (?:link|email) )?again|request (?:a )?(?:new )?verification/i.test(b.textContent || '')
         );
-        if (!again) return false;
+        if (!again) {
+          if (none) return false;
+          continue;
+        }
         resent = true;
         again.click();
         await sleep(3000);
-        globalThis.__jobVerifyAgain?.(true);
+        // A search still going finds this email too; one that just opened a
+        // link must not be thrown away for another.
+        if (!['looking', 'opened'].includes(globalThis.__jobVerify?.state)) globalThis.__jobVerifyAgain?.(true);
       }
     }
     return false;
   }
   function unverified(site, said) {
-    const gmail = globalThis.__jobVerify?.state === 'unavailable';
+    const v = globalThis.__jobVerify;
     report('needs-verify', {
       message:
         (said ? `The site says: “${said}” ` : '') +
-        `Your account at ${site} needs its email verified` +
-        (gmail ? ', and Gmail isn’t connected on the job board to open the link' : '') +
-        '. Open the verification email in your inbox (check spam too), then press Retry.',
+        `Your account at ${site} needs its email verified. ` +
+        (v?.state === 'unavailable' ? (v.message || 'Gmail lookup failed.') + ' ' :
+          v?.state === 'none' ? 'No matching verification link was found in the last 15 minutes. ' : '') +
+        'Open the verification email in your inbox (check spam too), then press Retry.',
     });
   }
   // Just after making the account here: most sites ask you to verify your
@@ -249,6 +260,7 @@
     if (!note) {
       const box = document.createElement('div');
       const root = box.attachShadow({ mode: 'closed' });
+      (globalThis.__jobHosts ||= new Set()).add(box); // steps aside for the agent (autofill.js)
       const style = document.createElement('style');
       style.textContent =
         ':host{all:initial;position:fixed;left:20px;bottom:20px;z-index:2147483647}' +
@@ -387,6 +399,12 @@
     if (form.captcha) return report('captcha', { message: 'The site asks to prove you’re a person before signing in. Use Open to do it yourself.' });
     if (!form.submit) return report('failed', { message: 'Couldn’t find the Sign in button here. Use Open to do it yourself.' });
     if (!creds.auto) return yourTurn('Signing in with your job-site password failed here before, so it isn’t tried again.');
+    // Boxes the site emptied after a refused sign-in get the login back
+    // before it's pressed again (once the email is verified).
+    form.refill = () => {
+      for (const el of form.emails) set(el, creds.email);
+      for (const el of form.passwords) set(el, creds.password);
+    };
     report('working', { action: 'sign-in', triedSignIn: true });
     await new Promise((r) => setTimeout(r, 300));
     press(form.submit);
@@ -541,9 +559,13 @@
       // A sign-in with nothing said: the password isn't known to be wrong.
       await ask('loginResult', { result: needsVerify ? 'verify' : said || created ? 'failed' : 'unclear', error: said }).catch(() => {});
       if (auto() && needsVerify) {
-        if (!globalThis.__jobSignIn?.verifyRetried && (await awaitVerification(document))) {
-          report('working', { action: 'sign-in', verifyRetried: true });
+        // Twice at most: a new email ("Resend") can cancel the link in the
+        // one that arrived just before it.
+        const tries = globalThis.__jobSignIn?.verifyTries || 0;
+        if (tries < 2 && (await awaitVerification(document))) {
+          report('working', { action: 'sign-in', verifyTries: tries + 1 });
           if (form.submit?.isConnected) {
+            form.refill?.();
             press(form.submit);
             return watch(form, false);
           }

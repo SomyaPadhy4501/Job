@@ -15,7 +15,7 @@ const { parseHTML } = require('linkedom');
 const source = fs.readFileSync(path.join(__dirname, '../extension/autofill-codes.js'), 'utf8');
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
-function load({ host = 'acme.wd5.myworkdayjobs.com', body = '<p>Create Account</p>', reply = { opened: true } } = {}) {
+function load({ host = 'acme.wd5.myworkdayjobs.com', body = '<p>Create Account</p>', reply = { opened: true }, speed = 1 } = {}) {
   const { window, document } = parseHTML(`<html><head><title>Careers</title></head><body>${body}</body></html>`);
   if (typeof window.HTMLElement.prototype.attachShadow !== 'function')
     window.HTMLElement.prototype.attachShadow = function () {
@@ -29,7 +29,7 @@ function load({ host = 'acme.wd5.myworkdayjobs.com', body = '<p>Create Account</
     MutationObserver: class {
       observe() {}
     },
-    setTimeout,
+    setTimeout: (fn, ms = 0) => setTimeout(fn, ms / speed),
     clearTimeout,
     chrome: {
       runtime: {
@@ -96,4 +96,37 @@ test('Workday sign-in consumes an already opened link once, then allows a new re
   await tick(20);
   assert.equal(sent.length, 2);
   assert.equal(context.__jobVerify.state, 'opened');
+});
+
+test('a passing failure (a timeout, Gmail busy) doesn’t end the search; one that lasts does, with its words', async () => {
+  let asks = 0;
+  const passing = load({ speed: 200, reply: () => {
+    if (++asks < 4) throw new Error('Couldn\'t reach Gmail. Try again shortly.');
+    return { opened: true };
+  } });
+  passing.context.__jobVerifyAgain(true);
+  await tick(150);
+  assert.equal(asks, 4);
+  assert.equal(passing.context.__jobVerify.state, 'opened');
+
+  let refused = 0;
+  const lasting = load({ speed: 200, reply: () => {
+    refused++;
+    throw new Error('Connect the Gmail account used for your saved job-site login in Alerts & Connectors.');
+  } });
+  lasting.context.__jobVerifyAgain(true);
+  await tick(150);
+  assert.equal(refused, 1, 'asked once');
+  assert.equal(lasting.context.__jobVerify.state, 'unavailable');
+  assert.match(lasting.context.__jobVerify.message, /Connect the Gmail account/);
+
+  let down = 0;
+  const board = load({ speed: 200, reply: () => {
+    down++;
+    throw new Error('Could not reach the job board. Try again in a moment.');
+  } });
+  board.context.__jobVerifyAgain(true);
+  await tick(300);
+  assert.equal(down, 6, 'not forever');
+  assert.equal(board.context.__jobVerify.state, 'unavailable');
 });

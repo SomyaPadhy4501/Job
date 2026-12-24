@@ -367,6 +367,9 @@ const events = [];
 const profileDir = mkdtempSync(join(tmpdir(), 'agent-e2e-'));
 const config = { ...DEFAULTS, profileDir, headless: true, portalUrl, agentToken: 'unused', minIntervalMs: 0 };
 const browser = new Browser(config, 'watch');
+// Never reopened with a window here (a security check's fallback,
+// test/agent-window.test.mjs): the fake pages would be gone with the browser.
+browser.showWindow = async () => false;
 const statuses = [];
 const fakePortal = {
   match: async (jobId) => ({ job: { id: jobId, titleOnly: false }, checks: [], resumes: [{ id: 'sample', readable: true, score: 90 }], pick: { resumeId: 'sample', weak: false } }),
@@ -777,7 +780,8 @@ try {
   const hearQ = q14(/How Did You Hear/);
   assert.ok(hearQ, 'How Did You Hear is asked: ' + JSON.stringify(r14a.questions));
   assert.match(hearQ.label, /\[options: .*Company Career Site/, 'with its options');
-  const bare = (label) => label.replace(/\s*\[(?:options|suggestions):.*\]$/, '');
+  // Without its tags, as the Queue page saves it (web NeedsForm.jsx).
+  const bare = (label) => label.replace(/\s*\[(?:options|suggestions|where):[^\]]*\]/g, '').trim();
   // A question only you answer ("Complete personally"), with its options.
   const authQ = q14(/legally authorized/);
   assert.ok(authQ, 'the work authorization question is asked: ' + JSON.stringify(r14a.questions));

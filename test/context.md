@@ -94,6 +94,7 @@ Agent (`agent/lib/`)
 | `agent-lessons.test.mjs` | Per-site lessons and Queue replies (`lessons.js`) | temp HOME |
 | `agent-rules.test.mjs` | `agent/lib/rules.js` helpers, portal client pacing | temp HOME |
 | `agent-tailor.test.mjs` | Agent tailored-resume handling, and the resume picked on the board's Auto-apply step (`boardChoice`: as it is wins over `"tailor"`; the approved tailored one is used even with tailoring off, and missing it stops the job) | HOME read at import; temp dir |
+| `agent-window.test.mjs` | A security check shown to a browser without a window: one more look in a window (`pipeline.js`, `Browser.showWindow`), the site remembered, no more tries after that, never under auto-apply's job | temp HOME, fake browser |
 | `agent-loop.test.mjs` | `agent/lib/loop.js`: same answer in a page's format, drifted boxes (typed only, no passwords/date parts/choices), repairable marked fields, page revisits (`no_progress`), per-page and time budgets; chrome.js/pipeline.js source checks | pure, no HOME |
 | `agent-poll.test.mjs` | `agent/lib/poll.js`: idle looks at the board's shared slot (counted from the read, spread, cap), busy every 30 s, quiet hours across midnight and zones, `--window` stop; `run.js` source checks (a pass that worked is watched) | pure, no HOME |
 | `agent-service.test.mjs` | `agent/lib/service.js` Linux systemd unit: ExecStart/WorkingDirectory/Environment, restart rules (not on exit 3, which `run.js` uses for nothing-to-run), systemd escaping of spaces, quotes, `%`, `$` | pure |

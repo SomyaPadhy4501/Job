@@ -130,7 +130,7 @@ const STOPS = {
   stuck: (x) =>
     `A page didn't move on${x.pressed ? ` after "${x.pressed}" was pressed` : ''}: ${(x.errors || []).join(' | ') || 'the page showed no message'}.${x.shot ? ` A picture of it is on your computer: ${x.shot}` : ''}`,
   fill_failed: (x) => `The fill didn't run: ${x.report?.message || x.report?.error || 'no answer from the extension'}.`,
-  account_mid_way: () => 'Sign-in needed: the site asked to sign in part-way through the application.',
+  account_mid_way: (x) => `Sign-in needed: the site asked to sign in, or for an emailed code, part-way through the application.${x?.why ? ' ' + x.why : ''}`,
   too_many_pages: () => 'More than 10 pages: finish it yourself.',
   // The fill loop's own stops (lib/loop.js). Nothing was sent in any of them.
   drift: (x) =>
@@ -233,6 +233,8 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     const assist = !sending && config.assist !== false && typeof portal.assist === 'function'
       ? (page, shot) => portal.assist(item.id, page, shot) : null;
     browser.beginNavigation({ assist, lessons, site, sending });
+    // This site showed a security check to a browser without a window before.
+    if (!(resume && !sending) && lessons.get(site)?.window) await browser.showWindow?.();
     await browser.allowAccounts(hosts);
     // A send always starts from a fresh application, as the approval was read.
     if (resume && !sending) browser.use(item.id);
@@ -248,7 +250,18 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
             : `${item.company}: the agent's window is open on ${h}. Sign in there; it waits 15 minutes, then ${sending ? 'sends the application you approved' : 'fills the application'}.`
         )
         .catch(() => {});
-    const reach = resume && !sending ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+    let reach = resume && !sending ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+    // A security check shown to a browser without a window: once more in an
+    // ordinary one (the check itself is never touched), and from then on this
+    // site is opened in a window at once.
+    if (['security_check', 'bot_check'].includes(reach.stop) && (await browser.showWindow?.())) {
+      lessons.update(site, { window: true });
+      await browser.allowAccounts(hosts);
+      await browser.open(firstUrl, item.id);
+      reach = await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+    }
+    // A sign-in or an emailed code asked for part-way.
+    const gate = () => browser.throughAccount({ accounts, hosts, firstUrl, signIn, onWait });
     if (!reach.ok) {
       const a = reach.account || reach;
       // Learned: a failed sign-in isn't repeated here until you say what to do.
@@ -263,11 +276,12 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     }
     if (reach.signedIn) lessons.signInWorked(site, reach.signedIn.by);
     if (reach.fellBack && firstUrl !== postingUrl) lessons.update(site, { postingFirst: true });
-    if (sending) return await sendApproved({ browser, item, finish });
+    if (sending) return await sendApproved({ browser, item, finish, gate });
 
     // AI drafts (config.drafts, on by default) answer open questions; you
     // read and edit them with everything else before it's sent.
-    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist, paused });
+    const all = await browser.fillAll({ resumeId, drafts: drafts ?? config.drafts !== false, assist, paused, gate,
+      typed: lessons.typedNeeded(site), onTyped: (labels) => lessons.typedWorked(site, labels) });
     const fill = combine(all.pages, all.stop);
     const url = browser.current().url();
     if (all.stop !== 'final') {
@@ -276,6 +290,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       const flagged = all.stop === 'stuck' && all.fields?.length;
       // A flagged field the extension also left open keeps what it offered.
       const openAs = (f) => (all.open || []).find((o) => clean(o.label || o.name || '') === clean(f.label)) || f;
+      // Every marked box shows an answer: nothing is missing, the site just
+      // doesn't take it. Said so, instead of asking for an answer it has.
+      const held = flagged && all.fields.every((f) => f.held);
       let questions = [];
       if (all.stop === 'needs_you') questions = openQuestions(all.open);
       else if (flagged) questions = openQuestions(all.fields.map(openAs)).map((q) => ({ ...q, required: true }));
@@ -291,6 +308,8 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
         if (uploadNote && !questions.length) return uploadNote;
         if (all.stop === 'needs_you')
           return `${questions.length} question${questions.length === 1 ? '' : 's'} need you: ${questions.map((q) => (why(q) ? `${q.label} (${why(q)})` : q.label)).join('; ')}`.slice(0, 1000);
+        if (held)
+          return `The site didn't take ${all.fields.length === 1 ? 'an answer' : 'answers'} that ${all.fields.length === 1 ? 'is' : 'are'} already in the form, even typed again with real key presses: ${all.fields.map((f) => `"${f.label}"${f.error ? ` (it says: ${f.error})` : ''}`).join('; ')}. It may want another wording: give a different answer below and send it back${browser.headless ? '' : ', or correct it in the agent’s window'}.`.slice(0, 1000);
         if (flagged)
           return `The page wouldn't go on: it marked ${all.fields.map((f) => `"${f.label}"${f.error ? ` (${f.error})` : ''}`).join('; ')}. Answer below, or fix it in your profile, then send it back.`.slice(0, 1000);
         return (STOPS[all.stop] || (() => all.stop))(all);
@@ -299,7 +318,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
       if (all.stop !== 'needs_you') lessons.problem(site, note);
       // What the stuck-page helper made of it, when it gave up.
       const said = all.helper ? ` The AI helper: ${clean(all.helper).slice(0, 200)}` : '';
-      if (questions.length) await browser.rememberQuestions(item, all.pages, resumeId).catch(() => {});
+      if (questions.length)
+        await browser.rememberQuestions(item, all.pages, resumeId, flagged
+          ? { marked: all.fields.map((f) => ({ id: f.id || '', label: f.label })), tried: all.tried, helper: all.helper } : {}).catch(() => {});
       const told = (uploadNote && questions.length ? uploadNote + '. ' + note + said : note + said).slice(0, 1000);
       return finish({ outcome: 'needs_you', note: told, questions, url, ats: fill?.ats || null, pages: all.pages.length }, 'needs_you', told, questions);
     }
@@ -344,7 +365,7 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
 // exactly what you approved and checks every field (a new required
 // question, a changed form, a CAPTCHA: it stops, nothing sent); Next
 // between pages, and Submit on the last one, are pressed only after that.
-async function sendApproved({ browser, item, finish }) {
+async function sendApproved({ browser, item, finish, gate = null }) {
   const stop = (why, problems = []) => {
     const which = problems.map((p) => `"${clean(p.label).slice(0, 60)}"${p.error ? ` (${clean(p.error).slice(0, 80)})` : ''}`).slice(0, 4);
     const note = `Not sent: ${clean(why).slice(0, 300)}${which.length ? ` ${which.join('; ')}.` : ''} Check it and approve it again, or apply yourself.`.slice(0, 1000);
@@ -378,7 +399,21 @@ async function sendApproved({ browser, item, finish }) {
     if (next?.stop) return stop(STOPS[next.stop]());
     if (next?.advanced) continue;
     if (!next || next.submit) return stop(`couldn't find how to go on from step ${n + 1}.`);
-    const moved = await browser.advance(next);
+    let moved = await browser.advance(next);
+    // The page marked boxes that hold what you approved: typed again, checked
+    // against your approval again, and Next pressed once more.
+    if (moved.stop === 'stuck' && moved.fields?.length) moved = (await browser.retypeApproved({ itemId: item.id, page: n, marked: moved.fields })) || moved;
+    if (moved.stop === 'changed') return stop(moved.message || 'the form isn’t what you approved any more.', moved.problems);
+    // A sign-in or an emailed code part-way: through it, and the next step is
+    // checked against your approval like any other.
+    if (moved.stop === 'account_mid_way' && gate) {
+      const through = await gate();
+      if (through?.state === 'done') {
+        await browser.steady();
+        continue;
+      }
+      if (through?.why) moved = { ...moved, why: through.why };
+    }
     if (moved.stop) return stop(STOPS[moved.stop]?.(moved) || moved.stop);
   }
   return stop('more steps than the application you approved.');
@@ -387,7 +422,7 @@ async function sendApproved({ browser, item, finish }) {
     const s = await browser.submit({ reviewOnly });
     const url = browser.current().url();
     if (s.confirmed) return finish({ outcome: 'submitted', note: `Sent and confirmed (${s.how}).`, url }, 'submitted', `Sent the application you approved; the site confirmed it (${s.how}).`);
-    const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} ${browser.config?.headless ? 'Check your email or the employer’s site to see whether it went through, and finish it there yourself.' : 'Check the agent’s window and finish it yourself.'}`;
+    const note = `Submit ${s.pressed ? 'was pressed' : 'was not pressed'}, but ${s.why} ${(browser.headless ?? browser.config?.headless) ? 'Check your email or the employer’s site to see whether it went through, and finish it there yourself.' : 'Check the agent’s window and finish it yourself.'}`;
     return finish({ outcome: 'needs_you', note, url }, 'needs_you', note);
   }
 }

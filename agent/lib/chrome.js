@@ -1,6 +1,7 @@
 // The agent's browser: a Chrome profile of its own (config.profileDir) with
 // the Job Board extension, headless by default so it never takes over the
-// screen (config.headless false shows a window to watch). The extension is
+// screen (config.headless false shows a window to watch; a site that shows
+// a security check to a browser without one gets a window, showWindow). The extension is
 // connected in this profile once (config.extensionToken does it without a
 // window); it stays that way between runs.
 //
@@ -16,7 +17,11 @@ import { chromium } from 'playwright-core';
 import { log, HOME } from './config.js';
 import { looksLikeCaptcha, securityCheck, atsOf, applyControl, aggregator, identityProvider, botWall } from './rules.js';
 import { TRIES, worthAsking, stuckPage, stepText, usable, refusedBoxes } from './assist.js';
-import { Progress, drifted, repairable, keepLabels, sameAnswer, isSubmitRequest, submitPlan, nextSubmitAction } from './loop.js';
+import { Progress, clean, drifted, repairable, keepLabels, typedOnes, sameMarks, isSubmitRequest, submitPlan, nextSubmitAction } from './loop.js';
+
+// Longer answers are put in at once (still a real input event), with only
+// their last characters typed: key by key, a cover letter takes minutes.
+const TYPE_MAX = 200;
 
 // How long a filled page is given before its boxes are read back: a resume
 // parser or a script that rewrites answers does it in this time.
@@ -213,11 +218,40 @@ export class Browser {
     this.tabs = new Map(); // queue item id -> its tab, kept open for you
     this.key = '';
     this.lastUsed = 0;
+    this.shown = false; // a window though config.headless is on (showWindow)
+    this.autoApplyBusy = false; // auto-apply works in this browser (run.js)
+  }
+
+  // Whether this browser runs without a window now.
+  get headless() {
+    return !!this.config.headless && !this.shown;
+  }
+
+  // A site showed a security check to the browser without a window: the same
+  // browser again, with an ordinary window. The check itself is never touched
+  // (R-A3): most sites don't show one there, and where they do, you can see
+  // it. Stays until the browser closes. False when there is a window already,
+  // when auto-apply is working in this browser (closing it would strand its
+  // job), or on a computer with no screen (a Linux server).
+  async showWindow() {
+    if (!this.headless || this.autoApplyBusy) return false;
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+    const context = this.context;
+    this.shown = true;
+    if (context) {
+      await context.close().catch(() => {});
+      this.context = null;
+      this.page = null;
+      this.tabs.clear();
+      releaseLock();
+    }
+    log('window opened: this site checks a browser without one');
+    return true;
   }
 
   async start() {
     if (this.context) return this.context;
-    const c = this.config;
+    const c = { ...this.config, headless: this.headless };
     claimLock(this.owner);
     mkdirSync(c.profileDir, { recursive: true });
     if (!existsSync(c.extensionDir)) throw new Error(`No extension at ${c.extensionDir}.`);
@@ -366,6 +400,25 @@ export class Browser {
     await page.bringToFront().catch(() => {});
   }
 
+  // Runs `press` with what our extension draws on the page (its panel, its
+  // notices) out of the way. The panel grows with the form until it covers
+  // Workday's Save and Continue: clicks landed on it, and the agent took it
+  // for the site's own overlay.
+  async withoutPanel(press) {
+    const aside = async (on) => {
+      try {
+        const sw = await this.worker();
+        await sw.evaluate((a) => globalThis.agentAside?.(a), { url: this.current().url(), on });
+      } catch {}
+    };
+    await aside(true);
+    try {
+      return await press();
+    } finally {
+      await aside(false);
+    }
+  }
+
   // What the page says about itself: a closed posting, or one you already applied to.
   async pageState() {
     const texts = [];
@@ -380,14 +433,14 @@ export class Browser {
 
   // `summary`: also collect this step's items for the approval summary
   // (`page`: the step, from 0).
-  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [], attach = [] } = {}) {
+  async fill({ resumeId = '', drafts = false, summary = false, page: step = 0, assist = [], attach = [], redo = [] } = {}) {
     const page = this.current();
     const sw = await this.worker();
     // A form drawn after load (Ashby, Lever) needs a moment to appear.
     let report = null;
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
-      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step, assist, attach });
+      report = await sw.evaluate((a) => globalThis.agentFill(a), { url: page.url(), resumeId, drafts, summary, page: step, assist, attach, redo });
       if (report?.ok || !['no_form', 'no_script', 'page_changed'].includes(report?.error)) break;
       // The page was still drawing itself (or moved on) under the fill: wait
       // for it to stop, then fill it again.
@@ -580,7 +633,7 @@ export class Browser {
     let pressed = false;
     let resubmitted = false;
     try {
-      const cover = await inspectCover();
+      const cover = await this.withoutPanel(inspectCover);
       const methods = submitPlan(cover);
       if (!methods.length) {
         return { pressed: false, confirmed: false, why: 'Something is covering the Submit button.' };
@@ -588,7 +641,7 @@ export class Browser {
       for (let i = 0; i < methods.length; i++) {
         const how = methods[i];
         try {
-          await pressBy(how);
+          await this.withoutPanel(() => pressBy(how));
           pressed = true;
           tried.push(how);
           log('submit pressed', how, cover.id || '', before);
@@ -630,7 +683,7 @@ export class Browser {
             if (g.codesFilled) {
               resubmitted = true;
               await page.waitForTimeout(500);
-              await pressBy(how).catch(() => {});
+              await this.withoutPanel(() => pressBy(how)).catch(() => {});
               log('submit pressed again with the emailed code', before);
             }
             continue;
@@ -834,7 +887,7 @@ export class Browser {
     const host = new URL(page.url()).hostname;
     if (signIn === 'hold') return { state: 'held', host, url: page.url() };
     // Headless: there is no window to sign in yourself, so nobody is waited for.
-    if (signIn === 'self' && this.config.headless) return { state: 'no_window', host, url: page.url() };
+    if (signIn === 'self' && this.headless) return { state: 'no_window', host, url: page.url() };
     if (signIn === 'self') {
       await this.allowAccounts([]).catch(() => {});
       await this.ensureVisible();
@@ -847,7 +900,7 @@ export class Browser {
       }
       return { state: 'failed', host, url: page.url(), verify: g.verify, why: "You didn't sign in within 15 minutes.", pageSays: (await this.errors()).join(' | ') };
     }
-    if (!accounts) return { state: 'needs_account', host, verify: g.verify, headless: !!this.config.headless };
+    if (!accounts) return { state: 'needs_account', host, verify: g.verify, headless: this.headless };
     if (!hosts.includes(host)) {
       if (!this.sameApplication(host, firstUrl)) return { state: 'needs_account', host, why: `The sign-in is on ${host}, which isn't this application's site.` };
       hosts.push(host);
@@ -910,7 +963,7 @@ export class Browser {
         if (!toldYou && !(await this.errors()).length && (await pressOurselves()))
           return { state: 'done', url: page.url(), by: 'extension' };
         // Headless: no window to hand it to. Its words go to you instead.
-        if (this.config.headless)
+        if (this.headless)
           return { state: 'failed', host, url: page.url(), verify: g.verify, why: `${s.message || 'The extension couldn’t sign in.'} The agent runs without a window, so it couldn't hand the sign-in to you.`, pageSays: (await this.errors()).join(' | ').slice(0, 300), by: 'extension' };
         until = Math.min(longest, Math.max(until, s.until || Date.now() + 8 * 60_000));
         if (!toldYou) {
@@ -937,7 +990,11 @@ export class Browser {
       why:
         s.state === 'your-turn'
           ? `${s.message || 'The extension couldn’t sign in.'} You didn't sign in in the agent's window in time.`
-          : s.message || (verifying ? 'Waiting for the email verification.' : 'Still on the sign-in step (the extension didn’t act on it).'),
+          : g.codes && !g.codesFilled && s.codeMessage
+            ? `The site emailed a code, but it couldn’t be read: ${s.codeMessage}`
+            : g.codes && !g.codesFilled && s.code === 'none'
+              ? 'The site asks for an emailed code, and no email with one arrived in your connected Gmail.'
+              : s.message || (verifying ? 'Waiting for the email verification.' : 'Still on the sign-in step (the extension didn’t act on it).'),
       // What the site itself said (a wrong password, a locked account…): the
       // agent's form for you starts from it, and lessons.js keeps it.
       pageSays: (await this.errors()).join(' | ').slice(0, 300),
@@ -970,7 +1027,7 @@ export class Browser {
     await button.scrollIntoViewIfNeeded().catch(() => {});
     const box = await button.boundingBox().catch(() => null);
     if (!box) return false;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await this.withoutPanel(() => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2));
     return true;
   }
 
@@ -1050,7 +1107,7 @@ export class Browser {
       if (!same) return blocked;
       tried.push('click: ' + action.text);
       const popup = action.newTab ? page.waitForEvent('popup', { timeout: 5000 }).catch(() => null) : null;
-      if (!(await clickControl(page, action, phase).catch(() => false))) return blocked;
+      if (!(await this.withoutPanel(() => clickControl(page, action, phase)).catch(() => false))) return blocked;
       if (popup) {
         const tab = await popup;
         if (!tab) return blocked;
@@ -1090,7 +1147,7 @@ export class Browser {
     const state = await this.pageState();
     if (state) return { ok: false, stop: state };
     const url = this.current().url();
-    if (await this.botWall()) return { ok: false, stop: 'bot_check', url, headless: !!this.config.headless };
+    if (await this.botWall()) return { ok: false, stop: 'bot_check', url, headless: this.headless };
     const provider = identityProvider(url) || this.entryBlocker?.provider;
     if (provider) return { ok: false, stop: 'identity_sign_in', url, provider };
     const result = { ok: false, stop: 'no_form', url };
@@ -1228,7 +1285,7 @@ export class Browser {
       if (await this.botWall()) {
         // A passive browser check can clear by itself. Never interact with it.
         await this.current().waitForTimeout(6000);
-        if (await this.botWall()) return { ok: false, stop: 'bot_check', url: this.current().url(), headless: !!this.config.headless };
+        if (await this.botWall()) return { ok: false, stop: 'bot_check', url: this.current().url(), headless: this.headless };
       }
       await this.declineCookies();
       if (aggregator(this.current().url())) {
@@ -1301,7 +1358,9 @@ export class Browser {
   }
 
   // A URL alone cannot distinguish Workday steps or a new login session.
-  async rememberQuestions(item, pages, resumeId) {
+  // `stuck`: what the page marked and what was tried on it ({ marked, tried,
+  // helper }), so the next try doesn't repeat it.
+  async rememberQuestions(item, pages, resumeId, stuck = {}) {
     const page = this.current();
     const last = pages.at(-1);
     if (!last || this.tabs.get(item.id) !== page) return;
@@ -1312,6 +1371,7 @@ export class Browser {
     this.pauses.set(page, {
       id: item.id, jobId: item.jobId, url: item.applyUrl, signature, frame, documentId,
       previous: pages.slice(0, -1), interrupted: last, resumeId: last.resumeId || resumeId,
+      marked: stuck.marked || [], tried: stuck.tried || [], helper: stuck.helper || '',
     });
   }
 
@@ -1418,9 +1478,10 @@ export class Browser {
         const matches = e.id ? reported.filter((f) => f.id === e.id) : [];
         const field = matches.length === 1 ? matches[0] : null;
         const error = (e.error || '').slice(0, 200);
-        if (!field?.label) return { label: e.label.slice(0, 300), error };
+        const id = e.id || '';
+        if (!field?.label) return { id, label: e.label.slice(0, 300), error };
         const { label, type, kind, options, searched } = field;
-        return { label, type, kind, options, searched, error };
+        return { id, label, type, kind, options, searched, error };
       })
       .filter((e) => e.label && !seen.has(e.label.toLowerCase()) && seen.add(e.label.toLowerCase()))
       .slice(0, 10);
@@ -1464,7 +1525,10 @@ export class Browser {
     return { ...result, loop };
   }
 
-  async fillPages({ resumeId = '', drafts = false, maxPages = 10, assist = null, paused = null, progress } = {}) {
+  // `typed`: this site's questions that notice an answer only when it's typed
+  // with real key presses (lessons.js); `onTyped(labels)` learns more of them.
+  // `gate`: goes through a sign-in or emailed-code step met part-way.
+  async fillPages({ resumeId = '', drafts = false, maxPages = 10, assist = null, paused = null, progress, typed = [], onTyped = null, gate = null } = {}) {
     const pages = paused ? [...paused.previous] : [];
     let helper = '';
     // A fill that didn't run, or the budget ran out: its stop.
@@ -1486,12 +1550,16 @@ export class Browser {
       // the steps it tried.
       const helped = [];
       const attached = [];
-      const tried = [];
+      // Going on from a page that was stuck: the boxes it marked take your
+      // newer answers, and what was tried there isn't tried again.
+      const back = n === paused?.previous.length ? paused : null;
+      const redo = back?.marked || [];
+      const tried = [...(back?.tried || [])];
       const fillPage = async () => {
         const over = progress.act();
         if (over) return { ok: false, budget: over };
         return hasForm
-          ? this.fill({ resumeId, drafts, summary: true, page: n, assist: helped, attach: attached })
+          ? this.fill({ resumeId, drafts, summary: true, page: n, assist: helped, attach: attached, redo })
           : { ok: true, url: this.current().url(), ats: atsOf(this.current().url()), fields: [], items: [], status: 'Nothing to fill on this page.' };
       };
       let report = await fillPage();
@@ -1548,7 +1616,17 @@ export class Browser {
       pages.push(report);
       if (open.length) {
         await this.savePage();
-        return { ok: true, pages, stop: 'needs_you', open, helper };
+        return { ok: true, pages, stop: 'needs_you', open, helper, tried };
+      }
+      // Boxes known not to notice filled-in text (this page marked them
+      // before, or this site did on another application): typed at once,
+      // instead of finding out again from a Next that doesn't move.
+      const first = typedOnes([...redo, ...typed], report.fields);
+      if (first.length) {
+        const over = progress.act();
+        if (over) return { ok: true, pages, stop: over, page: where.name };
+        progress.repaired('typed', first.map((f) => f.label));
+        await this.retype(first, first);
       }
       // Answers the site changed after the fill are put back, or it stops.
       const held = await this.holdValues(report, progress);
@@ -1568,7 +1646,8 @@ export class Browser {
       // Next didn't move it and the page marked fields: fill the page again
       // and type the answers it had for them, once, before anything else.
       // (A page that empties a box on Next, or wants it typed, often only
-      // needs that.)
+      // needs that.) A box that already shows the answer is typed again too:
+      // Humana's salary box showed "130000" while Workday called it empty.
       if (moved.stop === 'stuck' && moved.fields?.length) {
         progress.repaired('next', moved.fields.map((f) => f.label));
         const fix = repairable(moved.fields, report.fields);
@@ -1576,21 +1655,23 @@ export class Browser {
         if (!again?.ok) return failed(again);
         report = keepLabels(report, again);
         pages[pages.length - 1] = report;
-        for (const f of fix) {
-          const was = await this.values();
-          // A page's own format of the same answer ("(202) 555-0100") is left as it is.
-          if (f.id in was && !sameAnswer(was[f.id], f.value)) await this.typeInto(f.id, f.value, f.label);
-        }
+        const again2 = await this.retype(moved.fields, fix);
         if (!openOf(report).length) {
           next = await this.nextOrNavigate(tried);
           if (next?.stop) return { ok: true, pages, stop: next.stop };
           if (next?.advanced) continue;
           if (!next || next.submit) return { ok: true, pages, stop: 'final' };
           moved = await press(next);
+          // Typing was all it took: this site's boxes are typed at once next time.
+          if (moved.stop !== 'stuck' && again2.length) onTyped?.(again2);
         }
       }
+      // The same boxes marked again after the helper already gave up on them:
+      // it isn't asked the same thing twice.
+      const gaveUp = back?.helper && sameMarks(back.marked, moved.fields);
+      if (gaveUp) helper = back.helper;
       // Still not moving: the helper looks at what's in the way.
-      while (assist && moved.stop === 'stuck' && tried.length < TRIES) {
+      while (assist && !gaveUp && moved.stop === 'stuck' && tried.length < TRIES) {
         const step = await this.askHelper(assist, { problem: 'stuck', report, errors: moved.errors, fieldErrors: moved.fields, tried });
         if (!step.type) {
           helper = step.why || helper;
@@ -1608,6 +1689,8 @@ export class Browser {
           report = await fillPage();
           if (!report?.ok) return failed(report);
           pages[pages.length - 1] = report;
+        } else if (step.type === 'retype') {
+          await this.retype((moved.fields || []).filter((f) => clean(f.label) === clean(step.field)), typedOnes([step.field], report.fields));
         } else {
           await this.pressButton(step.button);
           await this.settle(1200);
@@ -1623,9 +1706,20 @@ export class Browser {
         if (!next || next.submit) return { ok: true, pages, stop: 'final' };
         moved = await press(next);
       }
+      // A sign-in, or a code the site emailed, part-way: through it as at the
+      // start, then on. Only to a page not seen yet: one the application went
+      // back to would be listed twice in what you approve.
+      if (moved.stop === 'account_mid_way' && gate) {
+        const through = await gate();
+        if (through?.state === 'done') {
+          await this.settle();
+          await this.steady();
+          if (!progress.visits.has((await this.pageKey()).key)) continue;
+        } else if (through?.why) moved = { ...moved, why: through.why };
+      }
       if (moved.stop) {
         if (moved.stop === 'stuck') await this.savePage();
-        return { ok: true, pages, ...moved, helper };
+        return { ok: true, pages, ...moved, helper, tried };
       }
     }
     return { ok: true, pages, stop: 'too_many_pages' };
@@ -1692,18 +1786,23 @@ export class Browser {
       if (!(await box.count().catch(() => 0))) continue;
       try {
         const page = this.current();
-        const clicked = await box.click({ timeout: 3000 }).then(
-          () => true,
-          () => false
-        );
-        if (!clicked) {
-          await box.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
-          const at = await box.boundingBox().catch(() => null);
-          if (at) await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
-        }
-        await box.focus({ timeout: 3000 }).catch(() => {});
+        await this.withoutPanel(async () => {
+          const clicked = await box.click({ timeout: 3000 }).then(
+            () => true,
+            () => false
+          );
+          if (!clicked) {
+            await box.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+            const at = await box.boundingBox().catch(() => null);
+            if (at) await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+          }
+          await box.focus({ timeout: 3000 }).catch(() => {});
+        });
         await page.keyboard.press('ControlOrMeta+A').catch(() => {});
-        await page.keyboard.type(String(value), { delay: 60 });
+        const text = [...String(value)];
+        const at = text.length > TYPE_MAX ? text.length - 3 : 0;
+        if (at) await page.keyboard.insertText(text.slice(0, at).join(''));
+        await page.keyboard.type(text.slice(at).join(''), { delay: 60 });
         await page.keyboard.press('Tab');
         return true;
       } catch (err) {
@@ -1712,6 +1811,41 @@ export class Browser {
       }
     }
     return false;
+  }
+
+  // The boxes the page marked, typed again with real key presses: with the
+  // fill's answer (`known`, from its report), else with what the box itself
+  // shows. Text set by a script can be on the screen while the site's own
+  // state never got it; typing it is what a person would do. Never an empty
+  // box, a list or a search box. The labels typed.
+  async retype(marked = [], known = []) {
+    const done = [];
+    for (const m of marked) {
+      const k = known.find((x) => (m.id && x.id === m.id) || clean(x.label).toLowerCase() === clean(m.label).toLowerCase());
+      const holds = await this.values();
+      const id = m.id || k?.id;
+      if (!id || !(id in holds)) continue;
+      // The report cuts a long answer short: when the box shows the same
+      // answer, it's typed whole from there.
+      const same = clean(holds[id]).startsWith(clean(k?.value));
+      const value = clean(k?.value) && !same ? k.value : holds[id];
+      if (clean(value) && (await this.typeInto(id, value, m.label))) done.push(m.label);
+    }
+    if (done.length) log('typed again', done.length, 'marked');
+    return done;
+  }
+
+  // Sending an approved application, a page marked boxes that hold exactly
+  // what you approved: they're typed again, the whole step is checked against
+  // your approval once more, and Next is pressed once more. Null when there
+  // was nothing to type; { stop: 'changed', ... } when the check differs.
+  async retypeApproved({ itemId, page, marked = [] }) {
+    if (!(await this.retype(marked)).length) return null;
+    await this.settle(600);
+    const r = await this.checkApproved({ itemId, page });
+    if (!r?.ok) return { stop: 'changed', message: r?.message || '', problems: r?.problems || [] };
+    const next = await this.nextButton();
+    return next && !next.submit ? this.advance(next) : null;
   }
 
   // Every typed box's value by id (no passwords, files or choices): read
@@ -1812,11 +1946,14 @@ export class Browser {
   async jpeg() {
     const page = this.current();
     const mask = page.frames().map((f) => f.locator('input[type=password],input[autocomplete=one-time-code],input[autocomplete^="cc-"],iframe'));
-    for (const quality of [60, 40, 25]) {
-      const buf = await page.screenshot({ type: 'jpeg', quality, mask, fullPage: false, timeout: 10_000 });
-      if (buf.length < 880 * 1024) return buf.toString('base64');
-    }
-    throw new Error('the screenshot is too large');
+    // Without our panel, which would hide the form's own message from the helper.
+    return this.withoutPanel(async () => {
+      for (const quality of [60, 40, 25]) {
+        const buf = await page.screenshot({ type: 'jpeg', quality, mask, fullPage: false, timeout: 10_000 });
+        if (buf.length < 880 * 1024) return buf.toString('base64');
+      }
+      throw new Error('the screenshot is too large');
+    });
   }
 
   // Field recovery may only dismiss a blocking dialog. Moving forward
@@ -1833,7 +1970,7 @@ export class Browser {
     try {
       const matches = list.filter((x) => x.text.toLowerCase() === text.toLowerCase());
       if (matches.length !== 1 || !(await this.canAssist())) return false;
-      const ok = await clickControl(page, matches[0], 'dialog').catch(() => false);
+      const ok = await this.withoutPanel(() => clickControl(page, matches[0], 'dialog')).catch(() => false);
       if (ok) await this.settle();
       return ok;
     } finally {
@@ -1849,13 +1986,30 @@ export class Browser {
   // move the page: a normal click, a mouse press where the button is (on
   // whatever lies over it), and the button's own click() in the page.
   async advance(next, reported = []) {
+    return this.withoutPanel(() => this.pressNext(next, reported));
+  }
+
+  async pressNext(next, reported = []) {
     const page = this.current();
     const before = await this.signature();
+    // Fields newly marked wrong, and still marked a few looks later: the press
+    // reached the site and this is its answer. Pressing again another way, or
+    // waiting longer, only costs time.
+    const marks = async () => JSON.stringify((await this.fieldErrors()).map((f) => [f.label, f.error]));
+    const marked = await marks();
+    let answered = false;
     const movedWithin = async (ms) => {
       const until = Date.now() + ms;
+      let seen = 0;
       while (Date.now() < until) {
         await page.waitForTimeout(800);
         if ((await this.signature()) !== before) return true;
+        const now = await marks();
+        seen = now !== '[]' && now !== marked ? seen + 1 : 0;
+        if (seen >= 4) {
+          answered = true;
+          return false;
+        }
       }
       return false;
     };
@@ -1885,11 +2039,14 @@ export class Browser {
         log('next pressed', how);
         break;
       }
+      if (answered) break;
     }
     if (!moved) {
       log('next did not move', next.text, tried.join('; '));
       // Why it stayed: the fields the page marked, with their messages.
-      const fields = await this.fieldErrors(reported);
+      const holds = await this.values();
+      // `held`: the box shows an answer though the page calls it empty or wrong.
+      const fields = (await this.fieldErrors(reported)).map((f) => (f.id && clean(holds[f.id]) ? { ...f, held: true } : f));
       const errors = [...new Set([...fields.map((f) => `${f.label}: ${f.error}`), ...(await this.errors())])].slice(0, 8);
       // A picture of it, on this computer only, to see what the page showed.
       let shot = '';
@@ -1931,13 +2088,27 @@ export class Browser {
   }
 
   // { ok, final } or { ok: false, message, problems }.
-  async checkApproved({ itemId, page: step = 0 } = {}) {
+  // An answer you changed before approving, over the one the site's own draft
+  // brought back: typed again with real keys (the site may not have noticed
+  // the change, and would send the old answer), then the step is checked once
+  // more, with nothing replaced this time.
+  async checkApproved({ itemId, page = 0 } = {}) {
+    const r = await this.checkStep({ itemId, page, retypes: true });
+    if (!r?.ok || !r.replaced?.length) return r;
+    const typed = await this.retype(r.replaced);
+    if (typed.length < r.replaced.length)
+      return { ok: false, message: 'an answer you changed couldn’t be typed in.', problems: r.replaced.filter((x) => !typed.includes(x.label)) };
+    await this.settle(600);
+    return this.checkStep({ itemId, page });
+  }
+
+  async checkStep({ itemId, page: step = 0, retypes = false } = {}) {
     const page = this.current();
     const sw = await this.worker();
     let r = null;
     for (let i = 0; i < 5; i++) {
       await page.bringToFront().catch(() => {});
-      r = await sw.evaluate((a) => globalThis.agentCheck(a), { url: page.url(), itemId, page: step });
+      r = await sw.evaluate((a) => globalThis.agentCheck(a), { url: page.url(), itemId, page: step, retypes });
       if (r?.ok || !['no_form', 'no_script', 'page_changed'].includes(r?.error)) break;
       // The step was still drawing itself under the check (Workday's My
       // Experience): wait for it to stop, then type and check it again, as
@@ -1954,6 +2125,7 @@ export class Browser {
 
   async close() {
     await this.context?.close().catch(() => {});
+    this.shown = false;
     this.context = null;
     this.tabs.clear();
     releaseLock();

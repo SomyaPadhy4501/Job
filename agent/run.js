@@ -115,6 +115,8 @@ async function pass() {
   busy = isBusy(q, Date.now(), config.approvalWatchMs);
   // Its windows aren't the agent's tabs: the browser stays open for them.
   if (auto.moving > 0 && browser.context) browser.lastUsed = Date.now();
+  // Nor may the browser be reopened with a window under them (showWindow).
+  browser.autoApplyBusy = auto.moving > 0 || auto.ready > 0;
   const todo = [...items.filter((i) => i.status === 'approved'), ...items.filter((i) => i.status === 'queued')].slice(0, config.maxPerPass);
   if (!todo.length && !(auto.ready > 0)) return 0;
   if (lockHolder()) {

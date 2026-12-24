@@ -17,6 +17,7 @@
 (() => {
   const USED = 'gmailUsed';
   const VERIFY = /verif|activat|confirm/i;
+  const LOAD_MS = 15_000;
   // A link that changes your mail settings or application is never opened.
   const NOT_VERIFY = /unsubscri|opt-?out|preference|withdraw|decline|delete|remove|cancel/i;
 
@@ -67,7 +68,9 @@
   }
 
   // Opens this company's Workday verification link in a background tab and
-  // closes it shortly after it loads. The page never sees the link.
+  // closes it shortly after it loads. The page never sees the link. Answers
+  // once the tab has loaded (or after LOAD_MS): the sign-in is tried again
+  // next, and the site must have seen the link by then.
   // `other` (any site but Workday): { domains, hosts, company }: mail from
   // the page's own domains, a link only to the page's own hosts.
   async function openVerifyLink(request, tenant, other = null) {
@@ -93,13 +96,19 @@
     const tab = await chrome.tabs.create({ url: url.href, active: false });
     await markUsed(r.messageId);
     const close = () => chrome.tabs.remove(tab.id).catch(() => {});
-    const listener = (id, info) => {
-      if (id !== tab.id || info.status !== 'complete') return;
-      chrome.tabs.onUpdated.removeListener(listener);
-      setTimeout(close, 10000);
-    };
-    chrome.tabs.onUpdated.addListener(listener);
     setTimeout(close, 60000);
+    await new Promise((done) => {
+      const listener = (id, info) => {
+        if (id !== tab.id || info.status !== 'complete') return;
+        chrome.tabs.onUpdated.removeListener(listener);
+        setTimeout(close, 10000);
+        done();
+      };
+      chrome.tabs.onUpdated.addListener(listener);
+      // Loaded before the listener was there.
+      Promise.resolve(chrome.tabs.get?.(tab.id)).then((t) => t?.status === 'complete' && listener(tab.id, t), () => {});
+      setTimeout(done, LOAD_MS);
+    });
     return true;
   }
 

@@ -7,6 +7,10 @@
 //! Gemini may only:
 //! - choose, in a field the user already answered (`intended`), the choice
 //!   that means their answer;
+//! - retype, in a box that already shows the user's answer while the page says
+//!   it is empty or wrong (Workday not noticing filled-in text): the agent
+//!   types that same answer again with real key presses. The model never sees
+//!   or says the answer;
 //! - attach, on an empty unrecognized file upload box whose section, heading,
 //!   instructions and screenshot clearly ask for the candidate's resume/CV;
 //! - press a button the page shows that isn't a final Submit (or Apply,
@@ -37,6 +41,10 @@ pub const MAX_FIELDS: usize = 40;
 pub const MAX_BUTTONS: usize = 30;
 pub const MAX_ERRORS: usize = 10;
 pub const MAX_TRIED: usize = 10;
+/// Boxes typed into (never a list, a choice, a tick box or an upload).
+const TYPED: &[&str] = &[
+    "", "text", "textarea", "number", "tel", "email", "url", "search",
+];
 /// The function a Live model calls with its step.
 pub const FUNCTION: &str = "next_step";
 
@@ -52,6 +60,9 @@ pub struct FieldSeen {
     pub value: String,
     /// The user's own answer the list didn't take as worded.
     pub intended: String,
+    /// The box holds the user's answer. For a private one (pay, visa, ...)
+    /// only this is sent, never `value`.
+    pub filled: bool,
     /// Why the fill left it ("Not in this list", "This field is required").
     pub reason: String,
     pub required: bool,
@@ -85,6 +96,10 @@ pub enum Step {
     Choose {
         field: String,
         value: String,
+        why: String,
+    },
+    Retype {
+        field: String,
         why: String,
     },
     Attach {
@@ -136,6 +151,7 @@ pub fn clean(mut s: Stuck) -> Stuck {
                 .collect(),
             value: cut(&f.value, 200),
             intended: cut(&f.intended, 200),
+            filled: f.filled,
             reason: cut(&f.reason, 200),
             required: f.required,
             step: cut(&f.step, 120),
@@ -185,6 +201,10 @@ its buttons, and the steps already tried. Name ONE next step, by calling next_st
 - choose: only for a field that has an \"intended\" answer (the candidate's own answer \
 the list didn't take as worded): pick the choice that means the same, copied exactly \
 from its choices or from the screenshot.\n\
+- retype: only for a typed field with \"filled\": true that the page's errors name: the \
+box already holds the candidate's own answer but the site didn't register it (it says the \
+field is required or empty). The agent types the same answer again. Prefer this over \
+give_up for such a field, whatever it asks (pay and visa too). Never say what the answer is.\n\
 - attach: only for an empty file/drop upload box whose section heading, hint text or \
 screenshot clearly asks for the candidate's resume or CV (even if it also allows optional \
 other attachments, like \"Resume/CV/Other Attachments\"): set target to \"resume\". Never \
@@ -194,7 +214,7 @@ uploads.\n\
 dismiss a notice, or move on when nothing is left to fill. Never a button that submits, \
 sends, applies, withdraws, deletes, cancels or signs out.\n\
 - give_up: when the page needs an answer only the candidate can give (a field with no \
-intended answer, an agreement, sponsorship, pay), a non-resume file upload, a CAPTCHA, a \
+intended answer that isn't filled, an agreement, sponsorship, pay), a non-resume file upload, a CAPTCHA, a \
 sign-in, or when the steps already tried didn't help. A field with an intended answer (a \
 start date from the candidate's profile, say) is not one of those: the agent types it. \
 Name the step/section/row and say plainly what the candidate must do, in one sentence.\n\
@@ -222,8 +242,8 @@ fn step_schema() -> Value {
         "type": "OBJECT",
         "required": ["type", "why"],
         "properties": {
-            "type": { "type": "STRING", "enum": ["choose", "attach", "click", "give_up"] },
-            "field": { "type": "STRING", "description": "choose/attach: the field's label, as given" },
+            "type": { "type": "STRING", "enum": ["choose", "retype", "attach", "click", "give_up"] },
+            "field": { "type": "STRING", "description": "choose/retype/attach: the field's label, as given" },
             "value": { "type": "STRING", "description": "choose: the choice, copied exactly" },
             "target": { "type": "STRING", "enum": ["resume"], "description": "attach: always \"resume\"" },
             "button": { "type": "STRING", "description": "click: the button's text, as given" },
@@ -311,6 +331,25 @@ pub fn check(raw: &Value, s: &Stuck) -> Step {
             Step::Choose {
                 field: f.label.clone(),
                 value,
+                why,
+            }
+        }
+        "retype" => {
+            let label = squash(&text("field"));
+            let Some(f) = s.fields.iter().find(|f| squash(&f.label) == label) else {
+                return refuse("a field the page doesn't have");
+            };
+            if !TYPED.contains(&f.kind.as_str()) {
+                return refuse("not a box to type in");
+            }
+            if !f.filled {
+                return refuse("a box with no answer of yours in it");
+            }
+            if tried.contains(&squash(&format!("retype: {}", f.label))) {
+                return refuse("a step already tried");
+            }
+            Step::Retype {
+                field: f.label.clone(),
                 why,
             }
         }
@@ -469,6 +508,48 @@ mod tests {
         ));
         assert!(parse_text("```json\n{\"type\":\"give_up\",\"why\":\"x\"}\n```", &s).is_some());
         assert!(parse_text("nope", &s).is_none());
+    }
+
+    #[test]
+    fn retype_only_a_filled_typed_box_once() {
+        let field = |label: &str, kind: &str, filled: bool| FieldSeen {
+            label: label.into(),
+            kind: kind.into(),
+            filled,
+            required: true,
+            ..Default::default()
+        };
+        let mut s = clean(Stuck {
+            problem: "stuck".into(),
+            errors: vec!["What are your salary expectations?: required".into()],
+            fields: vec![
+                field("What are your salary expectations?*", "textarea", true),
+                field("Why us?", "textarea", false),
+                field("Work authorization", "combo", true),
+            ],
+            ..Default::default()
+        });
+        let step = |s: &Stuck, name: &str| {
+            check(
+                &json!({"type":"retype","field":name,"why":"Not registered"}),
+                s,
+            )
+        };
+        assert_eq!(
+            step(&s, "What are your salary expectations?"),
+            Step::Retype {
+                field: "What are your salary expectations?*".into(),
+                why: "Not registered".into()
+            }
+        );
+        for name in ["Why us?", "Work authorization", "Something else"] {
+            assert!(matches!(step(&s, name), Step::GiveUp { .. }), "{name}");
+        }
+        s.tried = vec!["retype: What are your salary expectations?*".into()];
+        assert!(matches!(
+            step(&s, "What are your salary expectations?*"),
+            Step::GiveUp { .. }
+        ));
     }
 
     #[test]

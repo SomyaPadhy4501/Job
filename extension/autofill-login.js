@@ -112,32 +112,42 @@
   }
   // Auto-apply: waits for the verification link to be opened from Gmail
   // (autofill-codes.js), pressing the page's "Resend verification" once
-  // if nothing came. True once it was opened.
+  // if nothing came within RESEND_AFTER_MS: a retry hours later finds the
+  // account's first email too old to use, and only a new one helps. True
+  // once a link was opened.
+  const RESEND_AFTER_MS = 40_000;
   async function awaitVerification(scope) {
     report('verifying', { message: 'Waiting for the verification email (opened from Gmail)…' });
     globalThis.__jobVerifyAgain?.(true);
     let resent = false;
-    for (const until = Date.now() + 400_000; Date.now() < until; await sleep(1000)) {
+    const started = Date.now();
+    for (const until = started + 400_000; Date.now() < until; await sleep(1000)) {
       const v = globalThis.__jobVerify;
       if (v?.state === 'opened') {
         v.consumed = true;
-        await sleep(9000); // the link's page, in a background tab, verifies the account
+        await sleep(6000); // the link's page has loaded (gmail.js): the site needs a moment to mark the account
         report('working', { verified: true });
         return true;
       }
       if (v?.state === 'unavailable') return false;
-      if (v?.state === 'none') {
-        if (resent) return false;
+      const none = v?.state === 'none';
+      if (none && resent) return false;
+      if (none || (!resent && Date.now() - started > RESEND_AFTER_MS)) {
         const panel = document.querySelector('[data-automation-id="signInContent"]') || scope;
         const again = [...(panel || document).querySelectorAll('a,button,[role="button"]')].find((b) =>
           visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
           /resend|send (?:it |the email |a new (?:link|email) )?again|request (?:a )?(?:new )?verification/i.test(b.textContent || '')
         );
-        if (!again) return false;
+        if (!again) {
+          if (none) return false;
+          continue;
+        }
         resent = true;
-        again.click();
+        press(again, panel);
         await sleep(3000);
-        globalThis.__jobVerifyAgain?.(true);
+        // A search still going finds this email too; one that just opened a
+        // link must not be thrown away for another.
+        if (!['looking', 'opened'].includes(globalThis.__jobVerify?.state)) globalThis.__jobVerifyAgain?.(true);
       }
     }
     return false;
@@ -258,6 +268,7 @@
     if (!note) {
       const host = document.createElement('div');
       const root = host.attachShadow({ mode: 'closed' });
+      (globalThis.__jobHosts ||= new Set()).add(host); // steps aside for the agent (autofill.js)
       const style = document.createElement('style');
       style.textContent =
         ':host{all:initial;position:fixed;left:20px;bottom:20px;z-index:2147483647}' +
@@ -289,6 +300,7 @@
     note.box.replaceChildren(title, p, ...buttons, close);
   }
   function hide() {
+    globalThis.__jobHosts?.delete(note?.host);
     note?.host.remove();
     note = null;
   }
@@ -323,12 +335,19 @@
     if (el) el.style.outline = '3px solid #0a65cc';
   }
 
+  // Puts the login back into boxes Workday emptied after a refused sign-in
+  // (once the email is verified, the same login is pressed again).
+  let refill = () => {};
   async function signIn(panel, email, password) {
     if (!(await verifiedFirst(panel))) return;
     const creds = await credentials();
     if (!creds || !panel.isConnected) return;
     set(email, creds.email || '');
     set(password, creds.password);
+    refill = () => {
+      if (!email.value) set(email, creds.email || '');
+      if (!password.value) set(password, creds.password);
+    };
     const button = $(panel, 'signInSubmitButton');
     if (!button) return;
     // Auto-apply's run (autoapply.js): press it, unless it failed here before.
@@ -374,6 +393,7 @@
       if (gone) {
         clearInterval(timer);
         hide();
+        refill = () => {};
         await ask('loginResult', { result: 'ok' }).catch(() => {});
         if (auto()) report('signed-in');
         return;
@@ -390,10 +410,16 @@
       // wrong, so it isn't marked failed.
       await ask('loginResult', { result: needsVerify ? 'verify' : said ? 'failed' : 'unclear', error: said }).catch(() => {});
       if (auto() && needsVerify) {
-        if (!globalThis.__jobSignIn?.verifyRetried && (await awaitVerification(panel))) {
-          report('working', { action: 'sign-in', verifyRetried: true });
+        // Twice at most: a new email ("Resend") can cancel the link in the
+        // one that arrived just before it.
+        const tries = globalThis.__jobSignIn?.verifyTries || 0;
+        if (tries < 2 && (await awaitVerification(panel))) {
+          report('working', { action: 'sign-in', verifyTries: tries + 1 });
+          // Drawn again meanwhile: step() signs in on the new one.
+          if (!panel.isConnected) return step();
           const again = $(panel, 'signInSubmitButton');
-          if (again && panel.isConnected) {
+          if (again) {
+            refill();
             press(again, panel);
             return watch(panel);
           }

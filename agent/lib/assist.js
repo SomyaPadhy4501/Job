@@ -20,6 +20,8 @@ const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // instructions and screenshot to tell whether it is your resume slot).
 const PERSONAL = /\b(?:gender|sex|sexual|race|racial|ethnic\w*|hispanic|latino|veteran\w*|disabilit\w*|disabled|pronouns?|citizen\w*|visa|sponsor\w*|work authori\w*|legally|clearance|pay|salary|compensation|consent|agree|password|passcode|otp|verification code)\b/i;
 export const isFileField = (f) => /^(?:file|drop)$/i.test(clean(f?.type));
+// Boxes typed into: the only ones an answer can be typed into again.
+const RETYPED = new Set(['', 'text', 'textarea', 'number', 'tel', 'email', 'url', 'search']);
 export const helpable = (f) => {
   if (!f || PERSONAL.test(f.label)) return false;
   if (isFileField(f)) return !clean(f.value);
@@ -75,16 +77,22 @@ export function refusedBoxes(report) {
 // What the board is sent about the page (no screenshot here).
 export function stuckPage({ problem, url = '', report, errors = [], fieldErrors = [], buttons = [], tried = [] }) {
   const flagged = new Map(fieldErrors.map((e) => [clean(e.label).toLowerCase(), clean(e.error)]));
+  // Boxes the page calls empty or wrong though they show an answer (`held`,
+  // Browser.advance): the helper may have it typed again. A private one (pay,
+  // visa) is named so it can, without its value.
+  const held = new Set(fieldErrors.filter((e) => e.held).map((e) => clean(e.label).toLowerCase()));
+  const holds = (f) => held.has(clean(f.label).toLowerCase()) && RETYPED.has(clean(f.type).toLowerCase()) && !f.picker;
   const fields = (report?.fields || [])
-    .filter((f) => !PERSONAL.test(f.label) && f.type !== 'password')
+    .filter((f) => f.type !== 'password' && (!PERSONAL.test(f.label) || holds(f)))
     .filter((f) => f.required || f.group === 'Needs you' || flagged.has(clean(f.label).toLowerCase()))
     .slice(0, 40)
     .map((f) => ({
       label: clean(f.label).slice(0, 300),
       type: clean(f.type).slice(0, 20),
       options: (f.options || []).map(clean).filter(Boolean).slice(0, 40),
-      value: clean(f.value).slice(0, 200),
-      intended: clean(f.intended).slice(0, 200),
+      value: PERSONAL.test(f.label) ? '' : clean(f.value).slice(0, 200),
+      intended: PERSONAL.test(f.label) ? '' : clean(f.intended).slice(0, 200),
+      ...(holds(f) ? { filled: true } : {}),
       reason: clean(flagged.get(clean(f.label).toLowerCase()) || f.reason).slice(0, 200),
       required: !!f.required,
       ...(clean(f.step) ? { step: clean(f.step).slice(0, 120) } : {}),
@@ -106,6 +114,7 @@ export function stuckPage({ problem, url = '', report, errors = [], fieldErrors 
 // The step as the agent records it ("click: Close"), to never repeat it.
 export function stepText(step) {
   if (step?.type === 'choose') return `choose: ${clean(step.field)}: ${clean(step.value)}`;
+  if (step?.type === 'retype') return `retype: ${clean(step.field)}`;
   if (step?.type === 'attach') return `attach: ${clean(step.field)}: ${clean(step.target)}`;
   if (step?.type === 'click') return `click: ${clean(step.button)}`;
   return 'give up';
@@ -121,6 +130,11 @@ export function usable(step, page) {
     const b = clean(step.button);
     if (!b || FORBIDDEN.test(b) || !page.buttons.some((x) => x.toLowerCase() === b.toLowerCase())) return null;
     return { type: 'click', button: b, why: clean(step.why).slice(0, 300) };
+  }
+  if (step.type === 'retype') {
+    const matches = page.fields.filter((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());
+    if (matches.length !== 1 || !matches[0].filled) return null;
+    return { type: 'retype', field: matches[0].label, why: clean(step.why).slice(0, 300) };
   }
   if (step.type === 'attach') {
     const matches = page.fields.filter((f) => f.label.toLowerCase() === clean(step.field).toLowerCase());

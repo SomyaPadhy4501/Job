@@ -1327,6 +1327,9 @@
       const number = /^\s*\d+(?:\.\d+)?\s*$/;
       return number.test(value) && number.test(values[0]) && Number(value) === Number(values[0]);
     }
+    // The one box whose answer is being replaced (replaceOwn); every other box
+    // that holds something is left alone.
+    let replacing = null;
     function available(d) {
       return (
         visible(d.anchor) &&
@@ -1338,7 +1341,7 @@
         !['password', 'hidden'].includes(typeOf(d.el)) &&
         (typeOf(d.el) !== 'submit' || listTrigger(d.el)) &&
         !honeypot(d.el) &&
-        blank(d)
+        (blank(d) || (!!replacing && replacing === d.el))
       );
     }
     // Why `available(d)` is false, in words for the panel ('' when it isn't).
@@ -2281,6 +2284,18 @@
       el.blur?.();
       return took();
     }
+    // Your newer answer in place of the one a box holds: only for a box the
+    // site refused and you answered again, or an answer you changed when you
+    // approved the application (autofill.js). `write`'s other refusals stand.
+    async function replaceOwn(d, values, active = () => true) {
+      if (!['text', 'textarea', 'select', 'combo', 'radio'].includes(d.type) || d.picker) return false;
+      replacing = d.el;
+      try {
+        return await write(d, values, null, active, { own: true });
+      } finally {
+        replacing = null;
+      }
+    }
     // Redraft: swaps an AI draft for a new one, only while the box still
     // holds exactly that draft. Anything you typed there is never replaced.
     async function replace(d, expected, value, active = () => true) {
@@ -2430,6 +2445,7 @@
       blank,
       write,
       replace,
+      replaceOwn,
       peekOptions,
       expand,
       available,

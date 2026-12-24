@@ -37,7 +37,8 @@ function load(answers, createTab) {
       tabs: {
         create: createTab || (async (o) => (opened.push(o.url), { id: 1 })),
         remove: async () => {},
-        onUpdated: { addListener() {}, removeListener() {} },
+        // Loaded a moment after it was opened.
+        onUpdated: { addListener: (fn) => setImmediate(() => fn(1, { status: 'complete' })), removeListener() {} },
       },
     },
     JobApplicationPages: pages,

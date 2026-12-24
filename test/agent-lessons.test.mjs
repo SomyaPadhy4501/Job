@@ -140,3 +140,13 @@ test('a direct link that showed no form is skipped next time', () => {
   l.update('jobs.lever.co', { postingFirst: true });
   assert.equal(l.postingFirst('jobs.lever.co'), true);
 });
+
+test('questions that needed real typing are kept for the site, as labels only', () => {
+  const home = mkdtempSync(join(tmpdir(), 'lessons-'));
+  const l = new Lessons(home);
+  assert.deepEqual(l.typedNeeded('acme.wd5.myworkdayjobs.com'), []);
+  l.typedWorked('acme.wd5.myworkdayjobs.com', ['Salary?*', '  Salary?* ', 'Why us?']);
+  l.typedWorked('acme.wd5.myworkdayjobs.com', []);
+  assert.deepEqual(new Lessons(home).typedNeeded('ACME.wd5.myworkdayjobs.com'), ['Salary?*', 'Why us?']);
+  assert.deepEqual(l.typedNeeded('other.wd5.myworkdayjobs.com'), []);
+});

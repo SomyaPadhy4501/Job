@@ -2522,3 +2522,22 @@ test('Tyson Workday opens both self-identification menus and retains the matchin
     assert.equal(adapter.read(field), choices[1]);
   }
 });
+
+test('replaceOwn puts your newer answer in one filled box; a plain write never does', async () => {
+  const { adapter, document } = fixture(
+    'greenhouse',
+    '<form id="application-form"><label for="pay">What are your salary expectations?</label><textarea id="pay">130000</textarea>' +
+      '<label for="off">Locked</label><input id="off" value="x" disabled>' +
+      '<label for="shift">Preferred shift</label><select id="shift"><option value="">Select</option><option value="d" selected>Day</option><option value="n">Night</option></select></form>'
+  );
+  const all = adapter.collect();
+  const by = (id) => all.find((d) => d.el.id === id);
+  assert.equal(await adapter.write(by('pay'), ['145000'], null, () => true, { own: true }), false);
+  assert.equal(document.getElementById('pay').value, '130000');
+  assert.equal(await adapter.replaceOwn(by('pay'), ['145000']), true);
+  assert.equal(document.getElementById('pay').value, '145000');
+  assert.equal(await adapter.replaceOwn(by('shift'), ['Night']), true);
+  assert.equal(document.getElementById('shift').value, 'n');
+  // Only that box, only that time.
+  assert.equal(await adapter.write(by('pay'), ['1'], null, () => true, { own: true }), false);
+});

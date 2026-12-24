@@ -420,7 +420,7 @@ impl Site {
     /// is checked again after fetching.
     pub fn query(self, since: i64) -> String {
         let from = match self {
-            Site::Workday => "from:myworkday.com",
+            Site::Workday => "from:(myworkday.com OR workday.com)",
             Site::Greenhouse => "from:(greenhouse.io OR greenhouse-mail.io)",
             // Needs the page's domains: see `domain_query`.
             Site::Other => return format!("from:invalid.invalid after:{since}"),
@@ -728,6 +728,26 @@ pub fn workday_sender(from: &str) -> Option<String> {
         .then(|| local.to_ascii_lowercase())
 }
 
+/// Whether Workday itself sent it, whatever the name before the @: many
+/// companies' mail comes from a shared or renamed address
+/// (`noreply@myworkday.com`, `acmecareers@myworkday.com` for tenant `acme`,
+/// `no-reply@otp.workday.com`). It doesn't say which company: a link's own
+/// address does ([`verify_link`], [`names_tenant`]).
+pub fn workday_mail(from: &str) -> bool {
+    sender_domain(from).is_some_and(|d| {
+        ["myworkday.com", "workday.com"]
+            .iter()
+            .any(|w| d == *w || d.ends_with(&format!(".{w}")))
+    })
+}
+
+/// Whether the mail links to this company's own Workday site.
+pub fn names_tenant(m: &Message, tenant: &str) -> bool {
+    m.hrefs
+        .iter()
+        .any(|h| workday_tenant(h).as_deref() == Some(tenant))
+}
+
 /// The Workday company a link belongs to (same rule as the extension's
 /// `JobApplicationPages.workdayTenant`).
 pub fn workday_tenant(href: &str) -> Option<String> {
@@ -1018,6 +1038,33 @@ mod tests {
     }
 
     #[test]
+    fn workday_mail_by_domain_and_company_by_link() {
+        for from in [
+            "acme@myworkday.com",
+            "Acme Careers <acmecareers@myworkday.com>",
+            "NoReply@MyWorkday.com",
+            "Workday <no-reply@otp.workday.com>",
+        ] {
+            assert!(workday_mail(from), "{from}");
+        }
+        for from in [
+            "acme@myworkday.com.example",
+            "acme@notmyworkday.com",
+            "acme@myworkday.com <other@example.org>",
+            "acme@gmail.com",
+            "",
+        ] {
+            assert!(!workday_mail(from), "{from}");
+        }
+        let m = Message {
+            hrefs: vec!["https://acme.wd5.myworkdayjobs.com/en-US/External".into()],
+            ..Default::default()
+        };
+        assert!(names_tenant(&m, "acme"));
+        assert!(!names_tenant(&m, "globex"));
+    }
+
+    #[test]
     fn greenhouse_mail_must_name_the_company() {
         let mail = |subject: &str, text: &str| Message {
             subject: subject.into(),
@@ -1062,7 +1109,7 @@ mod tests {
     fn searches_only_this_sites_recent_mail() {
         assert_eq!(
             Site::Workday.query(1_700_000_000),
-            "from:myworkday.com after:1700000000"
+            "from:(myworkday.com OR workday.com) after:1700000000"
         );
         assert!(
             Site::Greenhouse

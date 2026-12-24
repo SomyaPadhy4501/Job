@@ -4110,6 +4110,61 @@ async fn gmail_codes_for_the_extension() {
     );
     assert_eq!(r["messageId"], "link");
 
+    // Workday's mail under another name than the tenant's (Georgetown,
+    // 2026-12-23: the link was in the inbox and never found): a link counts
+    // by its own address, a code when its mail links to this company.
+    {
+        let mut f = fake.lock().unwrap();
+        f.messages.insert(
+            0,
+            gmail_message(
+                "renamed",
+                "Globex Careers <globexcareers@myworkday.com>",
+                1,
+                "text/html",
+                "<a href=\"https://globex.wd1.myworkdayjobs.com/Careers/activate/abc\">Verify</a>",
+            ),
+        );
+        f.messages.insert(0, gmail_message(
+            "otp",
+            "Workday <no-reply@otp.workday.com>",
+            1,
+            "text/html",
+            "Your verification code is 864209 <a href=\"https://globex.wd1.myworkdayjobs.com/Careers\">Globex</a>",
+        ));
+        f.messages.insert(
+            0,
+            gmail_message(
+                "stranger",
+                "Globex <globex@myworkday.com.example>",
+                1,
+                "text/html",
+                "<a href=\"https://globex.wd1.myworkdayjobs.com/Careers/activate/evil\">Verify</a>",
+            ),
+        );
+    }
+    for (tenant, id) in [("globex", json!("renamed")), ("initech", Value::Null)] {
+        let r = ext
+            .json(
+                Method::POST,
+                "/api/autofill/gmail/verify-link",
+                json!({"tenant": tenant}),
+            )
+            .await
+            .json();
+        assert_eq!(r["messageId"], id, "verify link for {tenant}");
+        let r =
+            code(json!({"site": "workday", "tenant": tenant, "length": 6, "charset": "digits"}))
+                .await
+                .json();
+        let want = if id.is_null() {
+            Value::Null
+        } else {
+            json!("864209")
+        };
+        assert_eq!(r["code"], want, "code for {tenant}");
+    }
+
     // The access token expires: refreshed once, then reading carries on.
     fake.lock().unwrap().refuse_first_token = true;
     let r = code(json!({"site": "greenhouse", "tenant": "discord", "length": 8}))

@@ -480,7 +480,9 @@ be connected: the portal reads each of them by the same rules and answers the
 newest fitting email from any of them, so the extension asks the same way
 whichever inbox the code went to. Which mail counts:
 
-- Workday: `<company>@myworkday.com`; Greenhouse: its senders, naming this
+- Workday: `<company>@myworkday.com`, or any other Workday address
+  (`myworkday.com`, `workday.com`) when the mail links to this company's own
+  Workday site; Greenhouse: its senders, naming this
   company.
 - Any other site (`site: "other"`): only mail sent from the page's own
   application system (`icims.com` for an iCIMS page, …), naming the company

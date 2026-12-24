@@ -8,7 +8,7 @@ With `assist` enabled, the runner can ask the board's Gemini helper to open an a
 
 The browser checks the proposed control again after the reply. It stops at duplicate or changed buttons, forbidden actions and challenges. Only verified navigation labels and a fingerprint of the job, page and controls are saved as routes in the local lessons file. During an approved send, the runner can reuse a verified route but cannot ask the model to pick a new one. Your Queue approval and the existing answer checks are still required.
 
-The agent runs without a window by default (`headless`), so it never takes over your screen. What needs a person comes to Needs you instead: a sign-in only you can do, an Apple ID or Google sign-in, and bot checks. Sites with bot checks (Cloudflare, DataDome) often refuse a browser without a window, and the agent never tries to get past them. Set `headless` to `false` for a window you can watch and sign in through.
+The agent runs without a window by default (`headless`), so it never takes over your screen. What needs a person comes to Needs you instead: a sign-in only you can do, an Apple ID or Google sign-in, and bot checks. Sites with bot checks (Cloudflare, DataDome) often refuse a browser without a window, and the agent never tries to get past them. When a site shows a security check to the browser without a window, the agent opens that application once more in an ordinary window, and uses a window for that site from then on (not on a computer without a screen, and not while auto-apply is working in this browser). If the check is still there, the job comes to you. Set `headless` to `false` for a window you can watch and sign in through.
 
 **`npm run watch`** starts the background runner (`run.js`). Every couple of minutes it looks at the queue and works each new `queued` item from start to finish. No Claude and no tokens are involved. (The Claude Code tools, `mcp.js`, were removed in 1.7.0: the runner and the extension's auto-apply are the only fillers.)
 
@@ -61,9 +61,9 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `headless` | `true` | No window: the agent never takes over the screen. `false`: a window you can watch, and sign in through yourself. |
+| `headless` | `true` | No window: the agent stays off the screen, except on a site that shows a security check to a browser without one. `false`: a window you can watch, and sign in through yourself. |
 | `accounts` | `false` | Lets the extension sign in and create accounts on job sites with your saved job-site login. Off: those jobs come back as `needs_you`. |
-| `assist` | `true` | When a page won't go on, or a list doesn't word your answer the way you did, a screenshot of it goes to the board's Gemini, which names one step: the choice meaning your own answer, or a button to press (never Submit), or giving up. At most 3 tries a page; anything it picks is marked "Picked by AI" in the application you approve. `false`: those pages come to you. |
+| `assist` | `true` | When a page won't go on, or a list doesn't word your answer the way you did, a screenshot of it goes to the board's Gemini, which names one step: the choice meaning your own answer, typing your answer again in a box the site didn't notice, or a button to press (never Submit), or giving up. At most 3 tries a page; anything it picks is marked "Picked by AI" in the application you approve. `false`: those pages come to you. |
 | `drafts` | `true` | The AI writes answers to open questions; they're marked "Written by AI" in the application you approve, and you can change each one there. Questions only you can answer (sponsorship, EEO, pay…) are never drafted. `false`: open questions come to you empty. |
 | `followBoardSlots` | `true` | With nothing to do, look at the queue at the board's shared times (`pollAfterSec`, hourly by default). `false`: every `watchIntervalMs`. |
 | `watchIntervalMs` | 120000 | How often the runner looks when `followBoardSlots` is off, or the board sends no shared time. |
@@ -100,7 +100,8 @@ The extension is found in `../extension` (the repo) or `../job-board-extension` 
   - The agent brings its window to the front and follows what the extension is doing (`agentSignIn`): it waits while an account is being made or a verification email is on its way (up to 12 minutes in all), stops at once when the extension stops, with the extension's and the site's own words in the note, and when the sign-in is yours it tells you on Telegram and waits for you in its window (8 minutes).
   - It makes at most 5 attempts per company every 10 minutes (sign in, make the account, sign in once it's verified), and no retry after a failure until the password changes.
   - It never touches Apple ID, Google, Microsoft, LinkedIn, Amazon, Indeed or GitHub sign-in, or a CAPTCHA.
-  - Gmail fills the code, and the agent presses the one Verify or Continue button.
+  - Gmail fills the code, and the agent presses the one Verify or Continue button, also when the site asks part-way through the application.
+  - A verify link that doesn't come within 40 seconds: the site's own Resend is pressed once, since an account's first email is too old to use on a later try.
 - **Pages:** it fills, then presses Next, Continue or Save and Continue when nothing required is left open.
   - It stops at a Submit button, at open required fields (they become the questions), at validation errors, or after 10 pages.
   - After Next it waits until the new step stops changing (Workday draws a step's fields a few at a time), and a fill the extension stopped because the page changed under it ("Page changed") is run again once the page is still.
@@ -152,6 +153,8 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | `lib/config.js` | Config file and environment overrides. |
 | `startup.js` | `startup:on` / `startup:off` (Windows Startup folder, macOS LaunchAgent, Linux systemd user service). |
 | `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`. Real Chromium and the extension, on fake pages, with a temporary home. |
+
+`checks/stuck.mjs` holds the stops of 2026-12-23 (a box the site didn't notice, a new answer, our panel over the button, codes and verify links from Gmail); its cases can run at the same time in separate processes.
 
 The `checks/e2e.mjs` cases are:
 

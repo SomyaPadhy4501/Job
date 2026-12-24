@@ -83,6 +83,7 @@
     if (!note) {
       const box = document.createElement('div');
       const root = box.attachShadow({ mode: 'closed' });
+      (globalThis.__jobHosts ||= new Set()).add(box); // steps aside for the agent (autofill.js)
       const style = document.createElement('style');
       style.textContent =
         ':host{all:initial;position:fixed;left:20px;bottom:20px;z-index:2147483647}' +
@@ -102,6 +103,7 @@
     b.onclick = (e) => {
       if (!e.isTrusted) return;
       if (cancel) stopped = true;
+      globalThis.__jobHosts?.delete(note?.host);
       note?.host.remove();
       note = null;
     };
@@ -176,11 +178,18 @@
   // sign-in helpers read it): `__jobVerify` for a verification link,
   // `__jobCodeState` for a code; 'looking', then 'opened'/'filled',
   // 'unavailable' (Gmail isn't connected) or 'none' (nothing arrived).
+  // Errors no later look can fix: Gmail isn't connected (or not that
+  // account), was disconnected, isn't set up, today's lookups are used up, or
+  // this page may not ask. Anything else (a timeout, the board restarting)
+  // passes: a single one used to end the search for the whole run.
+  const LASTING = /\bconnect\b|reconnect|access was removed|isn.t set up|not set up|too often today|only for job|only the page itself|unknown (?:workday|job)|greenhouse sends|turned this connection off|extension (?:was )?(?:reloaded|updated)|context invalidated/i;
+  const MAX_FAILS = 6;
   const mark = (key, state, message = '') => key && (globalThis[key] = { state, message, at: Date.now() });
   async function poll(work, until, waiting, key) {
     polling = true;
     stopped = false;
     const started = Date.now();
+    let fails = 0;
     mark(key, 'looking');
     try {
       say(waiting, true);
@@ -188,7 +197,12 @@
         let result;
         try {
           result = await work(Date.now() - started);
+          fails = 0;
         } catch (err) {
+          if (!LASTING.test(err.message) && ++fails < MAX_FAILS) {
+            await new Promise((r) => setTimeout(r, 4000));
+            continue;
+          }
           // Gmail not connected (or not set up): say so once, then stay quiet.
           say(err.message, false);
           mark(key, 'unavailable', err.message);

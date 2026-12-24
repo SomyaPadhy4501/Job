@@ -561,7 +561,7 @@ async fn access_token(
 }
 
 /// This site's unused mail from the last 15 minutes, newest first. Workday
-/// codes require the tenant sender. Links require a matching tenant URL.
+/// mail is this company's by its sender or by its links' own address.
 /// Which company's mail: the Workday tenant, or the Greenhouse board slug
 /// and the company name on the page.
 /// Other sites: the domains its mail may come from (and the company, when
@@ -675,12 +675,12 @@ async fn newest_in<T>(
         }
         let ours = match site {
             Site::Workday => {
-                let sender = gmail::workday_sender(&m.from);
-                // A shared sender cannot identify a tenant for a code. For a
-                // link, verify_link independently checks the destination tenant.
-                sender.as_deref() == Some(who.tenant)
-                    || (who.workday_link
-                        && matches!(sender.as_deref(), Some("noreply" | "no-reply")))
+                // `<tenant>@myworkday.com` names the company. Workday's other
+                // addresses don't: then a link must go to this company's own
+                // site (verify_link checks it), and a code's mail must link there.
+                gmail::workday_sender(&m.from).as_deref() == Some(who.tenant)
+                    || (gmail::workday_mail(&m.from)
+                        && (who.workday_link || gmail::names_tenant(&m, who.tenant)))
             }
             // One sender for every Greenhouse company: the mail must name ours.
             Site::Greenhouse => gmail::greenhouse_company_matches(&m, who.tenant, who.company),

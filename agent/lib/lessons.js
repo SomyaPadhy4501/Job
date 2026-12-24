@@ -13,6 +13,10 @@
 // - A direct application link that showed no form: next time it starts from
 //   the posting.
 // - The last problem the site showed is kept, so the next note can say it.
+// - Questions whose box noticed your answer only when it was typed with real
+//   key presses (`typed`): typed that way at once next time.
+// - A site that shows a security check to a browser without a window
+//   (`window`): opened in a window from the start.
 //
 // Your answers to the form come back in the queue item's note as a tag the
 // web page writes, `[form: signin=self]` (see parseReply).
@@ -140,6 +144,17 @@ export class Lessons {
   // The direct application link showed no form here; the posting did.
   postingFirst(host) {
     return !!this.get(host)?.postingFirst;
+  }
+
+  // Labels only, never answers.
+  typedNeeded(host) {
+    const list = this.get(host)?.typed;
+    return Array.isArray(list) ? list.filter((l) => typeof l === 'string') : [];
+  }
+  typedWorked(host, labels = []) {
+    const add = labels.map((l) => clean(l).slice(0, 200)).filter(Boolean);
+    if (!add.length) return this.get(host);
+    return this.update(host, { typed: [...new Set([...this.typedNeeded(host), ...add])].slice(-30) });
   }
 
   problem(host, text) {

@@ -31,7 +31,9 @@
   // (`page`: the step, from 0; `title`: its heading).
   // `assist`: the stuck-page helper's choices, [{ label, value }], typed where
   // your own answer wasn't worded as the list words it (marked for you).
-  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '', assist = [], attach = [] } = {}) => {
+  // `redo`: boxes the page marked wrong that you were asked about, [{ id,
+  // label }]: your newer answer replaces what they hold.
+  globalThis.agentFill = async ({ url, resumeId = '', drafts = false, summary = false, page = 0, title = '', assist = [], attach = [], redo = [] } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab', message: 'No tab shows that page.' };
     // An application's first step reads your profile and saved answers
@@ -53,6 +55,7 @@
               .slice(0, 5)
               .map((a) => ({ label: String(a?.label || '').slice(0, 300), id: String(a?.id || '').slice(0, 120), target: 'resume' }))
           : [],
+        redo: Array.isArray(redo) ? redo.slice(0, 20).map((a) => ({ label: String(a?.label || '').slice(0, 500), id: String(a?.id || '').slice(0, 300) })) : [],
       });
       return reply || { ok: false, error: 'no_form', message: 'No frame on this page holds an application form.' };
     } catch (err) {
@@ -71,10 +74,22 @@
     }
   }
 
+  // What this extension draws on `url`'s page (its panel, its notices) out
+  // of the way (`on`) while the agent presses or pictures the page, and back.
+  globalThis.agentAside = async ({ url, on } = {}) => {
+    const tab = await tabFor(url);
+    if (!tab) return { ok: false, error: 'no_tab' };
+    try {
+      return (await chrome.tabs.sendMessage(tab.id, { type: 'autofill:agentAside', on: !!on })) || { ok: false, error: 'no_answer' };
+    } catch (err) {
+      return { ok: false, error: 'no_script', message: String(err?.message || err) };
+    }
+  };
+
   // What the extension's sign-in helper is doing on `url`'s page: { state:
   // 'working' | 'verifying' | 'created' | 'signed-in' | 'your-turn' |
   // 'failed' | 'needs-verify' | 'needs-account' | 'no-login' | 'captcha' |
-  // '', message, until, verify, code }. Never the password.
+  // '', message, until, verify, code, codeMessage }. Never the password.
   globalThis.agentSignIn = async ({ url } = {}) => {
     const tab = await tabFor(url);
     if (!tab) return { ok: false, error: 'no_tab' };
@@ -93,7 +108,9 @@
   // One step of the application you approved: its answers typed in and
   // every field checked, nothing pressed. The approved summary is read here
   // with this extension's token; the agent only learns ok or what differs.
-  globalThis.agentCheck = async ({ url, itemId = '', page = 0, final = false, title = '' } = {}) => {
+  // `retypes`: the agent types again, with real keys, each box the reply
+  // lists in `replaced` (an answer you changed over one the site had kept).
+  globalThis.agentCheck = async ({ url, itemId = '', page = 0, final = false, title = '', retypes = false } = {}) => {
     let got;
     try {
       got = await globalThis.AutofillAutoApply.approved(itemId);
@@ -102,7 +119,7 @@
     }
     if (got?.signedOut) return { ok: false, error: 'not_connected', message: 'The extension is not connected.' };
     if (!got?.summary) return { ok: false, error: 'no_summary', message: 'This application is not approved, or the approval changed.' };
-    return toForm(url, { type: 'autofill:agentCheck', summary: got.summary, page, final, title }, 'No frame on this page holds the form.');
+    return toForm(url, { type: 'autofill:agentCheck', summary: got.summary, page, final, title, retypes: !!retypes }, 'No frame on this page holds the form.');
   };
 
   // Whether the page holds an application form (in any frame), without

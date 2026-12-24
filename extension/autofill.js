@@ -45,6 +45,10 @@
   }
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'closed' });
+  // Everything this extension draws on the page (this panel, and the notices
+  // of the sign-in and code helpers): the apply agent's presses must not land
+  // on it (agentAside).
+  (globalThis.__jobHosts ||= new Set()).add(host);
   const element = (tag, value) => {
     const node = document.createElement(tag);
     if (value) node.textContent = value;
@@ -508,6 +512,17 @@
     return true;
   }
   globalThis.__jobAutofill = { show, openFromPanel, isActive: () => active };
+  // The panel grows with the form's fields and your resumes until it covers
+  // the bottom right of the window, where Workday has "Save and Continue":
+  // the agent's own clicks then landed on the panel (Humana, Verizon).
+  let asideTimer = 0;
+  function stepAside(on) {
+    clearTimeout(asideTimer);
+    for (const h of globalThis.__jobHosts || [])
+      if (on) h.style.setProperty('display', 'none', 'important');
+      else h.style.removeProperty('display');
+    if (on) asideTimer = setTimeout(() => stepAside(false), 120_000);
+  }
   // Only a frame that opened answers, so the side panel hears from the frame
   // holding the form (any frame) or from none.
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
@@ -535,7 +550,14 @@
         until: Number(s?.until) || 0,
         verify: globalThis.__jobVerify?.state || '',
         code: globalThis.__jobCodeState?.state || '',
+        codeMessage: F.clean(globalThis.__jobCodeState?.message || '').slice(0, 300),
       });
+    } else if (msg?.type === 'autofill:agentAside') {
+      // The apply agent is about to press or picture the page: what this
+      // extension draws over it steps aside, and comes back after (or by
+      // itself, if the agent stopped meanwhile). Every frame does it.
+      stepAside(!!msg.on);
+      if (window === window.top) reply({ ok: true });
     } else if (msg?.type === 'autofill:agentSummary') {
       // Putting the steps together needs no form (Workday's last step, its
       // Review, has none): the page itself answers.
@@ -1370,7 +1392,32 @@
       const helpedBy = opts.assist?.length
         ? new Map(opts.assist.map((a) => [F.clean(a.label).slice(0, 300).toLowerCase(), F.clean(a.value).slice(0, 200)]))
         : null;
+      // Boxes the page marked wrong on an earlier try, which you were asked
+      // about: they still hold the old answer, so the one you gave since
+      // replaces it. Any other box that holds something stays as it is.
+      const redo = opts.redo?.length ? opts.redo : null;
+      async function redoOne(d) {
+        if (!['text', 'textarea', 'select', 'combo', 'radio'].includes(d.type) || d.picker || !d.el.isConnected || adapter.blank(d)) return null;
+        const prompt = F.fieldPrompt(d, 500).toLowerCase();
+        if (!redo.some((a) => (a.id && a.id === d.el.id) || (a.label && F.clean(a.label).toLowerCase() === prompt))) return null;
+        // Your answer to this very question (saved with or without the
+        // label's required mark), never one to a similar question.
+        const exact = (label) => F.savedAnswer(label, data.answers, employer, true);
+        const yours = d.row ? rowAnswer(d) : exact(d.label) || exact(F.clean(d.label).replace(/\s*[*✱]+$/, ''));
+        const shown = F.clean(adapter.read(d));
+        if (!yours || F.clean(yours) === shown) return null;
+        const values = ['text', 'textarea'].includes(d.type) ? [yours] : F.loosely([yours]);
+        // A choice that already means your answer needs no second pick.
+        if (d.type !== 'text' && d.type !== 'textarea' && F.pick([shown], values) === 0) return null;
+        try {
+          if (await adapter.replaceOwn(d, values, active))
+            return { d, group: 'Filled', reason: 'Your new answer to this question', values, action: null };
+        } catch {}
+        return null;
+      }
       async function fillOne(d, key) {
+        const redone = redo && (await redoOne(d));
+        if (redone) return redone;
         const helped = helpedBy?.get(F.fieldPrompt(d, 300).toLowerCase());
         if (helped && d.el.isConnected && adapter.blank(d)) {
           const helpedValues = F.answerValues(d, helped);
@@ -1851,7 +1898,10 @@
     const attach = (Array.isArray(opts.attach) ? opts.attach : [])
       .filter((a) => a?.target === 'resume' && (typeof a?.label === 'string' || typeof a?.id === 'string'))
       .slice(0, 5);
-    const outcome = await runFill({ drafts: !!opts.drafts, assist, attach });
+    const redo = (Array.isArray(opts.redo) ? opts.redo : [])
+      .filter((a) => typeof a?.label === 'string' || typeof a?.id === 'string')
+      .slice(0, 20);
+    const outcome = await runFill({ drafts: !!opts.drafts, assist, attach, redo });
     if (!outcome) return { ok: false, error: 'page_changed', message: F.clean(status.textContent) || 'The page changed during the fill.' };
     if (outcome.drafting && opts.drafts) {
       // Allow both bounded draft attempts to finish before reporting blanks.
@@ -1921,9 +1971,10 @@
     try {
       // The last step is the one the approved application ends on.
       const last = page === Math.max(1, Number(summary.pages) || 1) - 1;
-      const final = await checkApprovedStep(summary, page, last, F.clean(opts.title || '').slice(0, 200));
+      const replaced = opts.retypes ? [] : null;
+      const final = await checkApprovedStep(summary, page, last, F.clean(opts.title || '').slice(0, 200), replaced);
       if (final && adapter.challenge()) return { ok: false, error: 'captcha', message: CAPTCHA_STOP };
-      return { ok: true, final };
+      return { ok: true, final, ...(replaced?.length ? { replaced } : {}) };
     } catch (err) {
       // `page_changed`: the step was still drawing itself (Workday adds its
       // fields a few at a time); the agent waits for it and checks again.
@@ -2762,7 +2813,12 @@
   // agreements you read ticked. Throws `stopped(...)` with the problems.
   // Returns whether this is the last step. Used by auto-apply's submit and
   // by the apply agent's (agentCheck).
-  async function checkApprovedStep(summary, page, final, title) {
+  // `replaced` (the apply agent only): a list to put boxes in whose old
+  // answer was replaced by one you changed before approving. Text put in by
+  // a script can show without the site noticing, and the old answer would be
+  // what is sent: the agent types those again with real keys and checks the
+  // step once more. Auto-apply can't type, so for it the check stops instead.
+  async function checkApprovedStep(summary, page, final, title, replaced = null) {
     const onPage = (e) => (Number(e.page) || 0) === page;
     const pages = Number(summary.pages) || 1;
     if (!final && page === pages - 1 && !Flows.nextButton(document) && Flows.pendingSubmit(document)) final = true;
@@ -2780,7 +2836,13 @@
     await pause(600);
     // Your approved answers where the fill still left a box empty.
     // Something else already in a box is never replaced: the check stops.
+    // Except an answer you changed on the Queue page: Workday keeps a draft
+    // on its side, so the box comes back with the old answer you replaced.
     const wanted = new Map(approved.map((f) => [F.entryKey(f), f]));
+    const edited = new Set(fields.filter((f) => f.edited).map((f) => F.entryKey({ ...f, page })));
+    const replaceable = (d, key) =>
+      !!replaced && edited.has(key) && !d.picker &&
+      (['text', 'textarea'].includes(d.type) ? !!d.el.id : ['combo', 'select', 'radio'].includes(d.type));
     // Workday may mount an explanation only after its parent dropdown
     // settles, or replace it with an empty control when the draft loads.
     // Recollect on each pass. Never reuse a detached element or replace a
@@ -2789,9 +2851,14 @@
       for (const [d, key] of keyed(page)) {
         const f = wanted.get(key);
         if (!f || (retry && !['text', 'textarea', 'combo', 'select'].includes(d.type))) continue;
-        if (d.el?.isConnected === false || F.approvedValueMatches(d, f.value, shownValue(d)) || !adapter.blank(d)) continue;
+        if (d.el?.isConnected === false || F.approvedValueMatches(d, f.value, shownValue(d))) continue;
+        const old = !adapter.blank(d);
+        if (old && !replaceable(d, key)) continue;
         try {
-          await adapter.write(d, [f.value], null, () => true, { own: true });
+          if (old) {
+            const done = await adapter.replaceOwn(d, [f.value]);
+            if (done && ['text', 'textarea'].includes(d.type) && !replaced.some((r) => r.id === d.el.id)) replaced.push({ id: d.el.id, label: itemLabel(d) });
+          } else await adapter.write(d, [f.value], null, () => true, { own: true });
         } catch {}
       }
     }

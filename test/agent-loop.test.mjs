@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUDGET, Progress, drifted, keepLabels, pickBox, repairable, sameAnswer, isSubmitRequest, submitPlan, nextSubmitAction } from '../agent/lib/loop.js';
+import { BUDGET, Progress, drifted, keepLabels, pickBox, repairable, sameAnswer, sameMarks, typedOnes, isSubmitRequest, submitPlan, nextSubmitAction } from '../agent/lib/loop.js';
 
 test('the page format of the same answer is not a change', () => {
   assert.ok(sameAnswer('2025550100', '(202) 555-0100'));
@@ -161,4 +161,23 @@ test('POST-gated Submit loop: detects real submit requests, plans press order, n
   assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: true, attemptsLeft: 1 }), 'retry', 'proven not sent: safe to try next method');
   assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: false, attemptsLeft: 1 }), 'unclear', 'button vanished: do not retry');
   assert.equal(nextSubmitAction({ postsSent: 0, stillHasSubmit: true, attemptsLeft: 0 }), 'unclear');
+});
+
+test('typedOnes: named boxes that hold an answer and are typed into, by id or label', () => {
+  const fields = [
+    { id: 'sal', type: 'textarea', label: 'Salary expectations?*', value: '130000' },
+    { id: 'src', type: 'text', label: 'Source', value: 'x', picker: true },
+    { id: 'auth', type: 'combo', label: 'Authorized?', value: 'Yes' },
+    { id: 'mm', type: 'text', label: 'Month', value: '05', datePart: 'month' },
+    { id: 'why', type: 'textarea', label: 'Why us?', value: '' },
+  ];
+  assert.deepEqual(typedOnes(['salary expectations?*', 'Source', 'Authorized?', 'Month', 'Why us?'], fields).map((f) => f.id), ['sal']);
+  assert.deepEqual(typedOnes([{ id: 'sal', label: 'worded another way' }], fields).map((f) => f.id), ['sal']);
+  assert.deepEqual(typedOnes([], fields), []);
+});
+
+test('sameMarks: the same marked fields in any order, never two empty lists', () => {
+  assert.ok(sameMarks([{ label: 'A' }, { label: 'B ' }], [{ label: 'b' }, { label: 'a' }]));
+  assert.ok(!sameMarks([{ label: 'A' }], [{ label: 'A' }, { label: 'B' }]));
+  assert.ok(!sameMarks([], []));
 });

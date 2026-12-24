@@ -298,8 +298,22 @@ and otherwise stops with `needs_you` and a note ending "Nothing was sent":
   page is given a moment and filled again: a site that redraws a saved answer
   late (Workday's Phone Device Type) is then answered, not asked.
 - **Next didn't move.** If the page marked fields, it is filled again and the
-  answers it had for them retyped, once, before the stuck-page helper (3
-  tries, `lib/assist.js`).
+  answers it had for them typed with real key presses, once, before the
+  stuck-page helper (3 tries, `lib/assist.js`). Also when the box already
+  shows the answer: text a script put in can be on the screen while the site
+  calls the box empty. What typing fixed is kept for that site (`lessons.js`
+  `typed`, labels only) and typed at once next time.
+- **Your newer answer.** Sent back after such a stop, the marked boxes take the
+  answer you gave since; every other filled box stays as it is. The steps that
+  already failed there aren't tried again.
+- **Sending.** Boxes a page marks that hold what you approved are typed again,
+  and the step is checked against your approval once more before Next. An
+  answer you changed before approving replaces the one the site's own draft
+  brought back; it is typed and checked too, because the site could otherwise
+  send the old one. (Auto-apply can't type with real keys: there the check
+  stops.)
+- **Our own panel** is hidden while the agent presses, types or takes a
+  picture: it can cover Save and Continue.
 - **Budgets.** 12 tries a page (fills, presses, repairs), 15 minutes a fill,
   and a page seen a third time after moving past it (`no_progress`: the
   application goes in circles). Stops: `drift`, `no_progress`, `step_limit`,
@@ -309,7 +323,13 @@ and otherwise stops with `needs_you` and a note ending "Nothing was sent":
   keeps the first fill's labels, so AI drafts stay marked for review.
 - agent.log gets one `loop` line per application: pages, tries, repairs
   (`drift`, `next`, `recheck`), time. Fault cases: `agent/checks/e2e.mjs`
-  22–27, with a scorecard (faults handled, sends = 0).
+  22–27, with a scorecard (faults handled, sends = 0), and
+  `agent/checks/stuck.mjs`.
+
+**Security checks.** A site that shows one to the browser without a window is
+opened once more in an ordinary window, and in a window from then on. The check
+itself is never answered or worked around (R-A3, R-B4): still there, the job
+comes to you.
 
 ## Where the human approval sits
 

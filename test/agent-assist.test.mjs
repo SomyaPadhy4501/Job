@@ -177,3 +177,22 @@ test('headless browser options use --headless=new and hide automation signals', 
   assert.ok(chrome.ignoreDefaultArgs.includes('--disable-extensions'));
   assert.ok(chrome.args.includes('--headless=new'));
 });
+
+test('a box the page calls empty though it shows an answer can be typed again, its private answer never sent', () => {
+  const page = stuckPage({
+    problem: 'stuck',
+    report: { fields: [
+      { label: 'What are your salary expectations?*', type: 'textarea', required: true, group: 'Filled', value: '130000' },
+      { label: 'Desired pay', type: 'text', required: true, group: 'Needs you', value: '' },
+      { label: 'Why us?', type: 'textarea', required: true, group: 'Filled', value: 'Because' },
+    ] },
+    fieldErrors: [{ label: 'What are your salary expectations?*', error: 'is required and must have a value', held: true }],
+  });
+  assert.deepEqual(page.fields.map((f) => f.label), ['What are your salary expectations?*', 'Why us?'], 'a private box with nothing in it stays out');
+  assert.equal(page.fields[0].filled, true);
+  assert.ok(!JSON.stringify(page).includes('130000'));
+  assert.deepEqual(usable({ type: 'retype', field: 'what are your salary expectations?*', why: 'x' }, page), { type: 'retype', field: 'What are your salary expectations?*', why: 'x' });
+  assert.equal(usable({ type: 'retype', field: 'Why us?' }, page), null, 'the page didn’t mark it');
+  assert.equal(stepText({ type: 'retype', field: 'A' }), 'retype: A');
+  assert.equal(usable({ type: 'retype', field: 'What are your salary expectations?*' }, { ...page, tried: ['retype: What are your salary expectations?*'] }), null, 'once');
+});
