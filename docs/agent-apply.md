@@ -326,10 +326,13 @@ and otherwise stops with `needs_you` and a note ending "Nothing was sent":
   22–27, with a scorecard (faults handled, sends = 0), and
   `agent/checks/stuck.mjs`.
 
-**Security checks.** A site that shows one to the browser without a window is
-opened once more in an ordinary window, and in a window from then on. The check
-itself is never answered or worked around (R-A3, R-B4): still there, the job
-comes to you.
+**Security checks.** Every application starts without a window (`headless`).
+One that meets a security or bot check is opened once more in an ordinary
+window, that application only. The agent never answers or works around the
+check (R-A3, R-B4): when the window shows it too, the user is told and has 5
+minutes to answer it there, then the agent carries on or the job comes to them.
+The window goes away once the application is filled or sent, else when the next
+one begins.
 
 ## Where the human approval sits
 

@@ -233,8 +233,9 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
     const assist = !sending && config.assist !== false && typeof portal.assist === 'function'
       ? (page, shot) => portal.assist(item.id, page, shot) : null;
     browser.beginNavigation({ assist, lessons, site, sending });
-    // This site showed a security check to a browser without a window before.
-    if (!(resume && !sending) && lessons.get(site)?.window) await browser.showWindow?.();
+    // Every application starts without a window (config.headless), also when
+    // the one before it needed one.
+    if (!(resume && !sending)) await browser.hideWindow?.();
     await browser.allowAccounts(hosts);
     // A send always starts from a fresh application, as the approval was read.
     if (resume && !sending) browser.use(item.id);
@@ -251,14 +252,23 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
         )
         .catch(() => {});
     let reach = resume && !sending ? { ok: true } : await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
-    // A security check shown to a browser without a window: once more in an
-    // ordinary one (the check itself is never touched), and from then on this
-    // site is opened in a window at once.
-    if (['security_check', 'bot_check'].includes(reach.stop) && (await browser.showWindow?.())) {
-      lessons.update(site, { window: true });
+    // A security check shown to a browser without a window: this application
+    // once more in an ordinary one. The agent never touches the check: when
+    // the window shows it too, you're told and it waits while you answer it.
+    const checked = () => ['security_check', 'bot_check'].includes(reach.stop);
+    if (checked() && (await browser.showWindow?.())) {
       await browser.allowAccounts(hosts);
       await browser.open(firstUrl, item.id);
       reach = await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+    }
+    if (checked() && browser.headless === false && browser.waitForCheck) {
+      await portal
+        .notify?.(`${item.company}: the site shows a security check in the agent's window. Answer it there within 5 minutes and the agent carries on.`)
+        ?.catch(() => {});
+      if (await browser.waitForCheck()) {
+        await browser.allowAccounts(hosts);
+        reach = await browser.toForm({ postingUrl, accounts, hosts, firstUrl, signIn, onWait });
+      }
     }
     // A sign-in or an emailed code asked for part-way.
     const gate = () => browser.throughAccount({ accounts, hosts, firstUrl, signIn, onWait });

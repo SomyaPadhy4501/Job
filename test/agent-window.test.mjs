@@ -1,6 +1,7 @@
-// A site that shows a security check to a browser without a window: the agent
-// opens an ordinary window once and never touches the check (R-A3, R-B4), and
-// opens that site in a window from then on. Fake browser and board.
+// Every application starts in a browser without a window; one that meets a
+// security check gets an ordinary window, for that application only. The
+// agent never touches the check (R-A3, R-B4): when the window shows it too,
+// it waits while you answer it. Fake browser and board.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -15,9 +16,11 @@ const { Lessons } = await import('../agent/lib/lessons.js');
 const HOST = 'acme.wd5.myworkdayjobs.com';
 const item = { id: 'w1', jobId: null, status: 'queued', company: 'Acme', title: 'Engineer', applyUrl: `https://${HOST}/en-US/Jobs/job/X/Engineer_R1/apply` };
 
-function fake({ canShow = true, checksWindow = false } = {}) {
+// `windowCheck`: the window shows the check too. `answered`: you answer it there.
+function fake({ canShow = true, windowCheck = false, answered = false } = {}) {
   const calls = [];
   let shown = false;
+  let check = true;
   return {
     calls,
     get headless() {
@@ -25,56 +28,102 @@ function fake({ canShow = true, checksWindow = false } = {}) {
     },
     takeQuestions: async () => null,
     beginNavigation() {},
-    allowAccounts: async (hosts) => calls.push('accounts:' + hosts.length),
-    open: async () => calls.push('open'),
+    allowAccounts: async () => {},
+    open: async () => calls.push(shown ? 'open in window' : 'open hidden'),
     showWindow: async () => {
       if (shown || !canShow) return false;
       shown = true;
-      calls.push('window');
+      check = windowCheck;
       return true;
     },
-    toForm: async () => (!shown || checksWindow ? { ok: false, stop: 'security_check' } : { ok: false, stop: 'closed' }),
+    hideWindow: async () => {
+      if (!shown) return false;
+      shown = false;
+      check = true;
+      return true;
+    },
+    waitForCheck: async () => {
+      calls.push('waits for you');
+      if (answered) check = false;
+      return answered;
+    },
+    toForm: async () => ({ ok: false, stop: check ? 'security_check' : 'closed' }),
     current: () => ({ url: () => item.applyUrl }),
     closeTab: async () => {},
   };
 }
-const portal = { setStatus: async (id, status) => ({ id, status }), tailoredList: async () => ({ tailored: [] }) };
-const run = (browser, lessons) => applyItem({ config: { tailor: 'off', assist: false }, portal, browser, item, accounts: true, lessons });
+const told = [];
+const portal = {
+  setStatus: async (id, status) => ({ id, status }),
+  tailoredList: async () => ({ tailored: [] }),
+  notify: async (text) => told.push(text),
+};
+const run = (browser) =>
+  applyItem({ config: { tailor: 'off', assist: false }, portal, browser, item, accounts: true, lessons: new Lessons(mkdtempSync(join(tmpdir(), 'lessons-'))) });
 
-test('a check without a window: opened once more in a window, and remembered for the site', async () => {
-  const lessons = new Lessons(mkdtempSync(join(tmpdir(), 'lessons-')));
+test('a check without a window: that application once more in a window; the next one starts hidden again', async () => {
+  told.length = 0;
   const browser = fake();
-  const r = await run(browser, lessons);
+  const r = await run(browser);
   assert.match(r.note, /looks closed/, 'the second look got past the check: ' + r.note);
-  assert.deepEqual(browser.calls.slice(0, 5), ['accounts:1', 'open', 'window', 'accounts:1', 'open'], 'sign-in allowed again in the new browser');
-  assert.equal(lessons.get(HOST).window, true);
-  // The next job there starts in a window.
-  const next = fake();
-  await run(next, lessons);
-  assert.deepEqual(next.calls.slice(0, 3), ['window', 'accounts:1', 'open']);
+  assert.deepEqual(browser.calls, ['open hidden', 'open in window']);
+  assert.deepEqual(told, [], 'nothing for you to do');
+  await run(browser);
+  assert.deepEqual(browser.calls.slice(2), ['open hidden', 'open in window'], 'the same browser, the same site: hidden first');
 });
 
-test('a check that stays in a window, or no window to open: it comes to you, tried no further', async () => {
-  for (const options of [{ checksWindow: true }, { canShow: false }]) {
-    const lessons = new Lessons(mkdtempSync(join(tmpdir(), 'lessons-')));
+test('a check that shows in the window too: you’re told, it waits, and goes on once you answered it', async () => {
+  told.length = 0;
+  const browser = fake({ windowCheck: true, answered: true });
+  const r = await run(browser);
+  assert.deepEqual(browser.calls, ['open hidden', 'open in window', 'waits for you']);
+  assert.equal(told.length, 1);
+  assert.match(told[0], /^Acme: the site shows a security check in the agent's window/);
+  assert.match(r.note, /looks closed/, r.note);
+});
+
+test('not answered, or no window to open: it comes to you, tried no further', async () => {
+  for (const [options, calls] of [
+    [{ windowCheck: true }, ['open hidden', 'open in window', 'waits for you']],
+    [{ canShow: false }, ['open hidden']],
+  ]) {
     const browser = fake(options);
-    const r = await run(browser, lessons);
+    const r = await run(browser);
     assert.equal(r.outcome, 'needs_you');
     assert.match(r.note, /Security Check/);
-    assert.equal(browser.calls.filter((c) => c === 'open').length, options.checksWindow ? 2 : 1);
+    assert.deepEqual(browser.calls, calls);
   }
 });
 
-test('showWindow: only from a browser without one, never under auto-apply’s job', async () => {
+test('showWindow and hideWindow: only where headless is on, never under auto-apply’s job', async () => {
   const b = new Browser({ headless: true }, 'test');
+  if (process.platform === 'linux') process.env.DISPLAY ||= ':0';
+  assert.equal(await b.hideWindow(), false, 'nothing to put away');
   b.autoApplyBusy = true;
   assert.equal(await b.showWindow(), false, 'auto-apply is working in this browser');
   b.autoApplyBusy = false;
-  if (process.platform === 'linux') process.env.DISPLAY ||= ':0';
   assert.equal(await b.showWindow(), true);
   assert.equal(b.headless, false);
   assert.equal(await b.showWindow(), false, 'there is one already');
-  await b.close();
-  assert.equal(b.headless, true, 'without a window again once closed');
-  assert.equal(await new Browser({ headless: false }, 'test').showWindow(), false);
+  b.autoApplyBusy = true;
+  assert.equal(await b.hideWindow(), false);
+  b.autoApplyBusy = false;
+  assert.equal(await b.hideWindow(), true);
+  assert.equal(b.headless, true);
+  const always = new Browser({ headless: false }, 'test');
+  assert.equal(await always.showWindow(), false);
+  assert.equal(await always.hideWindow(), false, 'the window you chose stays');
+});
+
+test('waitForCheck: over once the check is gone twice in a row, never without a window', async () => {
+  const b = new Browser({ headless: false }, 'test');
+  const looks = ['security_check', '', 'security_check', '', ''];
+  let seen = 0;
+  const page = { waitForTimeout: async () => {}, isClosed: () => false };
+  Object.assign(b, { ensureVisible: async () => {}, current: () => page, botWall: async () => false, pageState: async () => looks[seen++] ?? '' });
+  assert.equal(await b.waitForCheck(5000), true);
+  assert.equal(seen, 5, 'a blank moment between two checks isn’t the end of it');
+  page.isClosed = () => true;
+  assert.equal(await b.waitForCheck(5000), false, 'you closed the tab');
+  assert.equal(await new Browser({ headless: true }, 'test').waitForCheck(5000), false);
 });

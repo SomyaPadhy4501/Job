@@ -115,7 +115,7 @@ async function pass() {
   busy = isBusy(q, Date.now(), config.approvalWatchMs);
   // Its windows aren't the agent's tabs: the browser stays open for them.
   if (auto.moving > 0 && browser.context) browser.lastUsed = Date.now();
-  // Nor may the browser be reopened with a window under them (showWindow).
+  // Nor may the browser be reopened under them (showWindow, hideWindow).
   browser.autoApplyBusy = auto.moving > 0 || auto.ready > 0;
   const todo = [...items.filter((i) => i.status === 'approved'), ...items.filter((i) => i.status === 'queued')].slice(0, config.maxPerPass);
   if (!todo.length && !(auto.ready > 0)) return 0;
@@ -157,6 +157,9 @@ async function pass() {
     say(`${item.status === 'approved' ? '↗ sending' : '→'} ${item.company}: ${item.title}`);
     const r = await applyItem({ config, portal, browser, item, accounts: !!config.accounts });
     say('  ' + line(r));
+    // A window a security check needed goes away with its application. Not
+    // while it holds something for you: a question, or a page to finish.
+    if (['awaiting_approval', 'submitted'].includes(r.outcome)) await browser.hideWindow();
   }
   return started;
 }

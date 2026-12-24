@@ -15,8 +15,6 @@
 // - The last problem the site showed is kept, so the next note can say it.
 // - Questions whose box noticed your answer only when it was typed with real
 //   key presses (`typed`): typed that way at once next time.
-// - A site that shows a security check to a browser without a window
-//   (`window`): opened in a window from the start.
 //
 // Your answers to the form come back in the queue item's note as a tag the
 // web page writes, `[form: signin=self]` (see parseReply).

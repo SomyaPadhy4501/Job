@@ -1,7 +1,8 @@
 // The agent's browser: a Chrome profile of its own (config.profileDir) with
 // the Job Board extension, headless by default so it never takes over the
-// screen (config.headless false shows a window to watch; a site that shows
-// a security check to a browser without one gets a window, showWindow). The extension is
+// screen (config.headless false shows a window to watch). Every application
+// starts without one; a site that shows a security check gets a window for
+// that application only (showWindow, hideWindow). The extension is
 // connected in this profile once (config.extensionToken does it without a
 // window); it stays that way between runs.
 //
@@ -230,23 +231,55 @@ export class Browser {
   // A site showed a security check to the browser without a window: the same
   // browser again, with an ordinary window. The check itself is never touched
   // (R-A3): most sites don't show one there, and where they do, you can see
-  // it. Stays until the browser closes. False when there is a window already,
+  // it and answer it yourself (waitForCheck). For this application only:
+  // hideWindow puts it away. False when there is a window already,
   // when auto-apply is working in this browser (closing it would strand its
   // job), or on a computer with no screen (a Linux server).
   async showWindow() {
     if (!this.headless || this.autoApplyBusy) return false;
     if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
-    const context = this.context;
-    this.shown = true;
-    if (context) {
-      await context.close().catch(() => {});
-      this.context = null;
-      this.page = null;
-      this.tabs.clear();
-      releaseLock();
-    }
+    await this.reopen(true);
     log('window opened: this site checks a browser without one');
     return true;
+  }
+
+  // Without a window again (config.headless): the application that needed one
+  // is done, or the next one begins. True when it was put away.
+  async hideWindow() {
+    if (!this.shown || this.autoApplyBusy) return false;
+    await this.reopen(false);
+    log('window closed: the next application starts without one');
+    return true;
+  }
+
+  // Closes the browser; the next use starts it with or without a window. The
+  // profile stays the same, with what the sites saved in it.
+  async reopen(shown) {
+    const context = this.context;
+    this.shown = shown;
+    if (!context) return;
+    await context.close().catch(() => {});
+    this.context = null;
+    this.page = null;
+    this.tabs.clear();
+    releaseLock();
+  }
+
+  // A security or bot check that shows in the window too is yours to answer:
+  // this waits while you do and touches nothing on the page (R-A3). True once
+  // the check is gone, seen twice (it can blank the page while it loads).
+  async waitForCheck(ms = 5 * 60_000) {
+    if (this.headless) return false;
+    await this.ensureVisible();
+    const page = this.current();
+    let clear = 0;
+    for (const until = Date.now() + ms; Date.now() < until && !page.isClosed(); ) {
+      await page.waitForTimeout(3000).catch(() => {});
+      const there = (await this.pageState().catch(() => 'security_check')) === 'security_check' || (await this.botWall().catch(() => true));
+      clear = there ? 0 : clear + 1;
+      if (clear >= 2) return true;
+    }
+    return false;
   }
 
   async start() {
