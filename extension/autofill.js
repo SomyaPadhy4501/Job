@@ -1230,9 +1230,10 @@
   // drafting, data, resume } once the page is filled (`drafting`: the AI
   // drafts being typed in, or null), or to nothing when the page changed
   // under it or a Fill is already running. `opts.resumeId` picks the resume
-  // instead of the list; `opts.drafts === false` asks no AI (the submit run
-  // types the approved answers itself; the agent leaves open questions
-  // unanswered); `opts.auto` never uses a tailored resume.
+  // instead of the list; `opts.drafts === false` asks no AI (the agent
+  // leaves open questions unanswered); `opts.auto` never uses a tailored
+  // resume; `opts.sending` types the approved answers (`opts.answers`) and
+  // nothing else.
   async function runFill(opts = {}) {
     if (!account || busy) return null;
     busy = true;
@@ -1416,6 +1417,11 @@
         return null;
       }
       async function fillOne(d, key) {
+        // Sending what you approved: only that goes in. A box you approved
+        // blank stays blank; filled now (a saved answer you gave since, an AI
+        // match it didn't find the first time) it would no longer be what you
+        // approved, and the check below would stop it (WEX, 2026-12-24).
+        if (opts.sending && !mine?.(d, key)) return { d, group: 'Skipped', reason: 'As you approved it', values: [], action: null };
         const redone = redo && (await redoOne(d));
         if (redone) return redone;
         const helped = helpedBy?.get(F.fieldPrompt(d, 300).toLowerCase());
@@ -1443,6 +1449,15 @@
         if (d.row && kind === 'row' && !values.length && !mixed.has(d.rowElement)) {
           const answer = rowAnswer(d);
           if (answer) values = F.answerValues(d, answer);
+        }
+        // One fact you gave already, asked in other words: what you want to
+        // earn, a diploma or degree your profile proves. Listed for you to
+        // read like everything filled.
+        if (!values.length && ['question', 'profile'].includes(kind)) {
+          const pay = ['text', 'textarea', 'number'].includes(d.type) ? F.knownSalary(d.label, profile, data.answers) : '';
+          const fact = pay ? '' : F.educationFact(d.label, profile);
+          if (pay) values = Object.assign([d.type === 'number' ? pay.replace(/[^\d.]/g, '') : pay], { note: 'The salary you gave before for this question in other words: check it' });
+          else if (fact) values = Object.assign([fact], { note: 'From the education in your profile' });
         }
         // A question your tailored form answers cover, when your answer bank
         // has nothing for it. Shown as "check it", like everything filled.
@@ -1610,9 +1625,40 @@
           ...(group !== 'Filled' && values.seen?.length ? { seen: values.seen } : {}),
         };
       }
+      // Never ask what you already answered: whatever rule left this box, your
+      // own saved answer to this very question fills it. (An agreement to
+      // tick, an upload and a search box keep their own rules.)
+      async function answered(record) {
+        const { d } = record;
+        if (opts.sending) return record;
+        if (record.group !== 'Needs you' || record.action || !d.label || isUpload(d) || !d.el?.isConnected || !adapter.blank(d)) return record;
+        // A single box you said yes to when it was asked: ticked as you
+        // answered. One that only points at a statement ("confirm the
+        // statement above") means something else at every company, so there
+        // only a yes you kept for this company counts.
+        if (d.type === 'checkbox') {
+          if (!d.required || (d.members?.length || 1) > 1) return record;
+          const said = F.pointerBox(d.label) ? (data.answers || []).filter((a) => F.clean(a.company)) : data.answers;
+          if (!/^(?:yes|checked|true|i (?:agree|accept|confirm|consent|acknowledge|certify|understand))\b/i.test(F.savedAnswer(d.label, said, employer, true) || '')) return record;
+          if (await adapter.write(d, ['Checked'], null, active, { own: true }).catch(() => false))
+            return { ...record, group: 'Filled', reason: 'Ticked, as you answered: read it before you submit', values: ['Checked'] };
+          return record;
+        }
+        const yours = d.row ? rowAnswer(d) : F.savedAnswer(d.label, data.answers, employer, true);
+        if (!yours) return record;
+        const values = ['text', 'textarea'].includes(d.type) ? [yours] : F.answerValues(d, yours);
+        if (await adapter.write(d, values, null, active, { own: true }).catch(() => false))
+          return { ...record, group: 'Filled', reason: 'Your own answer to this question: read it before you submit', values: [yours] };
+        // Not one of the site's choices as worded: said so, with your answer,
+        // so the form under it isn't the same question all over again.
+        if (!/^Not in this list|isn’t one of its options/.test(record.reason || ''))
+          record.reason = 'Not in this list: choose one of its options';
+        record.values = Object.assign([yours], { seen: record.values?.seen });
+        return record;
+      }
       async function fillRecord(d, key) {
         try {
-          const record = await fillOne(d, key);
+          const record = await answered(await fillOne(d, key));
           records.push(record);
         } catch (err) {
           console.debug('[Job autofill]', err);
@@ -1687,7 +1733,7 @@
       }
       let matching = null;
       try {
-        if (active()) matching = await matchSaved(records, active, data.binding);
+        if (active() && !opts.sending) matching = await matchSaved(records, active, data.binding);
         if (matching?.matched && active()) {
           await pause(300);
           if (active()) await fillFollowUps();
@@ -2519,7 +2565,7 @@
       let item = d ? summaryItem(d) : null;
       if (item && !item.options.length && (d.type === 'combo' || d.picker) && shownValue(d) !== F.clean(a.answer))
         item = { ...item, options: F.realOptions(await adapter.peekOptions(d, () => d.el.isConnected).catch(() => []), 250) };
-      const noticeChanged = F.continueBox(a.label) &&
+      const noticeChanged = F.pointerBox(a.label) &&
         (!item || F.clean(item.question) !== F.clean(a.question) || F.agreementAnswer(item) !== a.answer);
       if (!d || noticeChanged || (shownValue(d) !== F.clean(a.answer) && F.agreementAnswer(item) !== a.answer))
         throw stopped('An agreement changed on the form: “' + F.clean(a.label).slice(0, 80) + '”.', {
@@ -2831,7 +2877,7 @@
     // edited on the Queue page included), before anything from the
     // profile; then the check below.
     const approved = fields.filter((f) => !isFile(f) && f.value).map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page, value: f.value }));
-    const out = await runFill({ auto: true, drafts: false, resumeId, answers: approved, page });
+    const out = await runFill({ auto: true, sending: true, drafts: false, resumeId, answers: approved, page });
     if (!out) throw Object.assign(new Error('The page changed while it was being filled. Press Retry to try again.'), { code: 'page_changed' });
     await pause(600);
     // Your approved answers where the fill still left a box empty.
@@ -2888,7 +2934,10 @@
           differs.push(
             problemOf(
               { ...f, page },
-              !d ? 'It’s gone from the form' : now ? 'The answer changed' : 'The form left it empty',
+              !d ? 'It’s gone from the form'
+                : !now ? 'The form left it empty'
+                : f.value ? 'The answer changed'
+                : 'You approved it blank, and the form now shows “' + now.slice(0, 40) + '”',
               now
             )
           );
@@ -2910,7 +2959,7 @@
         const label = p.label.length > 90 ? p.label.slice(0, 48) + '…' + p.label.slice(-38) : p.label;
         return label + ' (' + p.type + ')';
       }).join(', ');
-      throw stopped('The form changed since approval. ' + problems[0].error + ' (' + labels + ').',
+      throw stopped('The filled form isn’t what you approved. ' + problems[0].error + ' (' + labels + ').',
         { problems, retry: true });
     }
     const workday = ats === 'workday';

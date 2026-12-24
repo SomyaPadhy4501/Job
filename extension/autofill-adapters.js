@@ -419,6 +419,24 @@
       placePaths.includes(F.classify(d).path)
     );
   }
+  // The text a tick box points at ("the statement above"): the nearest block
+  // of words before it (after it, for "below"), in the wrappers around it that
+  // hold no other field.
+  function statementBeside(el, label) {
+    const after = /\bbelow\b/i.test(label) && !/\babove\b/i.test(label);
+    for (let p = el, depth = 0; p && depth < 10 && !p.matches('form,main,body'); p = p.parentElement, depth++) {
+      const said = [];
+      for (let n = after ? p.nextElementSibling : p.previousElementSibling; n; n = after ? n.nextElementSibling : n.previousElementSibling) {
+        if (n.matches(controls) || all(n, controls).some((c) => fillable(c) && visible(c))) break;
+        const words = visible(n) ? text(n).replace(/\u200b/g, '').trim() : '';
+        // (The box's own label is no statement.)
+        if (words && !n.matches('label') && F.clean(words) !== F.clean(label)) said[after ? 'push' : 'unshift'](words);
+      }
+      const statement = said.join(' ');
+      if (statement.length >= 40) return statement;
+    }
+    return '';
+  }
   // What an upload box's own button says ("Choose file" on Workable,
   // "file-input" on BambooHR, "Choose a file or drop it here"): no question.
   const UPLOAD_ONLY =
@@ -950,6 +968,13 @@
           ),
         };
         if (groupTitle && text(groupTitle) && text(groupTitle) !== d.label) d.question = text(groupTitle).slice(0, 2000);
+        // "Check this box to confirm the statement above.": the statement, for
+        // you to read with it. Kept out when it says something only you can
+        // say, so the box is asked, not ticked (F.agreementAnswer).
+        if (type === 'checkbox' && !F.continueBox(d.label) && F.pointerBox(d.label)) {
+          const statement = statementBeside(el, d.label);
+          if (F.plainStatement(statement)) d.question = statement.slice(-2000);
+        }
         // Workday puts the statement above the control, outside its label.
         // Include it in review so a generic tick-box prompt has context.
         if (ats === 'workday' && d.type === 'checkbox' && F.continueBox(d.label)) {

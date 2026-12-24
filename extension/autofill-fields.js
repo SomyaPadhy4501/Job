@@ -1914,7 +1914,52 @@
   }
   // A saved answer for this question: the same wording first, else the one
   // most similar wording. Answers saved for one company are used only there.
-  // exactOnly: the same wording only (a retry of a saved answer).
+  // exactOnly: the same wording only (a retry of a saved answer), or the
+  // start of a long one as it was put to you: asked and saved cut at 300 or
+  // 500 characters, it could never equal the whole question again.
+  const ASKED_CUT = 295;
+  const askedAs = (question, saved) => {
+    const k = key(saved);
+    return key(question) === k || (clean(saved).length >= ASKED_CUT && k.length >= ASKED_CUT - 20 && key(question).startsWith(k));
+  };
+  // What you want to earn a year, asked in any words ("What is your desired
+  // annual salary?"). Not an hourly rate, total compensation, another
+  // currency, your current pay, or a yes-or-no about a posted range.
+  function salaryAsk(label) {
+    const s = clean(label).toLowerCase();
+    return s.length <= 160 &&
+      /\b(?:salary|salaries|base pay|pay|compensation)\b/.test(s) &&
+      /\b(?:expect\w*|desired?|requirements?|target|looking for|seeking)\b/.test(s) &&
+      !/\b(?:hour(?:ly)?|month(?:ly)?|week(?:ly)?|dai?ly|current(?:ly)?|previous|last|align\w*|posted|within|accept\w*|comfortable|total|bonus|equity|ote|commission|currency|euros?|eur|gbp|cad|inr|rate)\b/.test(s) &&
+      !/^(?:is|are|do|does|did|can|could|would|will|have|has)\b/.test(s);
+  }
+  // Your one figure for it: from your profile, else what your answers for any
+  // company say when they all name the same number. Two numbers: yours to say.
+  function knownSalary(label, profile, answers) {
+    if (!salaryAsk(label)) return '';
+    const own = clean(profile?.preferences?.salaryExpectation);
+    if (own) return own;
+    const given = (answers || []).filter((a) => !clean(a.company) && salaryAsk(a.question) && /^[^\d\s]{0,3}\s?\d[\d,. ]*k?(?:\s*(?:usd|dollars?|per year|a year|\/ ?ye?a?r))?\.?$/i.test(clean(a.answer)));
+    const amount = (v) => {
+      const n = parseFloat(clean(v).replace(/[^\d.]/g, ''));
+      return /\dk\b/i.test(clean(v)) ? n * 1000 : n;
+    };
+    return given.length && new Set(given.map((a) => amount(a.answer))).size === 1 ? clean(given[0].answer) : '';
+  }
+  // "Do you have a high school diploma or GED?", "Do you have a Bachelor's
+  // degree?": "Yes" when a degree in your profile proves it (a finished one;
+  // any college for high school). Never "No", and not for a named subject.
+  function educationFact(label, profile, now = Date.now()) {
+    const m = /^do you (?:have|hold|possess) (?:at least )?(?:an? )?(high school|associate|bachelor|master)(?:['’]?s)?(?: (?:diploma|degree))?(?:,? or (?:an? )?(?:ged|(?:its )?equivalent|higher|above|ged equivalent))*(?:\s*[?*:.✱])*$/i.exec(clean(label));
+    if (!m) return '';
+    const need = m[1].toLowerCase() === 'high school' ? 0 : RANK[m[1].toLowerCase()];
+    const level = (text) => { const l = degreeLevel(text); return l && l !== 'highSchool' ? RANK[l] || 0 : 0; };
+    const done = (e) => {
+      const at = /(\d{4})(?:-(\d{1,2}))?/.exec(clean(e?.endDate));
+      return !!at && Date.UTC(Number(at[1]), at[2] ? Number(at[2]) : 12) <= now;
+    };
+    return (profile?.education || []).some((e) => level(e?.degree) > 0 && (need === 0 || (done(e) && level(e.degree) >= need))) ? 'Yes' : '';
+  }
   function savedAnswer(question, answers, company = '', exactOnly = false) {
     const k = questionKey(question);
     if (!k) return null;
@@ -1931,7 +1976,7 @@
       return values.size === 1 ? values.values().next().value : values.size > 1 ? false : null;
     };
     for (const scoped of [ranked.filter((a) => clean(a.company)), ranked.filter((a) => !clean(a.company))]) {
-      const exact = decide(scoped.filter((a) => exactOnly ? key(question) === key(a.question) : sameQuestion(k, questionKey(a.question))));
+      const exact = decide(scoped.filter((a) => exactOnly ? askedAs(question, a.question) : sameQuestion(k, questionKey(a.question))));
       if (exact === false) return null;
       if (exact) return exact;
     }
@@ -2186,7 +2231,7 @@
         break;
       case 'question':
         value = savedAnswer(d.label, otherRole(d.label)
-          ? answers.filter((a) => questionKey(a.question) === questionKey(d.label))
+          ? answers.filter((a) => sameQuestion(questionKey(d.label), questionKey(a.question)))
           : answers, company);
         break;
       case 'livesInUS': {
@@ -2884,11 +2929,23 @@ ZW|Zimbabwe|ZWE|263`;
   const OPEN_QUESTION =
     /\b(?:why|describe|description of|tell|explain|share|elaborate|walk us through|how would you|what (?:excites|interests|draws|attracts|motivates)|in (?:one|a single|1|two|2) sentences?|single sentence)\b/i;
   const MAX_DRAFTS = 8;
+  // What a long label asks: its question sentences, each with the one before
+  // it ("We have other openings. May we contact you about them?"), without the
+  // notice around them. Axos Bank's "Have you ever been convicted of…?" has
+  // 3,000 characters under it, with "other", "considered" and "job" among them.
+  function asking(label) {
+    const s = clean(label);
+    if (s.length <= 300) return [s];
+    const parts = s.split(/(?<=[.?!]["'”’)]*)\s+/);
+    const asks = parts.map((p, i) => (p.includes('?') ? [parts[i - 1], p].filter(Boolean).join(' ') : '')).filter(Boolean);
+    return asks.length ? asks : parts;
+  }
   // Interest in applying for one role does not imply opting in to another.
   function otherRole(label) {
-    return /\b(?:also|other|another|additional|alternative|future|different)\b/i.test(label) &&
-      /\b(?:consider(?:ed|ation)?|interested|apply|contacted)\b/i.test(label) &&
-      /\b(?:jobs?|openings?|roles?|positions?|opportunit(?:y|ies))\b/i.test(label);
+    return asking(label).some((s) =>
+      /\b(?:also|other|another|additional|alternative|future|different)\b/i.test(s) &&
+      /\b(?:consider(?:ed|ation)?|interested|apply|contacted)\b/i.test(s) &&
+      /\b(?:jobs?|openings?|roles?|positions?|opportunit(?:y|ies))\b/i.test(s));
   }
   // Only short factual prompts can reuse a differently worded free-text
   // answer. Essays and company-specific prompts need their own context.
@@ -3026,6 +3083,28 @@ ZW|Zimbabwe|ZWE|263`;
     /\b(?:acknowledg\w*|certif(?:y|ies|ication)|attest\w*|i (?:agree|confirm|understand|accept|consent|authori[sz]e|declare|affirm|have read|hereby)|do you (?:agree|confirm|understand|accept|consent|authori[sz]e)|(?:agree|consent) to|terms (?:of|and)|privacy (?:policy|notice|statement)|by (?:checking|selecting|submitting|clicking)|allow us to (?:process|store|use|keep|retain)|(?:please )?confirm (?:receipt|(?:that )?you (?:have )?(?:read|received|understand|agree|acknowledge))|acknowledge receipt|(?:process|processing|storage|use|retention) of (?:my|your) (?:personal )?(?:information|data)|data (?:protection|privacy|processing)|gdpr)\b/i;
   const NOT_AN_AGREEMENT = /^(?:have|has|had|did|do you have|were|was|are|is)\b|non-?compete|convict|criminal|felony|disciplin|terminat|sanction|relocat|sponsor/i;
   const continueBox = (label) => /^please select the tick box to continue\.?(?:\s*[*?])*$/i.test(clean(label));
+  // A box whose own words only point at the statement beside it ("Check this
+  // box to confirm the statement above.", Adobe): what it asks is in that
+  // statement (`question`, read by the adapter). "…to confirm you are over 18"
+  // states a fact about you and isn't one.
+  const POINTER_BOX =
+    /^(?:please )?(?:check|tick|select|click|mark)(?: on)? (?:this|the) (?:tick ?box|check ?box|box)(?: (?:above|below))? to (?:continue|proceed|(?:confirm|acknowledge|certify|accept|agree(?: (?:to|with))?|indicate (?:your )?(?:agreement|acceptance|consent|acknowledge?ment)(?: (?:to|of|with))?)(?: (?:that )?you (?:have read|agree to|accept|understand))?(?: (?:and|agree to|accept|understand|the|these|this|our|of|use|above|below|following|statements?|terms?|conditions?|privacy|policy|notice|declaration|certification|information|disclosures?|acknowledge?ment|agreement))*)(?:\s*[.*?:✱])*$/i;
+  const pointerBox = (label) => continueBox(label) || POINTER_BOX.test(clean(label));
+  // Statements you alone can make, whatever box is under them: facts about
+  // you (a conviction, work authorization, a non-compete, relatives), and
+  // giving up a right (arbitration, a waiver).
+  const YOUR_STATEMENT =
+    /non-?(?:compete|competition|solicit)|convict|criminal (?:record|offen[cs]e|histor)|felony|misdemeanou?r|sponsor|authori[sz]ed to work|(?:work|employment) authori[sz]ation|(?:eligible|eligibility|right|permit(?:ted)?) (?:to|for) (?:work|employment)|\bvisa\b|citizen|relocat|sanction|debar|arbitrat|waive|\brelatives?\b|family member|years? of age|\bI (?:am|do|did|was|have) (?:not|never)\b|\bI(?:'|’)m not\b|\bI haven(?:'|’)t\b/i;
+  // Whether a statement beside such a box only asks you to accept the
+  // employer's terms or to vouch for the application you read before it's sent.
+  const plainStatement = (statement) => {
+    const s = clean(statement);
+    return s.length >= 40 && AGREE_LABEL.test(s) && !YOUR_STATEMENT.test(s);
+  };
+  // Other ways a tick box asks the same ("I have reviewed the job description",
+  // "I am aware that…", "The above is true and complete").
+  const TICK_AGREES =
+    /\bi(?:'|’| a)m aware\b|\bi (?:have )?(?:carefully |fully )?(?:reviewed|understood|read)\b|\bi give (?:my )?(?:consent|permission|authori[sz]ation)\b|\bread and (?:understand|understood|agreed?|accept(?:ed)?)\b|\b(?:true|accurate|complete|correct)(?:,| and| &)[^.]{0,20}\b(?:true|accurate|complete|correct)\b/i;
   // The answer that agrees: a single checkbox ticked, or the one option of a
   // menu or Yes/No that says yes ("I acknowledge", "Yes"), on a question that
   // asks you to agree. '' otherwise (such a question is yours to answer).
@@ -3035,8 +3114,11 @@ ZW|Zimbabwe|ZWE|263`;
       return item.required && item.type === 'checkbox' && item.single === true && readNotice.test(clean(item.question))
         ? 'Checked' : '';
     }
+    if (pointerBox(item.label))
+      return item.required && item.type === 'checkbox' && item.single === true && plainStatement(item.question) ? 'Checked' : '';
     const label = clean([item.question, item.label].filter(Boolean).join(' '));
-    if (!AGREE_LABEL.test(label) || NOT_AN_AGREEMENT.test(label)) return '';
+    const agrees = AGREE_LABEL.test(label) || (item.type === 'checkbox' && TICK_AGREES.test(label) && !YOUR_STATEMENT.test(label));
+    if (!agrees || NOT_AN_AGREEMENT.test(label)) return '';
     if (item.type === 'checkbox') return item.single === false ? '' : 'Checked';
     if (!['select', 'radio', 'yesno', 'combo'].includes(item.type)) return '';
     const yes = realOptions(item.options || []).filter((o) => AFFIRMATIVE.test(o) && !NEGATED.test(o));
@@ -3199,6 +3281,10 @@ ZW|Zimbabwe|ZWE|263`;
     loosely,
     realOptions,
     agreementAnswer,
+    knownSalary,
+    educationFact,
+    pointerBox,
+    plainStatement,
     continueBox,
     autoSummary,
     summaryKeys,

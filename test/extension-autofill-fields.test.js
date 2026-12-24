@@ -1550,3 +1550,100 @@ test('Novartis Workday: Resume/CV/Other Attachments upload box is recognized as 
   };
   assert.equal(F.classify(both).kind, 'protected');
 });
+
+// Axos Bank, 2026-12-24: "Have you ever been convicted of…?" was taken for a
+// question about another role, from words in the legal notice under it, and
+// the saved "No" (under the 500 characters that were asked) was never used.
+const NOTICE =
+  'Have you ever been convicted of, plead guilty or no contest to, or entered into a pretrial diversion or similar program concerning, any criminal offense (e.g., a misdemeanor or a felony) involving a crime of dishonesty, breach of trust, money laundering, violence, or a violation of laws pertaining to the illegal manufacture, distribution, or possession of controlled substances? ' +
+  'For purposes of this Application, "dishonesty" means directly or indirectly to cheat or defraud, to cheat or defraud for monetary gain or its equivalent, or to wrongfully take property belonging to another in violation of any criminal statute. ' +
+  'As appropriate, factors such as the date, nature, job relatedness, and seriousness of the offense will be considered. You should also be aware that regulators may impose other disqualifications.*';
+
+test('a legal notice under a question doesn’t make it one about another role', () => {
+  assert.equal(F.otherRole(NOTICE), false);
+  assert.equal(F.otherRole('Would you also like to be considered for our Software Engineer – Platform role?'), true);
+  assert.equal(F.otherRole('Are you interested in future opportunities with us?'), true);
+  // Asked at the end of a long introduction, over two sentences.
+  const intro = 'We hire across many teams and review every application by hand, which can take a few weeks at busy times of the year. '.repeat(3);
+  assert.equal(F.otherRole(intro + 'We often have other openings that fit. May we keep your details to be considered for them?'), true);
+  assert.equal(F.otherRole(intro + 'Would you like to be contacted about other roles?'), true);
+});
+
+test('your answer to a long question counts for the whole of it, though it was asked and saved cut short', () => {
+  for (const cut of [500, 300]) {
+    const answers = [{ question: NOTICE.slice(0, cut), answer: 'No' }];
+    assert.equal(F.savedAnswer(NOTICE, answers, 'Axos Bank', true), 'No', cut + ' characters, the same question only');
+    assert.equal(F.savedAnswer(NOTICE, answers, 'Axos Bank'), 'No');
+  }
+  // Not any short start of it, and not another long question.
+  assert.equal(F.savedAnswer(NOTICE, [{ question: NOTICE.slice(0, 120), answer: 'No' }], '', true), null);
+  assert.equal(F.savedAnswer(NOTICE.replace('convicted of', 'accused of'), [{ question: NOTICE.slice(0, 500), answer: 'No' }], '', true), null);
+  // Saved for one company: only there.
+  assert.equal(F.savedAnswer(NOTICE, [{ question: NOTICE.slice(0, 500), answer: 'No', company: 'Citi' }], 'Axos Bank', true), null);
+});
+
+test('an opt-in to other roles takes only your answer to that very question, also a long one cut short', () => {
+  const optIn = 'We hire across many teams. '.repeat(12) + 'Would you also like to be considered for other roles at Acme?';
+  const field = { label: optIn, type: 'combo', options: ['Yes', 'No'], el: {} };
+  assert.equal(F.otherRole(optIn), true);
+  assert.deepEqual([...F.resolve(field, {}, [{ question: optIn.slice(0, 300), answer: 'No' }], 'Acme')], ['No']);
+  assert.deepEqual([...F.resolve(field, {}, [{ question: 'Would you like to be considered for other roles?', answer: 'Yes' }], 'Acme')], []);
+});
+
+test('a box that only points at a statement: ticked for ordinary terms, asked when it says something only you can', () => {
+  const box = (question, change = {}) => ({ label: 'Check this box to confirm the statement above.*', type: 'checkbox', single: true, required: true, kind: 'protected', value: '', question, ...change });
+  const plain = 'I understand that my information will be used in accordance with the Privacy Policy. I hereby certify that the provided information is true and accurate.';
+  assert.equal(F.agreementAnswer(box(plain)), 'Checked');
+  const listed = F.autoSummary([box(plain)]).agreements[0];
+  assert.equal(listed.question, plain, 'you read the statement before you approve');
+  for (const change of [{ required: false }, { single: false }, { type: 'radio' }, { question: '' }]) assert.equal(F.agreementAnswer(box(plain, change)), '');
+  for (const yours of [
+    'I certify that I have never been convicted of a felony.',
+    'I acknowledge that I am authorized to work in the United States without sponsorship.',
+    'I agree to resolve any dispute by binding arbitration and waive my right to a jury trial.',
+    'I certify that I am not bound by a non-compete agreement with any employer.',
+    'I confirm that none of my relatives work at the company.',
+  ])
+    assert.equal(F.agreementAnswer(box(yours)), '', yours);
+  for (const label of ['Please tick the box to agree to the terms and conditions *', 'Tick this box to acknowledge that you have read the privacy notice', 'Check this box to continue'])
+    assert.equal(F.pointerBox(label), true, label);
+  for (const label of ['Check this box to confirm you are over 18', 'Check this box if you are a veteran', 'Check this box to receive job alerts', 'Check this box to confirm that you are authorized to work', 'I have a security clearance'])
+    assert.equal(F.pointerBox(label), false, label);
+});
+
+test('a required tick box that says you read or vouch for something is an agreement; one that states a fact about you isn’t', () => {
+  const box = (label) => ({ label, type: 'checkbox', single: true, required: true, kind: 'protected', value: '' });
+  for (const label of ['I have reviewed the job description*', 'I am aware that this role is based in Boston', 'I give my consent to be contacted about this application', 'The information above is true and complete', 'I have read and understood the applicant notice'])
+    assert.equal(F.agreementAnswer(box(label)), 'Checked', label);
+  for (const label of ['I have 5 years of Python experience', 'I am at least 18 years of age', 'I am a protected veteran', 'I am aware that I am not bound by a non-compete', 'I have a security clearance'])
+    assert.equal(F.agreementAnswer(box(label)), '', label);
+});
+
+test('your salary expectation is asked once, whatever the wording; anything it isn’t is still asked', () => {
+  const answers = [
+    { question: 'What are your salary expectations for this job?*', answer: '130000' },
+    { question: 'What is your desired annual salary?*', answer: '$130,000' },
+    { question: 'What is your desired total compensation?*', answer: '160000' },
+    { question: 'What is your salary expectation?', answer: '90000', company: 'Citi' },
+  ];
+  for (const label of ['What is your desired base salary?*', 'What annual salary are you looking for?', 'Please state your salary requirements'])
+    assert.equal(F.knownSalary(label, {}, answers), '130000', label);
+  for (const label of ['Expected hourly rate', 'What is your desired total compensation?', 'What is your current salary?', 'Does the posted salary range meet your expectations?', 'Desired salary in EUR', 'Are your salary expectations within our range?'])
+    assert.equal(F.knownSalary(label, {}, answers), '', label);
+  // Two different numbers: yours to say. The profile's own comes first.
+  assert.equal(F.knownSalary('Desired salary', {}, [...answers, { question: 'Expected salary', answer: '150k' }]), '');
+  assert.equal(F.knownSalary('Desired salary', {}, [answers[0], { question: 'Expected salary', answer: '130k' }]), '130000');
+  assert.equal(F.knownSalary('Desired salary', { preferences: { salaryExpectation: '140000' } }, answers), '140000');
+  assert.equal(F.knownSalary('Desired salary', {}, [{ question: 'Expected salary', answer: 'Negotiable' }]), '');
+});
+
+test('a diploma or degree your profile proves is "Yes"; nothing is ever "No" by itself', () => {
+  const now = Date.UTC(2026, 11, 24);
+  const profile = { education: [{ school: 'A', degree: 'Master of Science', endDate: '2027-05' }, { school: 'B', degree: 'B.Tech', endDate: '2024-06' }] };
+  for (const label of ['Do you have a high school diploma or GED?*', 'Do you have a Bachelor’s degree?', "Do you have at least a bachelor's degree or equivalent?", "Do you have an associate's degree or higher?"])
+    assert.equal(F.educationFact(label, profile, now), 'Yes', label);
+  for (const label of ["Do you have a Master's degree?", "Do you have a Bachelor's degree in Nursing?", 'Do you have a driver’s license?'])
+    assert.equal(F.educationFact(label, profile, now), '', label);
+  assert.equal(F.educationFact("Do you have a Master's degree?", profile, Date.UTC(2027, 7, 1)), 'Yes', 'once it is finished');
+  assert.equal(F.educationFact('Do you have a high school diploma or GED?', { education: [] }, now), '');
+});

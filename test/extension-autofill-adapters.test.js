@@ -2541,3 +2541,23 @@ test('replaceOwn puts your newer answer in one filled box; a plain write never d
   // Only that box, only that time.
   assert.equal(await adapter.write(by('pay'), ['1'], null, () => true, { own: true }), false);
 });
+
+// Adobe's Voluntary Disclosures (2026-12-24): the box says only "confirm the
+// statement above"; it was asked again and again, a saved "yes" unused.
+const TERMS = (statement, label = 'Check this box to confirm the statement above.') =>
+  '<div data-automation-id="applyFlowPage"><div role="group" aria-labelledby="t"><h4 id="t">Terms and Conditions</h4><div>' +
+  '<div><div><div data-automation-id="instructionalText">' + statement + '</div></div></div>' +
+  '<div data-automation-id="formField-acceptTermsAndAgreements"><label for="ok"><span>' + label + '<abbr>*</abbr></span></label>' +
+  '<div><div><input id="ok" type="checkbox" name="acceptTermsAndAgreements" aria-required="true"></div></div></div></div></div></div>';
+
+test('a box that only points at a statement is read with that statement', () => {
+  const plain = '<p>I consent to the processing of my information, as described in that policy.</p><p>I hereby certify that, to the best of my knowledge, the provided information is true and accurate.</p>';
+  const [box] = fixture('workday', TERMS(plain)).adapter.collect();
+  assert.match(box.question, /^I consent to the processing.*true and accurate\.$/);
+  assert.doesNotMatch(box.question, /Check this box/, 'not its own label');
+  // A statement only you can make isn't handed over as one to accept.
+  const facts = '<p>I certify that I have never been convicted of a felony and that the provided information is true and accurate.</p>';
+  assert.equal(fixture('workday', TERMS(facts)).adapter.collect()[0].question || '', '');
+  // Any other wording keeps its own rules.
+  assert.equal(fixture('workday', TERMS(plain, 'Check this box to confirm you are over 18')).adapter.collect()[0].question || '', '');
+});

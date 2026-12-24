@@ -11,6 +11,15 @@
 //             typed whole, never cut short.
 //   answer    the site refuses an answer; you give another on the Queue page:
 //             it replaces the one in the box.
+//   legal     Axos Bank's conviction question, 1,400 characters of notice under
+//             it: asked once, and your answer (saved under the part you were
+//             shown) is used on the next run.
+//   terms     Adobe's "Check this box to confirm the statement above." over
+//             ordinary terms: ticked, listed with the statement, not asked.
+//   owntick   a box with your own facts: asked once, then ticked as you
+//             answered, never asked again.
+//   blank     a question you approved blank, for which an answer turned up
+//             before sending (WEX): sent blank, as approved.
 //   panel     many fields and resumes, a narrow window: our own panel doesn't
 //             take the agent's click on Save and Continue.
 //   send      an approved application, the same unnoticed box: typed, checked
@@ -26,7 +35,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const CASES = ['typed', 'long', 'answer', 'panel', 'send', 'edited', 'code', 'verify'];
+const CASES = ['typed', 'long', 'answer', 'legal', 'terms', 'owntick', 'blank', 'panel', 'send', 'edited', 'code', 'verify'];
 const picked = process.argv.slice(2).length ? process.argv.slice(2) : CASES;
 for (const c of picked) if (!CASES.includes(c)) throw new Error(`No case "${c}". One of: ${CASES.join(', ')}`);
 
@@ -42,6 +51,12 @@ const launch = chromium.launchPersistentContext.bind(chromium);
 chromium.launchPersistentContext = (dir, o) => launch(dir, { ...o, args: [...o.args, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
 
 const SALARY = 'What are your salary expectations for this job?';
+const LEGAL =
+  'Have you ever been convicted of, plead guilty or no contest to, or entered into a pretrial diversion or similar program concerning, any criminal offense (e.g., a misdemeanor or a felony) involving a crime of dishonesty, breach of trust, money laundering, violence, or a violation of laws pertaining to the illegal manufacture, distribution, or possession of controlled substances? ' +
+  'For purposes of this Application, "dishonesty" means directly or indirectly to cheat or defraud, to cheat or defraud for monetary gain or its equivalent, or to wrongfully take property belonging to another in violation of any criminal statute. ' +
+  'As used herein, for a conviction to be considered expunged, no one, including law enforcement, can be permitted access to the record, even by court order. ' +
+  'If you answered Yes to this question, please note that a criminal conviction may not automatically disqualify you from employment by Axos Bank. As appropriate, factors such as the date, nature, job relatedness, and seriousness of the offense will be considered. ' +
+  'You should also be aware that federal and state securities regulators may likewise impose certain statutory or other disqualifications from registration with regulated firms based on these or similar convictions or acts.';
 const resume = (id) => ({ id, title: 'Resume ' + id, tags: [], isDefault: id === 'r0', fileName: 'resume.pdf', mimeType: 'application/pdf', sizeBytes: 40 });
 const profile = {
   user: { email: 'pat@example.invalid', name: 'Pat Example' },
@@ -90,6 +105,11 @@ function render(n) {
   if (n === 1) {
     body = field('fn', 'First Name', input('fn')) + field('ln', 'Last Name', input('ln'));
     if (at('panel')) for (let i = 0; i < 9; i++) body += field('q' + i, 'Question number ' + i + ' about your background', '<textarea id="q' + i + '" aria-required="true">Answered</textarea>');
+    else if (at('legal')) body += field('law', ${JSON.stringify(LEGAL)}, '<select id="law" aria-required="true"><option value="">Select One</option><option value="y">Yes</option><option value="n">No</option></select>');
+    else if (at('terms') || at('owntick'))
+      body += '<div role="group" aria-labelledby="t"><h4 id="t">Terms and Conditions</h4><div><div><div><div data-automation-id="instructionalText"><p>I consent to the processing of my information, as described in that policy.</p><p>I hereby certify that the provided information is true and accurate.</p></div></div></div>' +
+        '<div data-automation-id="formField-acceptTermsAndAgreements"><label for="ok">' + (at('terms') ? 'Check this box to confirm the statement above.' : 'I am at least 18 years of age') + '*</label><div><input id="ok" type="checkbox" aria-required="true"></div></div></div></div>';
+    else if (at('blank')) body += '<div data-automation-id="formField-nick"><label for="nick">What do your colleagues call you?</label><br><input id="nick"></div>';
     else if (!at('code') && !at('verify')) body += field('sal', ${JSON.stringify(SALARY)}, '<textarea id="sal" aria-required="true">' + M.salary + '</textarea>');
   } else if (n === 2) body = '<p>Enter the 6-digit code we sent you.</p><label for="code">Verification code</label><input id="code" inputmode="numeric" maxlength="6"><button id="go">Continue</button>';
   else body = '<p>Check your application.</p>';
@@ -100,8 +120,10 @@ function render(n) {
   if (sal) sal.addEventListener('input', (e) => { if (e.isTrusted) M.salary = sal.value; });
   if (n === 2) app.querySelector('#go').addEventListener('click', () => { if (app.querySelector('#code').value === '482913') { tell('code-entered'); render(3); } });
   app.querySelector('[data-automation-id=pageFooterNextButton]')?.addEventListener('click', () => {
+    if (app.querySelector('#nick')) M.salary = app.querySelector('#nick').value;
     if (n === 3) { tell('submitted-' + (M.salary || 'none')); app.innerHTML = '<h1>Your application has been submitted</h1>'; return; }
     const bad = sal && (!M.salary || (at('answer') && M.salary !== '145000'));
+    if (app.querySelector('#ok') && !app.querySelector('#ok').checked) return void tell('unticked');
     if (bad) {
       tell('refused');
       if (!app.querySelector('#e1')) {
@@ -194,6 +216,46 @@ const cases = {
     const again = await run(item('a1', 'answer'));
     assert.equal(again.outcome, 'awaiting_approval', again.note);
     assert.equal(salaryIn('a1'), '145000', 'your new answer replaced the old one');
+  },
+  async legal() {
+    profile.answers.length = 1;
+    const r = await run(item('g1', 'legal'));
+    assert.equal(r.outcome, 'needs_you');
+    const q = r.questions?.find((x) => /convicted/.test(x.label));
+    assert.ok(q, 'asked: ' + r.note);
+    // As the Queue page saves it: the part you were shown, without its tags.
+    profile.answers.push({ question: q.label.replace(/\s*\[(?:options|suggestions|where):[^\]]*\]/g, '').trim(), answer: 'No' });
+    const again = await run(item('g1', 'legal'));
+    assert.equal(again.outcome, 'awaiting_approval', again.note);
+    assert.equal(summaries.get('g1').fields.find((f) => /convicted/.test(f.label))?.value, 'No');
+    profile.answers.length = 1;
+  },
+  async terms() {
+    const r = await run(item('m1', 'terms'));
+    assert.equal(r.outcome, 'awaiting_approval', r.note);
+    const a = summaries.get('m1').agreements?.find((x) => /statement above/.test(x.label));
+    assert.equal(a?.answer, 'Checked');
+    assert.match(a?.question || '', /provided information is true and accurate/, 'you read what it confirms');
+  },
+  async owntick() {
+    const r = await run(item('o1', 'owntick'));
+    assert.equal(r.outcome, 'needs_you', 'a fact about you is asked: ' + r.note);
+    const q = r.questions?.find((x) => /18 years/.test(x.label));
+    profile.answers.push({ question: q.label.replace(/\s*\[(?:options|suggestions|where):[^\]]*\]/g, '').trim(), answer: 'yes' });
+    const again = await run(item('o1', 'owntick'));
+    profile.answers.length = 1;
+    assert.equal(again.outcome, 'awaiting_approval', again.note);
+  },
+  async blank() {
+    profile.answers.length = 1;
+    const r = await run(item('b1', 'blank'));
+    assert.equal(r.outcome, 'awaiting_approval', r.note);
+    approve('b1');
+    profile.answers.push({ question: 'What do your colleagues call you?', answer: 'Patty' });
+    const sent = await run(item('b1', 'blank', 'approved'));
+    profile.answers.length = 1;
+    assert.equal(sent.outcome, 'submitted', sent.note);
+    assert.deepEqual(events.filter((e) => /^submitted/.test(e)), ['submitted-none'], 'blank, as you approved it');
   },
   async panel() {
     const r = await run(item('p1', 'panel'));
