@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, apiBlob } from '../account.js';
 import { fetchJob } from '../api.js';
-import { addRequest, choosable, MAX_REQUEST_CHARS, tailorHref, tailorNote } from '../apply-choice.js';
+import { addRequest, choosable, MAX_REQUEST_CHARS, tailorHref, tailorNote, tailorRef } from '../apply-choice.js';
 import { findTailored, tailoredFilePath, tailoredForm, tailoredIds, tailoredMeta, tailoredSourcePath } from '../tailored.js';
 import ModePicker, { InfoTip } from './ModePicker.jsx';
 import ResumeOptions from './ResumeOptions.jsx';
@@ -132,6 +132,12 @@ export default function TailorPanel({
   onPhase,
 }) {
   const qc = useQueryClient();
+  // The job: one on the board, or the queue item of a pasted link (it has no
+  // board id, so what's asked about it goes by the item).
+  const ref = tailorRef(jobId) || {};
+  const jobRef = ref.jobId ? { jobId: ref.jobId } : { queueId: ref.queueId };
+  const itemId = queueId || ref.queueId || '';
+  const itemIn = (queue) => queue.find((i) => i.id === itemId) || (ref.jobId && queue.find((i) => i.jobId === ref.jobId)) || null;
   const [setup, setSetup] = useState({ status: 'loading' });
   const askedMode = modeOk(auto) || modeOk(initialMode) || 'honest';
   const [mode, setMode] = useState(askedMode);
@@ -169,14 +175,14 @@ export default function TailorPanel({
     (async () => {
       try {
         const [match, list, tailored, queue] = await Promise.all([
-          api(`/api/me/jobs/${jobId}/match`),
+          api(ref.jobId ? `/api/me/jobs/${ref.jobId}/match` : `/api/me/queue/${ref.queueId}/match`),
           api('/api/me/resumes'),
           // The user's stored tailored resumes, one per company. Best effort.
           api('/api/me/tailored').then((r) => r.tailored || [], () => []),
           api('/api/me/queue').catch(() => ({ items: [] })),
         ]);
         const job = {
-          id: Number(jobId),
+          id: ref.jobId || null,
           company: match.job?.company || '',
           title: match.job?.title || '',
           keywords: match.job?.keywords || [],
@@ -432,7 +438,7 @@ export default function TailorPanel({
       const r = await api('/api/me/tailor', {
         method: 'POST',
         body: {
-          jobId: job.id,
+          ...jobRef,
           resumeId: resume.id,
           mode: runMode,
           roles: plan.roles,
@@ -519,7 +525,7 @@ export default function TailorPanel({
           const s = await api('/api/me/tailor', {
             method: 'POST',
             body: {
-              jobId: job.id,
+              ...jobRef,
               resumeId: resume.id,
               mode: r.mode,
               task: 'shorten',
@@ -645,7 +651,7 @@ export default function TailorPanel({
       title: tailoredName(job.company, role, new Date()),
       roles: plan.roles,
       mode: run.mode,
-      jobIds: [job.id],
+      jobIds: job.id ? [job.id] : [],
       baseResumeId: base.resume.id,
       replaces: replacing.current?.resumeId || '',
     });
@@ -679,8 +685,8 @@ export default function TailorPanel({
       setSave(kept);
       const { job } = setup;
       // Where the job's application is decides who fills it (R-J1).
-      const posting = await fetchJob(job.id).catch(() => null);
-      const item = (queueId && setup.queue.find((i) => i.id === queueId)) || setup.queue.find((i) => i.jobId === job.id);
+      const posting = job.id ? await fetchJob(job.id).catch(() => null) : null;
+      const item = itemIn(setup.queue);
       const r = await queueWith.mutateAsync({
         job: { id: job.id, applyUrl: posting?.apply_url || item?.applyUrl || '', title: posting?.job_title || item?.title || job.title, company: posting?.company_name || item?.company || job.company },
         item,
@@ -724,7 +730,7 @@ export default function TailorPanel({
     try {
       await api(`/api/me/queue/${queueId}`, {
         method: 'PATCH',
-        body: { status: 'needs_you', note: tailorNote(state, detail, { jobId: job?.id || jobId, from, mode }) },
+        body: { status: 'needs_you', note: tailorNote(state, detail, { jobId: ref.jobId || '', from, mode }) },
       });
       qc.invalidateQueries({ queryKey: ['queue'] });
     } catch {
@@ -853,11 +859,11 @@ export default function TailorPanel({
           <button className="btn btn-small" onClick={openExisting}>Open it</button>
           <a
             className="btn btn-small btn-primary"
-            href={tailorHref({ jobId: job.id, resumeId: plan.existing.baseResumeId || fromId || '', mode: plan.existing.mode, go: false, queueId, review: true })}
+            href={tailorHref({ jobId: job.id, resumeId: plan.existing.baseResumeId || fromId || '', mode: plan.existing.mode, go: false, queueId: itemId, review: true })}
           >
             Review or request changes
           </a>
-          {applyStep && <a className="btn btn-small" href={`/?job=${job.id}`}>Back to the job</a>}
+          {applyStep && <a className="btn btn-small" href={job.id ? `/?job=${job.id}` : '/queue'}>{job.id ? 'Back to the job' : 'Back to the queue'}</a>}
           <a className="btn btn-small btn-ghost" href="/resumes">Resumes</a>
         </div>
       </div>
@@ -868,7 +874,7 @@ export default function TailorPanel({
   const working = run.status === 'working';
   const baseTitle = base.resume?.title || '…';
   // The Auto-apply step: can this job still take a resume (nothing filled yet)?
-  const item = applyStep ? (queueId && setup.queue.find((i) => i.id === queueId)) || setup.queue.find((i) => i.jobId === job.id) : null;
+  const item = applyStep ? itemIn(setup.queue) : null;
   const can = choosable(item, !!(item?.autoApply || item?.forAutoApply));
   return (
     <div className="card tailor-panel">
@@ -1059,9 +1065,11 @@ export default function TailorPanel({
             <a className="btn btn-small btn-primary" href="/queue">
               Open the queue
             </a>
-            <a className="btn btn-small btn-ghost" href={`/?job=${job.id}`}>
-              Back to the job
-            </a>
+            {job.id && (
+              <a className="btn btn-small btn-ghost" href={`/?job=${job.id}`}>
+                Back to the job
+              </a>
+            )}
           </div>
         </div>
       )}

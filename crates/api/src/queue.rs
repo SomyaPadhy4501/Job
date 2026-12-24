@@ -758,6 +758,177 @@ pub struct AddBody {
     title: String,
     #[serde(default)]
     company: String,
+    /// The same link's job description, as `look` read it or the user pasted
+    /// it: kept with the item, for scoring and tailoring.
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Deserialize)]
+pub struct LookBody {
+    #[serde(default)]
+    url: String,
+}
+
+/// Links looked up per user per day (owners aren't counted).
+pub const LOOKS_PER_DAY: i64 = 150;
+
+/// `POST /api/me/queue/look` `{url}`: what a pasted link is, before it's
+/// added: `{ jobId, url, company, title, description, read, blocked, match }`.
+/// The board's own job when it has it; else read from the link
+/// (`crate::posting`), `read` saying from where ("" when only the names could
+/// be guessed: the user may paste the description). Nothing is kept.
+pub async fn look(
+    State(state): State<AppState>,
+    signed: Signed,
+    JsonBody(body): JsonBody<LookBody>,
+) -> ApiResult<Json<Value>> {
+    let user_id = signed.user.id;
+    let url = crate::links::clean_link(&body.url)?;
+    if let Some(job) = find_job(&state, &url).await? {
+        let job = direct_or_same(&state, job).await?;
+        let (_, scored) =
+            crate::matching::board_scored(&state, user_id, &job.id.to_string()).await?;
+        return Ok(Json(json!({
+            "jobId": job.id,
+            "url": job.apply_url,
+            "company": job.company_name,
+            "title": job.job_title,
+            "description": "",
+            "read": "board",
+            "blocked": blocked_link(&job.apply_url),
+            "match": scored.body(),
+        })));
+    }
+    if Role::of(&state.config, &signed.user) != Role::Owner {
+        crate::auth::rate_limit(
+            &state,
+            &format!("user:{user_id}"),
+            "look",
+            LOOKS_PER_DAY,
+            "You've looked up enough links today. Add it without: it's named from the link.",
+        )
+        .await?;
+    }
+    let p = crate::posting::read(&url, state.config.look_up_links).await;
+    let scored =
+        crate::matching::link_match(&state, user_id, &p.company, &p.title, &p.description).await?;
+    Ok(Json(json!({
+        "jobId": null,
+        "url": url,
+        "company": p.company,
+        "title": p.title,
+        "description": p.description,
+        "read": p.read,
+        "blocked": blocked_link(&url),
+        "match": scored,
+    })))
+}
+
+/// Keeps a link's description with its queue item.
+async fn keep_posting(
+    state: &AppState,
+    user_id: Uuid,
+    id: Uuid,
+    description: &str,
+) -> ApiResult<()> {
+    let text = accounts::truncate_chars(
+        &crate::matching::plain_text(description),
+        crate::posting::MAX_DESCRIPTION,
+    )
+    .to_owned();
+    if text.is_empty() {
+        return Ok(());
+    }
+    let enc = state
+        .keyring()?
+        .encrypt(Field::QueuePosting, &user_id, text.as_bytes());
+    db::postings::put(state.pool()?, user_id, id, &enc).await?;
+    Ok(())
+}
+
+/// A queued link as a job to tailor to or score: its kept description, else
+/// read from the link now (one added before descriptions were kept).
+/// Someone else's item is a 404, and so is one on the board (it has its own).
+pub(crate) async fn link_job(
+    state: &AppState,
+    user_id: Uuid,
+    id: &str,
+) -> ApiResult<db::matching::MatchJob> {
+    let id = parse_id(id)?;
+    let pool = state.pool()?;
+    let row = db::queue::list_queue(pool, user_id, None, MAX_ITEMS)
+        .await?
+        .into_iter()
+        .find(|r| r.id == id && r.job_id.is_none())
+        .ok_or(ApiError::NotFound)?;
+    let kept = match db::postings::get(pool, user_id, id).await? {
+        Some(enc) => {
+            let bytes = state
+                .keyring()?
+                .decrypt(Field::QueuePosting, &user_id, &enc)?;
+            Some(String::from_utf8(bytes).map_err(|_| ApiError::Internal)?)
+        }
+        None => None,
+    };
+    let description = match kept {
+        Some(text) => text,
+        None => {
+            let p = crate::posting::read(&row.apply_url, state.config.look_up_links).await;
+            keep_posting(state, user_id, id, &p.description).await?;
+            p.description
+        }
+    };
+    Ok(db::matching::MatchJob {
+        id: 0,
+        company_name: row.company,
+        job_title: row.title,
+        apply_url: row.apply_url,
+        description: Some(description),
+        role_type: String::new(),
+        sponsorship: String::new(),
+        restriction: String::new(),
+        yoe_min: 0,
+        is_entry_level: 0,
+        is_mid_level: 0,
+        country: String::new(),
+    })
+}
+
+/// `GET /api/me/queue/{id}/match`: a queued link scored like a board job, for
+/// the tailoring page.
+pub async fn match_link(
+    State(state): State<AppState>,
+    signed: Signed,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let job = link_job(&state, signed.user.id, &id).await?;
+    Ok(Json(
+        crate::matching::link_match(
+            &state,
+            signed.user.id,
+            &job.company_name,
+            &job.job_title,
+            job.description.as_deref().unwrap_or(""),
+        )
+        .await?,
+    ))
+}
+
+/// The kept descriptions, for the data export.
+pub async fn export_postings(state: &AppState, user_id: Uuid) -> ApiResult<Vec<Value>> {
+    // None yet, or the table isn't there yet: an empty list.
+    let rows = db::postings::all(state.pool()?, user_id)
+        .await
+        .unwrap_or_default();
+    rows.iter()
+        .map(|(id, enc)| {
+            let bytes = state
+                .keyring()?
+                .decrypt(Field::QueuePosting, &user_id, enc)?;
+            Ok(json!({ "queueId": id, "description": String::from_utf8_lossy(&bytes) }))
+        })
+        .collect()
 }
 
 /// A pasted link that isn't on the board: added as it is, once per link.
@@ -933,7 +1104,11 @@ pub async fn add_web(
     }
     let (row, added) = match &job {
         Some(job) => add(&state, signed.user.id, job, Actor::You).await?,
-        None => add_link(&state, signed.user.id, &body).await?,
+        None => {
+            let (row, added) = add_link(&state, signed.user.id, &body).await?;
+            keep_posting(&state, signed.user.id, row.id, &body.description).await?;
+            (row, added)
+        }
     };
     // The resume goes with the job, whoever fills it: auto-apply, or the
     // apply agent (the board's Auto-apply step, web/src/components/ApplyFlow.jsx).

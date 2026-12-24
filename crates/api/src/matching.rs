@@ -389,12 +389,28 @@ impl Target {
             job: None,
         }
     }
+
+    /// A queued link that isn't on the board, by its own description
+    /// (`crate::posting`).
+    fn link(company: &str, title: &str, text: &str) -> Target {
+        Target {
+            company: company.to_owned(),
+            ..Target::page(title, text)
+        }
+    }
 }
 
 pub(crate) struct Scored {
     pub result: MatchResult,
     pub loaded: Vec<Loaded>,
     body: Value,
+}
+
+impl Scored {
+    /// The score as the pages read it.
+    pub fn body(&self) -> &Value {
+        &self.body
+    }
 }
 
 async fn evaluate(
@@ -530,6 +546,18 @@ async fn board_target(state: &AppState, id: &str) -> ApiResult<Target> {
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok(Target::board(job))
+}
+
+/// A link that isn't on the board, scored like a board job.
+pub(crate) async fn link_match(
+    state: &AppState,
+    user_id: Uuid,
+    company: &str,
+    title: &str,
+    text: &str,
+) -> ApiResult<Value> {
+    let target = Target::link(company, title, text);
+    Ok(evaluate(state, user_id, &target, None).await?.body)
 }
 
 /// `GET /api/me/jobs/{id}/match`

@@ -75,6 +75,8 @@ pub enum Field {
     AiScores,
     /// An AI cover letter: its text, and what to check in it.
     CoverLetter,
+    /// The job description of a queued link that isn't on the board.
+    QueuePosting,
 }
 
 impl Field {
@@ -100,6 +102,7 @@ impl Field {
             Field::ApplyAnswers => "apply_queue.answers",
             Field::AiScores => "resume_ai_scores.scores",
             Field::CoverLetter => "cover_letters.letter_data",
+            Field::QueuePosting => "queue_postings.posting_data",
         }
     }
 }

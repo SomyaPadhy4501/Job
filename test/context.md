@@ -56,7 +56,7 @@ API and web config
 | `web-safe-url.test.mjs` | `web/src/safe-url.js` (`webHref`, `resumeId`) | |
 | `web-story.test.mjs` | `web/src/story.js` (story parts/prompt/split) | |
 | `web-cover-letter.test.mjs` | `web/src/cover-letter.js` against the extension's own rule: "yes" is never the letter | pure |
-| `web-apply-choice.test.mjs` | `web/src/apply-choice.js`: the board's Auto-apply step (what each resume is, when an item can still take a resume, the queue requests carrying the pick for auto-apply or the agent, the full-load tailor link with `apply=1`, change requests and their limits equal to `crates/api/src/tailor.rs`, the Queue page's resume name, the list order with the company's tailored resume first, what can be tailored) | pure |
+| `web-apply-choice.test.mjs` | `web/src/apply-choice.js`: the board's Auto-apply step (what each resume is, when an item can still take a resume, the queue requests carrying the pick for auto-apply or the agent, the full-load tailor link with `apply=1`, change requests and their limits equal to `crates/api/src/tailor.rs`, the Queue page's resume name, the list order with the company's tailored resume first, what can be tailored, a pasted link looked up, added and tailored by its queue item) | pure |
 | `web-agent-status.test.mjs` | `web/src/agent-status.js`: the Queue/Auto-apply apply-agent line (never connected, checked a moment ago, last/next check, not seen since after a slot and a margin) | formatters injected, any time zone |
 | `web-tailored.test.mjs` | `web/src/tailored.js`: the PDF check, the save's meta, the list and file mapping for the Resumes page and the Queue (server copies, R-J6) | none |
 | `latex-from-profile.test.mjs` | `web/src/latex/fromProfile.js` | |

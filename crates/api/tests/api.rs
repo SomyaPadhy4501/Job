@@ -10119,3 +10119,132 @@ async fn an_api_error_still_answers_json_through_the_trace_layer() {
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
     assert_eq!(res.json()["code"], "unauthorized");
 }
+
+/// A link that isn't on the board: looked up before it's added, then scored
+/// and tailored to by the description kept with it.
+#[tokio::test]
+async fn a_pasted_link_is_looked_up_scored_and_tailored_to_like_a_board_job() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |c| c.drafts.research = false) else {
+        return;
+    };
+    let (mut web, _, resume) = drafting_user(&app).await;
+    let slug = unique("acme");
+    let link = format!("https://job-boards.greenhouse.io/{slug}/jobs/123");
+    let look = "/api/me/queue/look";
+
+    // Nothing is fetched in tests: named from the link, and said so.
+    let res = web.json(Method::POST, look, json!({ "url": link })).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+    let seen_link = res.json();
+    assert_eq!(seen_link["jobId"], Value::Null);
+    assert_eq!(seen_link["read"], "");
+    assert_eq!(seen_link["description"], "");
+    assert!(
+        seen_link["match"]["resumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == resume.as_str())
+    );
+    for bad in ["http://acme.example/1", "https://127.0.0.1/x y", "acme"] {
+        let res = web.json(Method::POST, look, json!({ "url": bad })).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // The board's own job is recognised by its link.
+    let job = insert_job(&app.pool, &unique("Board"), "Backend Engineer").await;
+    let theirs: String = sqlx::query_scalar("SELECT apply_url FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    let on_board = web
+        .json(Method::POST, look, json!({ "url": theirs }))
+        .await
+        .json();
+    assert_eq!(on_board["jobId"], job);
+    assert_eq!(on_board["read"], "board");
+
+    // Added with the resume picked and the description (here pasted).
+    let company = unique("Acme");
+    let description = "Requirements\n- 3+ years of Go and PostgreSQL\n- You run payment services";
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "url": link, "company": company, "title": "Payments Engineer",
+                    "description": description, "resumeId": resume }),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.json());
+    let item = added.json()["item"].clone();
+    assert_eq!(item["resumeId"], resume.as_str());
+    assert_eq!(item["company"], company);
+    let id = item["id"].as_str().unwrap().to_owned();
+    let raw: Vec<u8> =
+        sqlx::query_scalar("SELECT posting_data FROM queue_postings WHERE queue_id = $1")
+            .bind(Uuid::parse_str(&id).unwrap())
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("PostgreSQL"));
+
+    // Scored from it, with the keywords tailoring works in.
+    let score = web.get(&format!("/api/me/queue/{id}/match")).await.json();
+    assert_eq!(score["job"]["company"], company);
+    assert_eq!(score["job"]["id"], Value::Null);
+    let keywords = score["job"]["keywords"].to_string();
+    assert!(keywords.contains("PostgreSQL"), "{keywords}");
+
+    // Tailored to it.
+    answer_with(
+        &reply,
+        "",
+        gemini_says(
+            json!({ "stackMap": [], "units": [{ "id": "u1", "text": "Built payment services in Go" }], "order": ["u1"] }),
+        ),
+    );
+    let ask = json!({ "queueId": id, "resumeId": resume, "mode": "honest",
+        "units": [{ "id": "u1", "kind": "bullet", "section": "Work", "text": "Built services in Go" }] });
+    let res = web.json(Method::POST, "/api/me/tailor", ask.clone()).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+    assert_eq!(res.json()["company"], company);
+    assert_eq!(res.json()["title"], "Payments Engineer");
+    let sent = format!("{:?}", seen.lock().unwrap().last().unwrap());
+    assert!(sent.contains("You run payment services"), "{sent}");
+
+    // Someone else's item, a board job's item, or none at all: not found.
+    let (mut other, _, others_resume) = drafting_user(&app).await;
+    let mut theirs = ask.clone();
+    theirs["resumeId"] = json!(others_resume);
+    let mut nothing = ask.clone();
+    nothing.as_object_mut().unwrap().remove("queueId");
+    for (res, what) in [
+        (
+            other.json(Method::POST, "/api/me/tailor", theirs).await,
+            "another's",
+        ),
+        (
+            other.get(&format!("/api/me/queue/{id}/match")).await,
+            "score",
+        ),
+        (
+            web.json(Method::POST, "/api/me/tailor", nothing).await,
+            "no job",
+        ),
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{what}");
+    }
+
+    // In the export, and gone with the item.
+    let export = web.get("/api/me/export").await.json();
+    assert_eq!(export["queuePostings"][0]["description"], description);
+    web.json(Method::DELETE, &format!("/api/me/queue/{id}"), json!({}))
+        .await;
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_postings WHERE queue_id = $1")
+        .bind(Uuid::parse_str(&id).unwrap())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

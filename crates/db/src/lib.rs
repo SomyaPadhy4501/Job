@@ -26,6 +26,7 @@ pub mod errors;
 pub mod letters;
 pub mod matching;
 pub mod pairing;
+pub mod postings;
 pub mod queue;
 pub mod semantic;
 pub mod story;

@@ -131,17 +131,35 @@ pub fn guess_names(url: &str) -> (String, String) {
     let Some((host, path, query)) = host_and_path(url) else {
         return ("Company".into(), "Job application".into());
     };
-    let board = ["greenhouse.io", "lever.co", "ashbyhq.com"]
-        .iter()
-        .any(|b| ends_with_host(&host, b));
+    // Sites that hold many companies' postings: the company is in the path.
+    let board = [
+        "greenhouse.io",
+        "lever.co",
+        "ashbyhq.com",
+        "apply.workable.com",
+        "ats.rippling.com",
+        "jobs.gem.com",
+        "jobs.smartrecruiters.com",
+        "jobs.jobvite.com",
+        "app.careerpuck.com",
+    ]
+    .iter()
+    .any(|b| ends_with_host(&host, b));
     let slug = if board {
         match path.as_slice() {
             ["embed", ..] => query
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("for="))
                 .unwrap_or(""),
-            [first, ..] => first,
-            [] => "",
+            // Not a language ("en-US") or the site's own word before it.
+            _ => path
+                .iter()
+                .find(|p| {
+                    let b = p.as_bytes();
+                    **p != "job-board" && !(b.len() == 5 && b[2] == b'-')
+                })
+                .copied()
+                .unwrap_or(""),
         }
     } else {
         host.trim_start_matches("www.")
@@ -311,5 +329,20 @@ mod tests {
             "Acme"
         );
         assert_eq!(guess_names("https://careers.tesla.com/job/1").0, "Tesla");
+        for (url, company) in [
+            ("https://ats.rippling.com/widewail/jobs/24d5", "Widewail"),
+            (
+                "https://ats.rippling.com/en-US/widewail/jobs/24d5",
+                "Widewail",
+            ),
+            (
+                "https://apply.workable.com/acme-labs/j/18DF/apply",
+                "Acme Labs",
+            ),
+            ("https://app.careerpuck.com/job-board/SKIMS/job/6", "SKIMS"),
+            ("https://jobs.smartrecruiters.com/Visa/743", "Visa"),
+        ] {
+            assert_eq!(guess_names(url).0, company, "{url}");
+        }
     }
 }

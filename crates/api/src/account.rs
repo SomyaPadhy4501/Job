@@ -135,6 +135,7 @@ pub async fn export(State(state): State<AppState>, signed: Signed) -> ApiResult<
         "story": crate::story::export_json(&state, user_id).await?,
         "aiResumeScores": crate::ai_scores::export_json(&state, user_id).await?,
         "coverLetters": crate::letters::export_json(&state, user_id).await?,
+        "queuePostings": crate::queue::export_postings(&state, user_id).await?,
     });
     db::audit(pool, Some(user_id), "export").await?;
     let headers = [(

@@ -16,6 +16,7 @@ import { pageCount } from '../latex/fit.js';
 import { FORMAT_KEYS } from '../latex/formats.js';
 import { fromProfile, TEMPLATE } from '../latex/fromProfile.js';
 import { resumeId } from '../safe-url.js';
+import { tailorRef } from '../apply-choice.js';
 
 const PdfViewer = lazy(() => import('../components/PdfViewer.jsx'));
 
@@ -31,7 +32,7 @@ export default function LatexEditor() {
 }
 
 const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.search).get('id'));
-// ?tailor=<board job id>[&from=<resume>][&mode=honest|aggressive][&go=1]
+// ?tailor=<board job id, or the queue item of a pasted link>[&from=<resume>][&mode=honest|aggressive][&go=1]
 // [&auto=honest|aggressive][&template=<format>|own][&fit=1|0][&apply=1]:
 // tailor a resume for that job (components/TailorPanel.jsx). &go starts at
 // once; &auto is the apply agent; &template and &fit override the remembered
@@ -40,7 +41,7 @@ const resumeIdFromUrl = () => resumeId(new URLSearchParams(window.location.searc
 function tailorFromUrl() {
   const q = new URLSearchParams(window.location.search);
   const job = q.get('tailor');
-  if (!/^\d{1,10}$/.test(job || '')) return null;
+  if (!tailorRef(job)) return null;
   const mode = (v) => (v === 'honest' || v === 'aggressive' ? v : null);
   const template = (v) => (v === 'own' || FORMAT_KEYS.includes(v) ? v : null);
   const fit = q.get('fit') === '1' ? true : q.get('fit') === '0' ? false : null;

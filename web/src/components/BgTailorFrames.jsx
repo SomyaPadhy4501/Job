@@ -23,6 +23,29 @@ export function startBgTailor({ queueId, company, title, url }) {
   notify();
 }
 
+/** Queues a job and tailors a resume for it in the background: added with the
+ * tailored resume as its pick, kept from both fillers while it runs (stored
+ * as needs_you with [tailor: working], shown under In progress), then ready
+ * to read under Needs you. `body`: what adds the job; `from`: the resume.
+ * Resolves to its queue item's id. */
+export async function queueTailoring({ body, from = '', mode, company, title, queueId = null }) {
+  const added = await api('/api/me/queue', { method: 'POST', body: { ...body, resumeId: from, resumeTailored: true } });
+  const id = queueId || added?.item?.id || added?.id;
+  if (!id) throw new Error('Couldn’t add the job to your queue first.');
+  const jobId = body.jobId || added?.item?.jobId || '';
+  await api(`/api/me/queue/${id}`, {
+    method: 'PATCH',
+    body: { status: 'needs_you', note: tailorNote('working', '', { jobId, from, mode }) },
+  });
+  startBgTailor({
+    queueId: id,
+    company: company || added?.item?.company,
+    title: title || added?.item?.title,
+    url: tailorHref({ jobId, resumeId: from, mode, bg: true, queueId: id }),
+  });
+  return id;
+}
+
 export function stopBgTailor(queueId) {
   const id = String(queueId || '');
   const next = frames.filter((f) => f.queueId !== id);

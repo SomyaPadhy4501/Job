@@ -240,7 +240,11 @@ pub async fn evidence(State(state): State<AppState>, signed: Signed) -> ApiResul
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TailorBody {
-    job_id: i32,
+    /// The board's job, or the queue item of a link that isn't on it.
+    #[serde(default)]
+    job_id: Option<i32>,
+    #[serde(default)]
+    queue_id: String,
     #[serde(default)]
     resume_id: String,
     #[serde(default)]
@@ -796,9 +800,12 @@ pub async fn tailor(
     db::get_resume(pool, user_id, resume_id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let job = db::matching::job(pool, b.job_id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let job = match b.job_id {
+        Some(id) => db::matching::job(pool, id)
+            .await?
+            .ok_or(ApiError::NotFound)?,
+        None => crate::queue::link_job(&state, user_id, &b.queue_id).await?,
+    };
     let ids: Vec<&str> = units.iter().map(|u| u.id.as_str()).collect();
 
     if task == Task::Shorten {

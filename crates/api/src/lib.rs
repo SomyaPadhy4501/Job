@@ -66,6 +66,7 @@ pub mod links;
 pub mod matching;
 pub mod notify;
 pub mod pairing;
+pub mod posting;
 pub mod profile;
 pub mod queue;
 pub mod resumes;
@@ -553,6 +554,8 @@ pub fn router(state: AppState) -> Router {
             "/api/me/queue/{id}",
             patch(queue::update).delete(queue::remove),
         )
+        .route("/api/me/queue/look", post(queue::look))
+        .route("/api/me/queue/{id}/match", get(queue::match_link))
         .route("/api/me/queue/{id}/events", get(queue::events))
         .route("/api/me/queue/{id}/auto", post(queue::auto_web))
         .route("/api/me/queue/{id}/summary", get(queue::summary))

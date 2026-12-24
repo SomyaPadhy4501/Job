@@ -68,14 +68,51 @@ const MODES = ['honest', 'aggressive'];
  * once and ends with Approve / Request changes (`apply=1`). With `bg`, it
  * tailors in the background, saves it and marks the queue item
  * (`queueId`) ready under Needs you. With `review`, it opens an already-saved
- * tailored resume for this company so you can approve, edit or request changes. */
+ * tailored resume for this company so you can approve, edit or request changes.
+ * A link that isn't on the board has no `jobId`: its queue item names it. */
 export function tailorHref({ jobId, resumeId, mode, bg = false, queueId = '', go = true, review = false }) {
-  const q = new URLSearchParams({ tailor: String(jobId), from: resumeId || '', mode: MODES.includes(mode) ? mode : 'honest', apply: '1' });
+  const q = new URLSearchParams({ tailor: String(jobId || queueId), from: resumeId || '', mode: MODES.includes(mode) ? mode : 'honest', apply: '1' });
   if (go) q.set('go', '1');
   if (bg) q.set('bg', '1');
   if (review) q.set('review', '1');
   if (queueId) q.set('queue', String(queueId));
   return `/resumes/latex?${q}`;
+}
+
+/** What `?tailor=` names: { jobId, queueId }, a job on the board or the queue
+ * item of a link that isn't; null for anything else. */
+export function tailorRef(raw) {
+  const s = String(raw ?? '');
+  if (/^[1-9]\d{0,9}$/.test(s)) return { jobId: Number(s), queueId: '' };
+  if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(s)) return { jobId: null, queueId: s.toLowerCase() };
+  return null;
+}
+
+/** Whether a typed address is worth looking up: a whole https link. */
+export function lookable(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    return u.protocol === 'https:' && u.hostname.includes('.') && !/\s/.test(String(raw).trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What adds a pasted link (POST /api/me/queue). `found`: what the look-up
+ * said, if it's in: the board's own job goes by its id; any other link with
+ * its names and description, as read or as you corrected them. `resumeId`:
+ * the resume, '' for the best match; `tailored`: the company's tailored one,
+ * made from it.
+ */
+export function addLinkBody({ url, found, company, title, description, resumeId, tailored }) {
+  const pick = { resumeId: resumeId || '', resumeTailored: !!tailored };
+  if (found?.jobId) return { jobId: found.jobId, url: found.url || url, ...pick };
+  return {
+    url,
+    ...(found ? { company: company || '', title: title || '', ...(String(description || '').trim() ? { description } : {}) } : {}),
+    ...pick,
+  };
 }
 
 const TAILOR_TAG = /\s*\[tailor:\s*(working|ready|review)(?:\s+([^\]]*))?\]\s*/i;

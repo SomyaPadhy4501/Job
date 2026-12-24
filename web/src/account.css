@@ -60,6 +60,16 @@ fieldset.section legend { font-weight: 600; font-size: 15px; padding: 0 6px; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .inline-form input { flex: 1 1 220px; }
+.add-job { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(150px, 1.1fr) minmax(140px, 0.9fr) auto; gap: 10px; align-items: end; margin: 10px 0; }
+.add-job .field, .add-job-names .field { margin: 0; }
+.add-job select { width: 100%; }
+.add-job-found { margin: 6px 0 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.add-job-found > p { margin: 0 0 6px; }
+.add-job-found summary { cursor: pointer; }
+.add-job-found textarea { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; resize: vertical; }
+.add-job-names { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; margin-bottom: 8px; }
+@media (max-width: 860px) { .add-job { grid-template-columns: 1fr 1fr; } .add-job-link { grid-column: 1 / -1; } }
+@media (max-width: 520px) { .add-job, .add-job-names { grid-template-columns: 1fr; } }
 .error { color: var(--no-fg); }
 .success { color: var(--yes-fg); }
 .warn { color: var(--unknown-fg); }

@@ -15,6 +15,9 @@ import {
   tailorBlocked,
   tailorHref,
   tailorNote,
+  tailorRef,
+  addLinkBody,
+  lookable,
 } from '../web/src/apply-choice.js';
 
 // The board's Auto-apply step (web/src/components/ApplyFlow.jsx, TailorPanel's
@@ -164,4 +167,31 @@ test('background tailor note tag round-trips working/ready/review and strips cle
   assert.equal(u.searchParams.get('queue'), 'q1');
   assert.equal(u.searchParams.get('go'), '1');
   assert.equal(u.searchParams.get('apply'), '1');
+});
+
+test('a pasted link: looked up once whole, tailored by its queue item, added with what was read', () => {
+  for (const ok of ['https://jobs.lever.co/acme/1', ' https://careers.acme.example/x?gh_jid=1 ']) assert.equal(lookable(ok), true, ok);
+  for (const no of ['', 'acme', 'http://acme.example/1', 'https://acme', 'https://', 'javascript:alert(1)', 'https://a.example/b c']) assert.equal(lookable(no), false, no);
+
+  const item = '3f2c1a9e-7b4d-4c2e-9a1f-0d5e6b7c8a90';
+  assert.deepEqual(tailorRef('42'), { jobId: 42, queueId: '' });
+  assert.deepEqual(tailorRef(item.toUpperCase()), { jobId: null, queueId: item });
+  for (const no of [null, '', '0', '-1', '12345678901', 'q1', item + '0', '../42']) assert.equal(tailorRef(no), null, String(no));
+  const q = new URL(tailorHref({ jobId: null, queueId: item, resumeId: 'r1', mode: 'honest', bg: true }), 'https://b').searchParams;
+  assert.equal(q.get('tailor'), item);
+  assert.equal(q.get('queue'), item);
+  // Its note names no board job, and the page still knows the item.
+  assert.equal(parseTailorTag(tailorNote('ready', '', { jobId: '', from: 'r1', mode: 'honest' })).jobId, null);
+
+  const url = 'https://jobs.lever.co/acme/1';
+  // Added before the look-up is in: the server names it.
+  assert.deepEqual(addLinkBody({ url, found: null, resumeId: 'r1' }), { url, resumeId: 'r1', resumeTailored: false });
+  assert.deepEqual(addLinkBody({ url, found: { jobId: null }, company: 'Acme', title: 'SWE', description: 'Go.', resumeId: '', tailored: true }), {
+    url, company: 'Acme', title: 'SWE', description: 'Go.', resumeId: '', resumeTailored: true,
+  });
+  assert.equal('description' in addLinkBody({ url, found: { jobId: null }, company: 'Acme', title: 'SWE', description: '  ' }), false);
+  // The board's own job goes by its id, with the board's link.
+  assert.deepEqual(addLinkBody({ url, found: { jobId: 7, url: 'https://b.example/7' }, company: 'x', title: 'y', description: 'z', resumeId: 'r1' }), {
+    jobId: 7, url: 'https://b.example/7', resumeId: 'r1', resumeTailored: false,
+  });
 });

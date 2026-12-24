@@ -6,6 +6,7 @@ import { findTailored } from '../tailored.js';
 import { TailoredPreview } from '../components/ResumePreview.jsx';
 import NeedsForm, { formFor, noteText } from '../components/NeedsForm.jsx';
 import RequireAuth from '../components/RequireAuth.jsx';
+import AddJob from '../components/AddJob.jsx';
 import { webHref } from '../safe-url.js';
 import { Link } from '../router.jsx';
 import { agentLine, agentStatus } from '../agent-status.js';
@@ -178,7 +179,7 @@ function QueuePage() {
       </div>
       {autoWaiting && <AutoApplyHint />}
       <AddFromLink />
-      <AddForm />
+      <AddJob />
       <AgentCard agent={data?.agent} />
       {items.length > 0 && (
         <div className="qtabs" role="tablist" aria-label="Show jobs by what they need">
@@ -273,47 +274,6 @@ function AddFromLink() {
         <button className="btn btn-small" disabled={add.isPending} onClick={() => add.mutate()}>Add to queue</button>
         <button className="btn btn-small btn-ghost" onClick={() => setGone(true)}>No thanks</button>
       </div>
-    </section>
-  );
-}
-
-// Any job's link: from the board or from anywhere else. Links on a system
-// auto-apply is ready for go to auto-apply as soon as they're added.
-function AddForm() {
-  const qc = useQueryClient();
-  const [url, setUrl] = useState('');
-  const add = useMutation({
-    mutationFn: () => api('/api/me/queue', { method: 'POST', body: { url: url.trim() } }),
-    onSuccess: () => {
-      if (autoApplySupported(url.trim())) wakeExtension();
-      setUrl('');
-      qc.invalidateQueries({ queryKey: ['queue'] });
-    },
-  });
-  return (
-    <section className="card section">
-      <h3>Add a job</h3>
-      <form
-        className="inline-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          add.mutate();
-        }}
-      >
-        <input
-          value={url}
-          required
-          onChange={(e) => setUrl(e.target.value)}
-          placeholder="Paste any job’s link"
-          aria-label="Job link"
-        />
-        <button className="btn btn-small" disabled={add.isPending}>Add</button>
-      </form>
-      <p className="small muted">
-        Links on Greenhouse, Lever, Ashby, Gem, Workable, Rippling, Pinpoint, Recruitee and BambooHR can be auto-applied in this
-        browser as soon as you add them (you approve each one here before it's sent); every other link goes to the apply agent. Never through LinkedIn, Indeed or Glassdoor.
-      </p>
-      {add.error && <p className="error">{add.error.message}</p>}
     </section>
   );
 }
@@ -464,7 +424,7 @@ function Item({ item, state }) {
             )}
           </div>
           <h4 className="qcard-title">
-            {tailor && tailor.state !== 'working' && (tailor.jobId || item.jobId) ? (
+            {tailor && tailor.state !== 'working' ? (
               <a
                 href={tailorHref({ jobId: tailor.jobId || item.jobId, resumeId: tailor.from || item.resumeId || '', mode: tailor.mode, go: false, queueId: item.id, review: true })}
                 className="link-button"
@@ -552,7 +512,7 @@ function Item({ item, state }) {
               {useNormal.isPending ? 'Queueing…' : isAutoHost ? 'Auto-apply with normal resume' : 'Apply with normal resume'}
             </button>
           )}
-          {tailor && tailor.state !== 'working' && (tailor.jobId || item.jobId) ? (
+          {tailor && tailor.state !== 'working' ? (
             <a
               className={`btn btn-small${tailor.state === 'ready' ? ' btn-primary' : ''}`}
               href={tailorHref({ jobId: tailor.jobId || item.jobId, resumeId: tailor.from || item.resumeId || '', mode: tailor.mode, go: false, queueId: item.id, review: true })}
@@ -692,9 +652,7 @@ function TailoredApproval({ item, tailor, onDone }) {
   const entry = findTailored(tailoredQ.data?.tailored, item.company);
   const isAutoHost = autoApplySupported(item.applyUrl);
   const jobId = tailor.jobId || item.jobId;
-  const editHref = jobId
-    ? tailorHref({ jobId, resumeId: tailor.from || item.resumeId || '', mode: tailor.mode, go: false, queueId: item.id, review: true })
-    : '';
+  const editHref = tailorHref({ jobId, resumeId: tailor.from || item.resumeId || '', mode: tailor.mode, go: false, queueId: item.id, review: true });
 
   async function continueApply({ tailored }) {
     if (busy) return;
@@ -752,11 +710,9 @@ function TailoredApproval({ item, tailor, onDone }) {
             {busy ? 'Queueing…' : isAutoHost ? 'Continue to auto-apply' : 'Continue to apply agent'}
           </button>
         )}
-        {editHref && (
-          <a className="btn btn-small" href={editHref}>
-            {tailor.state === 'working' ? 'Open tailor tab' : 'Edit or request changes'}
-          </a>
-        )}
+        <a className="btn btn-small" href={editHref}>
+          {tailor.state === 'working' ? 'Open tailor tab' : 'Edit or request changes'}
+        </a>
         <button
           type="button"
           className="btn btn-small btn-ghost"

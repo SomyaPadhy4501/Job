@@ -98,6 +98,11 @@ export default function Privacy() {
           Profile; the match then uses only this site's rules.
         </li>
         <li>
+          <strong>Links you paste on the Queue page.</strong> This site opens the link once to read the job&rsquo;s title, company
+          and description, and scores your resumes against it here. Nothing about you goes to that site. When you add the job, its
+          description (read from the link, or pasted by you) is stored encrypted with it, and goes when you remove the job.
+        </li>
+        <li>
           <strong>Resume tailoring (Groq, then Google Gemini).</strong> Only when you press Tailor (or set the apply agent to
           tailor), this site sends Groq's API (GPT-OSS 120B, a model this site uses for tailoring only) and, if Groq can't
           answer, Google's Gemini API: the job, its keywords, your role titles at that company, your resume's bullet and

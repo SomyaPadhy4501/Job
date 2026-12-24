@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, useAccount, usePrivateQuery } from '../account.js';
 import { navigate, Link } from '../router.jsx';
-import { choosable, resumeOptions, tailorBlocked, tailorHref, tailorNote } from '../apply-choice.js';
+import { choosable, resumeOptions, tailorBlocked, tailorHref } from '../apply-choice.js';
 import { findTailored, tailoredIds } from '../tailored.js';
 import { useInstalledExtension } from '../extension.js';
 import { autoApplySupported, useQueueWithResume } from './AutoApply.jsx';
 import ModePicker, { TAILOR_OPTIONS, useTailorMode } from './ModePicker.jsx';
 import ResumeOptions from './ResumeOptions.jsx';
 import { ResumePreview, TailoredPreview } from './ResumePreview.jsx';
-import { startBgTailor } from './BgTailorFrames.jsx';
+import { queueTailoring } from './BgTailorFrames.jsx';
 import { toast } from './Toasts.jsx';
 
 // The board's Auto-apply step (JobDetail's Auto-apply button). Before
@@ -110,32 +110,15 @@ export default function ApplyFlow({ job, item, onClose }) {
     setError('');
     setTailoring(true);
     try {
-      const existingId = item && !String(item.id).startsWith('pending-') ? item.id : null;
-      let queueId = existingId;
-      const added = await api('/api/me/queue', {
-        method: 'POST',
-        body: {
-          jobId: job.id,
-          url: job.apply_url,
-          title: job.job_title,
-          company: job.company_name,
-          resumeId: picked.id,
-          resumeTailored: true,
-        },
-      });
-      if (!queueId) queueId = added?.item?.id || added?.id;
-      if (!queueId) throw new Error('Couldn’t add the job to your queue first.');
-      await api(`/api/me/queue/${queueId}`, {
-        method: 'PATCH',
-        body: { status: 'needs_you', note: tailorNote('working', '', { jobId: job.id, from: picked.id, mode }) },
-      });
-      qc.invalidateQueries({ queryKey: ['queue'] });
-      startBgTailor({
-        queueId,
+      await queueTailoring({
+        body: { jobId: job.id, url: job.apply_url, title: job.job_title, company: job.company_name },
+        queueId: item && !String(item.id).startsWith('pending-') ? item.id : null,
+        from: picked.id,
+        mode,
         company,
         title: job.job_title,
-        url: tailorHref({ jobId: job.id, resumeId: picked.id, mode, bg: true, queueId }),
       });
+      qc.invalidateQueries({ queryKey: ['queue'] });
       toast({
         msg: `Tailoring “${picked.title}” for ${company} in the background. It’s in In progress on your Queue page.`,
         action: 'Open queue',
