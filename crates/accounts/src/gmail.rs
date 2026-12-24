@@ -545,6 +545,7 @@ pub struct Message {
     /// Milliseconds since the epoch, Gmail's `internalDate`.
     pub received_ms: i64,
     pub from: String,
+    pub to: String,
     pub subject: String,
     pub text: String,
     pub hrefs: Vec<String>,
@@ -559,8 +560,6 @@ static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t]+").unwrap()
 static TEXT_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https://[^\s<>"')]+"#).unwrap());
 static KEYWORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(?:code|passcode|pin|one[- ]time)\b").unwrap());
-static WORKDAY_FROM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<?([^<@\s]+)@myworkday\.com>?").unwrap());
 static WORKDAY_SITE_PATH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^/(?:[a-z]{2}(?:-[a-z]{2})?/)?recruiting/([^/]+)").unwrap());
 static VERIFY_PATH: LazyLock<Regex> =
@@ -617,6 +616,7 @@ pub fn parse_message(id: &str, raw: &Value) -> Message {
             .and_then(|d| d.parse().ok())
             .unwrap_or(0),
         from,
+        to: header("to"),
         subject,
         text,
         hrefs,
@@ -695,11 +695,37 @@ pub fn greenhouse_company_matches(m: &Message, board: &str, company: &str) -> bo
         })
 }
 
+// Gmail consumer aliases share a mailbox. Keep Workspace and custom domains exact.
+pub fn mailbox(email: &str) -> String {
+    let lower = email.trim().to_ascii_lowercase();
+    match lower.split_once('@') {
+        Some((local, "gmail.com" | "googlemail.com")) => {
+            let base = local.split('+').next().unwrap_or_default().replace('.', "");
+            format!("{base}@gmail.com")
+        }
+        _ => lower,
+    }
+}
+
+/// Compare actual recipient addresses, not substrings of display names.
+pub fn addressed_to(to: &str, email: &str) -> bool {
+    to.split(',').any(|part| {
+        let address = part
+            .rsplit_once('<')
+            .map_or(part, |(_, s)| s.trim_end().trim_end_matches('>'));
+        address.trim().eq_ignore_ascii_case(email)
+    })
+}
+
 /// The Workday company a sender belongs to: `<tenant>@myworkday.com`.
 pub fn workday_sender(from: &str) -> Option<String> {
-    WORKDAY_FROM
-        .captures(from)
-        .map(|c| c[1].to_ascii_lowercase())
+    let address = from
+        .trim()
+        .rsplit_once('<')
+        .map_or(from.trim(), |(_, s)| s.trim_end_matches('>'));
+    let (local, domain) = address.split_once('@')?;
+    (domain.eq_ignore_ascii_case("myworkday.com") && !local.is_empty())
+        .then(|| local.to_ascii_lowercase())
 }
 
 /// The Workday company a link belongs to (same rule as the extension's
@@ -736,6 +762,7 @@ pub fn verify_link(hrefs: &[String], tenant: &str) -> Option<String> {
                 && u.password().is_none()
                 && workday_tenant(h).as_deref() == Some(tenant)
                 && VERIFY_PATH.is_match(&target)
+                && !NOT_VERIFY_PATH.is_match(&target)
         })
         .cloned()
 }
@@ -943,6 +970,27 @@ mod tests {
     }
 
     #[test]
+    fn workday_recipients() {
+        assert_eq!(mailbox("P.at+jobs@googlemail.com"), "pat@gmail.com");
+        assert_ne!(mailbox("p.at@company.com"), mailbox("pat@company.com"));
+        assert!(addressed_to(
+            "Pat <PAT+jobs@gmail.com>",
+            "pat+jobs@gmail.com"
+        ));
+        assert!(!addressed_to(
+            "pat@gmail.com <another@gmail.com>",
+            "pat@gmail.com"
+        ));
+        assert_eq!(
+            verify_link(
+                &["https://acme.wd5.myworkdayjobs.com/withdraw/confirm".into()],
+                "acme"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn workday_tenants() {
         assert_eq!(
             workday_tenant("https://Acme.wd5.myworkdayjobs.com/x").as_deref(),
@@ -962,6 +1010,11 @@ mod tests {
             Some("other")
         );
         assert_eq!(workday_sender("x@greenhouse.io"), None);
+        assert_eq!(workday_sender("acme@myworkday.com.example"), None);
+        assert_eq!(
+            workday_sender("acme@myworkday.com <other@example.org>"),
+            None
+        );
     }
 
     #[test]

@@ -82,3 +82,18 @@ test('Greenhouse never opens links (its codes are typed in instead)', async () =
   await tick(20);
   assert.equal(sent.filter((m) => m.type === 'autofill:openVerifyLink').length, 0);
 });
+
+test('Workday sign-in consumes an already opened link once, then allows a new request', async () => {
+  const { context, sent } = load({ body: '<div data-automation-id="signInContent">Please verify your account.</div>' });
+  context.__jobVerifyAgain(true);
+  await tick(20);
+  const opened = context.__jobVerify;
+  assert.equal(opened.state, 'opened');
+  context.__jobVerifyAgain(true);
+  assert.equal(context.__jobVerify, opened);
+  assert.equal(sent.length, 1);
+  context.__jobVerifyAgain(true);
+  await tick(20);
+  assert.equal(sent.length, 2);
+  assert.equal(context.__jobVerify.state, 'opened');
+});

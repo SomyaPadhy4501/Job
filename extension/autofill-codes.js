@@ -285,6 +285,13 @@
   // helpers and the application pass `force` (see look).
   globalThis.__jobVerifyAgain = (force = false) => {
     if (polling) return;
+    // The mutation observer can finish before Workday reports the sign-in
+    // error. Don't discard that success and poll for an already-used email.
+    const last = globalThis.__jobVerify;
+    if (workday && force && last?.state === 'opened' && Date.now() - last.at < 30000 && !last.consumed) {
+      last.consumed = true;
+      return;
+    }
     linkTried = false;
     stopped = false;
     look(force);

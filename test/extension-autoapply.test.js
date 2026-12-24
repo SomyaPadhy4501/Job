@@ -731,7 +731,7 @@ test('approval normalizes only unambiguous calendar dates', () => {
 });
 
 // Run only the shared pre-submit check. No browser, network or Submit button.
-function replay(controls, fields = [], agreements = [], tickAgreements = async () => {}) {
+function replay(controls, fields = [], agreements = [], tickAgreements = async () => {}, options = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../extension/autofill.js'), 'utf8');
   const step = source.slice(source.indexOf('function choiceValue('), source.indexOf('async function submitStep('));
   const check = vm.runInNewContext(step + 'checkApprovedStep', {
@@ -740,7 +740,7 @@ function replay(controls, fields = [], agreements = [], tickAgreements = async (
     keyed: () => F.summaryKeys(controls).map((key, i) => [controls[i], key]), shownValue: (d) => d.value,
     adapter: { collect: () => controls, read: (d) => d.value, blank: (d) => !d.value },
     stopped: (msg, extra) => Object.assign(new Error(msg), extra),
-    problemOf: (d, error) => ({ ...d, error }), tickAgreements,
+    problemOf: (d, error) => ({ ...d, error }), tickAgreements, ats: 'generic', ...options,
   });
   return check({ fields, agreements }, 0, true, 'Review');
 }
@@ -826,4 +826,33 @@ test('the resume list is not a <select>: a resume the agent names is picked (add
   assert.equal(picker.value, uuid, 'the agent’s tailored pick, not listed yet, is added and picked');
   assert.equal(picker.box.querySelectorAll('.resume-row').length, 2, 'added once');
   assert.ok(!/picker\.(?:options|querySelector|selectedIndex)\b/.test(src), 'nothing uses <select> calls on the list');
+});
+
+test('Workday restores only the approved follow-up after a late draft redraw', async () => {
+  const label = 'Will you now or in the future require immigration sponsorship ' + 'for this job '.repeat(8);
+  const parent = { label, type: 'combo', required: true, value: 'Yes' };
+  const detail = { label: label + ' · If yes, please explain.', type: 'textarea', required: true, value: 'Approved explanation' };
+  const controls = [{ ...parent }, { ...detail }];
+  const writes = [];
+  let waits = 0;
+  const options = {
+    ats: 'workday',
+    pause: async () => {
+      if (++waits === 3) controls[1] = { ...detail, value: '' };
+    },
+    adapter: {
+      collect: () => controls, read: (d) => d.value, blank: (d) => !d.value,
+      write: async (d, [value]) => { writes.push(d.type); d.value = value; },
+    },
+  };
+  assert.equal(await replay(controls, [parent, detail], [], undefined, options), true);
+  assert.deepEqual(writes, ['textarea']);
+  assert.equal(controls[1].value, detail.value);
+  controls[0].value = 'No';
+  await assert.rejects(replay(controls, [parent, detail], [], undefined, options), /answer changed.*combo/);
+  assert.deepEqual(writes, ['textarea']);
+  controls[0].value = 'Yes';
+  controls[1].value = '';
+  options.adapter.write = async () => false;
+  await assert.rejects(replay(controls, [parent, detail], [], undefined, options), /empty.*If yes, please explain.*textarea/);
 });

@@ -9,7 +9,7 @@
 // sendApproved in pipeline.js: an application the user approved on the
 // Queue page, once every step checks out against what they approved.
 import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { controls, clickControl, routeKey } from './navigation.js';
 import { chromium } from 'playwright-core';
@@ -146,6 +146,63 @@ function freshWorker(c) {
   if (last) log('extension changed: cleared the worker cache');
 }
 
+function chromiumMajor() {
+  try {
+    const require = createRequire(import.meta.url);
+    const browsers = JSON.parse(readFileSync(join(dirname(require.resolve('playwright-core/package.json')), 'browsers.json'), 'utf8'))?.browsers || [];
+    const v = browsers.find((b) => b.name === 'chromium')?.browserVersion || '';
+    return v.split('.')[0] || '';
+  } catch {
+    return '';
+  }
+}
+
+function desktopUserAgent(major, platform = process.platform) {
+  if (!major) return undefined;
+  const os =
+    platform === 'darwin'
+      ? 'Macintosh; Intel Mac OS X 10_15_7'
+      : platform === 'linux'
+        ? 'X11; Linux x86_64'
+        : 'Windows NT 10.0; Win64; x64';
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+/**
+ * Build Playwright persistent-context options that run full Chromium/Chrome
+ * with --headless=new instead of chrome-headless-shell when headless is on,
+ * hiding automation flags that trigger job-site security checks.
+ */
+export function launchOptions(c, { exe = c.chromePath || chromiumPath(), major = chromiumMajor(), platform = process.platform } = {}) {
+  const options = {
+    headless: false,
+    viewport: null,
+    ignoreDefaultArgs: ['--enable-automation'],
+    args: ['--disable-blink-features=AutomationControlled'],
+  };
+  if (c.headless) {
+    options.args.push('--headless=new', '--window-size=1440,900', '--screen-info={1440x900}');
+  }
+  if (c.browser === 'chrome') {
+    // Installed Chrome ignores --load-extension: the extension is loaded
+    // from the profile (Load unpacked once), so Playwright must not turn
+    // extensions off.
+    options.channel = c.chromePath ? undefined : 'chrome';
+    if (c.chromePath) options.executablePath = c.chromePath;
+    options.ignoreDefaultArgs.push('--disable-extensions', '--disable-component-extensions-with-background-pages');
+  } else {
+    if (!exe || !existsSync(exe))
+      throw new Error('The agent browser (Chromium) is not installed. In the agent folder run: npm run setup');
+    options.executablePath = exe;
+    options.args.push(`--disable-extensions-except=${c.extensionDir}`, `--load-extension=${c.extensionDir}`);
+    if (c.headless) {
+      const ua = desktopUserAgent(major, platform);
+      if (ua) options.userAgent = ua;
+    }
+  }
+  return options;
+}
+
 export class Browser {
   constructor(config, owner = 'check') {
     this.config = config;
@@ -165,21 +222,7 @@ export class Browser {
     mkdirSync(c.profileDir, { recursive: true });
     if (!existsSync(c.extensionDir)) throw new Error(`No extension at ${c.extensionDir}.`);
     freshWorker(c);
-    const options = { headless: !!c.headless, viewport: null, args: [] };
-    if (c.browser === 'chrome') {
-      // Installed Chrome ignores --load-extension: the extension is loaded
-      // from the profile (Load unpacked once), so Playwright must not turn
-      // extensions off.
-      options.channel = c.chromePath ? undefined : 'chrome';
-      if (c.chromePath) options.executablePath = c.chromePath;
-      options.ignoreDefaultArgs = ['--disable-extensions', '--disable-component-extensions-with-background-pages'];
-    } else {
-      const exe = c.chromePath || chromiumPath();
-      if (!exe || !existsSync(exe))
-        throw new Error('The agent browser (Chromium) is not installed. In the agent folder run: npm run setup');
-      options.executablePath = exe;
-      options.args.push(`--disable-extensions-except=${c.extensionDir}`, `--load-extension=${c.extensionDir}`);
-    }
+    const options = launchOptions(c);
     try {
       this.context = await chromium.launchPersistentContext(c.profileDir, options);
     } catch (err) {

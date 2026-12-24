@@ -25,10 +25,10 @@
 //!   all of them.
 //!
 //! Using it (the extension, bearer token): `POST /api/autofill/gmail/code`
-//! and `/verify-link` read only this site's mail from the last 15 minutes in
-//! every connected account, and answer the newest fitting code or Workday
-//! verify link. The refresh tokens never leave the server; access tokens are
-//! cached encrypted until a minute before they expire.
+//! and `/verify-link` read only this site's mail from the last 15 minutes.
+//! A saved Workday login selects its own inbox. Other lookups take the
+//! newest match across connected accounts. Refresh tokens stay on the server.
+//! Access tokens are cached encrypted until a minute before they expire.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -57,7 +57,7 @@ use crate::http::{CookieSpec, JsonBody, cookie, parse_id, set_cookie};
 pub const FLOW_SECONDS: i64 = 600;
 /// Connect attempts per user per day.
 pub const STARTS_PER_DAY: i64 = 20;
-/// Gmail lookups per user per day (one lookup reads every connected account).
+/// Gmail lookups per user per day (one charge per lookup).
 /// The extension asks every 1.5 s for the
 /// first 45 s and every 4 s after that, for up to 3 minutes, while a code box
 /// is open: at most about 65 per code, usually a handful (mail arrives in
@@ -561,7 +561,7 @@ async fn access_token(
 }
 
 /// This site's unused mail from the last 15 minutes, newest first. Workday
-/// mail only from this company (`<tenant>@myworkday.com`).
+/// codes require the tenant sender. Links require a matching tenant URL.
 /// Which company's mail: the Workday tenant, or the Greenhouse board slug
 /// and the company name on the page.
 /// Other sites: the domains its mail may come from (and the company, when
@@ -570,9 +570,11 @@ struct For<'a> {
     tenant: &'a str,
     company: &'a str,
     domains: &'a [String],
+    workday_link: bool,
 }
 
-/// What `pick` found in the newest fitting message of every connected
+/// For a saved Workday login, search only its mailbox. Otherwise return
+/// what `pick` found in the newest fitting message of every connected
 /// account: the newest of those, with its message id. Each account is read
 /// the same way ([`newest_in`]). An account that fails is skipped while
 /// another could be searched; when none could, the first error is returned.
@@ -587,6 +589,30 @@ async fn first<T>(
     let rows = db::connectors::gmail_connections(state.pool()?, user_id).await?;
     if rows.is_empty() {
         return Err(ApiError::Conflict(NOT_CONNECTED.into()));
+    }
+    // Resolve on the server, never from a page-supplied address. A failure
+    // in the selected inbox must not fall through to another account.
+    if site == Site::Workday
+        && let Some(email) = crate::workday_login::login_email(state, user_id).await?
+    {
+        let target = gmail::mailbox(&email);
+        for row in &rows {
+            if gmail::mailbox(&grant_of(state, user_id, row)?.email) == target {
+                return Ok(newest_in(state, user_id, row, site, &who, skip, &|m| {
+                    if m.to.is_empty() || gmail::addressed_to(&m.to, &email) {
+                        pick(m)
+                    } else {
+                        None
+                    }
+                })
+                .await?
+                .map(|(value, id, _)| (value, id)));
+            }
+        }
+        return Err(ApiError::Conflict(
+            "Connect the Gmail account used for your saved job-site login in Alerts & Connectors."
+                .into(),
+        ));
     }
     let mut best: Option<(T, String, i64)> = None;
     let mut error = None;
@@ -648,7 +674,14 @@ async fn newest_in<T>(
             continue;
         }
         let ours = match site {
-            Site::Workday => gmail::workday_sender(&m.from).as_deref() == Some(who.tenant),
+            Site::Workday => {
+                let sender = gmail::workday_sender(&m.from);
+                // A shared sender cannot identify a tenant for a code. For a
+                // link, verify_link independently checks the destination tenant.
+                sender.as_deref() == Some(who.tenant)
+                    || (who.workday_link
+                        && matches!(sender.as_deref(), Some("noreply" | "no-reply")))
+            }
             // One sender for every Greenhouse company: the mail must name ours.
             Site::Greenhouse => gmail::greenhouse_company_matches(&m, who.tenant, who.company),
             // Only the page's own domains; a shared system's mail must name the company.
@@ -790,6 +823,7 @@ pub async fn ext_code(
         tenant: &tenant,
         company: &company,
         domains: &domains,
+        workday_link: false,
     };
     let found = first(
         &state,
@@ -847,6 +881,7 @@ pub async fn ext_verify_link(
             tenant: "",
             company: &company,
             domains: &domains,
+            workday_link: false,
         };
         first(&state, who.user.id, Site::Other, mail_for, &skip, |m| {
             gmail::verify_link_on(&m.hrefs, &hosts)
@@ -860,6 +895,7 @@ pub async fn ext_verify_link(
             tenant: &tenant,
             company: "",
             domains: &[],
+            workday_link: true,
         };
         first(&state, who.user.id, Site::Workday, mail_for, &skip, |m| {
             gmail::verify_link(&m.hrefs, &tenant)

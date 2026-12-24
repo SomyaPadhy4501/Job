@@ -197,11 +197,15 @@ async function lookForUpdate() {
   }
   writeFileSync(UPDATE_STATE, JSON.stringify(state));
   if (plan !== 'install') return;
-  const cmd = installerCommand({ platform: process.platform, site: config.portalUrl, dir: AGENT_DIR, config, underSystemd: !!process.env.INVOCATION_ID });
+  const logFile = join(HOME, 'update.out');
+  const cmd = installerCommand({ platform: process.platform, site: config.portalUrl, dir: AGENT_DIR, config, underSystemd: !!process.env.INVOCATION_ID, out: logFile });
   if (!cmd) return log('update: no safe installer command for', config.portalUrl);
-  say(`Updating to ${latest}: the board's installer stops this runner and starts the new one (output in ${join(HOME, 'update.out')}).`);
-  const out = openSync(join(HOME, 'update.out'), 'a');
-  const child = spawn(cmd.command, cmd.args, { detached: true, stdio: ['ignore', out, out], env: { ...process.env, ...cmd.env }, windowsHide: true });
+  say(`Updating to ${latest}: the board's installer stops this runner and starts the new one (output in ${(cmd.logs ?? [logFile]).join(' and ')}).`);
+  const env = { ...process.env, ...cmd.env };
+  // On Windows the command writes its own logs and must not be detached
+  // (updates.js says why); elsewhere it is detached and logs to update.out.
+  const out = cmd.detached ? openSync(logFile, 'a') : 'ignore';
+  const child = spawn(cmd.command, cmd.args, { detached: cmd.detached, stdio: ['ignore', out, out], env, windowsHide: true });
   child.on('error', (err) => log('update failed to start', err.message));
   child.unref();
 }

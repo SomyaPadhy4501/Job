@@ -120,6 +120,7 @@
     for (const until = Date.now() + 400_000; Date.now() < until; await sleep(1000)) {
       const v = globalThis.__jobVerify;
       if (v?.state === 'opened') {
+        v.consumed = true;
         await sleep(9000); // the link's page, in a background tab, verifies the account
         report('working', { verified: true });
         return true;
@@ -127,7 +128,9 @@
       if (v?.state === 'unavailable') return false;
       if (v?.state === 'none') {
         if (resent) return false;
-        const again = [...(scope || document).querySelectorAll('a,button,[role="button"]')].find((b) =>
+        const panel = document.querySelector('[data-automation-id="signInContent"]') || scope;
+        const again = [...(panel || document).querySelectorAll('a,button,[role="button"]')].find((b) =>
+          visible(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' &&
           /resend|send (?:it |the email |a new (?:link|email) )?again|request (?:a )?(?:new )?verification/i.test(b.textContent || '')
         );
         if (!again) return false;
@@ -140,13 +143,15 @@
     return false;
   }
   function unverified(site, said) {
-    const gmail = globalThis.__jobVerify?.state === 'unavailable';
+    const verification = globalThis.__jobVerify;
     report('needs-verify', {
       message:
         (said ? `The site says: “${said}” ` : '') +
         `Your account at ${site} needs its email verified` +
-        (gmail ? ', and Gmail isn’t connected on the job board to open the link' : '') +
-        '. Open the verification email in your inbox (check spam too), then press Retry.',
+        '. ' +
+        (verification?.state === 'unavailable' ? (verification.message || 'Gmail lookup failed.') + ' ' :
+          verification?.state === 'none' ? 'No matching verification link was found in the last 15 minutes. ' : '') +
+        'Open the latest verification email for your job-site login or request a new one, then press Retry.',
     });
   }
   // Just after making the account here: most sites ask you to verify your

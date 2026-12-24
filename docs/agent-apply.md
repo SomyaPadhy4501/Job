@@ -263,12 +263,17 @@ So (2026-12-21, agent 1.8.0):
   "Apply agent: on, last checked 12:00. Next check about 13:00", or "not
   seen since 09:00. Its jobs wait until it's back" once a slot and 10 minutes
   have gone by (`web/src/agent-status.js`).
-- Once a day, idle, the runner reads `/downloads/agent.json` (a static file,
-  not the database). With a newer version, `autoUpdate: "install"` (default)
-  runs the board's installer again with the agent's keys, which checks each
-  zip against the `sha256` published beside it, updates both the agent and its
-  extension copy, stops the runner and starts the new one; a copy in a git
-  checkout or with `autoUpdate: "notify"` is only told (`agent/lib/updates.js`).
+- Whenever it is idle, at most every 15 minutes, the runner reads
+  `/downloads/agent.json` (a static file, not the database). With a newer
+  version, `autoUpdate: "install"` (default) runs the board's installer again
+  with the agent's keys, which checks each zip against the `sha256` published
+  beside it, updates both the agent and its extension copy, stops the runner
+  and starts the new one; a copy in a git checkout or with
+  `autoUpdate: "notify"` is only told (`agent/lib/updates.js`). The
+  installer's output is in `~/.jobboard-agent/update.out` (on Windows its
+  errors are in `update.err` beside it). On Windows the runner can't start it
+  detached (a detached powershell.exe runs nothing), so a short PowerShell
+  starts it as a hidden process of its own, which outlives the runner it stops.
 - On Linux, `npm run startup:on` installs a systemd user service
   (`~/.config/systemd/user/jobboard-agent.service`): started at once and at
   every start, restarted a minute after a crash, not after exit code 3

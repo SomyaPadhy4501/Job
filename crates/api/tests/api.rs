@@ -4317,6 +4317,90 @@ async fn gmail_several_accounts_each_read_the_same_way() {
         .json();
     assert_eq!(r["code"], Value::Null);
 
+    // A saved Workday login pins both code and link to that Gmail inbox.
+    let save = |email: &str| json!({"email":email, "password":"Example-Password-1"});
+    assert_eq!(
+        web.json(
+            Method::PUT,
+            "/api/me/workday-login",
+            save("Pat@gmail.example")
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let code = ext
+        .json(Method::POST, "/api/autofill/gmail/code", body(&[]))
+        .await
+        .json();
+    assert_eq!(code["code"], "111111");
+    assert_eq!(
+        ext.json(Method::POST, "/api/autofill/gmail/code", body(&["a1"]))
+            .await
+            .json()["code"],
+        Value::Null
+    );
+    let link = |id: &str, age, address: &str| {
+        let mut m = gmail_message(
+            id,
+            "Acme <acme@myworkday.com>",
+            age,
+            "text/plain",
+            &format!("https://acme.wd5.myworkdayjobs.com/verify?token={id}"),
+        );
+        m["payload"]["headers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"To","value":address}));
+        m
+    };
+    {
+        let mut f = fake.lock().unwrap();
+        f.messages
+            .insert(0, link("right", 3, "Pat <pat@gmail.example>"));
+        f.messages
+            .insert(0, link("forwarded", 1, "pat1@gmail.example"));
+        let mut shared = link("other", 1, "pat1@gmail.example");
+        shared["payload"]["headers"][0]["value"] = json!("Workday <no-reply@myworkday.com>");
+        f.messages_b.insert(0, shared);
+    }
+    let path = "/api/autofill/gmail/verify-link";
+    let ask = json!({"tenant":"acme"});
+    assert_eq!(
+        ext.json(Method::POST, path, ask.clone()).await.json()["messageId"],
+        "right"
+    );
+    assert_eq!(
+        web.json(
+            Method::PUT,
+            "/api/me/workday-login",
+            save("pat1@gmail.example")
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ext.json(Method::POST, path, ask.clone()).await.json()["messageId"],
+        "other"
+    );
+    assert_eq!(
+        web.json(
+            Method::PUT,
+            "/api/me/workday-login",
+            save("unconnected@gmail.example")
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ext.json(Method::POST, path, ask).await.status,
+        StatusCode::CONFLICT
+    );
+    web.json(Method::DELETE, "/api/me/workday-login", json!({}))
+        .await;
+
     // One account removed at Google: that connection goes, the other still
     // reads.
     fake.lock().unwrap().dead.push("rt-x1".into());

@@ -9,8 +9,8 @@
 // - The worker asks the portal (with the autofill token) for one code or one
 //   Workday verify link. The portal reads only mail from that job site,
 //   received in the last 15 minutes, for the company whose page is asking,
-//   in every Gmail account the user connected (up to five, each read the
-//   same way), and answers the newest fitting email. Message ids are
+//   in the saved Workday login's inbox when set. Other lookups use the
+//   newest fitting email across connected accounts. Message ids are
 //   remembered here whichever inbox they came from.
 // - The page gets only a code of the shape it asked for; verify links are
 //   opened by the worker itself and never handed to the page.
@@ -90,8 +90,8 @@
       : JobApplicationPages.workdayTenant(url.href) === tenant;
     if (url.protocol !== 'https:' || url.username || url.password || !own || !VERIFY.test(url.pathname + url.search) || NOT_VERIFY.test(url.pathname + url.search))
       return false;
-    await markUsed(r.messageId);
     const tab = await chrome.tabs.create({ url: url.href, active: false });
+    await markUsed(r.messageId);
     const close = () => chrome.tabs.remove(tab.id).catch(() => {});
     const listener = (id, info) => {
       if (id !== tab.id || info.status !== 'complete') return;

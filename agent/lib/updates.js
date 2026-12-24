@@ -49,7 +49,14 @@ export function updatePlan({ mode, current, latest, told, checkout, keys }) {
 // address that can't be put in a command safely. Under a systemd service the
 // installer runs in a scope of its own: stopping the service's runner would
 // otherwise stop it too.
-export function installerCommand({ platform, site, dir, config, underSystemd = false }) {
+//
+// Windows is different: a detached powershell.exe runs nothing at all (it
+// gets no console), and an attached one is ended with the runner it stops
+// (Node keeps its children in a job that dies with it). So a short attached
+// PowerShell starts the installer as a hidden process of its own, outside
+// that job, with its output in `out` and its errors beside it (.err), and is
+// gone a moment later. run.js starts the result as `detached` says.
+export function installerCommand({ platform, site, dir, config, underSystemd = false, out = 'update.out' }) {
   if (!/^https?:\/\/[A-Za-z0-9.:\-[\]]+(\/[A-Za-z0-9._~\-/]*)?$/.test(site)) return null;
   const env = {
     JOB_BOARD_SITE: site,
@@ -59,16 +66,29 @@ export function installerCommand({ platform, site, dir, config, underSystemd = f
     // The installer resets these unless told; headless and tailoring it keeps.
     JOB_BOARD_ACCOUNTS: String(!!config.accounts),
   };
-  if (platform === 'win32')
+  if (platform === 'win32') {
+    const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const err = String(out).replace(/(\.out)?$/, '.err');
+    // Plain -Command text (the site holds no quote or space): an encoded
+    // command would write its messages to the .err file as XML.
+    const install = `-NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; irm '${site}/install-agent.ps1' | iex"`;
+    const start =
+      `$ProgressPreference = 'SilentlyContinue'; try { Start-Process -FilePath powershell.exe -WindowStyle Hidden ` +
+      `-RedirectStandardOutput ${quote(out)} -RedirectStandardError ${quote(err)} -ArgumentList ${quote(install)} -ErrorAction Stop } ` +
+      `catch { Set-Content -Path ${quote(err)} -Value "$_" }`;
     return {
       command: 'powershell.exe',
-      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `irm '${site}/install-agent.ps1' | iex`],
+      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(start, 'utf16le').toString('base64')],
       env,
+      detached: false,
+      install,
+      logs: [out, err],
     };
+  }
   const shell = ['bash', '-c', `curl -fsSL '${site}/install-agent.sh' | bash`];
   return underSystemd
-    ? { command: 'systemd-run', args: ['--user', '--scope', '--quiet', '--collect', ...shell], env }
-    : { command: shell[0], args: shell.slice(1), env };
+    ? { command: 'systemd-run', args: ['--user', '--scope', '--quiet', '--collect', ...shell], env, detached: true }
+    : { command: shell[0], args: shell.slice(1), env, detached: true };
 }
 
 export function updateMessage({ current, latest, checkout }) {

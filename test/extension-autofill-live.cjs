@@ -35,6 +35,12 @@ async function live() {
   const requests = [];
   const gmailAsks = [];
   const server = http.createServer(async (req, res) => {
+    // The worker also checks the public release manifest after connection.
+    // Keep authenticated traffic restricted to autofill routes below.
+    if (req.method === 'GET' && req.url === '/downloads/extension.json' && !req.headers.authorization) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: require('../extension/manifest.json').version }));
+      return;
+    }
     requests.push(req.url);
     if (req.headers.authorization !== 'Bearer test-only') {
       res.writeHead(401).end();
@@ -284,7 +290,7 @@ async function live() {
       }
     }
     assert.ok(requests.includes('/api/autofill/resumes/sample/file'));
-    assert.ok(requests.every((p) => p.startsWith('/api/autofill/')));
+    assert.deepEqual(requests.filter((p) => !p.startsWith('/api/autofill/')), []);
     assert.equal(
       requests.filter((p) => p.endsWith('/profile')).length,
       1,

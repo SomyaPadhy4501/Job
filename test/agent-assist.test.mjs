@@ -144,3 +144,36 @@ test('AI context helper: unrecognized empty uploads, field context, and validate
     'My Experience · Education'
   );
 });
+
+test('headless browser options use --headless=new and hide automation signals', async () => {
+  const { launchOptions } = await import('../agent/lib/chrome.js');
+  const opts = launchOptions(
+    { browser: 'chromium', headless: true, extensionDir: '/ext' },
+    { exe: process.execPath, major: '156', platform: 'win32' }
+  );
+  assert.equal(opts.headless, false);
+  assert.ok(opts.ignoreDefaultArgs.includes('--enable-automation'));
+  assert.ok(opts.args.includes('--headless=new'));
+  assert.ok(opts.args.includes('--disable-blink-features=AutomationControlled'));
+  assert.ok(opts.args.includes('--window-size=1440,900'));
+  assert.ok(opts.args.includes('--screen-info={1440x900}'));
+  assert.match(opts.userAgent, /Chrome\/156\.0\.0\.0/);
+  assert.ok(!/HeadlessChrome/.test(opts.userAgent));
+
+  const headed = launchOptions(
+    { browser: 'chromium', headless: false, extensionDir: '/ext' },
+    { exe: process.execPath, major: '156', platform: 'linux' }
+  );
+  assert.equal(headed.headless, false);
+  assert.ok(!headed.args.includes('--headless=new'));
+  assert.equal(headed.userAgent, undefined);
+
+  const chrome = launchOptions(
+    { browser: 'chrome', headless: true, extensionDir: '/ext' },
+    { platform: 'win32' }
+  );
+  assert.equal(chrome.channel, 'chrome');
+  assert.ok(chrome.ignoreDefaultArgs.includes('--enable-automation'));
+  assert.ok(chrome.ignoreDefaultArgs.includes('--disable-extensions'));
+  assert.ok(chrome.args.includes('--headless=new'));
+});

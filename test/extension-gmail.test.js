@@ -25,7 +25,7 @@ function store(initial) {
 }
 
 // `answers`: path -> the portal's JSON answer (or a function of the body).
-function load(answers) {
+function load(answers, createTab) {
   const opened = [];
   const asked = [];
   const session = store({ gmailToken: { token: 'old' } });
@@ -35,7 +35,7 @@ function load(answers) {
     chrome: {
       storage: { session, local },
       tabs: {
-        create: async (o) => (opened.push(o.url), { id: 1 }),
+        create: createTab || (async (o) => (opened.push(o.url), { id: 1 })),
         remove: async () => {},
         onUpdated: { addListener() {}, removeListener() {} },
       },
@@ -154,4 +154,13 @@ test('the portal saying "not connected" reaches the caller', async () => {
     throw new Error('Connect Gmail in Alerts & Connectors on the job board to fill codes.');
   };
   await assert.rejects(G.findCode(request, 'workday', 'acme', {}), /Alerts & Connectors/);
+});
+
+test('a tab creation failure leaves the verification email available for retry', async () => {
+  const link = 'https://acme.wd1.myworkdayjobs.com/verify?token=example';
+  const { G, request, session } = load({ 'gmail/verify-link': { link, messageId: 'v2' } }, async () => {
+    throw new Error('tab unavailable');
+  });
+  await assert.rejects(G.openVerifyLink(request, 'acme'), /tab unavailable/);
+  assert.equal(session.data.gmailUsed, undefined);
 });

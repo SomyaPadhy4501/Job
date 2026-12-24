@@ -2596,7 +2596,7 @@
           if (v !== 'opened')
             throw new Error(
               'The site sent you a verification email' +
-                (v === 'unavailable' ? ', and Gmail isn’t connected on the job board to open it' : ' that didn’t come through Gmail') +
+                (v === 'unavailable' ? '. ' + (globalThis.__jobVerify.message || 'Gmail lookup failed') : ' that didn’t come through Gmail') +
                 '. Open its link from your inbox (check spam too), then press Retry.'
             );
           await pause(9000);
@@ -2781,13 +2781,21 @@
     // Your approved answers where the fill still left a box empty.
     // Something else already in a box is never replaced: the check stops.
     const wanted = new Map(approved.map((f) => [F.entryKey(f), f]));
-    for (const [d, key] of keyed(page)) {
-      const f = wanted.get(key);
-      if (!f || F.approvedValueMatches(d, f.value, shownValue(d)) || !adapter.blank(d)) continue;
-      try {
-        await adapter.write(d, [f.value], null, () => true, { own: true });
-      } catch {}
+    // Workday may mount an explanation only after its parent dropdown
+    // settles, or replace it with an empty control when the draft loads.
+    // Recollect on each pass. Never reuse a detached element or replace a
+    // nonempty answer. The full comparison below still decides whether to go on.
+    async function restoreBlanks(retry = false) {
+      for (const [d, key] of keyed(page)) {
+        const f = wanted.get(key);
+        if (!f || (retry && !['text', 'textarea', 'combo', 'select'].includes(d.type))) continue;
+        if (d.el?.isConnected === false || F.approvedValueMatches(d, f.value, shownValue(d)) || !adapter.blank(d)) continue;
+        try {
+          await adapter.write(d, [f.value], null, () => true, { own: true });
+        } catch {}
+      }
     }
+    await restoreBlanks();
     // Every field as you approved it (uploads can take a moment to show).
     const required = (summary.agreements || []).filter((a) => onPage(a) && a.required && a.answer);
     const known = new Set([...fields, ...required].map((e) => F.entryKey({ ...e, page })));
@@ -2831,15 +2839,26 @@
     }
     function requireMatch(problems) {
       if (!problems.length) return;
-      const labels = problems.slice(0, 3).map((p) => p.label.slice(0, 60)).join(', ');
+      const labels = problems.slice(0, 3).map((p) => {
+        const label = p.label.length > 90 ? p.label.slice(0, 48) + '…' + p.label.slice(-38) : p.label;
+        return label + ' (' + p.type + ')';
+      }).join(', ');
       throw stopped('The form changed since approval. ' + problems[0].error + ' (' + labels + ').',
         { problems, retry: true });
     }
+    const workday = ats === 'workday';
+    const attempts = workday ? 5 : 3;
     let differs;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       await pause(attempt ? 1200 : 600);
       differs = differences();
+      if (workday && !differs.length) {
+        // A late draft can clear an answer after the first clean read.
+        await pause(900);
+        differs = differences();
+      }
       if (!differs.length) break;
+      if (workday && attempt < attempts - 1) await restoreBlanks(true);
     }
     requireMatch(differs);
     if (required.length) {

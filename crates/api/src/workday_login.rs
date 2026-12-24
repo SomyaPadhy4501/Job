@@ -102,6 +102,11 @@ async fn stored(state: &AppState, user_id: Uuid) -> ApiResult<Option<(Login, Off
     Ok(Some((login, row.updated_at)))
 }
 
+/// Match verification mail to the same credentials the extension uses.
+pub(crate) async fn login_email(state: &AppState, user_id: Uuid) -> ApiResult<Option<String>> {
+    Ok(stored(state, user_id).await?.map(|(login, _)| login.email))
+}
+
 /// What the website sees: never the password.
 fn web_view(saved: Option<(&str, OffsetDateTime)>) -> Value {
     match saved {
