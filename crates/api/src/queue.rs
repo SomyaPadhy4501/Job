@@ -1139,7 +1139,8 @@ async fn save_answers(
 
 /// The last fill's AI drafts, kept with the job (`"ai": true`) so the next
 /// fill types them again instead of asking the AI for the same questions;
-/// your own answer for a question always wins. `redraft` drops them all.
+/// your own answer for a question always wins. `redraft` drops them all, and
+/// has the AI cover letter written again.
 async fn keep_drafts(state: &AppState, user_id: Uuid, id: Uuid, redraft: bool) -> ApiResult<()> {
     let key = |s: &str| accounts::clean_line(s).to_lowercase();
     let kept = answers_json(state, user_id, id).await?;
@@ -1148,13 +1149,16 @@ async fn keep_drafts(state: &AppState, user_id: Uuid, id: Uuid, redraft: bool) -
         .filter(|a| !(redraft && a["ai"] == true))
         .cloned()
         .collect();
-    if !redraft && let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, id).await? {
+    if let Some((enc, _)) = db::queue::summary_of(state.pool()?, user_id, id).await? {
         let summary = decrypt_summary(state, user_id, &enc)?;
+        if redraft {
+            crate::letters::supersede(state, user_id, &summary).await?;
+        }
         let drafted = summary["fields"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|f| f["group"] == "drafted");
+            .filter(|f| !redraft && f["group"] == "drafted");
         for f in drafted {
             let label = accounts::clean_line(accounts::truncate_chars(
                 f["label"].as_str().unwrap_or(""),

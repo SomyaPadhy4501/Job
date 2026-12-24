@@ -270,9 +270,17 @@ found again by its question before the draft is typed.
 - Only free-text questions: a text area, or a one-line box that asks
   something open. Never work authorization, sponsorship, citizenship, EEO, pay,
   dates, relocation, "how did you hear", years of experience, degree yes/no,
-  yes/no questions about you, contact details, certifications, cover letters or
-  "anything else" (`draftCandidates` in `autofill-fields.js`; the portal
-  refuses the same questions itself).
+  yes/no questions about you, contact details, certifications or "anything
+  else" (`draftCandidates` in `autofill-fields.js`; the portal refuses the same
+  questions itself). Cover letters have their own request, below.
+- **Cover letters** (`POST /api/autofill/cover`): when the form has a place for
+  one, the board writes it for this job from the resume going with it, once per
+  job and resume. It's typed into the form's text box, one the upload opens
+  ("Enter manually") included; an upload that takes only a file gets the PDF.
+  Your own letter goes first: one you typed for this job on the Queue page, or
+  saved for this company. One saved for any company is never used. With no
+  letter (AI busy, or turned off) a required one is left to you, with the
+  reason. "New AI answers" on the Queue page has another one written.
 - The portal asks the best Gemini model that answers: Pro first, then Flash,
   then Flash-Lite (`GEMINI_MODELS`), skipping for a few minutes a model that
   just ran out of quota or was too slow. The extension retries a busy or slow

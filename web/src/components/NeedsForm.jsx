@@ -70,11 +70,14 @@ export default function NeedsForm({ item }) {
 
 // The queue refreshes while the user types. A question can move, appear
 // or disappear, so never use its position as the identity of an answer.
+// A cover letter is written to one employer: kept for that one, and one saved
+// for any company is never offered (the filler doesn't use it either).
+const LETTER = /^\W*(?:\w+ ){0,3}cover letter\b/i;
 export function savedForQuestion(question, entries, company) {
   const key = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/[\s*✱?]+$/, '');
   const employer = key(company);
   const same = entries.filter((entry) => entry.answer &&
-    (!entry.company || (employer && key(entry.company) === employer)));
+    (entry.company ? employer && key(entry.company) === employer : !LETTER.test(question.label)));
   const full = key(question.label);
   const legacy = key(question.label.slice(0, 300));
   for (const label of new Set([full, legacy])) {
@@ -112,7 +115,7 @@ function NeedsFormBody({ item, form }) {
       for (const [i, q] of form.questions.entries()) {
         const answer = answers[i].trim();
         if (!answer || (!values.has(q.label) && saved[i])) continue;
-        const scoped = !!item.company && (companyOnly || !!saved[i]?.company ||
+        const scoped = !!item.company && (companyOnly || !!saved[i]?.company || LETTER.test(q.label) ||
           /\b(?:considered for|interested in)\b.*\b(?:role|position|opportunity)\b/i.test(q.label));
         await api('/api/me/answers', {
           method: 'PUT',

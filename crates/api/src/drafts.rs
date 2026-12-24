@@ -275,7 +275,7 @@ pub struct QuestionBody {
 /// Gemini fails: picking an option has to be right, and Groq's model said
 /// "has a bachelor's degree" and "highest education: high school" in one
 /// answer (seen live 2026-12-05), where Gemini picked all of them right.
-async fn generate(
+pub(crate) async fn generate(
     state: &AppState,
     settings: &Settings,
     materials: &Materials,
@@ -338,6 +338,88 @@ async fn generate(
             |model| drafting::request_body(model, materials, asked),
         )
         .await
+}
+
+/// The job an application page is for: the board's own posting when the page's
+/// address is one, else what the page said.
+pub(crate) async fn job_of(
+    state: &AppState,
+    url: &str,
+    company: &str,
+    title: &str,
+    text: &str,
+) -> ApiResult<Job> {
+    Ok(match crate::matching::board_job(state, url).await? {
+        Some(j) => Job {
+            company: j.company_name,
+            title: j.job_title,
+            description: j
+                .description
+                .as_deref()
+                .map(crate::matching::plain_text)
+                .unwrap_or_default(),
+        },
+        None => Job {
+            company: company.to_owned(),
+            title: title.to_owned(),
+            description: accounts::truncate_chars(text, MAX_PAGE_TEXT).to_owned(),
+        },
+    })
+}
+
+/// What the AI may write from: the job, the resume's own text, the profile's
+/// history, the saved answers that fit, notes about the company when it's
+/// asked about, and the user's story. Contact details are taken out
+/// ([`Materials::new`]).
+pub(crate) async fn gather(
+    state: &AppState,
+    user_id: Uuid,
+    profile: &accounts::profile::Profile,
+    resume: &db::Resume,
+    job: Job,
+    url: &str,
+    asked: &[Question],
+) -> ApiResult<Materials> {
+    let settings = &state.config.drafts;
+    let pool = state.pool()?;
+    let keys = state.keyring()?;
+    let resume_text = db::matching::resume_text(pool, user_id, resume.id)
+        .await?
+        .and_then(|t| keys.decrypt(Field::ResumeText, &user_id, &t).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+        .or_else(|| {
+            crate::resumes::parsed_of(state, user_id, resume)
+                .ok()
+                .flatten()
+                .map(|p| parsed_text(&p))
+        })
+        .unwrap_or_default();
+    let answers = crate::answers::all(state, user_id).await?;
+    let bank: Vec<SavedIn<'_>> = answers
+        .iter()
+        .map(|a| SavedIn {
+            question: &a.question,
+            answer: &a.answer,
+            global: a.scope == Scope::Global,
+            company: &a.company,
+        })
+        .collect();
+    let saved = drafting::pick_saved(&bank, &job.company, asked);
+    let research = if settings.research && drafting::wants_company(asked) {
+        let budget = (settings.budget / 3).min(Duration::from_secs(9));
+        research_company(state.gemini.as_ref(), settings, &job, url, budget).await
+    } else {
+        None
+    };
+    // The user's own story (Profile page): the parts that fit and relate
+    // most to these questions.
+    let labels: Vec<&str> = asked.iter().map(|q| q.label.as_str()).collect();
+    let story = crate::story::for_drafts(state, user_id)
+        .await
+        .map(|s| s.for_questions(&labels, drafting::STORY_BUDGET));
+    Ok(Materials::new(job, &resume_text, profile, saved)
+        .with_research(research)
+        .with_story(story))
 }
 
 /// `POST /api/autofill/draft`
@@ -447,64 +529,12 @@ pub async fn draft(
         ));
     }
 
-    let job = match crate::matching::board_job(&state, &b.url).await? {
-        Some(j) => Job {
-            company: j.company_name,
-            title: j.job_title,
-            description: j
-                .description
-                .as_deref()
-                .map(crate::matching::plain_text)
-                .unwrap_or_default(),
-        },
-        None => Job {
-            company: b.company.clone(),
-            title: b.title.clone(),
-            description: accounts::truncate_chars(&b.text, MAX_PAGE_TEXT).to_owned(),
-        },
-    };
+    let job = job_of(&state, &b.url, &b.company, &b.title, &b.text).await?;
     if job.title.trim().is_empty() && job.description.trim().is_empty() {
         return Err(ApiError::bad("Send the job's title or text."));
     }
 
-    let keys = state.keyring()?;
-    let resume_text = db::matching::resume_text(pool, user_id, resume.id)
-        .await?
-        .and_then(|t| keys.decrypt(Field::ResumeText, &user_id, &t).ok())
-        .and_then(|b| String::from_utf8(b).ok())
-        .or_else(|| {
-            crate::resumes::parsed_of(&state, user_id, &resume)
-                .ok()
-                .flatten()
-                .map(|p| parsed_text(&p))
-        })
-        .unwrap_or_default();
-    let answers = crate::answers::all(&state, user_id).await?;
-    let bank: Vec<SavedIn<'_>> = answers
-        .iter()
-        .map(|a| SavedIn {
-            question: &a.question,
-            answer: &a.answer,
-            global: a.scope == Scope::Global,
-            company: &a.company,
-        })
-        .collect();
-    let saved = drafting::pick_saved(&bank, &job.company, &asked);
-    let research = if settings.research && drafting::wants_company(&asked) {
-        let budget = (settings.budget / 3).min(Duration::from_secs(9));
-        research_company(state.gemini.as_ref(), settings, &job, &b.url, budget).await
-    } else {
-        None
-    };
-    // The user's own story (Profile page): the parts that fit and relate
-    // most to these questions.
-    let labels: Vec<&str> = asked.iter().map(|q| q.label.as_str()).collect();
-    let story = crate::story::for_drafts(&state, user_id)
-        .await
-        .map(|s| s.for_questions(&labels, drafting::STORY_BUDGET));
-    let mut materials = Materials::new(job, &resume_text, &profile, saved)
-        .with_research(research)
-        .with_story(story);
+    let mut materials = gather(&state, user_id, &profile, &resume, job, &b.url, &asked).await?;
     // Work preferences and the home city go only with a choice question;
     // the names of your profile's fields only with a field lookup.
     if asked.iter().any(|q| q.kind == Kind::Choice) {

@@ -326,6 +326,13 @@ and otherwise stops with `needs_you` and a note ending "Nothing was sent":
   22–27, with a scorecard (faults handled, sends = 0), and
   `agent/checks/stuck.mjs`.
 
+**Cover letters.** A form with a place for one gets a letter written for that
+job from the resume going with it (`crates/api/src/letters.rs`; extension
+1.34.0). A text box is preferred, one the upload opens ("Enter manually")
+included; an upload that takes only a file gets the PDF. The Queue page shows
+the whole text either way. A typed letter can be edited there; an attached one
+is sent as it was read, by its id, and nothing is written after the approval.
+
 **LinkedIn and other blocked links.** Some sources (Getro's boards) list a job
 with a LinkedIn link. Queuing it takes the employer's own listing instead, when
 the board has one: same company and title, a direct https link, and with several

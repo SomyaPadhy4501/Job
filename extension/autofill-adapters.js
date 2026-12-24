@@ -419,6 +419,30 @@
       placePaths.includes(F.classify(d).path)
     );
   }
+  // The wrapper of one upload: the nearest one around `el` holding a file
+  // box, when it holds only that one.
+  function uploadGroup(el) {
+    for (let p = el.parentElement, depth = 0; p && depth < 7 && !p.matches('form,main,body'); p = p.parentElement, depth++) {
+      const files = all(p, 'input[type="file"]').length;
+      if (files) return files === 1 ? p.closest('[role="group"][aria-labelledby]') || p : null;
+    }
+    return null;
+  }
+  // The button that opens a text box beside an upload ("Enter manually",
+  // "or paste it").
+  const TYPE_INSTEAD = /^(?:or )?(?:enter|type|paste|write)(?: (?:it|text|manually|in|your cover letter|cover letter|here))+$/i;
+  function typeInsteadButton(file) {
+    const group = uploadGroup(file);
+    if (!group) return null;
+    return all(group, 'button,[role="button"],a').find((b) => visible(b) && !b.disabled && TYPE_INSTEAD.test(text(b)) &&
+      (b.localName !== 'a' || /^(?:#|javascript:|$)/i.test(attr(b, 'href')))) || null;
+  }
+  // That box, open: it takes text instead of the file. A box beside an upload
+  // with no such button is a question of its own.
+  function typedBox(file) {
+    const group = uploadGroup(file);
+    return (group && typeInsteadButton(file) && all(group, 'textarea').find((t) => visible(t) && !t.disabled)) || null;
+  }
   // The text a tick box points at ("the statement above"): the nearest block
   // of words before it (after it, for "below"), in the wrappers around it that
   // hold no other field.
@@ -951,6 +975,8 @@
             (groupTitle && (/(?:^|\s)_required_/.test(attr(groupTitle, 'class')) || /[✱*]\s*$/.test(text(groupTitle)))) ||
             (ashbyTitle && /(?:^|\s)_required_/.test(attr(ashbyTitle, 'class'))) ||
             attr(el.closest('fieldset'), 'aria-required') === 'true' ||
+            // Greenhouse marks the upload's wrapper, not its file box.
+            (type === 'file' && attr(uploadGroup(el), 'aria-required') === 'true') ||
             aria.required ||
             /[✱*]/.test(label) ||
             boxLabel?.className.includes('_required_') ||
@@ -981,6 +1007,18 @@
           const terms = el.closest('[data-automation-id="formField-acceptTermsAndAgreements"]');
           const statement = terms?.previousElementSibling?.querySelector('[data-automation-id="instructionalText"]');
           if (statement) d.question = text(statement).replace(/\u200b/g, '').trim().slice(-2000);
+        }
+        // An upload that also takes typed text (Greenhouse's "Enter manually"):
+        // once its box is open, the box is the field, named by the upload it
+        // belongs to, and the file beside it isn't asked for any more.
+        if (type === 'file' && typedBox(el)) continue;
+        if (type === 'textarea' && /^(?:$|(?:or )?(?:enter|type|paste|write)\b)/i.test(d.label)) {
+          const group = uploadGroup(el);
+          const title = group && text(doc.getElementById(attr(group, 'aria-labelledby').split(/\s+/)[0]) || group.querySelector('.upload-label,legend,label:not([for$="_text"])'));
+          if (title) {
+            d.label = title.replace(/\s*[*✱]+\s*$/, '');
+            d.required = d.required || attr(group, 'aria-required') === 'true' || /[*✱]\s*$/.test(title);
+          }
         }
         if (/captcha|turnstile/i.test([d.label, d.safetyText, d.automationId].join(' '))) continue;
         if (ats === 'lever' && boxLabel?.classList.contains('application-label')) d.label = text(boxLabel);
@@ -2309,6 +2347,20 @@
       el.blur?.();
       return took();
     }
+    // Opens the text box an upload offers instead of a file. True once it's
+    // there (or was already), false when the upload takes only files.
+    async function openTypedBox(d, active = () => true) {
+      if (d.type !== 'file' || !d.el?.isConnected) return false;
+      if (typedBox(d.el)) return true;
+      const button = typeInsteadButton(d.el);
+      if (!button || !active()) return false;
+      button.click();
+      for (let i = 0; i < 40 && active(); i++) {
+        await pause(50);
+        if (typedBox(d.el)) return true;
+      }
+      return false;
+    }
     // Your newer answer in place of the one a box holds: only for a box the
     // site refused and you answered again, or an answer you changed when you
     // approved the application (autofill.js). `write`'s other refusals stand.
@@ -2471,6 +2523,7 @@
       write,
       replace,
       replaceOwn,
+      openTypedBox,
       peekOptions,
       expand,
       available,

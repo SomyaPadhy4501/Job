@@ -249,7 +249,7 @@ const SENDER = {
 
 // Answers reused from elsewhere (crates/api/src/answer_match.rs, the agent's
 // stuck-page helper): where each came from, shown under it.
-const SOURCE = /^(?:From your answer to|The choice that means your answer|Your work history|Picked by AI)/;
+const SOURCE = /^(?:From your answer to|The choice that means your answer|Your work history|Picked by AI|AI cover letter)/;
 
 const GROUPS = [
   ['drafted', 'Written by AI', 'Read each one: it goes out as written. Change any with “Edit answers”.'],
@@ -443,7 +443,7 @@ function AnswerInput({ f, value, onChange }) {
       </select>
     );
   if (f.type === 'textarea' || String(value).length > 80)
-    return <textarea rows={4} value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
+    return <textarea rows={String(value).length > 600 ? 16 : 4} value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
   return <input value={value} maxLength={4000} onChange={(e) => onChange(e.target.value)} aria-label={f.label} />;
 }
 
@@ -451,6 +451,22 @@ function AnswerInput({ f, value, onChange }) {
 // boxes; a single checkbox (an agreement) only when you press Submit.
 const editable = (f) => f.type !== 'file' && f.type !== 'drop' && (f.type !== 'checkbox' || !!f.multiple);
 const fieldKey = (f) => `${f.page || 0}|${f.label}|${f.type}|${f.n || 0}`;
+
+// An AI cover letter attached as a PDF: its words, so you read what goes out.
+// (One typed into the form's text box is the answer itself, and editable.)
+function AttachedLetter({ id }) {
+  const { data, isLoading, error } = usePrivateQuery(['cover', id], `/api/me/cover/${id}`, { staleTime: Infinity });
+  if (isLoading) return <span className="small muted">Loading the letter…</span>;
+  if (error) return <span className="small error">The letter couldn’t be loaded: {error.message}</span>;
+  return (
+    <span className="auto-letter">
+      <span className="auto-letter-text">{data.text}</span>
+      <a className="small" href={`/api/me/cover/${id}/file`}>
+        Download the PDF
+      </a>
+    </span>
+  );
+}
 
 export function AutoSummary({ item }) {
   const qc = useQueryClient();
@@ -593,6 +609,7 @@ export function AutoSummary({ item }) {
                     ) : (
                       f.value || <span className="muted">empty</span>
                     )}
+                    {f.letter && f.type !== 'textarea' && <AttachedLetter id={f.letter} />}
                     {!editing && SOURCE.test(f.reason || '') && <span className="auto-source small muted">{f.reason}</span>}
                   </dd>
                 </div>

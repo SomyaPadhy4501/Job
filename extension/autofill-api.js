@@ -562,6 +562,48 @@
       const res = await request('tailored', undefined, true);
       return { tailored: TailoredLocal.list(res ? await res.json() : null) };
     }
+    // An AI cover letter for the job on the page, from the resume going with
+    // it: written once per job and resume, kept on the board. The answer is
+    // the letter; `coverFile` is its PDF. The AI never gets your name or
+    // contact details (crates/api/src/letters.rs puts them around it).
+    if (msg.type === 'autofill:coverLetter') {
+      if (isPopup) throw new Error('Cover letters are only written on application pages.');
+      const { aiDrafts } = await chrome.storage.local.get({ aiDrafts: true });
+      if (aiDrafts === false) throw new Error('AI drafts are off in the extension’s settings.');
+      const url = sender.url.slice(0, 2000);
+      if (JobApplicationPages.jobPage(url).sensitive) throw new Error('Cover letters aren’t written for LinkedIn, Indeed or Glassdoor.');
+      const line = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+      const res = await request(
+        'cover',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url,
+            title: line(msg.title, 300),
+            company: line(msg.company, 200),
+            text: typeof msg.text === 'string' ? msg.text.slice(0, 30000) : '',
+            ...(typeof msg.resumeId === 'string' && /^(?:local:)?[a-z0-9_-]{1,128}$/i.test(msg.resumeId) ? { resumeId: msg.resumeId } : {}),
+          }),
+        },
+        true,
+        true,
+        40000
+      );
+      const got = res ? await res.json() : null;
+      if (!got || typeof got.id !== 'string' || typeof got.text !== 'string' || !got.text.trim()) throw new Error('The job board can’t write cover letters yet.');
+      return { id: got.id, text: got.text.slice(0, 6000), note: line(got.note, 300), fileName: line(got.fileName, 200) };
+    }
+    if (msg.type === 'autofill:coverFile') {
+      if (typeof msg.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(msg.id)) throw new Error('Invalid cover letter.');
+      const res = await request('cover/' + msg.id + '/file', undefined, true);
+      if (!res) throw new Error('That cover letter isn’t on the job board any more. Press Retry to have it written again.');
+      const bytes = TailoredLocal.checkPdf(new Uint8Array(await res.arrayBuffer()));
+      let raw = '';
+      for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      const encoded = /filename\*=UTF-8''([^;]+)/i.exec(res.headers.get('Content-Disposition') || '');
+      return { base64: btoa(raw), mimeType: 'application/pdf', fileName: encoded ? decodeURIComponent(encoded[1]) : 'Cover Letter.pdf' };
+    }
     if (msg.type === 'autofill:tailoredFile') {
       const companyKey = typeof msg.companyKey === 'string' ? msg.companyKey : '';
       if (!TailoredLocal.KEY.test(companyKey)) throw new Error('Invalid tailored resume.');

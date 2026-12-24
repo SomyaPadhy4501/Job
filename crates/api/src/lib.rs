@@ -61,6 +61,7 @@ pub mod errors;
 pub mod form_schema;
 pub mod housekeeping;
 pub mod http;
+pub mod letters;
 pub mod links;
 pub mod matching;
 pub mod notify;
@@ -509,6 +510,8 @@ pub fn router(state: AppState) -> Router {
                 .post(tailor::save)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY)),
         )
+        .route("/api/me/cover/{id}", get(letters::show))
+        .route("/api/me/cover/{id}/file", get(letters::file))
         .route("/api/me/profile", get(profile::show).put(profile::save))
         .route("/api/me/profile/import/{resume_id}", post(profile::import))
         .route("/api/me/answers", get(answers::list).put(answers::save))
@@ -617,6 +620,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/autofill/answers", post(autofill::save_answers))
         .route("/api/autofill/draft", post(drafts::draft))
+        .route("/api/autofill/cover", post(letters::write))
+        .route("/api/autofill/cover/{id}/file", get(letters::autofill_file))
         .route(
             "/api/autofill/match-answers",
             post(answer_match::match_answers),

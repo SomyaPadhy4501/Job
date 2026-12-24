@@ -1256,3 +1256,48 @@ test('autofill:queueJob forwards resumeTailored: true without sending any PDF', 
   assert.equal(r.ok, true);
   assert.equal(received.resumeTailored, true);
 });
+
+test('cover letters: asked for the page’s own address and resume; the PDF by its id, with bearer auth', async () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  let posted;
+  let reply = () => json({ id, text: 'Dear Acme Hiring Team,\n\nHello.\n\nSincerely,\nPat Example', note: null, fileName: 'Pat Example - Cover Letter - Acme.pdf', model: 'm' })();
+  const api = load({
+    routes: {
+      'GET /api/autofill/profile': json(contractProfile),
+      'POST /api/autofill/cover': (init) => {
+        posted = JSON.parse(init.body);
+        return reply();
+      },
+      [`GET /api/autofill/cover/${id}/file`]: () =>
+        new Response('%PDF-1.4\n%%EOF', { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': "attachment; filename*=UTF-8''Pat%20Example%20-%20Cover%20Letter%20-%20Acme.pdf" } }),
+    },
+  });
+  await api.send({ type: 'autofill:configure', token: 't' }, FROM_POPUP);
+  const { data } = await api.send({ type: 'autofill:getProfile' });
+  const ask = { type: 'autofill:coverLetter', binding: data.binding, url: 'https://elsewhere.example/claimed', title: ' Backend  Engineer ', company: 'Acme', text: 'We build payments.', resumeId: 'local:acme' };
+  const r = await api.send(ask);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(posted, { url: ATS_TAB.url, title: 'Backend Engineer', company: 'Acme', text: 'We build payments.', resumeId: 'local:acme' });
+  assert.deepEqual({ ...r.data }, { id, text: 'Dear Acme Hiring Team,\n\nHello.\n\nSincerely,\nPat Example', note: '', fileName: 'Pat Example - Cover Letter - Acme.pdf' });
+  const file = await api.send({ type: 'autofill:coverFile', binding: data.binding, id });
+  assert.equal(file.ok, true, file.error);
+  assert.equal(file.data.fileName, 'Pat Example - Cover Letter - Acme.pdf');
+  assert.equal(atob(file.data.base64), '%PDF-1.4\n%%EOF');
+  assert.ok(api.calls.every((c) => !c.url.includes('/cover') || new Headers(c.init?.headers || c.headers).get('Authorization') === 'Bearer t'));
+
+  // Not from LinkedIn, a stale account, a made-up id, or with AI drafts off.
+  const sent = api.calls.length;
+  assert.match((await api.send(ask, { id: 'ext', url: 'https://www.linkedin.com/jobs/view/1', tab: { id: 2 } })).error, /LinkedIn/);
+  assert.match((await api.send({ ...ask, binding: 'stale' })).error, /Reopen Autofill/);
+  assert.match((await api.send({ type: 'autofill:coverFile', binding: 'stale', id })).error, /Reopen Autofill/);
+  assert.match((await api.send({ type: 'autofill:coverFile', binding: data.binding, id: '../profile' })).error, /Invalid cover letter/);
+  await api.local.set({ aiDrafts: false });
+  assert.match((await api.send(ask)).error, /off/);
+  assert.equal(api.calls.length, sent);
+  await api.local.set({ aiDrafts: true });
+  // An older board has no cover letters; the board's own reason is shown.
+  reply = () => new Response('', { status: 404 });
+  assert.match((await api.send(ask)).error, /can’t write cover letters yet/);
+  reply = () => json({ error: 'The AI is busy. Try again in a minute.' }, 503)();
+  assert.equal((await api.send(ask)).error, 'The AI is busy. Try again in a minute.');
+});

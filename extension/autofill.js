@@ -928,6 +928,74 @@
       return '';
     }
   }
+  // ─── The cover letter ──────────────────────────────────────────────────
+  // Written by the board's AI for this job (crates/api/src/letters.rs), once
+  // per job and resume: { letter } or { error }.
+  async function askLetter(binding, resumeId) {
+    try {
+      return { letter: await api('coverLetter', { binding, resumeId, title: pageTitle(), company: jobCompany(), text: await draftText() }) };
+    } catch (error) {
+      return { error };
+    }
+  }
+  // The one this page has attached, so a second fill still knows which it is.
+  let pageLetter = null;
+  const LETTER = 'AI cover letter for this job, read it before you approve';
+  // An upload that takes only a file gets the letter's PDF. `approved`: the
+  // letter of the application you approved, that one and no other.
+  async function attachLetter(d, asked, approved, binding, active) {
+    const holds = F.clean(adapter.read(d));
+    if (holds) {
+      const same = pageLetter && holds.includes(pageLetter.fileName);
+      return { d, group: 'Skipped', reason: same ? LETTER : 'File already attached', values: [holds], ...(same ? { letter: pageLetter.id } : {}) };
+    }
+    const none = (reason) => ({ d, group: d.required ? 'Needs you' : 'Skipped', reason, values: [] });
+    if (!asked && !approved) return none('No cover letter for this job: attach one yourself');
+    const { letter, error } = approved ? { letter: { id: approved } } : await asked();
+    if (error) return none('No AI cover letter: ' + explain(error));
+    try {
+      let file;
+      const getFile = async () => {
+        const got = await api('coverFile', { id: letter.id, binding });
+        return (file = new File([bytesOf(got.base64)], got.fileName, { type: 'application/pdf' }));
+      };
+      if (!(await adapter.write(d, [], getFile, active))) return none(file ? 'Check the attachment' : 'This upload doesn’t take PDFs: attach a file yourself');
+      pageLetter = { id: letter.id, fileName: file.name };
+      return { d, group: 'Filled', reason: LETTER + (letter.note ? '. ' + letter.note : ''), values: [file.name], letter: letter.id };
+    } catch (err) {
+      return none(explain(err));
+    }
+  }
+  // A letter too long for its box loses whole paragraphs from its end, never
+  // its greeting or your name.
+  function fitLetter(text, max) {
+    if (!(max > 0) || text.length <= max) return text;
+    const parts = text.split('\n\n');
+    while (parts.length > 3 && parts.join('\n\n').length > max) parts.splice(-2, 1);
+    const cut = parts.join('\n\n');
+    return cut.length <= max ? cut : '';
+  }
+  async function typeLetter(records, asked, active) {
+    const r = records.find((x) => F.coverLetterBox(x.d) && x.group !== 'Filled');
+    if (!r || !adapter.blank(freshField(r))) return;
+    const { letter, error } = await asked();
+    if (!active()) return;
+    if (error) {
+      r.reason = 'No AI cover letter: ' + explain(error);
+      return;
+    }
+    const text = fitLetter(letter.text, r.d.el?.maxLength || 0);
+    if (!text) {
+      r.reason = 'The AI cover letter is too long for this box';
+      return;
+    }
+    const { text: typed, why } = await typeDraft(r, text, active);
+    if (!typed) {
+      r.reason = 'The AI cover letter couldn’t be typed in: ' + why;
+      return;
+    }
+    Object.assign(r, { group: 'AI drafts', values: [typed], draft: typed, letter: letter.id, action: null, reason: LETTER + (letter.note ? '. ' + letter.note : '') });
+  }
   // One request for these records' questions; `previous`: the drafts a
   // Redraft replaces. Answers come back in the records' order.
   async function askDrafts(list, binding, resumeId, previous = []) {
@@ -1311,11 +1379,12 @@
       // Lever can parse an uploaded file directly into name/contact fields.
       // Attach first, and leave its parser to the user on a started form.
       // One upload of each kind gets the file (the required one, else the
-      // first on screen); the cover letter only from a tailored application.
+      // first on screen); the cover letter from a tailored application here,
+      // else written by AI below.
       let attachedResume = false;
       for (const kind of ['resume', 'coverLetter']) {
         const d = targets[kind];
-        if (!d) continue;
+        if (!d || (kind === 'coverLetter' && !app)) continue;
         let group = 'Needs you',
           reason,
           attached;
@@ -1360,6 +1429,28 @@
       if (!active()) return;
       await adapter.expand(profile, active);
       if (!active()) return;
+      // The cover letter (not with a tailored application, which has its own):
+      // a text box takes it before an upload does, one the form opens for it
+      // ("Enter manually") included. Your own words first; else the board has
+      // one written for this job from the resume going with it. Asked for
+      // now, put in once the rest is filled.
+      const letterWrites = !app && !opts.sending && opts.drafts !== false && (await aiDraftsOn());
+      const isLetter = (label) => F.coverLetterBox({ type: 'textarea', label });
+      const letterOwn =
+        (opts.answers || []).some((a) => isLetter(a.label) && F.clean(a.value)) ||
+        (!opts.sending && (data.answers || []).some((a) => isLetter(a.question) && F.savedAnswer(a.question, [a], employer, true)));
+      let letterFile = app ? null : targets.coverLetter;
+      if (letterFile && !opts.letter && !adapter.read(letterFile) && (letterWrites || letterOwn) && (await adapter.openTypedBox(letterFile, active))) letterFile = null;
+      if (!active()) return;
+      const letterBox = app ? null : adapter.collect().find((d) => F.coverLetterBox(d));
+      // Both, side by side: the box has it, so an optional file stays out.
+      if (letterFile && letterBox && !letterFile.required && !opts.letter) {
+        records.push({ d: letterFile, group: 'Skipped', reason: 'The cover letter goes in the text box', values: [] });
+        letterFile = null;
+      }
+      let letterAsked = null;
+      const letterAsk = letterWrites ? () => (letterAsked ||= askLetter(data.binding, opts.resumeId || resume?.id)) : null;
+      if (letterAsk && ((letterBox && !letterOwn && adapter.blank(letterBox)) || (letterFile && !adapter.read(letterFile)))) letterAsk();
       // Other uploads of the same kinds are left alone.
       const fields = adapter.collect().filter((d) => !isUpload(d));
       // The tailored form answers (form_answers.md) for this job.
@@ -1446,6 +1537,11 @@
         }
         const kind = F.classify(d).kind;
         let values = F.resolve(d, profile, data.answers, employer);
+        // Your own long answer, with the paragraphs you wrote it in.
+        if (d.type === 'textarea' && values.length === 1) {
+          const whole = (data.answers || []).find((a) => F.clean(a.answer) === values[0]);
+          if (whole) values[0] = F.paragraphs(whole.answer);
+        }
         if (d.row && kind === 'row' && !values.length && !mixed.has(d.rowElement)) {
           const answer = rowAnswer(d);
           if (answer) values = F.answerValues(d, answer);
@@ -1741,6 +1837,9 @@
       } catch (err) {
         console.debug('[Job autofill] matching answers', err);
       }
+      if (!active()) return;
+      if (letterFile) records.push(await attachLetter(letterFile, letterAsk, opts.letter, data.binding, active));
+      if (letterAsk && letterBox) await typeLetter(records, letterAsk, active);
       if (!active()) return;
       if (app) offerDrafts(records, app);
       // AI drafts for the open questions still empty (not with a tailored
@@ -2316,6 +2415,15 @@
       return '';
     }
   }
+  // The same with its line breaks: a cover letter keeps its paragraphs from
+  // the fill to your approval to what is sent.
+  function shownText(d) {
+    try {
+      return String(adapter.read(d) ?? '').trim();
+    } catch {
+      return '';
+    }
+  }
   function summaryItem(d) {
     return {
       label: itemLabel(d),
@@ -2327,7 +2435,7 @@
       options: d.options || [],
       ...(d.picker ? { picker: true } : {}),
       single: (d.members?.length || 1) === 1,
-      value: shownValue(d),
+      value: d.type === 'textarea' ? shownText(d) : shownValue(d),
       ...(d.question ? { question: d.question } : {}),
     };
   }
@@ -2352,6 +2460,7 @@
         item.attachment = r.attachment || F.classify(d).kind;
         if (!item.value && r.group === 'Filled') item.value = F.clean(r.values?.[0]);
       }
+      if (r.letter) item.letter = r.letter;
       return { ...item, group: r.group, reason: r.reason || '', page, step };
     });
   }
@@ -2877,7 +2986,9 @@
     // edited on the Queue page included), before anything from the
     // profile; then the check below.
     const approved = fields.filter((f) => !isFile(f) && f.value).map((f) => ({ label: f.label, type: f.type, n: f.n || 0, page, value: f.value }));
-    const out = await runFill({ auto: true, sending: true, drafts: false, resumeId, answers: approved, page });
+    // The AI cover letter you approved, by its id: a letter never changes.
+    const letter = fields.find((f) => isFile(f) && f.letter)?.letter || '';
+    const out = await runFill({ auto: true, sending: true, drafts: false, resumeId, letter, answers: approved, page });
     if (!out) throw Object.assign(new Error('The page changed while it was being filled. Press Retry to try again.'), { code: 'page_changed' });
     await pause(600);
     // Your approved answers where the fill still left a box empty.

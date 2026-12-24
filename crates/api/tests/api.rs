@@ -5761,6 +5761,182 @@ async fn a_model_without_quota_hands_over_to_the_next() {
     );
 }
 
+/// An AI cover letter: written once for a job and resume, kept encrypted with
+/// its PDF, read back by its owner only, and gone with the account.
+#[tokio::test]
+async fn a_cover_letter_is_written_once_and_read_back_by_its_owner() {
+    let (url, seen, reply) = fake_gemini().await;
+    let Some(app) = gemini_app(&url, |_| ()) else {
+        return;
+    };
+    let (mut web, mut ext, resume) = drafting_user(&app).await;
+    let line = "At Acme Payments I built payment services in Go handling 2M requests a day, and I care about tooling other engineers can trust. ";
+    let says = |opening: &str| {
+        gemini_says(json!([{ "id": "q0", "needsUser": false,
+            "answer": format!("{opening} {line}{line}\n\n{line}{line}\n\nI would like to talk about the work.") }]))
+    };
+    answer_with(&reply, "", says("First."));
+    let company = unique("Tailscale");
+    let ask = json!({
+        "url": "https://job-boards.greenhouse.io/x/jobs/1",
+        "title": "Software Engineer, Infrastructure & Tooling",
+        "company": company,
+        "text": "You will own build tooling used by every engineer.",
+        "resumeId": resume,
+    });
+    let path = "/api/autofill/cover";
+    let res = ext.json(Method::POST, path, ask.clone()).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+    let letter = res.json();
+    let text = letter["text"].as_str().unwrap().to_owned();
+    assert!(text.starts_with(&format!(
+        "Dear {company} Hiring Team,\n\nFirst. At Acme Payments"
+    )));
+    assert!(text.ends_with("Sincerely,\nJane Doe"));
+    assert!(letter["note"].is_null(), "2M is in the resume");
+    // The model saw the job and the resume, not who it is or how to reach them.
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    let sent = format!("{sent:?}");
+    assert!(sent.contains("own build tooling"));
+    for private in ["jane.doe@example.com", "555-0100"] {
+        assert!(!sent.contains(private), "{private} went to the model");
+    }
+
+    // Asked again for the same job and resume: the same letter, no new writing.
+    let calls = seen.lock().unwrap().len();
+    let mut again = ask.clone();
+    again["title"] = json!("Software Engineer - Infrastructure & Tooling");
+    again["url"] = json!("https://acme.example/careers/1");
+    assert_eq!(
+        ext.json(Method::POST, path, again).await.json()["id"],
+        letter["id"]
+    );
+    assert_eq!(seen.lock().unwrap().len(), calls);
+    // A new one on request; the first stays as it was (an application you
+    // approved may name it).
+    let id = letter["id"].as_str().unwrap();
+    let filled_summary = |id: &str| {
+        json!({ "summary": { "fields": [{ "label": "Cover Letter", "value": "Jane Doe - Cover Letter.pdf",
+            "group": "filled", "type": "file", "n": 0, "attachment": "coverLetter", "letter": id }], "missing": [] } })
+    };
+    let job = insert_job(&app.pool, &company, "Software Engineer").await;
+    sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+        .bind(job)
+        .bind(format!("https://job-boards.greenhouse.io/x/jobs/{job}"))
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let added = web
+        .json(
+            Method::POST,
+            "/api/me/queue",
+            json!({ "jobId": job, "auto": true }),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.json());
+    let item = added.json()["item"]["id"].as_str().unwrap().to_owned();
+    ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+        .await;
+    let filled = ext
+        .json(
+            Method::PUT,
+            &format!("/api/autofill/autoapply/{item}/summary"),
+            filled_summary(id),
+        )
+        .await;
+    assert_eq!(filled.json()["status"], "prepared", "{}", filled.json());
+    answer_with(&reply, "", says("Second."));
+    // "Fill again" keeps the letter; "New AI answers" has another written.
+    for (body, same) in [(json!({}), true), (json!({ "redraft": true }), false)] {
+        let res = web
+            .json(Method::POST, &format!("/api/me/queue/{item}/auto"), body)
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+        let got = ext.json(Method::POST, path, ask.clone()).await.json();
+        assert_eq!(got["id"] == letter["id"], same, "{got}");
+        if same {
+            ext.json(Method::POST, "/api/autofill/autoapply/next", json!({}))
+                .await;
+            ext.json(
+                Method::PUT,
+                &format!("/api/autofill/autoapply/{item}/summary"),
+                filled_summary(id),
+            )
+            .await;
+        } else {
+            assert!(got["text"].as_str().unwrap().contains("Second."));
+        }
+    }
+    let shown = web.get(&format!("/api/me/cover/{id}")).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.json()["text"], text);
+
+    // Its PDF, for the extension and for the Queue page.
+    let file = ext.get(&format!("/api/autofill/cover/{id}/file")).await;
+    assert_eq!(file.status, StatusCode::OK);
+    assert!(file.body.starts_with(b"%PDF-"));
+    assert_eq!(
+        web.get(&format!("/api/me/cover/{id}/file")).await.body,
+        file.body
+    );
+    // Encrypted where it's kept.
+    let raw: Vec<u8> = sqlx::query_scalar("SELECT letter_data FROM cover_letters WHERE id = $1")
+        .bind(Uuid::parse_str(id).unwrap())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("Acme Payments"));
+
+    // Nobody else's, by either way in, and not from someone else's resume.
+    let (mut other, mut other_ext, _) = drafting_user(&app).await;
+    for res in [
+        other.get(&format!("/api/me/cover/{id}")).await,
+        other.get(&format!("/api/me/cover/{id}/file")).await,
+        other_ext
+            .get(&format!("/api/autofill/cover/{id}/file"))
+            .await,
+        other_ext.json(Method::POST, path, ask.clone()).await,
+    ] {
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+
+    // One that can't be used isn't kept.
+    answer_with(
+        &reply,
+        "",
+        gemini_says(
+            json!([{ "id": "q0", "needsUser": false, "answer": "Dear [Company], hire me." }]),
+        ),
+    );
+    let mut bad = ask.clone();
+    bad["company"] = json!(unique("Other"));
+    let res = ext.json(Method::POST, path, bad).await;
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cover_letters WHERE resume_id = $1")
+        .bind(Uuid::parse_str(&resume).unwrap())
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 2);
+
+    // In the export, and a deleted row's PDF is queued for deletion.
+    let export = web.get("/api/me/export").await.json();
+    assert_eq!(export["coverLetters"].as_array().unwrap().len(), 2);
+    let key: String =
+        sqlx::query_scalar("DELETE FROM cover_letters WHERE id = $1 RETURNING object_key")
+            .bind(Uuid::parse_str(id).unwrap())
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    let queued: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM object_deletions WHERE object_key = $1")
+            .bind(key)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, 1);
+}
+
 #[tokio::test]
 async fn the_server_wide_draft_cap_pauses_drafting() {
     let (url, seen, _) = fake_gemini().await;

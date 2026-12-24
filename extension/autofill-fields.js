@@ -1605,6 +1605,13 @@
       return clean(d.section);
     return d.label;
   }
+  // Whether a text box asks for the cover letter itself ("Cover Letter",
+  // "Paste your cover letter here"), not a question that only mentions one;
+  // or says so inside it (Lever's "Add a cover letter or anything else…").
+  const coverLetterBox = (d) =>
+    d?.type === 'textarea' &&
+    (/^(?:add|paste|write|include|enter|type)(?: in)? (?:a|your) cover letter\b/i.test(clean(d.placeholder)) ||
+    /^(?:please )?(?:(?:enter|type|paste|write|add|include|provide|attach|upload)(?: in)? )?(?:(?:your|a) )?(?:optional )?cover letter(?: (?:here|below|text|manually))?(?:\s*\((?:optional|required)\))?(?:\s*[*?:.✱])*$/i.test(clean(d.label)));
   // Sort key for choosing one attachment target per kind (lower is better):
   // required first, then shown on screen when collected (d.shown, set by the
   // adapter; unknown counts as shown), then document order (d.order).
@@ -1965,9 +1972,12 @@
     if (!k) return null;
     const companyKey = (name) => clean(name).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     const here = companyKey(company);
+    // A cover letter is written to one employer: one saved for any company
+    // is never sent to another.
+    const letter = coverLetterBox({ type: 'textarea', label: question });
     const usable = (answers || []).filter((a) => {
       const only = clean(a.company).toLowerCase();
-      return clean(a.answer) && (!only || (here && companyKey(only) === here));
+      return clean(a.answer) && (only ? here && companyKey(only) === here : !letter);
     });
     // An answer saved for this company outranks a general one.
     const ranked = [...usable].sort((a, b) => Number(!!clean(b.company)) - Number(!!clean(a.company)));
@@ -2955,7 +2965,7 @@ ZW|Zimbabwe|ZWE|263`;
       !/\b(?:this (?:role|job|position|company|opportunity)|our (?:company|team)|here|yourself|motivation|cover letter|additional information|comments?|password|passcode|verification code|one.time code)\b/i.test(s);
   }
   function reuseScope(d) {
-    if ((d.kind !== 'question' && !d.groupQuestion) || !d.label || d.row || d.attachment ||
+    if ((d.kind !== 'question' && !d.groupQuestion) || !d.label || d.row || d.attachment || coverLetterBox(d) ||
         !['text', 'textarea', 'number', 'radio', 'select', 'combo', 'yesno', 'checkbox'].includes(d.type) ||
         (d.type === 'checkbox' && d.single !== false) ||
         /\b(?:password|passcode|verification code|one.time code|secret|ssn|social security|signature|bank account|passport number|date of birth)\b/i.test(d.label)) return '';
@@ -3128,6 +3138,9 @@ ZW|Zimbabwe|ZWE|263`;
   // A required mark ("Name*", "Date* (month)") is no part of the question:
   // Workday draws it on one visit and not the next.
   const summaryKey = (label, type) => clean(clean(label).replace(/\s*[*✱]+/g, '')).slice(0, 400).toLowerCase() + '|' + type;
+  // A long answer as you read, approve and send it, its paragraphs kept.
+  const paragraphs = (v) =>
+    String(v ?? '').replace(/\r\n?/g, '\n').split('\n').map(clean).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   function autoSummary(items, info = {}) {
     const fields = [],
       agreements = [],
@@ -3141,7 +3154,7 @@ ZW|Zimbabwe|ZWE|263`;
       const key = page + '|' + summaryKey(label, it.type);
       const n = seen.get(key) || 0;
       seen.set(key, n + 1);
-      const value = clean(it.value).slice(0, 4000);
+      const value = (it.type === 'textarea' ? paragraphs(it.value) : clean(it.value)).slice(0, 4000);
       const required = !!it.required;
       const where = { ...(page ? { page } : {}), ...(it.step ? { step: clean(it.step).slice(0, 120) } : {}) };
       const answer = it.kind === 'protected' && !value ? agreementAnswer(it) : '';
@@ -3172,6 +3185,9 @@ ZW|Zimbabwe|ZWE|263`;
       if (scope) entry.reuseScope = scope;
       if (it.reason) entry.reason = clean(it.reason).slice(0, 300);
       if (it.attachment) entry.attachment = it.attachment;
+      // The AI cover letter attached: the Queue page shows its text, and the
+      // approved application sends exactly this one.
+      if (it.letter) entry.letter = String(it.letter);
       // A choice question's options, so you can answer or change it on the
       // job board.
       // A "select all that apply" group (`multiple`): its options too.
@@ -3260,6 +3276,8 @@ ZW|Zimbabwe|ZWE|263`;
     attachmentRank,
     attachmentTargets,
     attachmentLabel,
+    coverLetterBox,
+    paragraphs,
     degreeLevel,
     primaryEducation,
     highestEducation,

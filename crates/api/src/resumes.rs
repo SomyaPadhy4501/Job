@@ -522,12 +522,28 @@ pub async fn remove(
 /// Streams a resume file back. Never inline: `attachment`, `nosniff` and a
 /// sandbox CSP, so a crafted file can't run as a page on this origin.
 pub async fn file_response(state: &AppState, resume: &db::Resume) -> ApiResult<Response> {
-    let bytes = state.storage.get(&resume.object_key).await?;
+    stored_file(
+        state,
+        &resume.object_key,
+        &resume.mime_type,
+        &resume.file_name,
+    )
+    .await
+}
+
+/// A stored file as a download, never something the browser runs.
+pub(crate) async fn stored_file(
+    state: &AppState,
+    object_key: &str,
+    mime_type: &str,
+    file_name: &str,
+) -> ApiResult<Response> {
+    let bytes = state.storage.get(object_key).await?;
     let mut res = Response::new(Body::from(bytes));
     let h = res.headers_mut();
-    let mime = HeaderValue::from_str(&resume.mime_type).map_err(|_| ApiError::Internal)?;
+    let mime = HeaderValue::from_str(mime_type).map_err(|_| ApiError::Internal)?;
     h.insert(header::CONTENT_TYPE, mime);
-    if let Ok(v) = HeaderValue::from_str(&attachment(&resume.file_name)) {
+    if let Ok(v) = HeaderValue::from_str(&attachment(file_name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     h.insert(

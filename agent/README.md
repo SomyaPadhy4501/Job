@@ -154,7 +154,7 @@ Every request to the live site waits at least 30 s after the previous one, becau
 | `startup.js` | `startup:on` / `startup:off` (Windows Startup folder, macOS LaunchAgent, Linux systemd user service). |
 | `checks/e2e.mjs` | Opt-in, `node agent/checks/e2e.mjs`. Real Chromium and the extension, on fake pages, with a temporary home. |
 
-`checks/stuck.mjs` holds the stops of 2026-12-23 (a box the site didn't notice, a new answer, our panel over the button, codes and verify links from Gmail); its cases can run at the same time in separate processes.
+`checks/stuck.mjs` holds the stops of 2026-12-23 (a box the site didn't notice, a new answer, our panel over the button, codes and verify links from Gmail) and the cover letter cases (typed, attached, your own, none written); its cases can run at the same time in separate processes.
 
 The `checks/e2e.mjs` cases are:
 

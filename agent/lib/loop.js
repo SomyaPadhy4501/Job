@@ -108,7 +108,7 @@ export function keepLabels(first, again) {
     const old = prior[i];
     if (!old || old.label !== field.label || old.type !== field.type) continue;
     if (clean(old.value) && field.value === old.value && field.group === 'Skipped' && old.group !== 'Skipped')
-      Object.assign(field, { group: old.group, reason: old.reason });
+      Object.assign(field, { group: old.group, reason: old.reason, ...(old.letter ? { letter: old.letter } : {}) });
   }
   return again;
 }

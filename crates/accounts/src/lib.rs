@@ -9,6 +9,7 @@ pub mod answers;
 pub mod assist;
 pub mod board_check;
 pub mod cloudflare;
+pub mod cover;
 pub mod crypto;
 pub mod drafting;
 pub mod gemini;

@@ -27,8 +27,9 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `/api/me/alexa*`, `/api/alexa`, `/alexa/token`, `/alexa/authorize` | session / Amazon-signed / OAuth | `alexa.rs`, `alexa_verify.rs` |
 | `/api/me/workday-login` | session | `workday_login.rs` |
 | `/api/me/story` | session | `story.rs` |
+| `/api/me/cover/{id}`, `/api/me/cover/{id}/file` | session | `letters.rs` |
 | `/api/me/connectors*`, `/api/connectors/gmail/callback`, `/api/autofill/gmail*` | session / bearer `autofill` | `connectors.rs` |
-| `/api/autofill/{profile,resumes,resumes/{id}/file,tailored,tailored/{key}/file,answers,draft,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
+| `/api/autofill/{profile,resumes,resumes/{id}/file,tailored,tailored/{key}/file,answers,draft,cover,cover/{id}/file,match,match-answers,form-schema,queue,autoapply/*,workday-login}` | bearer `autofill` | `autofill.rs`, `drafts.rs`, `letters.rs`, `matching.rs`, `answer_match.rs`, `form_schema.rs`, `queue.rs`, `workday_login.rs` |
 | `/api/capture/jobs` | bearer `autofill` (opt-in sharing) | `capture.rs` |
 | `/api/agent/{queue,queue/{id},claim,summary,notify,jobs/{id}/match,assist,tailored,tailored/{key}/file}` | bearer `agent` | `queue.rs`, `matching.rs`, `assist.rs` |
 | `/api/agent/pair`, `/api/agent/pair/claim` (no key yet), `/api/me/agent-pair` | per-IP limits / installer secret / session+CSRF+recent | `pairing.rs` |
@@ -57,6 +58,7 @@ The `/api/*` HTTP layer (Axum). `lib.rs` defines `Config` (all env-driven settin
 | `assist.rs` | `POST /api/agent/assist` stuck-page helper | `assist`, `ASSISTS_PER_DAY 200`, `MAX_SHOT_BYTES` | Screenshot never stored |
 | `autofill.rs` | Extension's read/write routes; `TokenUser` extractor | `SCOPE "autofill"`, `TokenUser`, `profile` (incl. `agent: { connected, seenAt }`), `resumes`, `resume_file`, `save_answers` | Cookies never read here |
 | `drafts.rs` | `POST /api/autofill/draft` AI-drafted answers (Groq -> Gemini) | `Settings`, `draft` | Drafts flagged for review; never submitted |
+| `letters.rs` | AI cover letters: one per job and resume, text encrypted, PDF in the resume bucket (migration 031) | `write`, `autofill_file`, `show`, `file`, `supersede` ("New AI answers" has another written), `export_json`, `LETTERS_PER_DAY 40`, `MAX_LETTERS 200` | A letter never changes: the one an approved application names is the one sent (R-A1) |
 | `ai_scores.rs` | AI resume scores per job, kept 30 d | `show`, `rescore`, `export_json` | Encrypted (`Field::AiScores`) |
 | `matching.rs` | Resume match endpoints (board, extension, agent), choice log | `for_board`, `for_agent`, `for_extension`, `choose_on_board`, `choose_in_extension`, `load_resumes`, `cron` | |
 | `semantic.rs` | Embeddings (Cloudflare/Gemini), pgvector search, AI review, embed cron | `Settings`, `Embedder`, `similarities`, `review`, `fit_for_list`, `jobs_for_resume`, `review_providers`, `forget_resume`, `cron` | Review chain Gemini -> Groq -> Cloudflare; embed cron answers `wait`/`capped`; review cache key takes resumes by id (old ranking-order keys still accepted) |

@@ -2561,3 +2561,40 @@ test('a box that only points at a statement is read with that statement', () => 
   // Any other wording keeps its own rules.
   assert.equal(fixture('workday', TERMS(plain, 'Check this box to confirm you are over 18')).adapter.collect()[0].question || '', '');
 });
+
+// Tailscale's cover letter upload on job-boards.greenhouse.io (2026-12-24):
+// required, "Attach" or "Enter manually"; the typed box joins the file box.
+const coverUpload = (manual) =>
+  '<form id="application-form"><div role="group" aria-labelledby="upload-label-cover_letter" aria-required="true" class="file-upload">' +
+  '<div id="upload-label-cover_letter" class="label upload-label">Cover Letter<span class="required">*</span></div>' +
+  '<div class="file-upload__wrapper"><div class="button-container"><button type="button">Attach</button>' +
+  '<label class="visually-hidden" for="cover_letter">Attach</label><input id="cover_letter" class="visually-hidden" type="file" accept=".pdf,.doc">' +
+  (manual ? '<button type="button" data-testid="cover_letter-text">Enter manually</button>' : '') +
+  '</div></div></div></form>';
+test('a cover letter upload that takes typed text: its box is opened, named by the upload, and the file isn’t asked for', async () => {
+  const { adapter, document } = fixture('greenhouse', coverUpload(true));
+  const button = document.querySelector('[data-testid]');
+  let presses = 0;
+  button.addEventListener('click', () => {
+    presses++;
+    setTimeout(() => document.querySelector('.file-upload__wrapper').insertAdjacentHTML('beforeend',
+      '<div class="text-input-wrapper"><label for="cover_letter_text">Enter manually</label><textarea id="cover_letter_text" aria-required="false"></textarea></div>'), 150);
+  });
+  const [file] = adapter.collect();
+  assert.equal(F.classify(file).kind, 'coverLetter');
+  assert.equal(file.required, true, 'the wrapper says so, not the file box');
+  assert.equal(await adapter.openTypedBox(file), true);
+  assert.equal(await adapter.openTypedBox(file), true, 'open already');
+  assert.equal(presses, 1);
+  const fields = adapter.collect();
+  assert.deepEqual(fields.map((d) => [d.type, d.label, d.required]), [['textarea', 'Cover Letter', true]]);
+  assert.ok(F.coverLetterBox(fields[0]));
+  assert.ok(await adapter.write(fields[0], ['Dear team,\n\nHello.']));
+  assert.equal(adapter.read(fields[0]), 'Dear team,\n\nHello.');
+});
+test('an upload that takes only a file has no text box to open', async () => {
+  const { adapter } = fixture('greenhouse', coverUpload(false));
+  const [file] = adapter.collect();
+  assert.equal(await adapter.openTypedBox(file), false);
+  assert.equal(adapter.collect().length, 1);
+});

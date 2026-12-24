@@ -53,6 +53,14 @@ export default function Privacy() {
           extension's settings, and delete "Your story" any time by emptying it on Profile.
         </li>
         <li>
+          <strong>Cover letters (the same AI services).</strong> When an application has a place for a cover letter, one is
+          written for that job from the resume going with it. The AI gets what AI drafts get, never your name, email, phone or
+          address; this site adds your name and contact line afterwards. The letter is typed into the form's text box, or
+          attached as a PDF when the form only takes a file, and you read it on the Queue page before anything is sent. The
+          letter is stored encrypted and its PDF is kept with your resume files, your newest 200, until you delete your
+          account. It's in your data export. Turned off with the same setting as AI drafts.
+        </li>
+        <li>
           <strong>Reused answers (Groq, then Google Gemini).</strong> When a fill leaves questions open, this site sends
           those questions (with their choices) and your saved answers that share words with them to Groq and, if Groq
           can't answer, Gemini, which only says which of your saved answers asks the same thing, or which choice means

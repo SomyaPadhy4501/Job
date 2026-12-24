@@ -73,6 +73,8 @@ pub enum Field {
     ApplySummary,
     ApplyAnswers,
     AiScores,
+    /// An AI cover letter: its text, and what to check in it.
+    CoverLetter,
 }
 
 impl Field {
@@ -97,6 +99,7 @@ impl Field {
             Field::ApplySummary => "apply_queue.summary",
             Field::ApplyAnswers => "apply_queue.answers",
             Field::AiScores => "resume_ai_scores.scores",
+            Field::CoverLetter => "cover_letters.letter_data",
         }
     }
 }

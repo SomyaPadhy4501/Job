@@ -23,6 +23,7 @@ pub mod chat;
 pub mod claims;
 pub mod connectors;
 pub mod errors;
+pub mod letters;
 pub mod matching;
 pub mod pairing;
 pub mod queue;

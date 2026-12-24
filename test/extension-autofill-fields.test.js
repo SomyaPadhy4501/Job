@@ -1647,3 +1647,30 @@ test('a diploma or degree your profile proves is "Yes"; nothing is ever "No" by 
   assert.equal(F.educationFact("Do you have a Master's degree?", profile, Date.UTC(2027, 7, 1)), 'Yes', 'once it is finished');
   assert.equal(F.educationFact('Do you have a high school diploma or GED?', { education: [] }, now), '');
 });
+
+test('a text box that asks for the cover letter is told from a question that mentions one', () => {
+  const box = (label, extra) => F.coverLetterBox({ type: 'textarea', label, ...extra });
+  for (const label of ['Cover Letter', 'Cover letter*', 'Cover Letter (optional)', 'Your cover letter', 'Paste your cover letter here', 'Please enter your cover letter below:', 'Cover letter text'])
+    assert.equal(box(label), true, label);
+  for (const label of ['Do you want to add a cover letter?', 'Why us? (instead of a cover letter)', 'Cover letter language', 'Additional information', ''])
+    assert.equal(box(label), false, label);
+  assert.equal(box('Additional information', { placeholder: 'Add a cover letter or anything else you want to share.' }), true, 'Lever');
+  assert.equal(F.coverLetterBox({ type: 'file', label: 'Cover Letter' }), false);
+});
+
+test('a saved cover letter is used for its own employer and never another, nor kept from an edit', () => {
+  const answers = [{ question: 'Cover Letter', answer: 'Dear Acme, hire me.' }];
+  assert.equal(F.savedAnswer('Cover Letter*', answers, 'Tailscale'), null, 'one saved for any company');
+  assert.equal(F.savedAnswer('Cover Letter', [{ ...answers[0], company: 'Acme' }], 'Tailscale'), null);
+  assert.equal(F.savedAnswer('Cover Letter*', [{ ...answers[0], company: 'Acme' }], 'Acme'), 'Dear Acme, hire me.');
+  const text = 'Dear Acme Hiring Team,\r\n\r\n  One  paragraph.\n\n\n\nAnother.\n\nSincerely,\nPat';
+  const s = F.autoSummary([
+    { label: 'Cover Letter*', type: 'textarea', kind: 'question', value: text, group: 'AI drafts', letter: 'l1' },
+    { label: 'City', type: 'text', kind: 'question', value: 'New\nYork', group: 'Filled' },
+  ]);
+  assert.equal(s.fields[0].value, 'Dear Acme Hiring Team,\n\nOne paragraph.\n\nAnother.\n\nSincerely,\nPat', 'read, approved and sent with its paragraphs');
+  assert.equal(s.fields[0].letter, 'l1');
+  assert.equal(s.fields[0].reuseScope, undefined, 'not saved for the next job');
+  assert.equal(s.fields[1].value, 'New York');
+  assert.equal(F.approvedValueMatches({ type: 'textarea', label: 'Cover Letter' }, s.fields[0].value, text), true);
+});

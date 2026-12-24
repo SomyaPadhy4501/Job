@@ -29,13 +29,21 @@
 //   code      an emailed code asked for part-way: read from Gmail, entered.
 //   verify    sign-in wants the email verified: the link is opened from Gmail
 //             (after one failed look), then signed in.
+//   lettertext  Tailscale's Greenhouse form (2026-12-24): a required cover
+//             letter upload with "Enter manually". The AI letter goes in the
+//             text box, paragraphs kept, and is sent as you edited it.
+//   letterpdf an upload that takes only a file: the letter's PDF, and the very
+//             one you approved is sent, never a new writing.
+//   letterown your own letter for this employer goes in, none is written; one
+//             saved for any company isn't used.
+//   letterfail  no letter this time: the box is asked, with the reason.
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const CASES = ['typed', 'long', 'answer', 'legal', 'terms', 'owntick', 'blank', 'panel', 'send', 'edited', 'code', 'verify'];
+const CASES = ['typed', 'long', 'answer', 'legal', 'terms', 'owntick', 'blank', 'panel', 'send', 'edited', 'code', 'verify', 'lettertext', 'letterpdf', 'letterown', 'letterfail'];
 const picked = process.argv.slice(2).length ? process.argv.slice(2) : CASES;
 for (const c of picked) if (!CASES.includes(c)) throw new Error(`No case "${c}". One of: ${CASES.join(', ')}`);
 
@@ -73,6 +81,10 @@ const profile = {
 const summaries = new Map();
 const approvedOnes = new Map();
 const gmail = { code: 0, link: 0 };
+// The board's cover letters: each writing is a new one, with its own id.
+const LETTER = 'Dear Fixture Hiring Team,\n\nAt Acme I built payment services in Go.\n\nI would like to talk about the work.\n\nSincerely,\nPat Example';
+const letterId = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const letters = { asked: [], files: [], down: false };
 const server = http.createServer((req, res) => {
   const json = (body, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   if (req.headers.authorization !== 'Bearer test-only') return res.writeHead(401).end();
@@ -84,6 +96,20 @@ const server = http.createServer((req, res) => {
     return ++gmail.link < 2
       ? json({ error: 'Couldn\'t reach Gmail. Try again shortly.' }, 503)
       : json({ link: 'https://fixture.wd5.myworkdayjobs.com/en-US/site/activate/abc', messageId: 'v1' });
+  if (req.url === '/api/autofill/cover') {
+    let body = '';
+    req.on('data', (c) => (body += c)).on('end', () => {
+      letters.asked.push(JSON.parse(body));
+      if (letters.down) return json({ error: 'The AI is busy. Try again in a minute.' }, 503);
+      json({ id: letterId(letters.asked.length), text: LETTER, note: 'Check the number 87.', fileName: 'Pat Example - Cover Letter - Fixture.pdf' });
+    });
+    return;
+  }
+  const file = /^\/api\/autofill\/cover\/([^/]+)\/file$/.exec(req.url);
+  if (file) {
+    letters.files.push(file[1]);
+    return res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': "attachment; filename*=UTF-8''Pat%20Example%20-%20Cover%20Letter%20-%20Fixture.pdf" }).end('%PDF-1.4\n% letter ' + file[1] + '\n%%EOF\n');
+  }
   const approved = /^\/api\/autofill\/queue\/([^/]+)\/approved$/.exec(req.url);
   if (approved && approvedOnes.has(approved[1])) return json({ summary: approvedOnes.get(approved[1]), summarySha: 'approved' });
   json({ error: 'not here' }, 404);
@@ -151,8 +177,41 @@ if (at('verify')) signIn();
 else render(1);
 </script></body></html>`;
 
+// Greenhouse's form, its cover letter upload as on Tailscale's: with "Enter
+// manually" the typed box joins the file box, which stays; an attached file
+// takes the file box's place.
+const GREENHOUSE = `<!doctype html><html><head><title>Job Application for Software Engineer, Infrastructure at Fixture</title></head><body>
+<h1>Software Engineer, Infrastructure</h1><form id="application-form">
+<div class="field-wrapper"><label for="first_name">First Name*</label><input id="first_name" type="text" aria-required="true"></div>
+<div class="field-wrapper"><label for="last_name">Last Name*</label><input id="last_name" type="text" aria-required="true"></div>
+<div class="field-wrapper"><label for="email">Email*</label><input id="email" type="text" aria-required="true"></div>
+<div class="field-wrapper"><div role="group" aria-labelledby="upload-label-cover_letter" aria-required="true" class="file-upload">
+<div id="upload-label-cover_letter" class="label upload-label">Cover Letter<span class="required">*</span></div>
+<div class="file-upload__wrapper"><div class="button-container"><div class="secondary-button"><button type="button" class="btn btn--pill">Attach</button><label class="visually-hidden" for="cover_letter">Attach</label><input id="cover_letter" type="file" accept=".pdf,.doc,.docx,.txt,.rtf" style="position:absolute;width:1px;height:1px;opacity:0"></div>
+<div class="secondary-button" id="manual"><button type="button" class="btn btn--pill" data-testid="cover_letter-text">Enter manually</button></div></div>
+<p>Accepted file types: pdf, doc, docx, txt, rtf</p></div></div></div>
+<div class="application--submit"><button type="submit" class="btn btn--rounded">Submit application</button></div></form><script>
+const $ = (id) => document.getElementById(id), wrap = document.querySelector('.file-upload__wrapper');
+let file = null;
+if (location.pathname.endsWith('/2')) $('manual').remove();
+else $('manual').firstChild.onclick = () => setTimeout(() => {
+  if (!$('cover_letter_text')) wrap.insertAdjacentHTML('beforeend', '<div class="text-input-wrapper"><label for="cover_letter_text" class="visually-hidden">Enter manually</label><textarea id="cover_letter_text" aria-required="false"></textarea></div>');
+}, 150);
+$('cover_letter').onchange = async (e) => {
+  const f = e.target.files[0];
+  file = { name: f.name, text: await f.text() };
+  wrap.innerHTML = '<div class="file-upload__filename"><p>' + f.name + '</p><button type="button" aria-label="Remove file"><svg width="8" height="8"></svg></button></div>';
+};
+$('application-form').onsubmit = async (e) => {
+  e.preventDefault();
+  await fetch('/fixture/sent', { method: 'POST', body: JSON.stringify({ first: $('first_name').value, letter: $('cover_letter_text')?.value ?? null, file }) });
+  document.body.innerHTML = '<h1>Thank you for applying.</h1>';
+};
+</script></body></html>`;
+
 const events = [];
 const helper = [];
+const received = [];
 const portal = {
   match: async () => ({ job: {}, checks: [], resumes: [], pick: null }),
   setStatus: async (id, status) => ({ id, status }),
@@ -178,6 +237,8 @@ const item = (id, path, status = 'queued') => ({ id, jobId: null, status, compan
 const run = (it, accounts = false) => applyItem({ config, portal, browser, item: it, accounts });
 const log = () => readFileSync(join(home, 'agent.log'), 'utf8');
 const salaryIn = (id) => summaries.get(id)?.fields.find((f) => /salary/i.test(f.label))?.value;
+const greenhouse = (id, n, status) => ({ ...item(id, '', status), applyUrl: 'https://job-boards.greenhouse.io/fixture/jobs/' + n });
+const letterIn = (id) => summaries.get(id)?.fields.filter((f) => /cover letter/i.test(f.label));
 const approve = (id, value) => {
   const s = structuredClone(summaries.get(id));
   if (value) Object.assign(s.fields.find((f) => /salary/i.test(f.label)), { value, edited: true });
@@ -291,6 +352,59 @@ const cases = {
     const order = events.filter((e) => ['unverified', 'activated', 'signed-in', 'empty-sign-in'].includes(e));
     assert.deepEqual(order, ['unverified', 'activated', 'signed-in'], 'verified from Gmail, then signed in with the password put back');
   },
+  async lettertext() {
+    const r = await run(greenhouse('lt', 1));
+    assert.equal(r.outcome, 'awaiting_approval', r.note);
+    const [f, ...more] = letterIn('lt');
+    assert.equal(more.length, 0, 'one cover letter to read, not the unused file box too');
+    assert.deepEqual([f.type, f.group, f.value, f.required], ['textarea', 'drafted', LETTER, true], JSON.stringify(f));
+    assert.match(f.reason, /read it before you approve.*Check the number 87/);
+    assert.match(letters.asked[0].title, /Infrastructure/);
+    // Changed by you before approving.
+    const s = structuredClone(summaries.get('lt'));
+    const mine = LETTER.replace('payment services', 'the billing system');
+    Object.assign(s.fields.find((x) => /cover letter/i.test(x.label)), { value: mine, edited: true });
+    approvedOnes.set('lt', s);
+    const sent = await run(greenhouse('lt', 1, 'approved'));
+    assert.equal(sent.outcome, 'submitted', sent.note);
+    assert.deepEqual(received, [{ first: 'Pat', letter: mine, file: null }], 'your text, its paragraphs, and no file');
+    assert.equal(letters.asked.length, 1, 'nothing written after you approved');
+  },
+  async letterpdf() {
+    const r = await run(greenhouse('lp', 2));
+    assert.equal(r.outcome, 'awaiting_approval', r.note);
+    const [f, ...more] = letterIn('lp');
+    assert.equal(more.length, 0);
+    assert.deepEqual([f.type, f.group, f.value, f.letter], ['file', 'filled', 'Pat Example - Cover Letter - Fixture.pdf', letterId(1)], JSON.stringify(f));
+    approve('lp');
+    const sent = await run(greenhouse('lp', 2, 'approved'));
+    assert.equal(sent.outcome, 'submitted', sent.note);
+    assert.equal(received.length, 1);
+    assert.match(received[0].file.text, new RegExp('letter ' + letterId(1)), 'the one you approved');
+    assert.equal(letters.asked.length, 1, 'nothing written after you approved');
+    assert.ok(letters.files.every((id) => id === letterId(1)));
+  },
+  async letterown() {
+    profile.answers.push({ question: 'Cover Letter', answer: 'For anyone.' });
+    profile.answers.push({ question: 'Cover Letter*', answer: 'Dear Fixture,\n\nMine.', company: 'Fixture' });
+    const r = await run(greenhouse('lo', 1));
+    assert.equal(r.outcome, 'awaiting_approval', r.note);
+    assert.equal(letterIn('lo')[0].value, 'Dear Fixture,\n\nMine.', JSON.stringify(letterIn('lo')));
+    assert.equal(letters.asked.length, 0, 'yours is there: none written');
+    profile.answers.pop();
+    const again = await run(greenhouse('lo2', 1));
+    profile.answers.length = 1;
+    assert.equal(again.outcome, 'awaiting_approval', again.note);
+    assert.equal(letterIn('lo2')[0].value, LETTER, 'not the one saved for any company');
+  },
+  async letterfail() {
+    letters.down = true;
+    const r = await run(greenhouse('lf', 1));
+    letters.down = false;
+    assert.equal(r.outcome, 'needs_you', r.note);
+    assert.ok(r.questions?.some((q) => /cover letter/i.test(q.label)), 'asked: ' + JSON.stringify(r.questions));
+    assert.match(letterIn('lf')?.[0]?.reason || r.note, /The AI is busy/, r.note);
+  },
 };
 
 let failed = 0;
@@ -300,6 +414,11 @@ try {
   await ctx.route('**/*', (route) => {
     const url = route.request().url();
     if (url.startsWith(portalUrl) || url.startsWith('chrome-extension:')) return route.continue();
+    if (url === 'https://job-boards.greenhouse.io/fixture/sent') {
+      received.push(JSON.parse(route.request().postData()));
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (url.startsWith('https://job-boards.greenhouse.io/fixture/jobs/')) return route.fulfill({ contentType: 'text/html', body: GREENHOUSE });
     if (!url.startsWith('https://fixture.wd5.myworkdayjobs.com/')) return route.abort();
     if (url.endsWith('/__verified')) return route.fulfill({ body: verified ? 'yes' : 'no' });
     if (url.includes('/__event/')) {
@@ -326,6 +445,8 @@ try {
   for (const name of picked) {
     events.length = 0;
     helper.length = 0;
+    received.length = letters.asked.length = letters.files.length = 0;
+    profile.answers.length = 1;
     profile.answers[0].answer = '130000';
     const t = Date.now();
     try {
