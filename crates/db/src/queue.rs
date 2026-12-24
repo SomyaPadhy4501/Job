@@ -71,6 +71,29 @@ pub async fn list_queue(
     .await?)
 }
 
+/// Points a queued item at the same job's own listing (`job_id`, its link),
+/// unless that one is in the user's queue already or the item moved on.
+pub async fn relink(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+    id: Uuid,
+    job_id: i32,
+    apply_url: &str,
+) -> Result<Option<QueueRow>> {
+    Ok(sqlx::query_as(&format!(
+        "UPDATE apply_queue SET job_id = $3, apply_url = $4, updated_at = now()
+         WHERE id = $1 AND user_id = $2 AND status = 'queued'
+           AND NOT EXISTS (SELECT 1 FROM apply_queue o WHERE o.user_id = $2 AND o.job_id = $3)
+         RETURNING {QUEUE_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(user_id)
+    .bind(job_id)
+    .bind(apply_url)
+    .fetch_optional(db)
+    .await?)
+}
+
 pub async fn count_queue(db: impl PgExecutor<'_>, user_id: Uuid) -> Result<i64> {
     Ok(
         sqlx::query_scalar("SELECT COUNT(*) FROM apply_queue WHERE user_id = $1")

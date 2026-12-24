@@ -326,6 +326,14 @@ and otherwise stops with `needs_you` and a note ending "Nothing was sent":
   22–27, with a scorecard (faults handled, sends = 0), and
   `agent/checks/stuck.mjs`.
 
+**LinkedIn and other blocked links.** Some sources (Getro's boards) list a job
+with a LinkedIn link. Queuing it takes the employer's own listing instead, when
+the board has one: same company and title, a direct https link, and with several
+places the one in the same city (`queue::direct_job`). An item queued earlier is
+pointed there when the agent next looks, and may then be auto-apply's. With no
+listing of its own it comes to the user with that reason; the agent never opens
+a blocked site, even when an employer's link leads there (`blocked_site`).
+
 **Security checks.** Every application starts without a window (`headless`).
 One that meets a security or bot check is opened once more in an ordinary
 window, that application only. The agent never answers or works around the

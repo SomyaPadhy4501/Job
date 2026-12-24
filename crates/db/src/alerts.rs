@@ -394,6 +394,27 @@ pub async fn job_by_url(db: impl PgExecutor<'_>, url: &str) -> Result<Option<Job
     .await?)
 }
 
+/// Board jobs of this company with this title, however each source spells
+/// them ("Scale AI", "scaleai"): `company` and `title` are lowercase letters
+/// and digits only, with the `+` and `#` that tell C++ from C#. The ones
+/// still listed come first, then the newest.
+pub async fn jobs_named(
+    db: impl PgExecutor<'_>,
+    company: &str,
+    title: &str,
+) -> Result<Vec<JobRow>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {JOB_COLUMNS} FROM jobs
+         WHERE regexp_replace(lower(company_name), '[^a-z0-9+#]+', '', 'g') = $1
+           AND regexp_replace(lower(job_title), '[^a-z0-9+#]+', '', 'g') = $2
+         ORDER BY missed_runs, id DESC LIMIT 50"
+    ))
+    .bind(company)
+    .bind(title)
+    .fetch_all(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

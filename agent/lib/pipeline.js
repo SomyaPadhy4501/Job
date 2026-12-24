@@ -124,6 +124,8 @@ const STOPS = {
     `This application needs a sign-in with ${a?.provider ? (/^[AEIOU]/i.test(a.provider) ? 'an ' : 'a ') + a.provider : 'an outside account'}. The agent never signs in with Apple, Google, Microsoft or LinkedIn accounts. Apply on the employer's site yourself. Nothing was sent.`,
   aggregator: (a) =>
     `${a?.host || 'The job board'} didn't open the employer's application from its Apply link (it may want its own profile or sign-in first). The agent never fills a job board's own forms. Open the job and apply on the employer's site. Nothing was sent.`,
+  blocked_site: (a) =>
+    `This job only has a ${hostOf(a?.url).replace(/^www\./, '') || 'job board'} link, and the agent never applies there. The board has no direct link for it${a?.company ? `: find it on ${a.company}'s own careers page` : ''}, add that link on the Queue page and remove this one. Nothing was filled or sent.`,
   no_form: () => 'The application form did not open. No safe next step was found.',
   closed: () => 'The posting looks closed (no longer accepting applications).',
   applied: () => 'The site says you already applied to this job.',
@@ -190,6 +192,10 @@ export async function applyItem({ config, portal, browser, item, accounts = fals
   if (paused) {
     resume = true;
     log('continuing', item.id, 'step', paused.previous.length + 1);
+  }
+  if (browser.blockedLink?.(item.applyUrl)) {
+    const note = STOPS.blocked_site({ url: item.applyUrl, company: item.company });
+    return finish({ outcome: 'needs_you', note, url: item.applyUrl, ats: null, pages: 0 }, 'needs_you', note);
   }
   // The server's fit (precomputed there; nothing for Claude to read). A link
   // you pasted has no job on the board (jobId null): nothing to ask, and the

@@ -127,3 +127,23 @@ test('waitForCheck: over once the check is gone twice in a row, never without a 
   assert.equal(await b.waitForCheck(5000), false, 'you closed the tab');
   assert.equal(await new Browser({ headless: true }, 'test').waitForCheck(5000), false);
 });
+
+test('a LinkedIn link is never opened, by the job’s own link or by where the employer’s leads', async () => {
+  const { DEFAULTS } = await import('../agent/lib/config.js');
+  const real = new Browser(DEFAULTS, 'test');
+  for (const url of ['https://www.linkedin.com/jobs/view/1', 'https://uk.indeed.com/viewjob?jk=1']) assert.equal(real.blockedLink(url), true, url);
+  for (const url of ['https://jobs.ashbyhq.com/Braintrust/1', 'https://linkedin.com.example/jobs', 'not a link']) assert.equal(real.blockedLink(url), false, url);
+  const browser = Object.assign(fake(), { blockedLink: (u) => real.blockedLink(u) });
+  const r = await applyItem({
+    config: { tailor: 'off', assist: false }, portal, browser, accounts: true, lessons: new Lessons(mkdtempSync(join(tmpdir(), 'lessons-'))),
+    item: { ...item, company: 'Braintrust', applyUrl: 'https://www.linkedin.com/jobs/view/1' },
+  });
+  assert.equal(r.outcome, 'needs_you');
+  assert.match(r.note, /only has a linkedin\.com link, and the agent never applies there.*Braintrust's own careers page/);
+  assert.doesNotMatch(r.note, /[Ss]ign-in/, 'the Queue page would offer to sign in there');
+  assert.deepEqual(browser.calls, [], 'nothing was opened');
+  // Reached from the employer's link: stopped on arrival, before any sign-in.
+  const page = { url: () => 'https://www.linkedin.com/login', waitForLoadState: async () => {}, waitForTimeout: async () => {} };
+  Object.assign(real, { current: () => page, gate: () => assert.fail('looked for a sign-in') });
+  assert.deepEqual(await real.toForm({ hosts: [], firstUrl: 'https://acme.example/jobs/1' }), { ok: false, stop: 'blocked_site', url: page.url() });
+});

@@ -491,6 +491,101 @@ async fn ensure_room(pool: &sqlx::PgPool, user_id: Uuid) -> ApiResult<()> {
     Ok(())
 }
 
+/// Whether this link goes to a job board nothing here applies through
+/// (LinkedIn, Indeed, …; R-B1, R-B5).
+pub fn blocked_link(url: &str) -> bool {
+    https_host(url).is_some_and(|h| AUTO_APPLY_BLOCKED.iter().any(|d| on_host(&h, d)))
+}
+
+/// A company or title as `db::alerts::jobs_named` compares it.
+fn name_key(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#'))
+        .collect()
+}
+
+/// The employer's own listing among jobs of the same company and title. One:
+/// that is it (sources word places differently). Several: the first in the
+/// wanted city, else none, since the choice between places is the user's.
+fn pick_direct(jobs: Vec<JobRow>, location: Option<&str>) -> Option<JobRow> {
+    let mut direct: Vec<JobRow> = jobs
+        .into_iter()
+        .filter(|j| https_host(&j.apply_url).is_some() && !blocked_link(&j.apply_url))
+        .collect();
+    if direct.len() <= 1 {
+        return direct.pop();
+    }
+    let city = location?.split(',').next()?.trim().to_lowercase();
+    if city.len() < 3
+        || matches!(
+            city.as_str(),
+            "united states" | "usa" | "remote" | "germany"
+        )
+    {
+        return None;
+    }
+    direct.into_iter().find(|j| {
+        j.location
+            .as_deref()
+            .is_some_and(|l| l.to_lowercase().contains(&city))
+    })
+}
+
+/// The employer's own listing on the board for a job whose link goes to a
+/// blocked job board (some sources, Getro's boards, list LinkedIn links).
+async fn direct_job(
+    state: &AppState,
+    company: &str,
+    title: &str,
+    location: Option<&str>,
+) -> ApiResult<Option<JobRow>> {
+    let (company, title) = (name_key(company), name_key(title));
+    if company.is_empty() || title.is_empty() {
+        return Ok(None);
+    }
+    let jobs = db::alerts::jobs_named(state.pool()?, &company, &title).await?;
+    Ok(pick_direct(jobs, location))
+}
+
+/// `job`, or the employer's own listing of it when its link is blocked.
+async fn direct_or_same(state: &AppState, job: JobRow) -> ApiResult<JobRow> {
+    if !blocked_link(&job.apply_url) {
+        return Ok(job);
+    }
+    let direct = direct_job(
+        state,
+        &job.company_name,
+        &job.job_title,
+        job.location.as_deref(),
+    )
+    .await?;
+    Ok(direct.unwrap_or(job))
+}
+
+/// A queued item whose link is blocked, pointed at the employer's own listing
+/// when the board has it; else as it was.
+async fn relink_blocked(state: &AppState, user_id: Uuid, row: QueueRow) -> ApiResult<QueueRow> {
+    if row.status != "queued" || !blocked_link(&row.apply_url) {
+        return Ok(row);
+    }
+    let pool = state.pool()?;
+    let location = match row.job_id {
+        Some(id) => db::alerts::job_by_id(pool, id)
+            .await?
+            .and_then(|j| j.location),
+        None => None,
+    };
+    let Some(job) = direct_job(state, &row.company, &row.title, location.as_deref()).await? else {
+        return Ok(row);
+    };
+    let Some(new) = db::queue::relink(pool, user_id, row.id, job.id, &job.apply_url).await? else {
+        return Ok(row);
+    };
+    log(state, user_id, new.id, Actor::Agent, "relink", None, None).await?;
+    Ok(new)
+}
+
 /// Adds a job (or finds it already there). The bool says it's new.
 pub async fn add(
     state: &AppState,
@@ -498,6 +593,7 @@ pub async fn add(
     job: &JobRow,
     actor: Actor,
 ) -> ApiResult<(QueueRow, bool)> {
+    let job = &direct_or_same(state, job.clone()).await?;
     let pool = state.pool()?;
     ensure_room(pool, user_id).await?;
     let (row, added) = db::queue::add_to_queue(
@@ -807,6 +903,15 @@ pub async fn add_web(
         Some(job) => Some(job),
         None if !body.url.trim().is_empty() => find_job(&state, &body.url).await?,
         None => return Err(ApiError::bad("That job isn’t on the board.")),
+    };
+    // A link to a blocked job board: the employer's own listing instead, when
+    // the board has it (a pasted link needs the names that came with it).
+    let job = match job {
+        Some(job) => Some(direct_or_same(&state, job).await?),
+        None if blocked_link(body.url.trim()) => {
+            direct_job(&state, &body.company, &body.title, None).await?
+        }
+        None => None,
     };
     let apply_url = job
         .as_ref()
@@ -2078,6 +2183,10 @@ pub async fn agent_list(State(state): State<AppState>, who: AgentUser) -> ApiRes
     let rows = db::queue::list_queue(state.pool()?, user_id, Some(&open), 50).await?;
     let mut mine = Vec::new();
     for r in rows {
+        // Queued with a link to a blocked job board before the employer's own
+        // listing was looked for: pointed at that listing now. It may turn out
+        // to be auto-apply's (below).
+        let r = relink_blocked(&state, user_id, r).await?;
         if for_auto_apply(&r) {
             continue;
         }
@@ -2344,6 +2453,60 @@ pub async fn agent_notify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(id: i32, location: &str, apply_url: &str) -> JobRow {
+        JobRow {
+            id,
+            company_name: "Braintrust".into(),
+            job_title: "Software Engineer, Managed Agents".into(),
+            location: Some(location.into()),
+            apply_url: apply_url.into(),
+            date_posted: None,
+            sponsorship: "UNKNOWN".into(),
+            role_type: "SWE".into(),
+            first_seen_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_blocked_link_gives_way_to_the_employers_own_listing() {
+        const LI: &str = "https://www.linkedin.com/jobs/view/1";
+        const ASHBY: &str = "https://jobs.ashbyhq.com/Braintrust/0dd5a2cc";
+        assert!(blocked_link(LI));
+        assert!(!blocked_link(ASHBY));
+        assert!(!blocked_link("https://linkedin.com.example/jobs/1"));
+        assert_eq!(name_key("Scale AI"), name_key("scaleai"));
+        assert_ne!(name_key("C++ Engineer"), name_key("C# Engineer"));
+        let pick = |jobs: Vec<JobRow>, place: Option<&str>| pick_direct(jobs, place).map(|j| j.id);
+        // One listing of its own: that's the job, wherever each source puts it.
+        assert_eq!(
+            pick(
+                vec![
+                    listed(1, "Seattle, WA, USA", LI),
+                    listed(2, "San Francisco", ASHBY)
+                ],
+                Some("New York, NY, USA")
+            ),
+            Some(2)
+        );
+        // Only blocked ones, or an address that isn't https: none.
+        assert_eq!(pick(vec![listed(1, "Remote", LI)], None), None);
+        assert_eq!(
+            pick(vec![listed(1, "Remote", "http://acme.example/1")], None),
+            None
+        );
+        // Several places: the wanted one, else the choice is the user's.
+        let two = || {
+            vec![
+                listed(3, "San Francisco, CA", ASHBY),
+                listed(4, "New York, NY", "https://jobs.ashbyhq.com/Braintrust/b"),
+            ]
+        };
+        assert_eq!(pick(two(), Some("New York, NY, USA")), Some(4));
+        assert_eq!(pick(two(), Some("Seattle, WA, USA")), None);
+        assert_eq!(pick(two(), Some("United States")), None);
+        assert_eq!(pick(two(), None), None);
+    }
 
     #[test]
     fn idle_agents_ask_at_shared_slots() {

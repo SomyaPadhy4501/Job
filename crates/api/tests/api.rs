@@ -2194,6 +2194,92 @@ async fn insert_job(pool: &sqlx::PgPool, company: &str, title: &str) -> i32 {
     .unwrap()
 }
 
+/// A job whose link goes to LinkedIn (Getro's boards list some) is queued with
+/// the employer's own listing; one queued before that is pointed there when the
+/// agent looks; with no listing of its own it stays as it is.
+#[tokio::test]
+async fn linkedin_links_give_way_to_the_employers_own_listing() {
+    let Some(app) = app() else { return };
+    let (mut web, _) = auto_user(&app).await;
+    let token = agent_token(&mut web).await;
+    let mut agent = bearer_browser(&app, &token);
+    let company = unique("Braintrust");
+    let set_url = |id: i32, url: String| {
+        let pool = app.pool.clone();
+        async move {
+            sqlx::query("UPDATE jobs SET apply_url = $2 WHERE id = $1")
+                .bind(id)
+                .bind(url)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let title = "Software Engineer, Managed Agents";
+    let blocked = insert_job(&app.pool, &company, title).await;
+    set_url(
+        blocked,
+        format!("https://www.linkedin.com/jobs/view/{}", unique("li")),
+    )
+    .await;
+    // No listing of its own yet: queued as it is, and left so.
+    let first = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": blocked }))
+        .await;
+    assert_eq!(first.status, StatusCode::CREATED);
+    let item = first.json()["item"]["id"].as_str().unwrap().to_owned();
+    let seen = |v: Value| {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == item.as_str())
+            .cloned()
+    };
+    let before = seen(agent.get("/api/agent/queue").await.json()).expect("listed for the agent");
+    assert!(
+        before["applyUrl"]
+            .as_str()
+            .unwrap()
+            .contains("linkedin.com")
+    );
+    // The employer's own listing arrives (spelled its own way): the queued
+    // item goes there at the agent's next look.
+    let direct = insert_job(
+        &app.pool,
+        &company.to_uppercase(),
+        "Software Engineer - Managed Agents",
+    )
+    .await;
+    let url = format!("https://{}.wd5.myworkdayjobs.com/x/job/R1", unique("bt"));
+    set_url(direct, url.clone()).await;
+    let after = seen(agent.get("/api/agent/queue").await.json()).expect("still the agent's");
+    assert_eq!(after["applyUrl"], url.as_str());
+    assert_eq!(after["jobId"], direct);
+    // Queued again from the board's LinkedIn row: the same item, not a second.
+    let again = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": blocked }))
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json()["item"]["id"], item.as_str());
+    // Another company's job with the same title is never taken for it.
+    let other = insert_job(&app.pool, &unique("Other"), title).await;
+    set_url(
+        other,
+        format!("https://www.linkedin.com/jobs/view/{}", unique("li")),
+    )
+    .await;
+    let kept = web
+        .json(Method::POST, "/api/me/queue", json!({ "jobId": other }))
+        .await;
+    assert!(
+        kept.json()["item"]["applyUrl"]
+            .as_str()
+            .unwrap()
+            .contains("linkedin.com")
+    );
+}
+
 /// Records every request a fake Telegram gets: (path, JSON body).
 type Outbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 

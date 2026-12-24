@@ -1082,6 +1082,15 @@ export class Browser {
     this.nav = { assist: sending ? null : assist, lessons, site, sending, seen: new Set() };
   }
 
+  // A job board nothing here applies through (LinkedIn, Indeed, …: R-B1,
+  // R-B5; the list is the extension's, apply-flows.js): never even opened.
+  blockedLink(url) {
+    try {
+      this.flows ||= createRequire(import.meta.url)(join(this.config.extensionDir, 'apply-flows.js'));
+      return !!this.flows.blocked('https://' + new URL(url).hostname);
+    } catch { return false; }
+  }
+
   allowedSite(url) {
     try {
       const u = new URL(url);
@@ -1310,6 +1319,9 @@ export class Browser {
     let signedIn = null;
     for (let hop = 0; hop < 5; hop++) {
       await this.settle();
+      // The employer's link led to a blocked job board: nothing is read,
+      // filled or signed in to there.
+      if (this.blockedLink(this.current().url())) return { ok: false, stop: 'blocked_site', url: this.current().url() };
       if ((await this.pageState()) === 'security_check') {
         // Give a transient check time to clear on its own. Never interact with it.
         await this.current().waitForTimeout(4000);
