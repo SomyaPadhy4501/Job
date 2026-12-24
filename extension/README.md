@@ -278,7 +278,8 @@ found again by its question before the draft is typed.
   job and resume. It's typed into the form's text box, one the upload opens
   ("Enter manually") included; an upload that takes only a file gets the PDF.
   Your own letter goes first: one you typed for this job on the Queue page, or
-  saved for this company. One saved for any company is never used. With no
+  saved for this company. One saved for any company is never used, and a
+  short reply ("yes") isn't a letter: the AI writes it. With no
   letter (AI busy, or turned off) a required one is left to you, with the
   reason. "New AI answers" on the Queue page has another one written.
 - The portal asks the best Gemini model that answers: Pro first, then Flash,

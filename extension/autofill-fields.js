@@ -1612,6 +1612,13 @@
     d?.type === 'textarea' &&
     (/^(?:add|paste|write|include|enter|type)(?: in)? (?:a|your) cover letter\b/i.test(clean(d.placeholder)) ||
     /^(?:please )?(?:(?:enter|type|paste|write|add|include|provide|attach|upload)(?: in)? )?(?:(?:your|a) )?(?:optional )?cover letter(?: (?:here|below|text|manually))?(?:\s*\((?:optional|required)\))?(?:\s*[*?:.✱])*$/i.test(clean(d.label)));
+  // Whether an answer kept for it is a letter of yours, not a word about one:
+  // "yes", typed when a form that wanted a letter was stuck, went in as the
+  // letter (Tailscale, 2026-12-24). web/src/cover-letter.js has the same rule.
+  const readsAsLetter = (text) => {
+    const s = clean(text);
+    return s.split(' ').length >= 15 || /^(?:dear|to whom|hi|hello)\b.{20,}/i.test(s);
+  };
   // Sort key for choosing one attachment target per kind (lower is better):
   // required first, then shown on screen when collected (d.shown, set by the
   // adapter; unknown counts as shown), then document order (d.order).
@@ -1977,7 +1984,7 @@
     const letter = coverLetterBox({ type: 'textarea', label: question });
     const usable = (answers || []).filter((a) => {
       const only = clean(a.company).toLowerCase();
-      return clean(a.answer) && (only ? here && companyKey(only) === here : !letter);
+      return clean(a.answer) && (only ? here && companyKey(only) === here : !letter) && (!letter || readsAsLetter(a.answer));
     });
     // An answer saved for this company outranks a general one.
     const ranked = [...usable].sort((a, b) => Number(!!clean(b.company)) - Number(!!clean(a.company)));
@@ -3277,6 +3284,7 @@ ZW|Zimbabwe|ZWE|263`;
     attachmentTargets,
     attachmentLabel,
     coverLetterBox,
+    readsAsLetter,
     paragraphs,
     degreeLevel,
     primaryEducation,

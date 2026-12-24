@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, formatDate, usePrivateQuery } from '../account.js';
 import { newerVersion, useInstalledExtension } from '../extension.js';
 import { queueRequests, resumeLabel } from '../apply-choice.js';
+import { isCoverLetter, readsAsLetter } from '../cover-letter.js';
 import { scoresById, useAiScores } from './AiScores.jsx';
 
 // Auto-apply, phase 1 (migrations/023_auto_apply.sql, extension 1.26.0):
@@ -338,12 +339,13 @@ export function MissingAnswers({ item }) {
   // A dropdown keeps only one of its own options (an answer typed before
   // its list was known is chosen again from the list).
   const valueOf = (q) => {
-    const v = values[place(q)] ?? kept.get(q.label.toLowerCase()) ?? q.value ?? '';
+    const before = kept.get(q.label.toLowerCase());
+    const v = values[place(q)] ?? (isCoverLetter(q.label) && !readsAsLetter(before) ? undefined : before) ?? q.value ?? '';
     if (q.multiple) return splitChoices(v).filter((c) => q.options?.includes(c)).join(CHOICE_SEP);
     return q.options?.length && !q.options.includes(v) ? '' : v;
   };
   const set = (q, v) => setValues((old) => ({ ...old, [place(q)]: v }));
-  const ready = questions.every((q) => String(valueOf(q)).trim());
+  const ready = questions.every((q) => isCoverLetter(q.label) || String(valueOf(q)).trim());
   const learned = learnedAnswers(fields, questions.filter((q) => values[place(q)] !== undefined), valueOf, item.company);
   return (
     <form
@@ -389,10 +391,11 @@ export function MissingAnswers({ item }) {
               ))}
             </select>
           ) : q.type === 'textarea' ? (
-            <textarea rows={4} value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required maxLength={4000} />
+            <textarea rows={4} value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required={!isCoverLetter(q.label)} maxLength={4000} />
           ) : (
-            <input value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required maxLength={4000} />
+            <input value={valueOf(q)} onChange={(e) => set(q, e.target.value)} required={!isCoverLetter(q.label)} maxLength={4000} />
           )}
+          {isCoverLetter(q.label) && <span className="small muted">Leave it empty and AI writes it for this job, or paste your own letter.</span>}
         </label>
       ))}
       <RememberAnswers entries={learned} checked={remember} onChange={setRemember} />

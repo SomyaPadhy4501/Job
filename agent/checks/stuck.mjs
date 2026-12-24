@@ -36,6 +36,8 @@
 //             one you approved is sent, never a new writing.
 //   letterown your own letter for this employer goes in, none is written; one
 //             saved for any company isn't used.
+//   letteryes  Auto-apply's own way in: "yes" was kept with the job for the
+//             cover letter and went in as the letter. The AI's goes in instead.
 //   letterfail  no letter this time: the box is asked, with the reason.
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -43,7 +45,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const CASES = ['typed', 'long', 'answer', 'legal', 'terms', 'owntick', 'blank', 'panel', 'send', 'edited', 'code', 'verify', 'lettertext', 'letterpdf', 'letterown', 'letterfail'];
+const CASES = ['typed', 'long', 'answer', 'legal', 'terms', 'owntick', 'blank', 'panel', 'send', 'edited', 'code', 'verify', 'lettertext', 'letterpdf', 'letterown', 'letteryes', 'letterfail'];
 const picked = process.argv.slice(2).length ? process.argv.slice(2) : CASES;
 for (const c of picked) if (!CASES.includes(c)) throw new Error(`No case "${c}". One of: ${CASES.join(', ')}`);
 
@@ -85,6 +87,8 @@ const gmail = { code: 0, link: 0 };
 const LETTER = 'Dear Fixture Hiring Team,\n\nAt Acme I built payment services in Go.\n\nI would like to talk about the work.\n\nSincerely,\nPat Example';
 const letterId = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const letters = { asked: [], files: [], down: false };
+// The extension's own auto-apply: the job it is handed, and what it reports.
+const auto = { job: null, said: null };
 const server = http.createServer((req, res) => {
   const json = (body, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   if (req.headers.authorization !== 'Bearer test-only') return res.writeHead(401).end();
@@ -102,6 +106,19 @@ const server = http.createServer((req, res) => {
       letters.asked.push(JSON.parse(body));
       if (letters.down) return json({ error: 'The AI is busy. Try again in a minute.' }, 503);
       json({ id: letterId(letters.asked.length), text: LETTER, note: 'Check the number 87.', fileName: 'Pat Example - Cover Letter - Fixture.pdf' });
+    });
+    return;
+  }
+  if (req.url === '/api/autofill/autoapply/next') {
+    const job = auto.job;
+    auto.job = null;
+    return json({ item: job });
+  }
+  if (/^\/api\/autofill\/autoapply\/[^/]+\/(summary|result)$/.test(req.url)) {
+    let body = '';
+    req.on('data', (c) => (body += c)).on('end', () => {
+      auto.said = JSON.parse(body);
+      json({ status: 'prepared' });
     });
     return;
   }
@@ -386,16 +403,36 @@ const cases = {
   },
   async letterown() {
     profile.answers.push({ question: 'Cover Letter', answer: 'For anyone.' });
-    profile.answers.push({ question: 'Cover Letter*', answer: 'Dear Fixture,\n\nMine.', company: 'Fixture' });
+    const mine = 'Dear Fixture team,\n\nI wrote this one myself.';
+    profile.answers.push({ question: 'Cover Letter*', answer: mine, company: 'Fixture' });
     const r = await run(greenhouse('lo', 1));
     assert.equal(r.outcome, 'awaiting_approval', r.note);
-    assert.equal(letterIn('lo')[0].value, 'Dear Fixture,\n\nMine.', JSON.stringify(letterIn('lo')));
+    assert.equal(letterIn('lo')[0].value, mine, JSON.stringify(letterIn('lo')));
     assert.equal(letters.asked.length, 0, 'yours is there: none written');
     profile.answers.pop();
     const again = await run(greenhouse('lo2', 1));
     profile.answers.length = 1;
     assert.equal(again.outcome, 'awaiting_approval', again.note);
     assert.equal(letterIn('lo2')[0].value, LETTER, 'not the one saved for any company');
+  },
+  async letteryes() {
+    auto.said = null;
+    auto.job = {
+      id: letterId(900), task: 'fill', url: 'https://job-boards.greenhouse.io/fixture/jobs/1', company: 'Fixture', title: 'Software Engineer', resumeId: null,
+      answers: [{ label: 'Cover Letter', value: 'yes', type: 'textarea', n: 0 }],
+    };
+    // The window the extension opens can start before the fake pages do.
+    const caught = async (page) => {
+      await page.waitForTimeout(700).catch(() => {});
+      if (!/greenhouse/.test(page.url())) await page.goto('https://job-boards.greenhouse.io/fixture/jobs/1').catch(() => {});
+    };
+    browser.context.on('page', caught);
+    assert.equal((await browser.wakeAutoApply()).ok, true);
+    for (let i = 0; i < 120 && !auto.said; i++) await new Promise((r) => setTimeout(r, 500));
+    browser.context.off('page', caught);
+    const f = auto.said?.summary?.fields.find((x) => /cover letter/i.test(x.label));
+    assert.deepEqual([f?.value, f?.group], [LETTER, 'drafted'], JSON.stringify(f || auto.said));
+    assert.equal(letters.asked.length, 1);
   },
   async letterfail() {
     letters.down = true;

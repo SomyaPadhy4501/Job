@@ -1659,10 +1659,10 @@ test('a text box that asks for the cover letter is told from a question that men
 });
 
 test('a saved cover letter is used for its own employer and never another, nor kept from an edit', () => {
-  const answers = [{ question: 'Cover Letter', answer: 'Dear Acme, hire me.' }];
+  const answers = [{ question: 'Cover Letter', answer: 'Dear Acme team, hire me for this role.' }];
   assert.equal(F.savedAnswer('Cover Letter*', answers, 'Tailscale'), null, 'one saved for any company');
   assert.equal(F.savedAnswer('Cover Letter', [{ ...answers[0], company: 'Acme' }], 'Tailscale'), null);
-  assert.equal(F.savedAnswer('Cover Letter*', [{ ...answers[0], company: 'Acme' }], 'Acme'), 'Dear Acme, hire me.');
+  assert.equal(F.savedAnswer('Cover Letter*', [{ ...answers[0], company: 'Acme' }], 'Acme'), 'Dear Acme team, hire me for this role.');
   const text = 'Dear Acme Hiring Team,\r\n\r\n  One  paragraph.\n\n\n\nAnother.\n\nSincerely,\nPat';
   const s = F.autoSummary([
     { label: 'Cover Letter*', type: 'textarea', kind: 'question', value: text, group: 'AI drafts', letter: 'l1' },

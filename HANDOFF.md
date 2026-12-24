@@ -2,6 +2,13 @@
 
 Use the newest relevant entry for history. See CODEX.md for the current implementation.
 
+### Done 2026-12-24 (extension 1.34.1: "yes" is not a cover letter) — no migration
+- Why: the first Tailscale fill with 1.34.0 came back with the cover letter "yes". The job had been stuck on that question before; "yes" was typed on the Queue page, stayed with the job, and 1.34.0 took any such text as the user's own letter, so none was written.
+- `F.readsAsLetter` (15 words or more, or a greeting with something after it): anything shorter kept for a cover letter, with the job (`splitAnswers`) or in the saved answers (`savedAnswer`), is ignored and the AI writes it. What you approve is still sent as it is, whatever its length.
+- Queue page (`web/src/cover-letter.js`, both "Needs you" forms): the cover letter can be left empty, and says AI then writes it; an old "yes" is no longer shown as the answer.
+- The gap in the checks: every letter case went through the agent, which reads the saved answers; a job's own answers only come in through the extension's auto-apply. New `stuck.mjs letteryes` goes that way: it fails on 1.34.0 with the exact value and reason seen live, and passes now.
+- Verified: unit tests 439/439, `stuck.mjs` 17/17, `e2e.mjs` in three parts, web build, the Queue page's form rendered. Not verified: a letter by the real model.
+
 ### Done 2026-12-24 (extension 1.34.0, agent 1.10.7 and server: AI cover letters) — migration 031, apply before the deploy
 - Why: Tailscale's Greenhouse form has a required cover letter and the fill stopped on it. The user's call: written by AI for the job from the resume going with it; typed when the form has a text box, else saved in S3 and attached as a PDF; the text box preferred when a form offers both.
 - **Server** (`crates/api/src/letters.rs`, `accounts::cover`, `drafting::Kind::Letter`, `db::letters`, migration 031): `POST /api/autofill/cover` writes one per job and resume and answers the same one after that. The model gets what drafts get and writes the body only; the greeting, name and contact line are added here (R-A8). Text encrypted, PDF in the resume bucket. A letter never changes; "New AI answers" supersedes it and the next fill gets another. 40 a day per user (owners not counted), newest 200 kept, in the export.

@@ -2523,7 +2523,10 @@
   // drafts kept from its last fill (`ai: true`).
   function splitAnswers(answers) {
     const list = (Array.isArray(answers) ? answers : []).filter(
-      (a) => a && typeof a.label === 'string' && typeof a.value === 'string' && a.value.trim()
+      (a) =>
+        a && typeof a.label === 'string' && typeof a.value === 'string' && a.value.trim() &&
+        // "yes" to a cover letter isn't one: the AI writes it.
+        (!F.coverLetterBox({ type: 'textarea', label: a.label }) || F.readsAsLetter(a.value))
     );
     const drafts = list.filter((a) => a.ai === true);
     return { own: list.filter((a) => a.ai !== true), drafts, keep: new Set(drafts.map((a) => F.clean(a.label).slice(0, 400).toLowerCase())) };
